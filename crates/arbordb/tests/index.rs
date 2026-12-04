@@ -4,12 +4,15 @@
 
 use arbordb::{
     data::Scalar,
-    index::{IndexColumn, IndexDef},
+    index::{IndexColumn, IndexDef, Nulls},
     path::VPath,
     AData,
     AdbError,
     ArborDb,
 };
+
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use std::path::Path;
 
 #[derive(AData, Debug, Clone, PartialEq)]
 #[arbor(index(name = "by_age", columns(age)))]
@@ -248,4 +251,515 @@ fn prefix_match_on_a_composite_index() {
             .unwrap(),
         vec![resident("lyon", 25)],
     );
+}
+
+/// A subscriber whose `email` is optional, yet unique whenever it is present — the
+/// shape that needs a unique index to treat `Null`s as distinct.
+#[derive(AData, Debug, Clone, PartialEq)]
+#[arbor(index(name = "by_email", columns(email), unique))]
+struct Subscriber {
+    name:  String,
+    email: Option<String>,
+}
+
+/// `Subscriber` as it was stored before it gained its `email` field.
+#[derive(AData, Debug, Clone, PartialEq)]
+struct EarlySubscriber {
+    name: String,
+}
+
+fn subscriber(name: &str, email: Option<&str>) -> Subscriber {
+    Subscriber {
+        name:  name.into(),
+        email: email.map(String::from),
+    }
+}
+
+fn early_subscriber(name: &str) -> EarlySubscriber {
+    EarlySubscriber {
+        name: name.into()
+    }
+}
+
+fn email(address: &str) -> Scalar {
+    Scalar::Str(String::from(address))
+}
+
+/// The sorted names of `subscribers`: entities that share a `Null` column come back
+/// in entity-key order, which a test cannot predict.
+fn names(subscribers: Vec<Subscriber>) -> Vec<String> {
+    let mut names = subscribers
+        .into_iter()
+        .map(|subscriber| subscriber.name)
+        .collect::<Vec<_>>();
+
+    names.sort();
+    names
+}
+
+#[test]
+fn a_unique_index_admits_any_number_of_none_values() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table.create_indexes::<Subscriber>("subscribers/*").unwrap();
+
+    {
+        let w = table.write().unwrap();
+        w.store("subscribers/alice", &subscriber("alice", None)).unwrap();
+        // A second `None` is no duplicate: a unique index treats `Null`s as distinct.
+        w.store("subscribers/bob", &subscriber("bob", None)).unwrap();
+        w.store("subscribers/carol", &subscriber("carol", Some("carol@example.io")))
+            .unwrap();
+        w.commit().unwrap();
+    }
+
+    let r = table.read().unwrap();
+
+    // The `None`s are still indexed — under `Null`, which a query can match and which
+    // sorts before every present value.
+    assert_eq!(names(r.find("by_email", &[Scalar::Null]).unwrap()), ["alice", "bob"]);
+    assert_eq!(
+        r.find::<Subscriber>("by_email", &[]).unwrap().last(),
+        Some(&subscriber("carol", Some("carol@example.io"))),
+    );
+
+    // A present value stays unique.
+    let w = table.write().unwrap();
+    assert!(matches!(
+        w.store("subscribers/eve", &subscriber("eve", Some("carol@example.io"))),
+        Err(AdbError::UniqueViolation { .. }),
+    ));
+}
+
+#[test]
+fn a_unique_index_back_fills_over_values_stored_before_its_column_existed() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    {
+        let w = table.write().unwrap();
+        w.store("subscribers/alice", &early_subscriber("alice")).unwrap();
+        w.store("subscribers/bob", &early_subscriber("bob")).unwrap();
+        w.commit().unwrap();
+    }
+
+    // Neither value has an `email` yet: the back-fill indexes both under `Null` instead
+    // of rejecting the second one, and the index is registered.
+    table.create_indexes::<Subscriber>("subscribers/*").unwrap();
+    assert!(table.has_index("by_email").unwrap());
+
+    let r = table.read().unwrap();
+    assert_eq!(names(r.find("by_email", &[Scalar::Null]).unwrap()), ["alice", "bob"]);
+}
+
+#[test]
+fn a_value_moving_in_and_out_of_null_keeps_a_unique_index_in_sync() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table.create_indexes::<Subscriber>("subscribers/*").unwrap();
+
+    let w = table.write().unwrap();
+    w.store("subscribers/alice", &subscriber("alice", None)).unwrap();
+    w.store("subscribers/bob", &subscriber("bob", None)).unwrap();
+
+    // alice takes an address: she leaves `Null` and now holds it.
+    w.store("subscribers/alice", &subscriber("alice", Some("shared@example.io")))
+        .unwrap();
+    assert_eq!(names(w.find("by_email", &[Scalar::Null]).unwrap()), ["bob"]);
+    assert_eq!(
+        names(w.find("by_email", &[email("shared@example.io")]).unwrap()),
+        ["alice"]
+    );
+
+    // She gives it back, which frees it for bob.
+    w.store("subscribers/alice", &subscriber("alice", None)).unwrap();
+    w.store("subscribers/bob", &subscriber("bob", Some("shared@example.io")))
+        .unwrap();
+    assert_eq!(names(w.find("by_email", &[Scalar::Null]).unwrap()), ["alice"]);
+    assert_eq!(
+        names(w.find("by_email", &[email("shared@example.io")]).unwrap()),
+        ["bob"]
+    );
+
+    // Removing a `Null` entity drops its entry.
+    assert!(w.rm("subscribers/alice").unwrap());
+    assert!(w.find::<Subscriber>("by_email", &[Scalar::Null]).unwrap().is_empty());
+    w.commit().unwrap();
+}
+
+/// A seat in a team, whose optional handle is unique within the team when present.
+#[derive(AData, Debug, Clone, PartialEq)]
+#[arbor(index(name = "by_team_handle", columns(team, handle), unique))]
+struct Seat {
+    team:   String,
+    handle: Option<String>,
+}
+
+fn seat(team: &str, handle: Option<&str>) -> Seat {
+    Seat {
+        team:   team.into(),
+        handle: handle.map(String::from),
+    }
+}
+
+#[test]
+fn a_composite_unique_tuple_holding_a_null_is_never_a_duplicate() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table.create_indexes::<Seat>("seats/*").unwrap();
+
+    let w = table.write().unwrap();
+
+    // `(eng, Null)` twice: a tuple holding a `Null` never collides, whatever its other
+    // columns hold.
+    w.store("seats/1", &seat("eng", None)).unwrap();
+    w.store("seats/2", &seat("eng", None)).unwrap();
+    w.store("seats/3", &seat("eng", Some("lead"))).unwrap();
+    // The same handle in another team is another tuple.
+    w.store("seats/4", &seat("ops", Some("lead"))).unwrap();
+
+    // A one-column prefix finds the whole team, its `Null` handles first.
+    assert_eq!(
+        w.find::<Seat>("by_team_handle", &[Scalar::Str(String::from("eng"))])
+            .unwrap(),
+        [seat("eng", None), seat("eng", None), seat("eng", Some("lead"))],
+    );
+
+    // A complete tuple with no `Null` stays unique.
+    assert!(matches!(
+        w.store("seats/5", &seat("eng", Some("lead"))),
+        Err(AdbError::UniqueViolation { .. }),
+    ));
+}
+
+/// `Subscriber` with an `email` unique even when absent: at most one subscriber may
+/// go without one, as under every unique index of ArborDb 1.0.0.
+#[derive(AData, Debug, Clone, PartialEq)]
+#[arbor(index(name = "by_email", columns(email), unique(nulls-not-distinct)))]
+struct StrictSubscriber {
+    name:  String,
+    email: Option<String>,
+}
+
+fn strict_subscriber(name: &str, email: Option<&str>) -> StrictSubscriber {
+    StrictSubscriber {
+        name:  name.into(),
+        email: email.map(String::from),
+    }
+}
+
+#[test]
+fn a_unique_index_whose_nulls_are_not_distinct_admits_a_single_none() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table.create_indexes::<StrictSubscriber>("subscribers/*").unwrap();
+
+    // The registry keeps the setting: declaring the type again is a no-op, while the
+    // same index with `Null`s distinct is another schema.
+    assert_eq!(
+        table.index_def("by_email").unwrap().map(|def| def.nulls()),
+        Some(Nulls::NotDistinct),
+    );
+    table.create_indexes::<StrictSubscriber>("subscribers/*").unwrap();
+    assert!(matches!(
+        table.create_indexes::<Subscriber>("subscribers/*"),
+        Err(AdbError::SchemaMismatch(_)),
+    ));
+
+    let w = table.write().unwrap();
+    w.store("subscribers/alice", &strict_subscriber("alice", None)).unwrap();
+    w.store("subscribers/bob", &strict_subscriber("bob", Some("bob@example.io")))
+        .unwrap();
+
+    // A second `None` is a duplicate: the `Null`s compare equal.
+    assert!(matches!(
+        w.store("subscribers/carol", &strict_subscriber("carol", None)),
+        Err(AdbError::UniqueViolation { .. }),
+    ));
+}
+
+#[test]
+fn a_unique_index_whose_nulls_are_not_distinct_rejects_a_second_none_on_back_fill() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.redb");
+
+    {
+        let db = ArborDb::create(&path).unwrap();
+        let table = db.open_table("t").unwrap();
+
+        let w = table.write().unwrap();
+        w.store("subscribers/alice", &strict_subscriber("alice", None)).unwrap();
+        w.store("subscribers/bob", &strict_subscriber("bob", None)).unwrap();
+        w.commit().unwrap();
+
+        assert!(matches!(
+            table.create_indexes::<StrictSubscriber>("subscribers/*"),
+            Err(AdbError::UniqueViolation { .. }),
+        ));
+        assert!(!table.has_index("by_email").unwrap());
+    }
+
+    // The failed registration left no trace, its requirement included.
+    assert!(required_features(&path).is_empty());
+
+    // The default index admits both.
+    let db = ArborDb::open(&path).unwrap();
+    let table = db.open_table("t").unwrap();
+    table.create_indexes::<Subscriber>("subscribers/*").unwrap();
+    assert_eq!(
+        table.index_def("by_email").unwrap().map(|def| def.nulls()),
+        Some(Nulls::Distinct),
+    );
+}
+
+/// The shared index table, as the raw engine sees it.
+const INDEX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("$index");
+
+/// The reserved metadata table, as the raw engine sees it.
+const METADATA: TableDefinition<&str, &[u8]> = TableDefinition::new("$metadata");
+
+/// The `$metadata` key listing the features a reader must understand.
+const REQUIREMENTS: &str = "requirements";
+
+/// The feature a database requires once a unique index keeps a `Null` distinct.
+const UNIQUE_NULLS_DISTINCT: &str = "unique-nulls-distinct";
+
+/// The feature a database requires once it registers a unique index whose `Null`s
+/// are not distinct.
+const UNIQUE_NULLS_NOT_DISTINCT: &str = "unique-nulls-not-distinct";
+
+/// The features the database file at `path` requires a reader to understand: a
+/// `u32` count, then that many length-prefixed names.
+fn required_features(path: &Path) -> Vec<String> {
+    let db = Database::open(path).unwrap();
+    let txn = db.begin_read().unwrap();
+    let meta = txn.open_table(METADATA).unwrap();
+
+    let Some(record) = meta.get(REQUIREMENTS).unwrap() else {
+        return Vec::new();
+    };
+
+    let bytes = record.value();
+    let u32_at = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+
+    let mut names = Vec::new();
+    let mut at = 4;
+    for _ in 0..u32_at(0) {
+        let len = u32_at(at);
+        names.push(String::from_utf8(bytes[at + 4..at + 4 + len].to_vec()).unwrap());
+        at += 4 + len;
+    }
+
+    names
+}
+
+/// Records `features` as what the database file at `path` requires a reader to
+/// understand, replacing the record, as a release that knows them would.
+fn record_required_features(path: &Path, features: &[&str]) {
+    let mut record = (features.len() as u32).to_be_bytes().to_vec();
+    for feature in features {
+        record.extend_from_slice(&(feature.len() as u32).to_be_bytes());
+        record.extend_from_slice(feature.as_bytes());
+    }
+
+    let db = Database::open(path).unwrap();
+    let txn = db.begin_write().unwrap();
+    txn.open_table(METADATA)
+        .unwrap()
+        .insert(REQUIREMENTS, record.as_slice())
+        .unwrap();
+    txn.commit().unwrap();
+}
+
+#[test]
+fn only_a_null_kept_distinct_makes_the_database_require_its_feature() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.redb");
+
+    {
+        let db = ArborDb::create(&path).unwrap();
+        let table = db.open_table("t").unwrap();
+        table.create_indexes::<Subscriber>("subscribers/*").unwrap();
+
+        // Every release keys the entry of a present value the same way.
+        let w = table.write().unwrap();
+        w.store("subscribers/alice", &subscriber("alice", Some("alice@example.io")))
+            .unwrap();
+        w.commit().unwrap();
+
+        // A `Null` kept distinct by a transaction that never commits leaves no trace.
+        let w = table.write().unwrap();
+        w.store("subscribers/bob", &subscriber("bob", None)).unwrap();
+    }
+
+    assert!(required_features(&path).is_empty());
+
+    {
+        let db = ArborDb::open(&path).unwrap();
+        let table = db.open_table("t").unwrap();
+
+        // The first commit keeping a `Null` distinct records the feature ...
+        let w = table.write().unwrap();
+        w.store("subscribers/bob", &subscriber("bob", None)).unwrap();
+        w.commit().unwrap();
+
+        // ... and a later one leaves the record as it is.
+        let w = table.write().unwrap();
+        w.store("subscribers/carol", &subscriber("carol", None)).unwrap();
+        w.commit().unwrap();
+    }
+
+    assert_eq!(required_features(&path), [UNIQUE_NULLS_DISTINCT]);
+
+    // This build understands the feature, so it still opens the file.
+    let db = ArborDb::open(&path).unwrap();
+    let r = db.open_table("t").unwrap().read().unwrap();
+    assert_eq!(names(r.find("by_email", &[Scalar::Null]).unwrap()), ["bob", "carol"]);
+}
+
+#[test]
+fn a_back_fill_keeping_a_null_distinct_records_the_feature() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.redb");
+
+    {
+        let db = ArborDb::create(&path).unwrap();
+        let table = db.open_table("t").unwrap();
+
+        let w = table.write().unwrap();
+        w.store("subscribers/alice", &early_subscriber("alice")).unwrap();
+        w.commit().unwrap();
+
+        // The back-fill indexes alice under a `Null` kept distinct, and commits the
+        // record with the registration.
+        table.create_indexes::<Subscriber>("subscribers/*").unwrap();
+    }
+
+    assert_eq!(required_features(&path), [UNIQUE_NULLS_DISTINCT]);
+}
+
+#[test]
+fn registering_an_index_whose_nulls_are_not_distinct_records_its_feature() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.redb");
+
+    {
+        let db = ArborDb::create(&path).unwrap();
+        let table = db.open_table("t").unwrap();
+        table.create_indexes::<StrictSubscriber>("subscribers/*").unwrap();
+
+        // Its `Null`s collide, so their entry is keyed like any other tuple's.
+        let w = table.write().unwrap();
+        w.store("subscribers/alice", &strict_subscriber("alice", None)).unwrap();
+        w.commit().unwrap();
+    }
+
+    assert_eq!(required_features(&path), [UNIQUE_NULLS_NOT_DISTINCT]);
+
+    // This build understands the feature, so it still opens the file, setting intact.
+    let db = ArborDb::open(&path).unwrap();
+    let table = db.open_table("t").unwrap();
+    assert_eq!(
+        table.index_def("by_email").unwrap().map(|def| def.nulls()),
+        Some(Nulls::NotDistinct),
+    );
+}
+
+#[test]
+fn a_database_requiring_a_feature_this_build_lacks_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.redb");
+    drop(ArborDb::create(&path).unwrap());
+
+    // ArborDb 1.0.0 lacks both index features as this build lacks a feature of a
+    // later release: it refuses the file the same way.
+    record_required_features(
+        &path,
+        &[UNIQUE_NULLS_DISTINCT, UNIQUE_NULLS_NOT_DISTINCT, "a-later-feature"],
+    );
+
+    assert!(matches!(
+        ArborDb::open(&path),
+        Err(AdbError::FeatureRequired { feature }) if feature == "a-later-feature"
+    ));
+}
+
+/// Recasts every unique-index entry keyed by its tuple *and* its entity — the form a
+/// tuple holding a `Null` takes — into the form ArborDb 1.0.0 wrote for every unique
+/// tuple: the key without the trailing entity, which stays in the value. It also
+/// drops the requirement that release never recorded, leaving the file as that
+/// release would have.
+fn recast_as_legacy(path: &Path) {
+    record_required_features(path, &[]);
+
+    let db = Database::open(path).unwrap();
+    let txn = db.begin_write().unwrap();
+    {
+        let mut index = txn.open_table(INDEX).unwrap();
+
+        let entries = index
+            .iter()
+            .unwrap()
+            .map(|item| {
+                let (key, value) = item.unwrap();
+                (key.value().to_vec(), value.value().to_vec())
+            })
+            .filter(|(key, value)| value.len() == 16 && key.ends_with(value))
+            .collect::<Vec<_>>();
+
+        assert!(!entries.is_empty(), "no unique entry holding a `Null` to recast");
+
+        for (key, value) in entries {
+            index.remove(key.as_slice()).unwrap();
+            index.insert(&key[..key.len() - 16], value.as_slice()).unwrap();
+        }
+    }
+    txn.commit().unwrap();
+}
+
+#[test]
+fn a_null_entry_left_by_an_earlier_release_upgrades_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.redb");
+
+    {
+        let db = ArborDb::create(&path).unwrap();
+        let table = db.open_table("t").unwrap();
+        table.create_indexes::<Subscriber>("subscribers/*").unwrap();
+
+        let w = table.write().unwrap();
+        w.store("subscribers/alice", &subscriber("alice", None)).unwrap();
+        w.commit().unwrap();
+    }
+
+    // alice's entry now reads `by_email · Null → alice`, as 1.0.0 wrote it, and the
+    // file requires no feature, as 1.0.0 left it.
+    recast_as_legacy(&path);
+    assert!(required_features(&path).is_empty());
+
+    {
+        let db = ArborDb::open(&path).unwrap();
+        let table = db.open_table("t").unwrap();
+        let w = table.write().unwrap();
+
+        // The legacy entry still answers a query, yet no longer blocks a second `None`.
+        assert_eq!(names(w.find("by_email", &[Scalar::Null]).unwrap()), ["alice"]);
+        w.store("subscribers/bob", &subscriber("bob", None)).unwrap();
+        assert_eq!(names(w.find("by_email", &[Scalar::Null]).unwrap()), ["alice", "bob"]);
+
+        // Re-indexing bob leaves the legacy entry in place: it is alice's, not his.
+        w.store("subscribers/bob", &subscriber("bob", Some("bob@example.io")))
+            .unwrap();
+        assert_eq!(names(w.find("by_email", &[Scalar::Null]).unwrap()), ["alice"]);
+
+        // Re-indexing alice purges it, so no stale `Null` entry outlives her change.
+        w.store("subscribers/alice", &subscriber("alice", Some("alice@example.io")))
+            .unwrap();
+        assert!(w.find::<Subscriber>("by_email", &[Scalar::Null]).unwrap().is_empty());
+        assert_eq!(names(w.find("by_email", &[]).unwrap()), ["alice", "bob"]);
+        w.commit().unwrap();
+    }
+
+    // bob's `Null`, kept distinct for a while, made the file require the feature.
+    assert_eq!(required_features(&path), [UNIQUE_NULLS_DISTINCT]);
 }

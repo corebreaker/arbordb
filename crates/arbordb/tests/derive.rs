@@ -1424,6 +1424,39 @@ fn derive_declares_indexes() {
     );
 }
 
+// `unique(nulls-not-distinct)` makes a unique index compare `Null`s as equal.
+#[derive(AData)]
+#[arbor(index(name = "by_badge", columns(badge), unique(nulls-not-distinct)))]
+struct Badge {
+    badge: Option<String>,
+}
+
+#[test]
+fn derive_declares_a_unique_index_whose_nulls_are_not_distinct() {
+    use arbordb::index::{AIndexed, IndexColumn, IndexDef, Nulls};
+    use arbordb::path::VPath;
+
+    assert_eq!(
+        Badge::index_defs("badges/*"),
+        vec![
+            IndexDef::new(
+                String::from("by_badge"),
+                String::from("badges/*"),
+                vec![IndexColumn::asc(VPath::root().child_name("badge"))],
+                true,
+            )
+            .with_nulls(Nulls::NotDistinct),
+        ],
+    );
+
+    // A bare `unique` keeps the default: `Null`s distinct.
+    assert!(
+        Member::index_defs("members/*")
+            .iter()
+            .all(|def| def.nulls() == Nulls::Distinct)
+    );
+}
+
 // A column names a renamed field: the index path uses the STORED name.
 #[derive(AData)]
 #[arbor(rename_all = "camelCase", index(name = "by_full", columns(full_name)))]

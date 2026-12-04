@@ -200,6 +200,21 @@ and reversing a query walks the index backward.
 Maintenance is bracketed around every mutation (delete affected entries → apply → re-insert),
 so a whole-value replace stays consistent even under a unique index.
 
+A unique index treats `Null`s as distinct, as SQL does.
+A column that is missing, holds `None` or is not a scalar reads as `Null`,
+and a column tuple holding a `Null` never counts as a duplicate:
+an `Option<T>` field can carry a unique index with any number of `None`s,
+and a unique index can be created over values stored before its field existed.
+Those entities are still indexed, under `Null` (first in ascending order),
+so a query for `Scalar::Null` lists them.
+To admit a single `Null` instead, as SQL's `NULLS NOT DISTINCT` does,
+declare the index `unique(nulls-not-distinct)`, or chain `.with_nulls(Nulls::NotDistinct)` onto its `IndexDef`.
+
+ArborDb 1.0.0, whose unique indexes all admitted a single `Null`, can safely maintain neither.
+A database records that it requires the `unique-nulls-distinct` feature once a unique index keeps a `Null` distinct,
+and the `unique-nulls-not-distinct` feature once it registers an index whose `Null`s are not distinct,
+so ArborDb 1.0.0 refuses to open it (`AdbError::FeatureRequired`) rather than corrupt its indexes.
+
 ---
 
 ## Rooted views

@@ -6,11 +6,14 @@ use syn::{parse::ParseStream, punctuated::Punctuated, Error, LitStr, Token, Resu
 /// A parsed `index(name = "...", columns(...), unique)` declaration.
 pub(crate) struct IndexAttr {
     /// The index name (`name = "..."`).
-    name:    LitStr,
+    name:               LitStr,
     /// The sort-key columns, in declared order.
-    columns: Vec<ColumnSpec>,
+    columns:            Vec<ColumnSpec>,
     /// Whether the index is declared `unique`.
-    unique:  bool,
+    unique:             bool,
+    /// Whether the index is declared `unique(nulls-not-distinct)`: a column tuple
+    /// holding a `Null` then collides like any other.
+    nulls_not_distinct: bool,
 }
 
 impl IndexAttr {
@@ -23,12 +26,18 @@ impl IndexAttr {
         let mut name = None;
         let mut columns = None;
         let mut unique = false;
+        let mut nulls_not_distinct = false;
 
         for item in items {
             match item {
                 Item::Name(value) => name = Some(value),
                 Item::Columns(value) => columns = Some(value),
-                Item::Unique => unique = true,
+                Item::Unique {
+                    nulls_not_distinct: value,
+                } => {
+                    unique = true;
+                    nulls_not_distinct = value;
+                }
             }
         }
 
@@ -45,6 +54,7 @@ impl IndexAttr {
             name,
             columns,
             unique,
+            nulls_not_distinct,
         })
     }
 
@@ -61,5 +71,11 @@ impl IndexAttr {
     /// Whether the index is unique.
     pub(crate) fn unique(&self) -> bool {
         self.unique
+    }
+
+    /// Whether the unique index compares `Null`s as equal
+    /// (`unique(nulls-not-distinct)`).
+    pub(crate) fn nulls_not_distinct(&self) -> bool {
+        self.nulls_not_distinct
     }
 }

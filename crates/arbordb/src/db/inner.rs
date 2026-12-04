@@ -20,19 +20,25 @@ use std::{
 /// [`ArborDb`](crate::ArborDb) is cheap to clone and share across threads.
 pub(crate) struct DbInner {
     /// The underlying storage-engine handle.
-    db:           Database,
+    db:                             Database,
     /// The database-wide version counter, bumped on every committed write.
-    generation:   AtomicU64,
+    generation:                     AtomicU64,
     /// Serializes a read's `(snapshot, generation)` capture against a commit's
     /// `(commit, generation bump)` so a snapshot never borrows another version.
-    version_lock: RwLock<()>,
+    version_lock:                   RwLock<()>,
     /// Per-table caches, created lazily on first use.
-    caches:       Mutex<HashMap<String, Arc<PathCache>>>,
+    caches:                         Mutex<HashMap<String, Arc<PathCache>>>,
     /// Whether any secondary index exists anywhere in the database. Primed at open
     /// and set on index creation; lets a mutation on an index-free database skip the
     /// registry read entirely. Only ever set (never cleared), so it is a conservative
     /// hint — a stale `true` merely takes the slower, still-correct path.
-    has_indexes:  AtomicBool,
+    has_indexes:                    AtomicBool,
+    /// Whether the file records the `unique-nulls-distinct` requirement. Primed at
+    /// open and set once a commit records it, so only the first commit writing a
+    /// unique-index entry that keeps its `Null` distinct updates `$metadata`. Only ever
+    /// set (never cleared): a `true` is exact, while a stale `false` merely records the
+    /// requirement again, which is idempotent.
+    requires_unique_nulls_distinct: AtomicBool,
 
     /// Buffered a-node access times awaiting a flush to `$inodes`: reads record here
     /// (cheap, in memory) and a committed write or an explicit flush persists them.
@@ -49,6 +55,7 @@ impl DbInner {
         version_lock: RwLock<()>,
         caches: Mutex<HashMap<String, Arc<PathCache>>>,
         has_indexes: AtomicBool,
+        requires_unique_nulls_distinct: AtomicBool,
     ) -> Self {
         Self {
             db,
@@ -56,6 +63,7 @@ impl DbInner {
             version_lock,
             caches,
             has_indexes,
+            requires_unique_nulls_distinct,
             #[cfg(feature = "entry-timestamps")]
             access_log: Mutex::new(HashMap::new()),
         }
@@ -86,6 +94,18 @@ impl DbInner {
     /// index-maintaining path.
     pub(crate) fn mark_has_index(&self) {
         self.has_indexes.store(true, Ordering::Release);
+    }
+
+    /// Whether the file is known to record the `unique-nulls-distinct` requirement
+    /// (a `true` is exact; a `false` may be stale).
+    pub(crate) fn requires_unique_nulls_distinct(&self) -> bool {
+        self.requires_unique_nulls_distinct.load(Ordering::Acquire)
+    }
+
+    /// Records that a committed transaction recorded the `unique-nulls-distinct`
+    /// requirement, so later commits skip the `$metadata` update.
+    pub(crate) fn mark_requires_unique_nulls_distinct(&self) {
+        self.requires_unique_nulls_distinct.store(true, Ordering::Release);
     }
 
     /// The lock serializing a read's `(snapshot, generation)` capture against a

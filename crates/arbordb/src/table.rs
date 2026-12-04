@@ -5,7 +5,7 @@ use crate::{
     db::DbInner,
     engine::{self, INDEX_TABLE, META_TABLE},
     error::{AdbError, AdbResult},
-    index::{maintenance, registry, AIndexed, IndexDef},
+    index::{maintenance, registry, requirement, AIndexed, IndexDef},
     path::APath,
     txn::{ReadTxn, WriteTxn},
 };
@@ -106,7 +106,10 @@ impl Table {
     /// different index here. On first creation every pre-existing entity the index
     /// matches is indexed too, so the index is correct whether data was written
     /// before or after — and creating a unique index over duplicate data fails with
-    /// [`UniqueViolation`](AdbError::UniqueViolation).
+    /// [`UniqueViolation`](AdbError::UniqueViolation). Entities whose indexed column
+    /// is missing or `None` are never duplicates: a unique index treats `Null`s as
+    /// distinct, unless built with [`Nulls::NotDistinct`](crate::index::Nulls::NotDistinct)
+    /// (see [`IndexDef`]).
     pub fn create_index(&self, def: &IndexDef) -> AdbResult<()> {
         let txn = self.inner.db().begin_write()?;
 
@@ -121,11 +124,7 @@ impl Table {
             }
         };
 
-        self.backfill(&txn, new_entry)?;
-        txn.commit()?;
-        self.inner.mark_has_index();
-
-        Ok(())
+        self.backfill_and_commit(txn, new_entry)
     }
 
     /// Registers every index that `T` declares (via `#[arbor(index(...))]`) on this
@@ -162,11 +161,7 @@ impl Table {
             }
         };
 
-        self.backfill(&txn, new_entry)?;
-        txn.commit()?;
-        self.inner.mark_has_index();
-
-        Ok(())
+        self.backfill_and_commit(txn, new_entry)
     }
 
     /// Ensures every index that `T` declares exists here, scoping each to `pattern`.
@@ -235,11 +230,29 @@ impl Table {
         Ok(removed)
     }
 
+    /// Back-fills the index `entry` registers, if it is fresh (`None` when the index
+    /// already existed), then commits `txn`: the registration and its entries land
+    /// together, with the `unique-nulls-distinct` requirement when an entry needs it.
+    fn backfill_and_commit(&self, txn: redb::WriteTransaction, entry: Option<registry::IndexEntry>) -> AdbResult<()> {
+        let recorded = self.backfill(&txn, entry)? && requirement::require_unique_nulls_distinct(&txn, &self.inner)?;
+
+        txn.commit()?;
+        self.inner.mark_has_index();
+
+        if recorded {
+            self.inner.mark_requires_unique_nulls_distinct();
+        }
+
+        Ok(())
+    }
+
     /// Back-fills a freshly-registered index: indexes every pre-existing entity it
-    /// matches, reading from the data table into the shared index table.
-    fn backfill(&self, txn: &redb::WriteTransaction, entry: Option<registry::IndexEntry>) -> AdbResult<()> {
+    /// matches, reading from the data table into the shared index table. Returns
+    /// whether it kept a `Null` distinct in a unique index (see
+    /// [`maintenance::insert`]).
+    fn backfill(&self, txn: &redb::WriteTransaction, entry: Option<registry::IndexEntry>) -> AdbResult<bool> {
         let Some(entry) = entry else {
-            return Ok(());
+            return Ok(false);
         };
 
         let data = txn.open_table(engine::data_def(&self.name))?;

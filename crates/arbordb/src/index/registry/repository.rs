@@ -9,7 +9,7 @@ use crate::{
     codec::{self, Reader},
     constants::META_INDEX_REGISTRY_KEY,
     error::{AdbError, AdbResult},
-    index::definitions::IndexDef,
+    index::{definitions::IndexDef, requirement},
 };
 
 use redb::{ReadableTable, Table};
@@ -185,7 +185,9 @@ impl RegistryRepository {
     }
 
     /// Registers `def`, returning whether a new index was created (`false` when an
-    /// identical one already existed — idempotent).
+    /// identical one already existed — idempotent). A unique index whose `Null`s are
+    /// not distinct also records the requirement that keeps ArborDb 1.0.0 from
+    /// rewriting it as one whose `Null`s are (see [`requirement`]).
     pub(super) fn create(meta: &mut MetaTable<'_>, table: &str, def: &IndexDef) -> AdbResult<bool> {
         let mut registry = Self::load(meta)?;
         let entry = registry
@@ -215,6 +217,7 @@ impl RegistryRepository {
             .push(IndexEntry::new(table.to_string(), id, def.clone()));
 
         registry.store(meta)?;
+        requirement::require_unique_nulls_not_distinct(meta, def)?;
 
         Ok(true)
     }
@@ -270,6 +273,25 @@ mod tests {
         }
 
         txn.commit().unwrap();
+    }
+
+    #[test]
+    fn registering_an_index_whose_nulls_are_not_distinct_records_its_requirement() {
+        use crate::{constants::UNIQUE_NULLS_NOT_DISTINCT_FEATURE, engine::required_features, index::Nulls};
+
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut meta = txn.open_table(META_TABLE).unwrap();
+
+        // Neither a plain index nor a unique one whose `Null`s are distinct needs it.
+        RegistryRepository::create(&mut meta, "t", &def("by_age", false)).unwrap();
+        RegistryRepository::create(&mut meta, "t", &def("by_age_u", true)).unwrap();
+        assert!(required_features(&meta).unwrap().is_empty());
+
+        let strict = def("by_age_strict", true).with_nulls(Nulls::NotDistinct);
+        RegistryRepository::create(&mut meta, "t", &strict).unwrap();
+        RegistryRepository::create(&mut meta, "u", &strict).unwrap();
+        assert_eq!(required_features(&meta).unwrap(), [UNIQUE_NULLS_NOT_DISTINCT_FEATURE]);
     }
 
     #[test]

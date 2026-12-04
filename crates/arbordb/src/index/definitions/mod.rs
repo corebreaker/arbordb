@@ -4,5 +4,6 @@ mod column;
 mod direction;
 mod index;
 mod misc;
+mod nulls;
 
-pub use self::{column::IndexColumn, direction::Direction, index::IndexDef};
+pub use self::{column::IndexColumn, direction::Direction, index::IndexDef, nulls::Nulls};
