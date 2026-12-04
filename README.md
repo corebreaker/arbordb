@@ -18,7 +18,7 @@ It is the successor to [StratoDb](https://github.com/corebreaker/stratodb): same
 but a different storage strategy — one blob per value, navigated in place,
 rather than shredding every scalar into its own keyed node.
 
-> **Status:** 1.0 — feature-complete, with a stable public API and on-disk format.
+> **Status:** 1.1 — feature-complete, with a stable public API and on-disk format.
 > Not yet published on crates.io; depend on it by git until the release lands.
 > See [Project status](#project-status).
 
@@ -54,7 +54,7 @@ rather than shredding every scalar into its own keyed node.
 
 ## Installation
 
-Not yet on crates.io. Depend on it by git until the 1.0 release is published:
+Not yet on crates.io. Depend on it by git until the 1.1 release is published:
 
 ```toml
 [dependencies]
