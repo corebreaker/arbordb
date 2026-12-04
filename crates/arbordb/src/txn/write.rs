@@ -18,6 +18,7 @@ use crate::{
     index::{
         maintenance,
         registry::{self, IndexEntry},
+        requirement,
         scan,
         Pattern,
     },
@@ -27,7 +28,10 @@ use crate::{
 };
 
 use redb::WriteTransaction;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 #[cfg(feature = "entry-timestamps")]
 use crate::{
@@ -87,6 +91,11 @@ pub struct WriteTxn {
     /// to [`Durability::Immediate`]; set it with [`with_durability`](Self::with_durability).
     durability: Durability,
 
+    /// Whether this transaction wrote a unique-index entry keeping its `Null`
+    /// distinct, so its commit must record that the database requires the
+    /// `unique-nulls-distinct` feature.
+    keeps_null_distinct: AtomicBool,
+
     /// The identity performing the writes; drives ACL enforcement.
     #[cfg(feature = "permissions")]
     principal: Arc<Principal>,
@@ -108,6 +117,7 @@ impl WriteTxn {
             inner,
             dirs,
             durability: Durability::Immediate,
+            keeps_null_distinct: AtomicBool::new(false),
             #[cfg(feature = "permissions")]
             principal,
         }
@@ -691,7 +701,9 @@ impl WriteTxn {
         };
 
         for scope in scopes {
-            maintenance::insert(&data, &mut index, &indexes, scope)?;
+            if maintenance::insert(&data, &mut index, &indexes, scope)? {
+                self.keeps_null_distinct.store(true, Ordering::Relaxed);
+            }
         }
 
         Ok(result)
@@ -813,6 +825,7 @@ impl WriteTxn {
             inner,
             dirs,
             durability,
+            keeps_null_distinct,
             #[cfg(feature = "permissions")]
             principal,
         } = self;
@@ -851,6 +864,10 @@ impl WriteTxn {
             }
         }
 
+        // A transaction that kept a `Null` distinct in a unique index records, with
+        // those entries, that a reader must understand them (once per database).
+        let recorded = keeps_null_distinct.into_inner() && requirement::require_unique_nulls_distinct(&txn, &inner)?;
+
         // Apply this transaction's durability to the engine commit (the default is
         // full/`Immediate`; a relaxed level trades recent-commit crash-safety for speed).
         txn.set_durability(durability.to_engine())?;
@@ -863,6 +880,10 @@ impl WriteTxn {
         txn.commit()?;
         inner.bump_generation();
         drop(guard);
+
+        if recorded {
+            inner.mark_requires_unique_nulls_distinct();
+        }
 
         Ok(())
     }

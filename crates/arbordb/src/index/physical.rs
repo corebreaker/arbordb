@@ -1,0 +1,306 @@
+//! [`PhysicalEntry`] — one entry of the shared `$index` table, as an entity's column
+//! tuple implies it, and how it is written to and removed from that table under its
+//! index's uniqueness rule.
+//!
+//! `Null`s are distinct by default, as in SQL: a unique index enforces uniqueness
+//! only over tuples with no `Null` column (a missing field, a `None` and a non-leaf
+//! column all read as `Null`). A unique tuple holding a `Null` is keyed like a
+//! non-unique entry, its entity key breaking the tie, so any number of entities may
+//! share it. An index whose `Null`s are not distinct ([`Nulls::NotDistinct`]) keys
+//! every tuple by its columns alone instead, so a `Null`-holding tuple collides too.
+//!
+//! ArborDb 1.0.0 keyed every unique tuple by its columns alone, `Null`s included, so a
+//! database it wrote may still hold a `Null`-holding tuple in that *legacy* form.
+//! Removing an entry also purges its legacy form, which migrates such an index one
+//! entity at a time, as each is next re-indexed. Until then a legacy entry still
+//! answers queries, since it carries its entity in the value like every unique entry.
+
+use super::{IndexDef, IndexId, Nulls, key};
+use crate::{
+    data::Scalar,
+    error::{AdbError, AdbResult},
+    AKey,
+};
+
+use redb::{ReadableTable, Table};
+
+/// The writable `$index` table.
+pub(crate) type IndexTable<'txn> = Table<'txn, &'static [u8], &'static [u8]>;
+
+/// The byte length of the entity key that ends a tie-broken index key.
+const ENTITY_LEN: usize = 16;
+
+/// How an entry takes part in its index's uniqueness rule, which fixes its layout.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Form {
+    /// A non-unique index's entry: `id · cols · entity` → nothing.
+    Plain,
+    /// A unique index's entry over a tuple with no `Null` column, or over any tuple
+    /// when the index's `Null`s are not distinct: `id · cols` → entity, so a second
+    /// entity with the same tuple collides with it.
+    Unique,
+    /// A unique index's entry over a tuple holding a `Null` column, when its `Null`s
+    /// are distinct: `id · cols · entity` → entity, so it never collides.
+    NullDistinct,
+}
+
+/// One entry of the `$index` table, as an entity's column tuple implies it.
+pub(super) struct PhysicalEntry {
+    /// The table key: the index id, the encoded columns and — unless the entry is
+    /// [`Form::Unique`] — the entity key.
+    key:    Vec<u8>,
+    /// The indexed entity.
+    entity: AKey,
+    /// How the entry takes part in its index's uniqueness rule.
+    form:   Form,
+}
+
+impl PhysicalEntry {
+    /// The entry that index `id`, defined by `def`, holds for `entity`, whose column
+    /// values (one per column, in column order) are `values`.
+    pub(super) fn new(id: IndexId, def: &IndexDef, values: &[Scalar], entity: AKey) -> Self {
+        let form = if !def.unique() {
+            Form::Plain
+        } else if def.nulls() == Nulls::Distinct && values.iter().any(|value| matches!(value, Scalar::Null)) {
+            Form::NullDistinct
+        } else {
+            Form::Unique
+        };
+
+        let tie_break = (form != Form::Unique).then_some(entity);
+
+        Self {
+            key: key::entry_key(id, &def.encode_columns(values), tie_break),
+            entity,
+            form,
+        }
+    }
+
+    /// Whether this is a unique entry keeping its `Null` distinct — a layout
+    /// ArborDb 1.0.0 cannot maintain, so a database holding one must record that a
+    /// reader has to understand it.
+    pub(super) fn keeps_null_distinct(&self) -> bool {
+        self.form == Form::NullDistinct
+    }
+
+    /// Writes the entry. A [`Form::Unique`] entry first fails with
+    /// [`AdbError::UniqueViolation`], naming index `name`, when its tuple already maps
+    /// to another entity. Re-inserting an entity's own entry is fine — [`remove`]
+    /// deleted it first — so this fires only on a genuine collision.
+    ///
+    /// [`remove`]: Self::remove
+    pub(super) fn insert(&self, index: &mut IndexTable<'_>, name: &str) -> AdbResult<()> {
+        let entity = self.entity.into_bytes();
+        let value: &[u8] = match self.form {
+            Form::Plain => &[],
+            Form::Unique | Form::NullDistinct => &entity,
+        };
+
+        if self.form == Form::Unique
+            && let Some(existing) = index.get(self.key.as_slice())?
+            && existing.value() != value
+        {
+            return Err(AdbError::UniqueViolation {
+                index: name.to_string(),
+            });
+        }
+
+        index.insert(self.key.as_slice(), value)?;
+
+        Ok(())
+    }
+
+    /// Deletes the entry. A [`Form::NullDistinct`] entry also deletes its legacy form,
+    /// `id · cols` → entity, but only while that key maps to this entity: another
+    /// entity's legacy entry is left for that entity's own re-index to purge.
+    pub(super) fn remove(&self, index: &mut IndexTable<'_>) -> AdbResult<()> {
+        index.remove(self.key.as_slice())?;
+
+        if self.form == Form::NullDistinct {
+            let legacy = &self.key[..self.key.len() - ENTITY_LEN];
+            let entity = self.entity.into_bytes();
+            let owned = index
+                .get(legacy)?
+                .is_some_and(|existing| existing.value() == entity.as_slice());
+
+            if owned {
+                index.remove(legacy)?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{engine::INDEX_TABLE, index::IndexColumn, path::VPath};
+
+    use redb::{Database, backends::InMemoryBackend};
+
+    const ID: IndexId = IndexId(7);
+
+    fn by_age(unique: bool) -> IndexDef {
+        IndexDef::new(
+            String::from("by_age"),
+            String::from("*"),
+            vec![IndexColumn::asc(VPath::root().child_name("age"))],
+            unique,
+        )
+    }
+
+    fn db() -> Database {
+        Database::builder().create_with_backend(InMemoryBackend::new()).unwrap()
+    }
+
+    /// Every `(key, value)` row the table holds, in key order.
+    fn rows(index: &IndexTable<'_>) -> Vec<(Vec<u8>, Vec<u8>)> {
+        index
+            .iter()
+            .unwrap()
+            .map(|item| {
+                let (key, value) = item.unwrap();
+                (key.value().to_vec(), value.value().to_vec())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_form_fixes_the_key_and_value_layout() {
+        let entity = AKey::generate();
+        let stored = entity.into_bytes().to_vec();
+        let age = by_age(false).encode_columns(&[Scalar::I64(30)]);
+        let null = by_age(false).encode_columns(&[Scalar::Null]);
+
+        let cases = [
+            // Non-unique: the entity breaks the tie in the key; the value is empty.
+            (
+                false,
+                Scalar::Null,
+                Form::Plain,
+                key::entry_key(ID, &null, Some(entity)),
+                Vec::new(),
+            ),
+            // Unique, no `Null`: the columns alone key it; the value holds the entity.
+            (
+                true,
+                Scalar::I64(30),
+                Form::Unique,
+                key::entry_key(ID, &age, None),
+                stored.clone(),
+            ),
+            // Unique, holding a `Null`: tie-broken like a non-unique entry, yet the
+            // entity is still in the value.
+            (
+                true,
+                Scalar::Null,
+                Form::NullDistinct,
+                key::entry_key(ID, &null, Some(entity)),
+                stored,
+            ),
+        ];
+
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut index = txn.open_table(INDEX_TABLE).unwrap();
+
+        for (unique, value, form, key, stored) in cases {
+            let entry = PhysicalEntry::new(ID, &by_age(unique), &[value], entity);
+            assert_eq!(entry.form, form);
+
+            entry.insert(&mut index, "by_age").unwrap();
+            assert_eq!(rows(&index), [(key, stored)]);
+
+            entry.remove(&mut index).unwrap();
+            assert!(rows(&index).is_empty());
+        }
+    }
+
+    #[test]
+    fn only_a_tuple_with_no_null_collides() {
+        let (alice, bob) = (AKey::generate(), AKey::generate());
+        let unique = by_age(true);
+
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut index = txn.open_table(INDEX_TABLE).unwrap();
+
+        // Two `Null` tuples: distinct, so both are written.
+        PhysicalEntry::new(ID, &unique, &[Scalar::Null], alice)
+            .insert(&mut index, "by_age")
+            .unwrap();
+        PhysicalEntry::new(ID, &unique, &[Scalar::Null], bob)
+            .insert(&mut index, "by_age")
+            .unwrap();
+        assert_eq!(rows(&index).len(), 2);
+
+        // A present value: re-writing an entity's own entry is fine, a second entity is not.
+        let age = [Scalar::I64(30)];
+        PhysicalEntry::new(ID, &unique, &age, alice)
+            .insert(&mut index, "by_age")
+            .unwrap();
+        PhysicalEntry::new(ID, &unique, &age, alice)
+            .insert(&mut index, "by_age")
+            .unwrap();
+
+        let err = PhysicalEntry::new(ID, &unique, &age, bob)
+            .insert(&mut index, "by_age")
+            .unwrap_err();
+        assert!(matches!(err, AdbError::UniqueViolation { index: name } if name == "by_age"));
+    }
+
+    #[test]
+    fn a_null_collides_when_nulls_are_not_distinct() {
+        let (alice, bob) = (AKey::generate(), AKey::generate());
+        let strict = by_age(true).with_nulls(Nulls::NotDistinct);
+
+        let entry = PhysicalEntry::new(ID, &strict, &[Scalar::Null], alice);
+        assert_eq!(entry.form, Form::Unique);
+        assert!(!entry.keeps_null_distinct());
+
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut index = txn.open_table(INDEX_TABLE).unwrap();
+
+        entry.insert(&mut index, "by_age").unwrap();
+        let err = PhysicalEntry::new(ID, &strict, &[Scalar::Null], bob)
+            .insert(&mut index, "by_age")
+            .unwrap_err();
+        assert!(matches!(err, AdbError::UniqueViolation { index: name } if name == "by_age"));
+
+        // Only the default keeps a `Null` distinct, and only in a unique index.
+        assert!(PhysicalEntry::new(ID, &by_age(true), &[Scalar::Null], bob).keeps_null_distinct());
+        assert!(!PhysicalEntry::new(ID, &by_age(true), &[Scalar::I64(30)], bob).keeps_null_distinct());
+        assert!(!PhysicalEntry::new(ID, &by_age(false), &[Scalar::Null], bob).keeps_null_distinct());
+    }
+
+    #[test]
+    fn removing_a_null_entry_purges_only_its_own_legacy_form() {
+        let (alice, bob) = (AKey::generate(), AKey::generate());
+        let unique = by_age(true);
+        let legacy = key::entry_key(ID, &unique.encode_columns(&[Scalar::Null]), None);
+
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut index = txn.open_table(INDEX_TABLE).unwrap();
+
+        // alice's `Null` tuple as ArborDb 1.0.0 keyed it, and bob's in today's form.
+        index.insert(legacy.as_slice(), alice.into_bytes().as_slice()).unwrap();
+        PhysicalEntry::new(ID, &unique, &[Scalar::Null], bob)
+            .insert(&mut index, "by_age")
+            .unwrap();
+
+        // Removing bob's entry leaves the legacy one, which is alice's.
+        PhysicalEntry::new(ID, &unique, &[Scalar::Null], bob)
+            .remove(&mut index)
+            .unwrap();
+        assert_eq!(rows(&index), [(legacy.clone(), alice.into_bytes().to_vec())]);
+
+        // Removing alice's purges it.
+        PhysicalEntry::new(ID, &unique, &[Scalar::Null], alice)
+            .remove(&mut index)
+            .unwrap();
+        assert!(rows(&index).is_empty());
+    }
+}

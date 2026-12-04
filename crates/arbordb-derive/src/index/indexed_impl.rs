@@ -31,6 +31,9 @@ pub(crate) fn indexed_impl(
     let defs = indexes.iter().map(|index| {
         let index_name = index.name();
         let unique = index.unique();
+        let nulls = index
+            .nulls_not_distinct()
+            .then(|| quote! { .with_nulls(::arbordb::index::Nulls::NotDistinct) });
         let columns = index.columns().iter().map(|column| {
             // The column path uses the field's STORED vnode name (rename-aware).
             let stored = fields
@@ -56,6 +59,7 @@ pub(crate) fn indexed_impl(
                 ::std::vec![ #(#columns),* ],
                 #unique,
             )
+            #nulls
         }
     });
 

@@ -6,7 +6,8 @@ use redb::ReadableTable;
 
 /// Every entity of index `id` whose encoded columns start with `cols_prefix`, in
 /// ascending key order. The matched entity lives in the key tail (non-unique) or
-/// in the value (unique).
+/// in the value (unique — every unique entry carries it there, even one whose
+/// `Null`-holding tuple also ends its key with the entity).
 pub(crate) fn scan_prefix<R>(index: &R, id: IndexId, cols_prefix: &[u8], unique: bool) -> AdbResult<Vec<AKey>>
 where
     R: ReadableTable<&'static [u8], &'static [u8]>, {

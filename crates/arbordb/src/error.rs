@@ -72,7 +72,8 @@ pub enum AdbError {
     #[error("corrupted data: {0}")]
     Corrupt(String),
 
-    /// A unique index constraint was violated.
+    /// A unique index constraint was violated: two entities share a column tuple
+    /// that holds no `Null`, or any tuple when the index's `Null`s are not distinct.
     #[error("unique index '{index}' violated")]
     UniqueViolation {
         /// The name of the violated index.
@@ -114,10 +115,12 @@ pub enum AdbError {
     #[error("this database is protected and requires the permissions feature to open")]
     DatabaseProtected,
 
-    /// The database file requires an optional on-disk feature this build lacks.
+    /// The database file requires an on-disk feature this build lacks: an optional
+    /// cargo feature it was built without, or a format extension of a later release.
     #[error("this database requires the '{feature}' feature, which this build lacks")]
     FeatureRequired {
-        /// The cargo feature name the file needs the reader to have been built with.
+        /// The name the file records for the feature: a cargo feature, or a format
+        /// extension such as `unique-nulls-distinct`.
         feature: String,
     },
 

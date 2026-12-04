@@ -11,9 +11,9 @@ pub(crate) use self::{
     functions::{bootstrap_metadata, child_of, data_def, fetch_entry_kind, read_entry, EntryBytes},
 };
 
-pub(crate) use self::functions::{INDEX_TABLE, META_TABLE};
-
-#[cfg(feature = "permissions")]
-pub(crate) use self::features::{list as required_features, require as require_feature};
+pub(crate) use self::{
+    features::{list as required_features, require as require_feature},
+    functions::{INDEX_TABLE, META_TABLE},
+};
 
 pub use self::entry::{Entry, EntryKind};

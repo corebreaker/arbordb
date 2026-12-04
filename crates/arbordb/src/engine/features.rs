@@ -1,8 +1,9 @@
-//! The set of optional on-disk features a database file requires a reader to
-//! understand.
+//! The set of on-disk features a database file requires a reader to understand.
 //!
 //! A file records a feature name here only when opening it *without* that feature
-//! would be unsafe — for example `permissions`, which access-controls the file.
+//! would be unsafe — for example `permissions`, which access-controls the file, or
+//! `unique-nulls-distinct` and `unique-nulls-not-distinct`, index formats ArborDb
+//! 1.0.0 cannot maintain.
 //! Features that degrade gracefully (a reader can simply ignore their data, as
 //! with `entry-timestamps`) are never recorded, so an unaware binary opens the
 //! file and quietly ignores them.
@@ -11,21 +12,24 @@
 //! count followed by that many length-prefixed UTF-8 feature names.
 
 use crate::{
-    codec::Reader,
-    constants::META_REQUIRED_FEATURES_KEY,
+    codec::{self, Reader},
+    constants::{META_REQUIRED_FEATURES_KEY, UNIQUE_NULLS_DISTINCT_FEATURE, UNIQUE_NULLS_NOT_DISTINCT_FEATURE},
     error::{AdbError, AdbResult},
 };
 
-use redb::ReadableTable;
+use redb::{ReadableTable, Table};
 
-/// Whether this build was compiled with the named optional feature.
-fn is_compiled(name: &str) -> bool {
+/// Whether this build understands the named feature: an optional cargo feature it
+/// was compiled with, or a format extension every build since its introduction
+/// maintains.
+fn is_supported(name: &str) -> bool {
     let permissions = cfg!(feature = "permissions");
     let timestamps = cfg!(feature = "entry-timestamps");
 
     match name {
         "permissions" => permissions,
         "entry-timestamps" => timestamps,
+        UNIQUE_NULLS_DISTINCT_FEATURE | UNIQUE_NULLS_NOT_DISTINCT_FEATURE => true,
         _ => false,
     }
 }
@@ -58,7 +62,7 @@ where
     }
 }
 
-/// Rejects the database when it requires an optional feature this build lacks.
+/// Rejects the database when it requires a feature this build lacks.
 ///
 /// A missing `permissions` feature surfaces as [`AdbError::DatabaseProtected`]
 /// (the file is protected and cannot be opened); any other missing feature as
@@ -67,7 +71,7 @@ pub(crate) fn check<T>(meta: &T) -> AdbResult<()>
 where
     T: ReadableTable<&'static str, &'static [u8]>, {
     for name in list(meta)? {
-        if !is_compiled(&name) {
+        if !is_supported(&name) {
             // no-coverage:start — only a build lacking a required feature reaches this
             if name == "permissions" {
                 return Err(AdbError::DatabaseProtected);
@@ -85,8 +89,7 @@ where
 
 /// Records `name` as a required feature (idempotent) — used when a feature first
 /// makes a database unreadable by binaries built without it.
-#[cfg(feature = "permissions")]
-pub(crate) fn require(meta: &mut redb::Table<'_, &'static str, &'static [u8]>, name: &str) -> AdbResult<()> {
+pub(crate) fn require(meta: &mut Table<'_, &'static str, &'static [u8]>, name: &str) -> AdbResult<()> {
     let mut names = list(&*meta)?;
     if names.iter().any(|existing| existing == name) {
         return Ok(());
@@ -95,9 +98,9 @@ pub(crate) fn require(meta: &mut redb::Table<'_, &'static str, &'static [u8]>, n
     names.push(name.to_string());
 
     let mut buf = Vec::new();
-    crate::codec::put_u32(&mut buf, names.len() as u32);
+    codec::put_u32(&mut buf, names.len() as u32);
     for feature in &names {
-        crate::codec::put_bytes(&mut buf, feature.as_bytes());
+        codec::put_bytes(&mut buf, feature.as_bytes());
     }
 
     meta.insert(META_REQUIRED_FEATURES_KEY, buf.as_slice())?;
@@ -107,14 +110,40 @@ pub(crate) fn require(meta: &mut redb::Table<'_, &'static str, &'static [u8]>, n
 
 #[cfg(test)]
 mod tests {
-    use super::is_compiled;
+    use super::*;
+    use crate::engine::META_TABLE;
+
+    use redb::{Database, backends::InMemoryBackend};
 
     #[test]
-    fn is_compiled_maps_each_known_feature_and_rejects_the_rest() {
-        // The two recognised names return this build's `cfg!` value; anything else is
-        // unknown and therefore never "compiled in".
-        assert_eq!(is_compiled("permissions"), cfg!(feature = "permissions"));
-        assert_eq!(is_compiled("entry-timestamps"), cfg!(feature = "entry-timestamps"));
-        assert!(!is_compiled("some-unknown-feature"));
+    fn is_supported_maps_each_known_feature_and_rejects_the_rest() {
+        // The cargo features return this build's `cfg!` value, a format extension is
+        // always understood, and anything else is unknown and therefore unsupported.
+        assert_eq!(is_supported("permissions"), cfg!(feature = "permissions"));
+        assert_eq!(is_supported("entry-timestamps"), cfg!(feature = "entry-timestamps"));
+        assert!(is_supported(UNIQUE_NULLS_DISTINCT_FEATURE));
+        assert!(is_supported(UNIQUE_NULLS_NOT_DISTINCT_FEATURE));
+        assert!(!is_supported("some-unknown-feature"));
+    }
+
+    #[test]
+    fn require_records_each_feature_once() {
+        let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
+        let txn = db.begin_write().unwrap();
+        let mut meta = txn.open_table(META_TABLE).unwrap();
+        assert!(list(&meta).unwrap().is_empty());
+
+        require(&mut meta, UNIQUE_NULLS_DISTINCT_FEATURE).unwrap();
+        require(&mut meta, "some-other-feature").unwrap();
+        require(&mut meta, UNIQUE_NULLS_DISTINCT_FEATURE).unwrap();
+
+        assert_eq!(
+            list(&meta).unwrap(),
+            [UNIQUE_NULLS_DISTINCT_FEATURE, "some-other-feature"]
+        );
+        assert!(matches!(
+            check(&meta),
+            Err(AdbError::FeatureRequired { feature }) if feature == "some-other-feature"
+        ));
     }
 }

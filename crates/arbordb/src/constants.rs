@@ -23,6 +23,18 @@ pub(crate) const META_INDEX_REGISTRY_KEY: &str = "index_registry";
 /// degrade gracefully — a reader can ignore their data — are never listed here.
 pub(crate) const META_REQUIRED_FEATURES_KEY: &str = "requirements";
 
+/// The required feature recording that a unique index holds an entry keeping its
+/// `Null` distinct, keyed by its column tuple *and* its entity. ArborDb 1.0.0 cannot
+/// maintain such an entry: it would leave it stale once its entity changed, so the
+/// file must be refused by it.
+pub(crate) const UNIQUE_NULLS_DISTINCT_FEATURE: &str = "unique-nulls-distinct";
+
+/// The required feature recording that the index registry holds a unique index
+/// whose `Null`s are not distinct. ArborDb 1.0.0 would read it as plain unique and
+/// record it so whenever it rewrote the registry, which would make its `Null`s
+/// distinct, so the file must be refused by it.
+pub(crate) const UNIQUE_NULLS_NOT_DISTINCT_FEATURE: &str = "unique-nulls-not-distinct";
+
 /// The metadata key holding the serialized user + keyring store (protected DBs).
 #[cfg(feature = "permissions")]
 pub(crate) const META_USERS_KEY: &str = "users";

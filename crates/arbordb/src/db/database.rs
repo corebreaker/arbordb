@@ -2,7 +2,7 @@
 
 use super::DbInner;
 use crate::{
-    constants::is_reserved_table_name,
+    constants::{is_reserved_table_name, UNIQUE_NULLS_DISTINCT_FEATURE},
     engine,
     error::{AdbError, AdbResult},
     table::Table,
@@ -95,13 +95,19 @@ impl ArborDb {
     fn wrap(db: Database) -> AdbResult<Self> {
         engine::bootstrap_metadata(&db)?;
 
-        // Prime the write-path "has any index" flag from the registry, so an
-        // index-free database never touches the registry on a mutation.
-        let has_indexes = {
+        // Prime the write-path flags from `$metadata`: whether any index exists, so an
+        // index-free database never touches the registry on a mutation, and whether the
+        // file already requires `unique-nulls-distinct`, so no commit records it again.
+        let (has_indexes, requires_unique_nulls_distinct) = {
             let txn = db.begin_read()?;
             let meta = txn.open_table(engine::META_TABLE)?;
 
-            crate::index::registry::any(&meta)?
+            let required = engine::required_features(&meta)?;
+
+            (
+                crate::index::registry::any(&meta)?,
+                required.iter().any(|feature| feature == UNIQUE_NULLS_DISTINCT_FEATURE),
+            )
         };
 
         #[cfg(feature = "permissions")]
@@ -122,6 +128,7 @@ impl ArborDb {
                 RwLock::new(()),
                 Mutex::new(HashMap::new()),
                 AtomicBool::new(has_indexes),
+                AtomicBool::new(requires_unique_nulls_distinct),
             )),
             #[cfg(feature = "permissions")]
             principal,

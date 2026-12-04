@@ -5,6 +5,11 @@ use super::IndexDef;
 /// A type that declares secondary indexes, via `#[derive(AData)]`'s
 /// `#[arbor(index(...))]` attributes.
 ///
+/// Each attribute reads `index(name = "...", columns(a, b desc), unique)`: a column
+/// names a field, `asc` unless followed by `desc`, and `unique` is optional —
+/// `unique(nulls-not-distinct)` makes its `Null`s compare equal (see
+/// [`Nulls`](super::Nulls)).
+///
 /// The attributes fix each index's **schema** — its name, columns (in priority
 /// order, each ASC or DESC) and uniqueness. [`index_defs`](AIndexed::index_defs)
 /// pairs that schema with a **scope** (a path `pattern`) to produce ready-to-create
