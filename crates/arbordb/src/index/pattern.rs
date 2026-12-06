@@ -12,7 +12,7 @@
 
 use crate::{
     codec::ArchivedDir,
-    engine::{entry_split, EntryBytes, EntryKind, read_entry},
+    engine::{entry_split, EntryBytes, EntryKind},
     error::{AdbError, AdbResult},
     path::APath,
     AKey,
@@ -136,11 +136,12 @@ impl Pattern {
     fn children<R>(data: &R, akey: AKey) -> AdbResult<Vec<AKey>>
     where
         R: ReadableTable<u128, EntryBytes>, {
-        let Some(entry) = read_entry(data, akey)? else {
+        // Borrowed in place: only the child keys are kept.
+        let Some(entry) = data.get(u128::from(akey))? else {
             return Ok(Vec::new());
         };
 
-        let (kind, payload) = entry_split(&entry)?;
+        let (kind, payload) = entry_split(entry.value())?;
         if kind != EntryKind::Dir {
             return Ok(Vec::new());
         }

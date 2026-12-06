@@ -12,10 +12,11 @@
 //!
 //! Every offset is absolute from the blob start, so the tree is laid out
 //! children-first with the root last; a 5-byte header (`version` + root offset)
-//! opens the blob. An [`ArchivedValue`] borrows the blob bytes directly — the redb
-//! page, on the read path — and navigates them in place: every multi-byte read is
-//! an explicit `from_be_bytes` over an unaligned slice, so nothing needs copying
-//! into an aligned buffer first (rkyv's cost that this format avoids).
+//! opens the blob. An [`ArchivedValue`] borrows the blob bytes wherever they lie —
+//! on the read path, the engine's page itself, or the table's cached copy of a small
+//! entry — and navigates them in place: every multi-byte read is an explicit
+//! `from_be_bytes` over an unaligned slice, so nothing needs copying into an aligned
+//! buffer first (rkyv's cost that this format avoids).
 
 use crate::{
     codec::{
@@ -154,10 +155,11 @@ fn offset(buf: &[u8]) -> u32 {
 
 /// A validated, zero-copy view over a value blob.
 ///
-/// Holds a borrow of the blob (the redb page, on a read) and the offset of its
-/// root vnode. Navigation reads happen straight out of the borrowed bytes.
+/// Holds a borrow of the blob (on a read, the engine's page or a cached copy of a
+/// small entry) and the offset of its root vnode. Navigation reads happen straight
+/// out of the borrowed bytes.
 pub(crate) struct ArchivedValue<'a> {
-    /// The borrowed value blob (a redb page, on a read).
+    /// The borrowed value blob.
     blob: &'a [u8],
     /// Offset of the root vnode within `blob`.
     root: u32,

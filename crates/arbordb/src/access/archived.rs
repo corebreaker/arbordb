@@ -1,9 +1,9 @@
 //! A [`Reader`] over a stored value blob, navigated zero-copy.
 //!
-//! Holds the file's whole entry behind an [`Arc`] (shared with the transaction's
-//! blob cache) plus the offset at which the value payload begins (just past the
-//! entry tag), and re-wraps that payload as an [`ArchivedValue`] per call —
-//! reading a field straight out of the bytes without materializing the rest.
+//! Holds the file's whole entry — borrowed for one read, or shared by an accessor
+//! that outlives its transaction — plus the offset at which the value payload begins
+//! (just past the entry tag), and re-wraps that payload as an [`ArchivedValue`] per
+//! call, reading a field straight out of the bytes without materializing the rest.
 
 use super::Reader;
 use crate::{
@@ -14,12 +14,14 @@ use crate::{
     path::VPath,
 };
 
-use std::sync::Arc;
+use std::ops::Deref;
 
-/// A read cursor over one stored file's value blob.
-pub(crate) struct ArchivedReader {
-    /// The file's whole entry blob, shared with the transaction's blob cache.
-    entry:  Arc<Vec<u8>>,
+/// A read cursor over one stored file's value blob, held in `B`: the transaction's
+/// own entry bytes for a one-shot read, or a shared buffer for an accessor that
+/// outlives the transaction.
+pub(crate) struct ArchivedReader<B> {
+    /// The file's whole entry blob.
+    entry:  B,
     /// Where the value payload begins inside `entry` (just past the entry tag).
     offset: usize,
     /// The value's root-vnode offset, captured once at construction so each field
@@ -27,11 +29,11 @@ pub(crate) struct ArchivedReader {
     root:   u32,
 }
 
-impl ArchivedReader {
+impl<B: Deref<Target = [u8]>> ArchivedReader<B> {
     /// Wraps a file entry, reading its value payload starting at `offset` (past the
     /// entry tag). The value header is validated **once** here; every later field
     /// read rebuilds the view from the captured root offset without re-checking it.
-    pub(crate) fn new(entry: Arc<Vec<u8>>, offset: usize) -> AdbResult<Self> {
+    pub(crate) fn new(entry: B, offset: usize) -> AdbResult<Self> {
         let payload = entry
             .get(offset..)
             .ok_or_else(|| AdbError::Corrupt("truncated file entry".into()))?;
@@ -57,7 +59,7 @@ impl ArchivedReader {
     }
 }
 
-impl Reader for ArchivedReader {
+impl<B: Deref<Target = [u8]>> Reader for ArchivedReader<B> {
     fn scalar_at(&self, at: &VPath) -> AdbResult<Option<Scalar>> {
         let view = self.view()?;
         match view.root().navigate(at)? {
@@ -102,14 +104,14 @@ mod tests {
     use super::*;
     use crate::{codec, value::Value};
 
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, sync::Arc};
 
     fn vp(s: &str) -> VPath {
         VPath::parse(s).unwrap()
     }
 
-    fn reader(value: &Value) -> ArchivedReader {
-        ArchivedReader::new(Arc::new(codec::encode(value)), 0).unwrap()
+    fn reader(value: &Value) -> ArchivedReader<Vec<u8>> {
+        ArchivedReader::new(codec::encode(value), 0).unwrap()
     }
 
     #[test]
@@ -144,6 +146,18 @@ mod tests {
         assert!(r.keys_at(&missing).is_err());
 
         // A truncated offset past the entry is rejected at construction.
-        assert!(ArchivedReader::new(Arc::new(codec::encode(&value)), 9999).is_err());
+        assert!(ArchivedReader::new(codec::encode(&value), 9999).is_err());
+    }
+
+    #[test]
+    fn archived_reader_reads_borrowed_and_shared_bytes_alike() {
+        let value = Value::Node(BTreeMap::from([(String::from("n"), Value::Leaf(Scalar::I64(5)))]));
+        let entry = codec::encode(&value);
+
+        let borrowed = ArchivedReader::new(entry.as_slice(), 0).unwrap();
+        let shared = ArchivedReader::new(Arc::<[u8]>::from(entry.as_slice()), 0).unwrap();
+
+        assert_eq!(borrowed.scalar_at(&vp("n")).unwrap(), Some(Scalar::I64(5)));
+        assert_eq!(shared.scalar_at(&vp("n")).unwrap(), Some(Scalar::I64(5)));
     }
 }

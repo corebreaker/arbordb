@@ -5,7 +5,7 @@ use crate::{
     cache::PathCache,
 };
 
-use redb::Database;
+use redb::{Database, WriteTransaction};
 use std::{
     collections::HashMap,
     sync::{
@@ -79,9 +79,43 @@ impl DbInner {
         self.generation.load(Ordering::Acquire)
     }
 
-    /// Advances the generation after a commit, invalidating older cache entries.
-    pub(crate) fn bump_generation(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
+    /// Commits `txn` and moves the database on to a new generation, atomically against
+    /// a read's `(snapshot, generation)` capture, then retires every table's cached
+    /// entries of the older generations — which no new snapshot reads.
+    pub(crate) fn commit(&self, txn: WriteTransaction) -> AdbResult<()> {
+        let generation = {
+            let _guard = self
+                .version_lock
+                .write()
+                .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))?;
+
+            txn.commit()?;
+
+            self.generation.fetch_add(1, Ordering::AcqRel) + 1
+        };
+
+        // Outside the version lock: a reader beginning meanwhile already sees the new
+        // generation, and the caches never serve it anything older.
+        self.retire_caches(generation);
+
+        Ok(())
+    }
+
+    /// Retires every table's cached entries older than `generation`. Best-effort: a
+    /// poisoned registry skips it, since a lookup only ever hits under its own
+    /// generation anyway.
+    fn retire_caches(&self, generation: u64) {
+        // The registry lock is released before any cache lets its entries go.
+        let caches: Vec<Arc<PathCache>> = match self.caches.lock() {
+            Ok(caches) => caches.values().cloned().collect(),
+            // no-coverage:start — only runs if a lock was poisoned by a panicking holder
+            Err(_) => return,
+            // no-coverage:stop
+        };
+
+        for cache in caches {
+            cache.retire(generation);
+        }
     }
 
     /// Whether any secondary index might exist — a conservative hint the write path

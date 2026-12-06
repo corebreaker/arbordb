@@ -1,12 +1,14 @@
 //! The storage-engine boundary. Everything that knows the concrete key-value
 //! engine (redb) lives here; nothing above this layer names a redb type.
 
+mod blob;
 mod entry;
 mod errors;
 mod features;
 mod functions;
 
 pub(crate) use self::{
+    blob::EntryBlob,
     entry::{dir_entry, file_entry, get_entry_kind, entry_split},
     functions::{bootstrap_metadata, child_of, data_def, fetch_entry_kind, read_entry, EntryBytes},
 };

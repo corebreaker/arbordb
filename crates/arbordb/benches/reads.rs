@@ -5,13 +5,25 @@
 //! - `get_one_field` — read one scalar leaf straight from the blob, zero-copy;
 //! - `accessor_one_field` — the same single field through the typed read accessor.
 //!
+//! Those reuse one long-lived snapshot, so after the first iteration every read is
+//! **warm**: the path and the entry come out of the table's caches. Two variants open a
+//! new snapshot per read instead:
+//!
+//! - `get_one_field_new_snapshot` — with no commit in between, so the caches stay warm and only the snapshot's opening
+//!   is added;
+//! - `get_one_field_cold` — right after a commit (untimed), which retires the caches: the first read of a value after
+//!   any write walks the path and reads the entry from the engine's page.
+//!
 //! Run with: `cargo bench -p arbordb --features derive --bench reads`.
 
 mod common;
 use common::{ArborUser, User, DATASET};
 
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
-use std::hint::black_box;
+use std::{
+    hint::black_box,
+    time::{Duration, Instant},
+};
 
 fn reads(c: &mut Criterion) {
     let (_db, table) = common::populated(DATASET, false);
@@ -54,6 +66,42 @@ fn reads(c: &mut Criterion) {
             let acc: ArborUser<'static> = r.fetch(black_box(&entity)).expect("fetch").expect("present");
 
             black_box(acc.age().get().expect("age"))
+        })
+    });
+
+    // One field on a new snapshot per read, with warm caches: the snapshot's opening
+    // is the only cost added to `get_one_field`.
+    group.bench_function("get_one_field_new_snapshot", |b| {
+        b.iter(|| {
+            let r = table.read().expect("read txn");
+            let v: Option<u32> = r.get_as(black_box(&entity), black_box("age")).expect("get");
+
+            black_box(v)
+        })
+    });
+
+    // One field on a new snapshot right after a commit — the first read of a value
+    // after any write. A database of its own takes the commits, so the snapshot the
+    // warm benches share keeps its caches.
+    let (_cold_db, cold) = common::populated(DATASET, false);
+    group.bench_function("get_one_field_cold", |b| {
+        b.iter_custom(|iters| {
+            let mut elapsed = Duration::ZERO;
+            for i in 0..iters {
+                // An unrelated commit, untimed, retires every cached path and entry.
+                let w = cold.write().expect("write txn");
+                w.store::<User>("bump", &User::sample(i as usize)).expect("store");
+                w.commit().expect("commit");
+
+                let start = Instant::now();
+                let r = cold.read().expect("read txn");
+                let v: Option<u32> = r.get_as(black_box(&entity), black_box("age")).expect("get");
+                black_box(v);
+                drop(r);
+                elapsed += start.elapsed();
+            }
+
+            elapsed
         })
     });
 

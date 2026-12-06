@@ -202,17 +202,7 @@ impl ArborDb {
             }
         }
 
-        let guard = self
-            .inner
-            .version_lock()
-            .write()
-            .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))?;
-
-        txn.commit()?;
-        self.inner.bump_generation();
-        drop(guard);
-
-        Ok(())
+        self.inner.commit(txn)
     }
 }
 
@@ -532,17 +522,7 @@ impl ArborDb {
             perm::store::forget_user(&mut meta, key, uid)?;
         }
 
-        let guard = self
-            .inner
-            .version_lock()
-            .write()
-            .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))?;
-
-        txn.commit()?;
-        self.inner.bump_generation();
-        drop(guard);
-
-        Ok(())
+        self.inner.commit(txn)
     }
 }
 

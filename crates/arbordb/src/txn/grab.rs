@@ -7,18 +7,19 @@
 //! the write. Both expose the *same* value/filesystem reads.
 //!
 //! The two differ only in a handful of **primitives** — how a path resolves, how a
-//! blob is fetched (a reader amortizes both through generation-keyed caches; a
-//! writer reads its own tables directly, never the caches), and how a principal is
-//! authorized. Those primitives are the [`Grab`] trait; every actual read method
-//! is a free function written once against `&dyn ReadOps`, and each transaction
-//! type exposes them as thin inherent wrappers.
+//! blob is fetched (a reader amortizes both through generation-keyed caches and
+//! otherwise borrows the engine's page in place; a writer reads its own tables
+//! directly, never the caches), and how a principal is authorized. Those
+//! primitives are the [`Grab`] trait; every actual read method is a free function
+//! written once against `&dyn ReadOps`, and each transaction type exposes them as
+//! thin inherent wrappers.
 
 use super::IndexQuery;
 use crate::{
     access::{ArchivedReader, Reader},
     codec::{decode, ArchivedDir, ArchivedValue},
     data::{AData, ARef, AValue, Scalar},
-    engine::{entry_split, get_entry_kind},
+    engine::{entry_split, get_entry_kind, EntryBlob},
     entry::{Entry, EntryKind},
     error::{AdbError, AdbResult},
     index::{registry::IndexEntry, Pattern},
@@ -50,8 +51,10 @@ pub(crate) trait Grab {
     /// is `None`.
     fn resolve(&self, path: &APath) -> AdbResult<Option<AKey>>;
 
-    /// The entry blob for `akey`, or `None` if the a-node is absent.
-    fn entry_blob(&self, akey: AKey) -> AdbResult<Option<Arc<Vec<u8>>>>;
+    /// The entry blob for `akey`, or `None` if the a-node is absent, held for as long
+    /// as the read that asked for it lasts: a reader lends the engine's page or its
+    /// cached copy, a writer hands over its own bytes.
+    fn entry_blob(&self, akey: AKey) -> AdbResult<Option<EntryBlob<'_>>>;
 
     /// Looks up a registered index by name (empty registry ⇒ `None`).
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>>;
@@ -195,7 +198,8 @@ pub(crate) fn load_value(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<
 
 /// Opens a read accessor over the file at `path`, navigating its value blob
 /// zero-copy. `None` if the file is absent; errors if `path` names a directory.
-/// The accessor owns a snapshot of the blob, so it may outlive the transaction.
+/// The accessor shares its own copy of the blob — the one the blob cache holds, or
+/// else one taken here — so it may outlive the transaction.
 pub(crate) fn fetch<A: ARef<'static>>(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<Option<A>> {
     let path = path.into_arbor_path()?;
 
@@ -218,7 +222,7 @@ pub(crate) fn fetch<A: ARef<'static>>(src: &dyn Grab, path: impl IntoArborPath) 
 
     match get_entry_kind(&blob)? {
         EntryKind::File => {
-            let reader: Arc<dyn Reader> = Arc::new(ArchivedReader::new(blob, 1)?);
+            let reader: Arc<dyn Reader> = Arc::new(ArchivedReader::new(blob.into_shared(), 1)?);
 
             Ok(Some(A::open(reader, VPath::root())))
         }

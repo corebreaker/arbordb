@@ -10,9 +10,10 @@ A pure-Rust, typed, transactional, indexed document store, layered over an embed
 
 ArborDb stores each structured value — a tree of objects, 
 lists and scalar leaves — as **one zero-copy blob** in a single engine entry,
-arranged as a **virtual filesystem** of directories and files. A field is read straight out of the engine's page bytes,
-without decoding the rest of the value. On top of that sit a derive macro for typed access, ordered secondary indexes,
-a dynamic document type, and rooted views — all with no storage-engine type leaking into the public API.
+arranged as a **virtual filesystem** of directories and files. A field is read in place — straight out of the engine's
+page bytes, or a cached copy of a small value — without decoding the rest of the value. On top of that sit a derive
+macro for typed access, ordered secondary indexes, a dynamic document type, and rooted views — all with no
+storage-engine type leaking into the public API.
 
 It is the successor to [StratoDb](https://github.com/corebreaker/stratodb): same typed model and derive surface,
 but a different storage strategy — one blob per value, navigated in place,
@@ -446,7 +447,33 @@ ArborDb stays **flat as the value grows** while the flat blob grows linearly.
 ArborDb's cost is essentially constant across a 40× range of data, while decoding the whole blob costs more
 the bigger the value gets — **8.6× behind at 128 fields, and over 500× behind at 10 240 list elements**.
 (`redb + rkyv`, also zero-copy, jumps in place too but must first copy the whole unaligned engine blob into an
-aligned buffer, where ArborDb borrows the page in place — so it lands between ArborDb and `redb + bincode`.)
+aligned buffer on every read, where ArborDb reads the bytes where they lie — the engine's page, or its cached copy
+of a small value — so it lands between ArborDb and `redb + bincode`.)
+
+### Warm and cold reads
+
+Each table caches the paths it has resolved and its **small** entries — up to 16 KiB each, 32 MiB in all — and the
+commit of any write transaction, to any table, empties those caches. A read is **warm** when the cache already holds
+what it needs: the same value read again with no commit in between. It is **cold** on the first read of a value
+after a commit: it walks the path's directories again and reads the entry straight from the engine's page. A larger
+entry is never cached, so every read of one, warm or cold, borrows the engine's page in place. Either way nothing is
+decoded and nothing is copied but a small entry the cache keeps — so a cold partial read stays flat as the value
+grows too; it only adds the engine lookups the cache saves.
+
+The in-repo benches time both sides — warm on a long-lived snapshot, cold on a new snapshot right after a commit
+(in-memory, `cargo bench -p arbordb --bench scaling -- read_one`):
+
+| List length | Entry size | Warm   | Cold    |
+|-------------|------------|--------|---------|
+| 16          | 0.2 KiB    | 150 ns | 1.77 µs |
+| 256         | 3.5 KiB    | 177 ns | 1.67 µs |
+| 4 096       | 56 KiB     | 256 ns | 1.78 µs |
+| 8 192       | 112 KiB    | 247 ns | 1.76 µs |
+
+A cold read pays for opening the engine's table and walking the path again, not for the value: on the `User`
+record (`cargo bench -p arbordb --features derive --bench reads -- get_one_field`), one field reads in 194 ns warm,
+420 ns on a new snapshot with warm caches, and 2.21 µs cold. Every comparison table in this README measures warm
+reads: each backend reads the same value in a loop, with no commit in between.
 
 ### Among document stores, ArborDb leads
 
@@ -495,6 +522,8 @@ the full reverse scan.
 
 - **They are indicative medians from a single machine.** Treat the *ratios* and the *scaling shape*
   (flat vs linear) as the durable signal, not the absolute times.
+- **Reads are measured warm.** Every backend reads the same value repeatedly with no commit in between; see
+  [Warm and cold reads](#warm-and-cold-reads) for a read right after a commit.
 - **Axes aren't cross-comparable.** `typed` / `indexed` run in-memory; `wide` / `lists` run on-disk. Compare
   within an axis; redb appears in both to calibrate the gap.
 - **Durability is relaxed where possible** so fsync latency doesn't dominate and flatten everything, and it

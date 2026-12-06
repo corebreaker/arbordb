@@ -6,6 +6,10 @@
 //! - `*_read_one_field` / `*_read_one_element` — read a single leaf straight from the blob, navigating the codec's
 //!   offset tables (O(log N) to find an object field, O(1) to jump to a list element) without decoding any sibling.
 //!   This is ArborDb's headline: the cost stays **flat** as the value grows.
+//! - `*_read_one_field_cold` / `*_read_one_element_cold` — the same read on a new snapshot right after a commit
+//!   (untimed). The commit retires the table's caches, so the read walks the path again and reads the entry straight
+//!   from the engine's page — the first read of a value after any write. The warm reads above reuse one snapshot and
+//!   hit the caches instead.
 //! - `*_load_all` — recompose the whole value. This is the linear-in-N baseline the partial read avoids; it is here
 //!   only to make the flat read line legible against something that grows.
 //! - `*_write_one_field` / `*_write_one_element` — change one leaf and persist it through `store_value`, which
@@ -18,9 +22,13 @@
 //!
 //! Run with: `cargo bench -p arbordb --bench scaling`.
 
-use arbordb::{data::Scalar, ArborDb, Table, Value};
+use arbordb::{data::Scalar, txn::ReadTxn, ArborDb, Table, Value};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use std::{collections::BTreeMap, hint::black_box};
+use std::{
+    collections::BTreeMap,
+    hint::black_box,
+    time::{Duration, Instant},
+};
 
 /// Field counts for the object sweep — up to a deliberately wide struct.
 const OBJECT_SIZES: [usize; 4] = [8, 32, 128, 512];
@@ -66,6 +74,27 @@ fn stored(value: &Value) -> (ArborDb, Table) {
     (db, table)
 }
 
+/// The time `read` takes over `iters` new snapshots of `table`, each opened right
+/// after a commit. The commit — an unrelated write, untimed — retires the table's
+/// caches, so every read is cold.
+fn cold_reads(table: &Table, iters: u64, read: impl Fn(&ReadTxn)) -> Duration {
+    let mut elapsed = Duration::ZERO;
+    for i in 0..iters {
+        let w = table.write().expect("write");
+        w.store_value("bump", &Value::new_leaf(Scalar::U64(i)))
+            .expect("store_value");
+        w.commit().expect("commit");
+
+        let start = Instant::now();
+        let r = table.read().expect("read");
+        read(&r);
+        drop(r);
+        elapsed += start.elapsed();
+    }
+
+    elapsed
+}
+
 fn objects(c: &mut Criterion) {
     let mut group = c.benchmark_group("scaling/object");
     group.throughput(Throughput::Elements(1));
@@ -81,6 +110,20 @@ fn objects(c: &mut Criterion) {
                 let v: Option<u64> = r.get_as(black_box("x"), black_box(&field)).expect("get");
 
                 black_box(v);
+            })
+        });
+
+        // The same read, cold: a new snapshot right after a commit.
+        group.bench_with_input(BenchmarkId::new("read_one_field_cold", n), &n, |b, &n| {
+            let (_db, table) = stored(&object_value(n));
+            let field = mid_field(n);
+
+            b.iter_custom(|iters| {
+                cold_reads(&table, iters, |r| {
+                    let v: Option<u64> = r.get_as(black_box("x"), black_box(&field)).expect("get");
+
+                    black_box(v);
+                })
             })
         });
 
@@ -128,6 +171,20 @@ fn lists(c: &mut Criterion) {
                 let v: Option<u64> = r.get_as(black_box("x"), black_box(&at)).expect("get");
 
                 black_box(v);
+            })
+        });
+
+        // The same read, cold: a new snapshot right after a commit.
+        group.bench_with_input(BenchmarkId::new("read_one_element_cold", n), &n, |b, &n| {
+            let (_db, table) = stored(&list_value(n));
+            let at = mid_index(n);
+
+            b.iter_custom(|iters| {
+                cold_reads(&table, iters, |r| {
+                    let v: Option<u64> = r.get_as(black_box("x"), black_box(&at)).expect("get");
+
+                    black_box(v);
+                })
             })
         });
 

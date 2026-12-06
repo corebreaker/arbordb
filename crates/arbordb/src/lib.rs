@@ -3,8 +3,9 @@
 //!
 //! A table is a tree of **directories** and **files**. A *file* is one [`Value`] —
 //! a tree of objects, lists and scalar leaves — serialized into a **single blob**
-//! and navigated **zero-copy**: a dedicated codec reads a field straight out of
-//! the engine's page bytes, without decoding the rest. A *directory* maps child
+//! and navigated **zero-copy**: a dedicated codec reads a field in place, without
+//! decoding the rest — straight out of the engine's page bytes, or out of the
+//! table's cached copy of a small value. A *directory* maps child
 //! names to child **arbor-nodes** (*a-nodes* for short). Every arbor-node — file
 //! or directory — has an opaque, stable [`AKey`] identity that survives renames
 //! and moves.
