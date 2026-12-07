@@ -18,6 +18,11 @@ use std::{marker::PhantomData, ops::Deref, sync::Arc};
 ///
 /// `'t` ties a borrowed page to the transaction that read it: the engine recycles a
 /// page once no snapshot can see it, so the page must never outlive that transaction.
+/// The engine does not enforce this — redb's guard is an `AccessGuard<'static, _>`,
+/// which no borrow ties to its transaction — so `'t` is this crate's own bound: every
+/// function handing out an `EntryBlob` holds its transaction borrowed for `'t`, and a
+/// holder that must outlive the transaction goes through
+/// [`into_shared`](Self::into_shared) instead.
 pub(crate) struct EntryBlob<'t> {
     /// Where the bytes live.
     bytes:    Bytes,
@@ -36,7 +41,9 @@ enum Bytes {
 }
 
 impl EntryBlob<'_> {
-    /// Borrows the engine's page behind `guard` in place.
+    /// Borrows the engine's page behind `guard` in place. Nothing checks the `'t` this
+    /// picks: the caller must bound it by the transaction `guard` was read in, as by
+    /// returning the blob under a borrow of that transaction.
     pub(crate) fn page(guard: AccessGuard<'static, EntryBytes>) -> Self {
         Self {
             bytes:    Bytes::Page(guard),
