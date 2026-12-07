@@ -57,7 +57,10 @@ pub(crate) trait Grab {
     fn entry_blob(&self, akey: AKey) -> AdbResult<Option<EntryBlob<'_>>>;
 
     /// The filesystem kind of a-node `akey`, or `None` if it is absent, read from its entry's tag alone:
-    /// the entry is neither verified nor lent. The default reads it through [`entry_blob`](Self::entry_blob).
+    /// the entry is not verified, and only its kind is handed back.
+    /// The default still takes the whole entry through [`entry_blob`](Self::entry_blob), with what that costs:
+    /// a reader copies a small entry into its blob cache on a miss.
+    /// An implementor that can read the tag in place overrides it, as [`OwnState`](super::own_state::OwnState) does.
     fn entry_kind(&self, akey: AKey) -> AdbResult<Option<EntryKind>> {
         match self.entry_blob(akey)? {
             Some(blob) => Ok(Some(get_entry_kind(&blob)?)),

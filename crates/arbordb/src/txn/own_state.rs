@@ -188,6 +188,10 @@ impl<'w> OwnState<'w> {
     /// already-open `$inodes` handle in a **single** decode (a write transaction
     /// refuses a second open of the same table, so the handle is threaded through).
     /// A no-op unless this handle is an authenticated user.
+    ///
+    /// The bound is the shape [`INODES_TABLE`] gives `$inodes`, byte slices for keys and values.
+    /// The engine names a borrowed key or value type by its `'static` form;
+    /// what a read returns still borrows the guard it comes through.
     #[cfg(feature = "permissions")]
     fn verify_with<R>(&self, inodes: &R, akey: AKey, entry: &[u8]) -> AdbResult<()>
     where
