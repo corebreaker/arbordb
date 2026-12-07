@@ -44,7 +44,7 @@ pub(crate) use self::{
         seal_sig,
         set_acl,
         set_default_acl,
-        stamp_and_seal,
+        stamp,
         strip_group,
         Meta,
     },

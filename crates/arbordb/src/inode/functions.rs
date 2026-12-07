@@ -40,33 +40,20 @@ pub(crate) fn touch(inodes: &mut InodeTable, table: &str, akey: AKey, now: i64) 
     Ok(())
 }
 
-/// Records a write of a-node `akey` **and** seals its integrity tags in a single
-/// read-modify-write of the inode — the protected write hot path.
+/// Records a write of a-node `akey` by an authenticated user, in a single read-modify-write of its inode,
+/// and leaves both its integrity tags to a later seal — the protected write hot path.
 ///
-/// It sets `modified` to `now` (and, on first sight, `created`/`accessed`); stamps
-/// the default ACL owned by `owner` when the a-node has none yet and `owner` is
-/// `Some` (a non-root a-node written by an authenticated user, so an overwrite keeps
-/// the existing ACL); then stores the MAC and signature `seal` computes over the
-/// a-node's now-current ACL bytes. Every section is written back at once, so the
-/// `$inodes` entry is decoded once and inserted once, instead of the five reads and
-/// three writes the separate `touch` / default-ACL / `seal_mac` / `seal_sig` steps
-/// used to cost.
+/// It sets `modified` to `now` (and, on first sight, `created` and `accessed`),
+/// and stamps the default ACL owned by `owner` when the a-node has none yet and `owner` is `Some`:
+/// a non-root a-node, so an overwrite keeps the ACL already there.
+/// The ACL lands at once, for an access check later in the transaction to see; the tags bind it with the entry,
+/// so they are computed once both are final, when the transaction commits.
 #[cfg(feature = "permissions")]
-pub(crate) fn stamp_and_seal(
-    inodes: &mut InodeTable,
-    table: &str,
-    akey: AKey,
-    now: i64,
-    owner: Option<u32>,
-    seal: impl FnOnce(&[u8]) -> ([u8; 32], [u8; SIG_LEN]),
-) -> AdbResult<()> {
+pub(crate) fn stamp(inodes: &mut InodeTable, table: &str, akey: AKey, now: i64, owner: Option<u32>) -> AdbResult<()> {
     let mut inode = read_for_seal(inodes, table, akey, owner)?;
     inode.touch(now);
 
-    // Both tags bind the (now current) ACL bytes, so seal after the ACL is settled.
-    let (mac, sig) = seal(&inode.acl());
-
-    inode.seal(inodes, mac, sig)
+    inode.write(inodes)
 }
 
 /// Drops a-node `akey`'s inode (called when the a-node itself is removed).

@@ -136,9 +136,12 @@ impl<'w> OwnState<'w> {
                 return Ok(None);
             };
 
-            // A tampered directory blob could redirect a name to another a-node, so
-            // verify each directory descended through.
-            self.check_mac(akey, page.value(), acl.as_ref(), mac)?;
+            // A tampered directory blob could redirect a name to another a-node:
+            // verify each directory descended through, unless this transaction wrote it straight through,
+            // its own state, trusted until the commit seals it.
+            if !writer.dirs().unsealed_contains(akey) {
+                self.check_mac(akey, page.value(), acl.as_ref(), mac)?;
+            }
 
             let (kind, payload) = entry_split(page.value())?;
             if kind != EntryKind::Dir {
@@ -307,11 +310,13 @@ impl Grab for OwnState<'_> {
 
     #[cfg(feature = "permissions")]
     fn verifies(&self, akey: AKey) -> bool {
-        // Only a writer holding the integrity key checks a tag, and never on an entry this transaction buffered:
-        // that is its own trusted state, whose tags are sealed only at the commit-time flush.
+        // Only a writer holding the integrity key checks a tag,
+        // and never on an entry this transaction buffered or wrote straight through:
+        // that is its own trusted state, whose tags are sealed only at commit.
         matches!(self.writer.principal(), Principal::User(_))
             && !self.buffers_dir(akey)
             && !self.writer.dirs().file_contains(akey)
+            && !self.writer.dirs().unsealed_contains(akey)
     }
 
     #[cfg(feature = "permissions")]

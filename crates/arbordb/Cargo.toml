@@ -73,6 +73,12 @@ required-features = ["derive", "permissions"]
 name = "perm_multi_edit_probe"
 required-features = ["derive", "permissions"]
 
+# A warm-loop probe: how much of a protected write transaction — edits, fresh stores, a copy — does sealing take,
+# and how much does `parallel` win back? (Diagnostic for batch sealing; run it with and without `parallel`.)
+[[example]]
+name = "perm_batch_seal_probe"
+required-features = ["permissions"]
+
 # All benches use a `#[derive(AData)]` entity, so they need the derive macro; each
 # is a criterion binary (`harness = false`).
 [[bench]]
@@ -122,7 +128,7 @@ required-features = ["derive", "permissions"]
 default = []
 derive = ["dep:arbordb-derive"]
 
-# Seals a batch of protected a-nodes across threads: a commit's flush of its write-back cache,
+# Seals a batch of protected a-nodes across threads: a commit's seal of every a-node its transaction wrote,
 # and a promotion's back-fill. It takes effect only with `permissions`, and pulls in nothing:
 # each batch runs on scoped threads of its own, not on a pool shared with the application,
 # whose writers, waiting on the write lock, could leave it no room.

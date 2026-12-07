@@ -357,12 +357,15 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
 - **Administration.** `add_user` / `add_group` / `rename_*` / `assign_user_to_group`
   / `remove_user` (cascades the values it owns) / `remove_group` (unassigns it and strips it from every ACL); per-a-node
   `chown` / `set_acl` / `add_group` / `del_group` / `get_acl` / `owner` / `groups`.
-- **Parallel sealing.** The `parallel` feature spreads a batch of seals across threads.
-  On a database without an index, a write transaction seals the values it edits through `fetch_mut`,
-  and the directories it changes, as one batch when it commits;
+- **Parallel sealing.** A write transaction seals the a-nodes it writes when it commits, not as it writes them:
+  the ACL of each lands at once, but both its tags wait for the commit,
+  which seals an a-node written several times only once, over its final value and ACL.
+  The `parallel` feature spreads a batch of seals across threads.
+  A commit seals in batches the values its transaction stored, copied or edited, and the directories it changed;
   a promotion seals every a-node written before it, one batch per table.
-  On a 16-core machine, a commit of a thousand edits runs about 3× faster, as does a promotion of ten thousand values.
-  A batch of fewer than 32 seals stays on the calling thread, and a `store` still seals its value at once.
+  On a 16-core machine, a transaction storing or copying a thousand values runs more than twice as fast,
+  and a commit of a thousand edits, like a promotion of ten thousand values, about 3× faster.
+  A batch of fewer than 32 seals stays on the calling thread.
   Each batch runs on threads of its own rather than on a pool shared with the application,
   whose writers, waiting on the write lock, could otherwise keep it from ever running.
 
@@ -387,7 +390,7 @@ including across byte-length and sign boundaries.
 | Feature              | Pulls in                                                                                 | Effect                                                                                                                                |
 |----------------------|------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------|
 | `derive`             | `arbordb-derive`                                                                         | `#[derive(AData)]` and the `#[arbor(...)]` attributes                                                                                 |
-| `parallel`           | nothing                                                                                  | with `permissions`, seal a commit's deferred edits and a promotion's back-fill across threads                                         |
+| `parallel`           | nothing                                                                                  | with `permissions`, seal what a commit writes and a promotion's back-fill across threads                                              |
 | `serde`              | `serde`                                                                                  | `Serialize` / `Deserialize` for public types and `Value`; `store_serde_value` / `load_serde_value` (straight to/from the value codec) |
 | `entry-timestamps`   | `chrono`                                                                                 | per-a-node `created` / `modified` / `accessed` datetimes (out-of-band, ignorable)                                                     |
 | `permissions`        | `entry-timestamps`, `argon2`, `chacha20poly1305`, `blake3`, `ed25519-dalek`, `getrandom` | user/password auth, per-a-node ACLs, MAC + signature tamper detection                                                                 |
