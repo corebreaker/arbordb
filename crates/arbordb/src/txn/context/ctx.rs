@@ -19,7 +19,7 @@ use super::table::{cascade_delete, collect_owned, unlink_child};
 use crate::{
     acl::Rights,
     inode::{read_acl, read_meta, seal_mac, seal_sig, set_acl, set_default_acl, Acl},
-    perm::{self, Principal},
+    perm::{self, seal::Sealable, Principal, Session},
 };
 
 use super::WriteBuffer;
@@ -137,9 +137,8 @@ impl<'txn, 'a> Context<'txn, 'a> {
         }
     }
 
-    /// Writes an a-node's entry blob and refreshes its inode — on creation all
-    /// three times are set; on overwrite only `modified` moves.
-    pub(super) fn put_entry(&mut self, akey: AKey, entry: &[u8]) -> AdbResult<()> {
+    /// Writes an a-node's entry blob to the engine, leaving its inode to the caller.
+    fn write_entry(&mut self, akey: AKey, entry: &[u8]) -> AdbResult<()> {
         self.data.insert(u128::from(akey), entry)?;
 
         // A direct engine write supersedes any buffered edit of this a-node, so a
@@ -147,10 +146,18 @@ impl<'txn, 'a> Context<'txn, 'a> {
         // and a no-op when no file is buffered (a fresh bulk load never buffers one).
         self.dirs.file_forget(akey);
 
-        // The blob (and, below, its fresh seal) changed; a later read in this
-        // mutation must re-verify rather than trust the pre-write memo.
+        // The blob (and, once the caller seals it, its tags) changed; a later read in
+        // this mutation must re-verify rather than trust the pre-write memo.
         #[cfg(feature = "permissions")]
         self.invalidate_verified(akey);
+
+        Ok(())
+    }
+
+    /// Writes an a-node's entry blob and refreshes its inode — on creation all
+    /// three times are set; on overwrite only `modified` moves.
+    pub(super) fn put_entry(&mut self, akey: AKey, entry: &[u8]) -> AdbResult<()> {
+        self.write_entry(akey, entry)?;
 
         // Timestamps-only build: record the write time in the inode.
         #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
@@ -175,6 +182,53 @@ impl<'txn, 'a> Context<'txn, 'a> {
                 })?;
             }
             _ => inode::touch(self.inodes, self.table, akey, self.now)?,
+        }
+
+        Ok(())
+    }
+
+    /// Writes a batch of a-node entries and refreshes their inodes, as [`put_entry`](Self::put_entry) does for each,
+    /// except that an authenticated user's batch is sealed at once — across threads under the `parallel` feature.
+    pub(super) fn put_entries(&mut self, entries: &[(AKey, &[u8])]) -> AdbResult<()> {
+        #[cfg(feature = "permissions")]
+        if let Principal::User(session) = self.principal {
+            return self.put_sealed_entries(session, entries);
+        }
+
+        for &(akey, entry) in entries {
+            self.put_entry(akey, entry)?;
+        }
+
+        Ok(())
+    }
+
+    /// Writes an authenticated user's batch of a-node entries: stamps each inode as [`put_entry`](Self::put_entry)
+    /// does, seals every a-node at once, then writes each inode back with its tags.
+    #[cfg(feature = "permissions")]
+    fn put_sealed_entries(&mut self, session: &Session, entries: &[(AKey, &[u8])]) -> AdbResult<()> {
+        let mut pending = Vec::with_capacity(entries.len());
+        let mut batch = Vec::with_capacity(entries.len());
+
+        for &(akey, entry) in entries {
+            self.write_entry(akey, entry)?;
+
+            // The root carries no ACL; every other fresh a-node is owned by the writer.
+            let owner = (akey != AKey::ROOT).then_some(session.uid());
+            let mut unsealed = inode::read_for_seal(self.inodes, self.table, akey, owner)?;
+            unsealed.touch(self.now);
+
+            batch.push(Sealable {
+                akey,
+                entry,
+                acl: unsealed.acl(),
+            });
+
+            pending.push(unsealed);
+        }
+
+        let seals = perm::seal::seal_all(session.key(), session.signer(), self.table, &batch);
+        for (unsealed, seal) in pending.into_iter().zip(seals) {
+            unsealed.seal(self.inodes, seal.mac, seal.sig)?;
         }
 
         Ok(())

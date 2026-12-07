@@ -15,7 +15,6 @@ smol_str = "0.3"
 num-bigint = { workspace = true, optional = true }
 num-bigfloat = { workspace = true, optional = true }
 num-rational = { workspace = true, optional = true }
-rayon = { version = "1.10", optional = true }
 redb = { workspace = true }
 thiserror = "2.0"
 uuid = { version = "1.23", features = ["v7"] }
@@ -122,7 +121,12 @@ required-features = ["derive", "permissions"]
 [features]
 default = []
 derive = ["dep:arbordb-derive"]
-parallel = ["dep:rayon"]
+
+# Seals a batch of protected a-nodes across threads: a commit's flush of its write-back cache,
+# and a promotion's back-fill. It takes effect only with `permissions`, and pulls in nothing:
+# each batch runs on scoped threads of its own, not on a pool shared with the application,
+# whose writers, waiting on the write lock, could leave it no room.
+parallel = []
 
 # Serde `Serialize`/`Deserialize` for the crate's public types (currently `PublicKey`).
 serde = ["dep:serde"]

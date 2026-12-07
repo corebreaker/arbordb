@@ -131,6 +131,16 @@ impl Inode {
         self.timestamps.replace(timestamps);
     }
 
+    /// Records a write at `now`: sets `modified` and, on first sight, `created` and `accessed`.
+    pub(super) fn record_write(&mut self, now: i64) {
+        let (created, accessed) = match self.timestamps {
+            Some(times) => (times.created(), times.accessed()),
+            None => (now, now),
+        };
+
+        self.set_timestamps(UnderlyingTimestamps::new(created, now, accessed));
+    }
+
     /// The ACL section, if any.
     #[cfg(feature = "permissions")]
     pub(super) fn acl(&self) -> Option<Acl> {

@@ -324,26 +324,28 @@ pub(in crate::txn) fn put_dir(ctx: &mut Context, akey: AKey, map: &BTreeMap<Smol
 }
 
 /// Flushes the write-back cache: encodes each buffered directory's child-map and writes
-/// both the directories and the edited files through [`Context::put_entry`] — which,
-/// under `permissions`, seals each blob's integrity tags. This is the O(N) tail of a
-/// bulk load and the once-per-value tail of a burst of edits, run at commit (or when
-/// index maintenance forces the engine current mid-transaction).
+/// both the directories and the edited files as one batch through [`Context::put_entries`] —
+/// which, under `permissions`, seals the whole batch at once, across threads with `parallel`.
+/// This is the O(N) tail of a bulk load and the once-per-value tail of a burst of edits,
+/// run at commit (or when index maintenance forces the engine current mid-transaction).
 pub(in crate::txn) fn flush_buffered(
     ctx: &mut Context,
     dirs: HashMap<AKey, BTreeMap<SmolStr, AKey>>,
     files: HashMap<AKey, Arc<Vec<u8>>>,
 ) -> AdbResult<()> {
-    for (akey, map) in dirs {
-        let entry = dir_entry(&encode_dir(&map));
-        ctx.put_entry(akey, entry.as_slice())?;
-    }
+    let dirs: Vec<(AKey, Vec<u8>)> = dirs
+        .into_iter()
+        .map(|(akey, map)| (akey, dir_entry(&encode_dir(&map))))
+        .collect();
 
     // A buffered file entry is already the full tagged blob; write (and seal) it as is.
-    for (akey, entry) in files {
-        ctx.put_entry(akey, entry.as_slice())?;
-    }
+    let entries: Vec<(AKey, &[u8])> = dirs
+        .iter()
+        .map(|(akey, entry)| (*akey, entry.as_slice()))
+        .chain(files.iter().map(|(akey, entry)| (*akey, entry.as_slice())))
+        .collect();
 
-    Ok(())
+    ctx.put_entries(&entries)
 }
 
 /// Adds (or replaces) a `name → child` link in directory `parent`. When buffering,
