@@ -31,7 +31,7 @@
 //!   hand-written, dependency-free writer.
 //! - Optional per-a-node `created` / `modified` / `accessed` timestamps (`entry-timestamps`), and user/password
 //!   authentication with per-a-node ACLs and MAC + signature tamper detection, verified even for a guest
-//!   (`permissions`).
+//!   (`permissions`), with large batches of seals spread across threads (`parallel`).
 //! - An optional big-number scalar/data feature matrix (`bignum`).
 //!
 //! # Quick start
@@ -77,6 +77,10 @@ mod vnode;
 
 #[cfg(feature = "permissions")]
 mod crypto;
+
+// Only sealing a-nodes under `permissions` has batches worth spreading across threads.
+#[cfg(all(feature = "parallel", feature = "permissions"))]
+mod parallel;
 
 #[cfg(feature = "serde")]
 mod serde;

@@ -8,7 +8,7 @@ use crate::{codec::put_bytes, error::AdbResult, AKey};
 use redb::ReadableTable;
 
 #[cfg(feature = "permissions")]
-use super::acl::Acl;
+use super::{acl::Acl, unsealed::read_for_seal};
 
 #[cfg(feature = "permissions")]
 use crate::crypto::SIG_LEN;
@@ -35,12 +35,7 @@ pub(crate) fn touch(inodes: &mut InodeTable, table: &str, akey: AKey, now: i64) 
         None => Inode::default(),
     };
 
-    let (created, accessed) = match inode.timestamps() {
-        Some(times) => (times.created(), times.accessed()),
-        None => (now, now),
-    };
-
-    inode.set_timestamps(UnderlyingTimestamps::new(created, now, accessed));
+    inode.record_write(now);
     inodes.insert(key.as_slice(), inode.encode().as_slice())?;
     Ok(())
 }
@@ -65,37 +60,13 @@ pub(crate) fn stamp_and_seal(
     owner: Option<u32>,
     seal: impl FnOnce(&[u8]) -> ([u8; 32], [u8; SIG_LEN]),
 ) -> AdbResult<()> {
-    let key = inode_key(table, akey);
-
-    let mut inode = match inodes.get(key.as_slice())? {
-        Some(guard) => Inode::decode(guard.value())?,
-        None => Inode::default(),
-    };
-
-    let (created, accessed) = match inode.timestamps() {
-        Some(times) => (times.created(), times.accessed()),
-        None => (now, now),
-    };
-
-    inode.set_timestamps(UnderlyingTimestamps::new(created, now, accessed));
-
-    // A fresh non-root a-node gets its owner's default ACL; an overwrite keeps the
-    // ACL already there (so re-storing a file never resets its permissions).
-    if let Some(owner) = owner
-        && inode.acl().is_none()
-    {
-        inode.set_acl(Acl::default_for(owner));
-    }
+    let mut inode = read_for_seal(inodes, table, akey, owner)?;
+    inode.touch(now);
 
     // Both tags bind the (now current) ACL bytes, so seal after the ACL is settled.
-    let acl = inode.acl().map(|acl| acl.encode()).unwrap_or_default();
-    let (mac, sig) = seal(&acl);
-    inode.set_mac(mac);
-    inode.set_sig(sig);
+    let (mac, sig) = seal(&inode.acl());
 
-    inodes.insert(key.as_slice(), inode.encode().as_slice())?;
-
-    Ok(())
+    inode.seal(inodes, mac, sig)
 }
 
 /// Drops a-node `akey`'s inode (called when the a-node itself is removed).

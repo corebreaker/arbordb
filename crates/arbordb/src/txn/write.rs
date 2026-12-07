@@ -698,9 +698,9 @@ impl WriteTxn {
             principal,
         } = self;
 
-        // Flush the write-back cache: every directory mutated in this transaction is
-        // encoded, written, and — under `permissions` — sealed once here, rather than
-        // on each child link.
+        // Flush the write-back cache: every directory and file this transaction
+        // buffered is written and — under `permissions` — sealed once here, all as one
+        // batch (across threads under `parallel`), rather than on each link or edit.
         {
             let (buffered_dirs, buffered_files) = dirs.take();
             if !buffered_dirs.is_empty() || !buffered_files.is_empty() {

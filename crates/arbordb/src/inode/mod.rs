@@ -23,6 +23,9 @@ mod underlying_timestamps;
 #[cfg(feature = "permissions")]
 mod acl;
 
+#[cfg(feature = "permissions")]
+mod unsealed;
+
 pub(crate) use self::{
     constants::INODES_TABLE,
     functions::{bump_access, forget, touch, read_timestamps},
@@ -45,6 +48,7 @@ pub(crate) use self::{
         strip_group,
         Meta,
     },
+    unsealed::read_for_seal,
 };
 
 pub use datetime::NodeTimestamps;

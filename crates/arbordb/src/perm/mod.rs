@@ -16,10 +16,11 @@ mod pubkey;
 
 pub(crate) mod access;
 pub(crate) mod integrity;
+pub(crate) mod seal;
 pub(crate) mod store;
 
 pub mod constants;
 
-pub(crate) use principal::Principal;
+pub(crate) use principal::{Principal, Session};
 
 pub use pubkey::PublicKey;

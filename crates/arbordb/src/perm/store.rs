@@ -10,6 +10,7 @@ use super::{
     constants::{GUEST_UID, GUEST_USER, MASTER_GID, MASTER_GROUP, MASTER_UID, MASTER_USER, SUPER_GID, SUPER_GROUP},
     principal::Session,
     integrity,
+    seal::{seal_all, Sealable},
 };
 
 use crate::{
@@ -18,7 +19,7 @@ use crate::{
     constants::{META_CONTROL_MAC_KEY, META_EPOCH_KEY, META_GROUPS_KEY, META_PUBKEY_KEY, META_USERS_KEY},
     engine::{data_def, required_features, require_feature, META_TABLE},
     error::{AdbError, AdbResult},
-    inode::{seal_mac, seal_sig, set_default_acl, INODES_TABLE},
+    inode::{read_for_seal, INODES_TABLE},
     AKey,
 };
 
@@ -378,8 +379,9 @@ pub(crate) fn authenticate(db: &Database, user: &str, password: &str) -> AdbResu
 /// Promotes a non-protected `db` to a protected one: mints a fresh integrity key
 /// and Ed25519 signing keypair (storing the public key in the clear), creates the
 /// master and guest users and the master and super groups, records `permissions` as
-/// required, back-fills a tag on every pre-existing a-node, and returns the master
-/// session.
+/// required, back-fills an ACL and both tags on every pre-existing a-node — sealing
+/// each table's as one batch, across threads under `parallel` — and returns the
+/// master session.
 pub(crate) fn promote_to_master(db: &Database, password: &str) -> AdbResult<Session> {
     let key = crypto::random_key()?;
     let seed = crypto::random_seed()?;
@@ -452,8 +454,9 @@ pub(crate) fn promote_to_master(db: &Database, password: &str) -> AdbResult<Sess
         seal_control(&mut meta, &key)?;
     }
 
-    // Back-fill: stamp a master-owned default ACL and seal an integrity tag on every
+    // Back-fill: stamp a master-owned default ACL and seal both integrity tags on every
     // pre-existing a-node, so authenticated reads verify and non-root data has an owner.
+    // Each table's a-nodes are sealed as one batch, across threads under `parallel`.
     {
         let signer = crypto::Signer::new(&seed);
         let mut inodes = txn.open_table(INODES_TABLE)?;
@@ -469,27 +472,26 @@ pub(crate) fn promote_to_master(db: &Database, password: &str) -> AdbResult<Sess
                     .collect::<AdbResult<_>>()?
             };
 
-            for (akey, entry) in rows {
-                if akey != AKey::ROOT {
-                    set_default_acl(&mut inodes, table, akey, MASTER_UID)?;
-                }
+            let mut pending = Vec::with_capacity(rows.len());
+            let mut batch = Vec::with_capacity(rows.len());
 
-                let acl = crate::inode::read_acl(&inodes, table, akey)?
-                    .map(|acl| acl.encode())
-                    .unwrap_or_default();
+            for (akey, entry) in &rows {
+                // The root carries no ACL; every other a-node is owned by the master.
+                let owner = (*akey != AKey::ROOT).then_some(MASTER_UID);
+                let unsealed = read_for_seal(&inodes, table, *akey, owner)?;
 
-                seal_mac(
-                    &mut inodes,
-                    table,
-                    akey,
-                    integrity::mac_value(&key, table, akey, &entry, &acl),
-                )?;
-                seal_sig(
-                    &mut inodes,
-                    table,
-                    akey,
-                    integrity::sign_value(&signer, table, akey, &entry, &acl),
-                )?;
+                batch.push(Sealable {
+                    akey: *akey,
+                    entry,
+                    acl: unsealed.acl(),
+                });
+
+                pending.push(unsealed);
+            }
+
+            let seals = seal_all(&key, &signer, table, &batch);
+            for (unsealed, seal) in pending.into_iter().zip(seals) {
+                unsealed.seal(&mut inodes, seal.mac, seal.sig)?;
             }
         }
     }
