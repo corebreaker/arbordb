@@ -29,7 +29,7 @@ use smol_str::SmolStr;
 use std::collections::BTreeMap;
 
 #[cfg(feature = "permissions")]
-use std::{cell::RefCell, collections::HashSet};
+use std::{cell::RefCell, collections::HashSet, sync::Arc};
 
 /// The per-transaction data table (borrows the write transaction).
 pub(in super::super) type DataTable<'txn> = redb::Table<'txn, u128, EntryBytes>;
@@ -223,9 +223,9 @@ impl<'txn, 'a> Context<'txn, 'a> {
     pub(super) fn read_verified(&self, akey: AKey) -> AdbResult<Option<Vec<u8>>> {
         // A file edited earlier in this transaction lives in the buffer — our own
         // trusted state (sealed only at the commit-time flush), so return it without
-        // an integrity re-check.
+        // an integrity re-check, copied for the caller to edit.
         if let Some(entry) = self.dirs.file_get(akey) {
-            return Ok(Some(entry));
+            return Ok(Some(Vec::clone(&entry)));
         }
 
         let entry = read_entry(&*self.data, akey)?;
@@ -577,7 +577,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
             let entry = match self.dirs.file_get(akey) {
                 Some(buffered) => buffered,
                 None => match read_entry(&*self.data, akey)? {
-                    Some(entry) => entry,
+                    Some(entry) => Arc::new(entry),
                     None => return Ok(()),
                 },
             };

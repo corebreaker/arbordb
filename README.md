@@ -403,6 +403,9 @@ Nothing is on by default.
   with each other and with a writer.
 - `table.write()` opens the single active write transaction; changes are visible to that transaction immediately
   and become durable — and visible to new readers — only on `commit()`. Dropping it discards them.
+- A write transaction reads with the same methods as a read transaction, over its own uncommitted state.
+  It never uses the caches, yet copies no more than a reader: each read borrows the entries it walks in place,
+  so a partial read stays flat as the value grows, and only `fetch` copies the entry its accessor keeps.
 - Index maintenance is bracketed around every mutation, so a whole-value replace is safe even under unique indexes.
 
 ---
@@ -462,22 +465,28 @@ read of one, warm or cold, borrows the engine's page in place. Nothing is ever d
 as the value grows; a cold one adds the engine lookups the cache saves, plus the copy of each entry it caches — a
 cost that grows with the entry up to the limit, and stops there.
 
-The in-repo benches time both sides — warm on a long-lived snapshot, cold on a new snapshot right after a commit
-(in-memory, `cargo bench -p arbordb --bench scaling -- read_one`):
+A write transaction reads its own uncommitted state, which no cache holds:
+each of its reads walks the path again and borrows every entry in place from the engine's page, copying none of them.
 
-| List length | Entry size | Warm   | Cold    |
-|-------------|------------|--------|---------|
-| 16          | 0.2 KiB    | 131 ns | 1.37 µs |
-| 256         | 3.5 KiB    | 132 ns | 1.43 µs |
-| 4 096       | 56 KiB     | 138 ns | 2.55 µs |
-| 8 192       | 112 KiB    | 188 ns | 1.41 µs |
+The in-repo benches time all three — warm on a long-lived snapshot, cold on a new snapshot right after a commit,
+and through a long-lived write transaction (in-memory, `cargo bench -p arbordb --bench scaling -- read_one`):
 
-Within the limit, a warm read stays flat and the cold one pays for the copy; past it, the cold read stays flat and
-every warm one pays for the engine lookup instead. On the `User` record
-(`cargo bench -p arbordb --features derive --bench reads -- get_one_field`), one field reads in 171 ns warm, 358 ns
-on a new snapshot with warm caches, and 3.03 µs cold — a cold read that also copies the `users` directory its path
-walks through (2 000 children, 54 KiB), sparing the next reads of other users an engine lookup. Every comparison
-table in this README measures warm reads: each backend reads the same value in a loop, with no commit in between.
+| List length | Entry size | Warm   | Cold    | Write txn |
+|-------------|------------|--------|---------|-----------|
+| 16          | 0.2 KiB    | 125 ns | 1.26 µs | 788 ns    |
+| 256         | 3.5 KiB    | 127 ns | 1.29 µs | 795 ns    |
+| 4 096       | 56 KiB     | 128 ns | 2.39 µs | 878 ns    |
+| 8 192       | 112 KiB    | 185 ns | 1.30 µs | 877 ns    |
+
+Within the limit, a warm read stays flat and the cold one pays for the copy;
+past it, the cold read stays flat and every warm one pays for the engine lookup instead.
+A read through a write transaction stays flat at every size: it pays for the engine lookups, but never for a copy.
+On the `User` record (`cargo bench -p arbordb --features derive --bench reads -- get_one_field`),
+one field reads in 155 ns warm, 339 ns on a new snapshot with warm caches, 2.93 µs cold —
+a cold read that also copies the `users` directory its path walks through (2 000 children, 54 KiB),
+sparing the next reads of other users an engine lookup — and 1.28 µs through a write transaction,
+which reads that directory in place. Every comparison table in this README measures warm reads:
+each backend reads the same value in a loop, with no commit in between.
 
 Both bounds are set per database, through `ArborDb::builder()`: a higher limit trades slower first reads for faster
 later ones, and a limit of `0` turns the entry cache off.

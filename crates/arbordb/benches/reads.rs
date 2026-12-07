@@ -14,6 +14,11 @@
 //! - `get_one_field_cold` — right after a commit (untimed), which retires the caches: the first read of a value after
 //!   any write walks the path and reads the entry from the engine's page.
 //!
+//! A last variant reads through a write transaction, which never uses the caches:
+//!
+//! - `get_one_field_write_txn` — every read walks the path and borrows the entry in place from the engine's page,
+//!   exactly as a cold read does, but on a transaction already open.
+//!
 //! Run with: `cargo bench -p arbordb --features derive --bench reads`.
 
 mod common;
@@ -102,6 +107,18 @@ fn reads(c: &mut Criterion) {
             }
 
             elapsed
+        })
+    });
+
+    // One field through a write transaction, which reads its own state without the caches.
+    // Nothing is written: dropping it at the end of each sample rolls it back.
+    group.bench_function("get_one_field_write_txn", |b| {
+        let w = table.write().expect("write txn");
+
+        b.iter(|| {
+            let v: Option<u32> = w.get_as(black_box(&entity), black_box("age")).expect("get");
+
+            black_box(v)
         })
     });
 

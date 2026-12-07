@@ -10,6 +10,8 @@
 //!   (untimed). The commit retires the table's caches, so the read walks the path again and reads the entry from the
 //!   engine's page, copying it into the cache if it is within the size limit (64 KiB by default) — the first read of a
 //!   value after any write. The warm reads above reuse one snapshot and hit the caches instead.
+//! - `*_read_one_field_write_txn` / `*_read_one_element_write_txn` — the same read through a write transaction,
+//!   bypassing the caches: it walks the path and borrows the entry in place from the engine's page, staying flat too.
 //! - `*_load_all` — recompose the whole value. This is the linear-in-N baseline the partial read avoids; it is here
 //!   only to make the flat read line legible against something that grows.
 //! - `*_write_one_field` / `*_write_one_element` — change one leaf and persist it through `store_value`, which
@@ -127,6 +129,19 @@ fn objects(c: &mut Criterion) {
             })
         });
 
+        // The same read through a write transaction, which never uses the caches.
+        group.bench_with_input(BenchmarkId::new("read_one_field_write_txn", n), &n, |b, &n| {
+            let (_db, table) = stored(&object_value(n));
+            let w = table.write().expect("write");
+            let field = mid_field(n);
+
+            b.iter(|| {
+                let v: Option<u64> = w.get_as(black_box("x"), black_box(&field)).expect("get");
+
+                black_box(v);
+            })
+        });
+
         // Recompose the whole object — the linear-in-N baseline the partial read avoids.
         group.bench_with_input(BenchmarkId::new("load_all", n), &n, |b, &n| {
             let (_db, table) = stored(&object_value(n));
@@ -185,6 +200,19 @@ fn lists(c: &mut Criterion) {
 
                     black_box(v);
                 })
+            })
+        });
+
+        // The same read through a write transaction, which never uses the caches.
+        group.bench_with_input(BenchmarkId::new("read_one_element_write_txn", n), &n, |b, &n| {
+            let (_db, table) = stored(&list_value(n));
+            let w = table.write().expect("write");
+            let at = mid_index(n);
+
+            b.iter(|| {
+                let v: Option<u64> = w.get_as(black_box("x"), black_box(&at)).expect("get");
+
+                black_box(v);
             })
         });
 

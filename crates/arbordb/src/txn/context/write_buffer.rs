@@ -15,9 +15,10 @@
 //! commit. Only *edits* buffer — a fresh `store` writes through, so a new file's ACL
 //! and seal land at once (nothing here needs an eager ACL).
 //!
-//! A buffered entry is authoritative and trusted: every read within the transaction
-//! consults it before the engine, and it needs no integrity re-check (it is the
-//! transaction's own state; it is sealed only at the commit-time flush).
+//! A buffered entry is authoritative and trusted: every read within the transaction consults it before the engine,
+//! and it needs no integrity re-check (it is the transaction's own state; it is sealed only at the commit-time flush).
+//! A buffered file's bytes are shared, never changed in place — an edit replaces them whole —
+//! so a read takes them without copying them.
 //!
 //! Buffering is enabled only for an **index-free** database, so index maintenance —
 //! which reads the engine directly — always sees the current structure.
@@ -32,6 +33,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
         Mutex,
     },
 };
@@ -40,6 +42,10 @@ use std::{
 /// name (the common case) is stored inline by [`SmolStr`], so seeding and mutating a
 /// buffered directory allocates nothing per name.
 type Children = BTreeMap<SmolStr, AKey>;
+
+/// A file's entry bytes (tag + value blob), buffered as its edited state and shared with the reads that take them:
+/// an edit replaces them whole, never changes them in place.
+type FileEntry = Arc<Vec<u8>>;
 
 /// The dirty a-node entries buffered so far in one write transaction, plus the flags
 /// that gate access to them. A [`Mutex`] (not a `RefCell`) keeps the enclosing write
@@ -57,8 +63,8 @@ pub(in crate::txn) struct WriteBuffer {
     /// Whether any file is currently buffered — the cheap gate a file read checks
     /// before the mutex.
     files_dirty: AtomicBool,
-    /// The buffered file entry blobs (tag + value blob), keyed by a-node.
-    files:       Mutex<HashMap<AKey, Vec<u8>>>,
+    /// The buffered file entry blobs (tag + value blob), keyed by a-node, each shared with the reads that take it.
+    files:       Mutex<HashMap<AKey, FileEntry>>,
     /// A monotonic count of structural changes to the directory tree — every
     /// `name → child` relink (a child link or unlink) bumps it. A mutable cursor
     /// captures it when opened and its resolved-key hint is trusted only while the
@@ -118,17 +124,11 @@ impl WriteBuffer {
         self.files_dirty.load(Ordering::Relaxed)
     }
 
-    /// The buffered entry bytes for file `akey`, if it has been edited in this
-    /// transaction. Clones them out so the lock is not held across the caller's use;
-    /// a buffered file is being actively edited, so the copy is cheap relative to the
-    /// re-encode (and, under `permissions`, the signature) it defers.
-    ///
-    /// Note this clones on *every* call, not once per edit: the target workload is a
-    /// burst of edits (each `file_put` supersedes the last) within one transaction,
-    /// not reads (see the module doc). A future caller that instead looped *reads* over
-    /// a value freshly buffered but not yet flushed would re-clone its full blob each
-    /// time, and should cache the returned bytes itself rather than re-calling here.
-    pub(in crate::txn) fn file_get(&self, akey: AKey) -> Option<Vec<u8>> {
+    /// The buffered entry bytes for file `akey`, if it has been edited in this transaction —
+    /// shared, so the lock is not held across the caller's use and nothing is copied.
+    /// A later edit replaces the buffered bytes rather than changing them, so the caller keeps the state it read;
+    /// one that edits them takes its own copy first.
+    pub(in crate::txn) fn file_get(&self, akey: AKey) -> Option<FileEntry> {
         if !self.files_dirty() {
             return None;
         }
@@ -158,7 +158,7 @@ impl WriteBuffer {
         self.files
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(akey, entry);
+            .insert(akey, Arc::new(entry));
 
         self.files_dirty.store(true, Ordering::Relaxed);
     }
@@ -212,7 +212,7 @@ impl WriteBuffer {
 
     /// Takes every buffered directory and file out, clearing the dirty flags — the
     /// commit-time flush.
-    pub(in crate::txn) fn take(&self) -> (HashMap<AKey, Children>, HashMap<AKey, Vec<u8>>) {
+    pub(in crate::txn) fn take(&self) -> (HashMap<AKey, Children>, HashMap<AKey, FileEntry>) {
         self.dirs_dirty.store(false, Ordering::Relaxed);
         self.files_dirty.store(false, Ordering::Relaxed);
 
@@ -226,7 +226,7 @@ impl WriteBuffer {
     /// transaction. Used the moment a mutation needs the engine to reflect the current
     /// structure — index maintenance reads the engine directly — so no later write
     /// hides an entry in the buffer where that maintenance would miss it.
-    pub(in crate::txn) fn take_and_disable(&self) -> (HashMap<AKey, Children>, HashMap<AKey, Vec<u8>>) {
+    pub(in crate::txn) fn take_and_disable(&self) -> (HashMap<AKey, Children>, HashMap<AKey, FileEntry>) {
         self.buffering.store(false, Ordering::Relaxed);
 
         self.take()

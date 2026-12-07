@@ -5,7 +5,13 @@
 
 #![cfg(feature = "permissions")]
 
-use arbordb::{data::Scalar, AdbError, ArborDb, Value};
+use arbordb::{
+    data::{Leaf, Scalar},
+    export::JsonExporter,
+    AdbError,
+    ArborDb,
+    Value,
+};
 
 use redb::{Database, ReadableTable, TableDefinition};
 use std::path::{Path, PathBuf};
@@ -80,6 +86,34 @@ fn a_write_reading_a_tampered_file_value_is_rejected() {
         w.cp("dir_alpha/file_beta", "dir_alpha/copy"),
         Err(AdbError::Tampered(_))
     ));
+}
+
+#[test]
+fn every_read_of_a_tampered_file_through_a_write_is_rejected() {
+    let (_dir, path) = tmp();
+    seed(&path);
+
+    // Alter the file's own value blob.
+    tamper_entry_containing(&path, b"payload_gamma");
+
+    let db = ArborDb::open_with_authentication(&path, "master", "pw").unwrap();
+    let table = db.open_table("t").unwrap();
+    let w = table.write().unwrap();
+
+    // Each read verifies the entry it borrows before reading any of it, its kind included.
+    let file = "dir_alpha/file_beta";
+    assert!(matches!(w.load_value(file), Err(AdbError::Tampered(_))));
+    assert!(matches!(w.get(file, ""), Err(AdbError::Tampered(_))));
+    assert!(matches!(w.kind(file), Err(AdbError::Tampered(_))));
+    assert!(matches!(w.exists(file), Err(AdbError::Tampered(_))));
+    assert!(matches!(
+        w.fetch::<Leaf<'static, String>>(file),
+        Err(AdbError::Tampered(_))
+    ));
+    assert!(matches!(w.export_to_json(file, None), Err(AdbError::Tampered(_))));
+
+    // A listing reads its children's kinds alone, without verifying them.
+    assert_eq!(w.ls("dir_alpha").unwrap().len(), 1);
 }
 
 #[test]

@@ -10,7 +10,10 @@ use crate::{
 };
 
 use smol_str::SmolStr;
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 #[cfg(feature = "permissions")]
 use crate::{acl::Rights, inode::Acl, perm};
@@ -328,7 +331,7 @@ pub(in crate::txn) fn put_dir(ctx: &mut Context, akey: AKey, map: &BTreeMap<Smol
 pub(in crate::txn) fn flush_buffered(
     ctx: &mut Context,
     dirs: HashMap<AKey, BTreeMap<SmolStr, AKey>>,
-    files: HashMap<AKey, Vec<u8>>,
+    files: HashMap<AKey, Arc<Vec<u8>>>,
 ) -> AdbResult<()> {
     for (akey, map) in dirs {
         let entry = dir_entry(&encode_dir(&map));

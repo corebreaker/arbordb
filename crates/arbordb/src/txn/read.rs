@@ -1,7 +1,7 @@
 //! The opaque read transaction: a consistent snapshot of one table.
 
 use super::{
-    query::IndexQuery,
+    query::{IndexQuery, QueryTxn},
     grab::{self, Grab},
     rooted::RootedRead,
 };
@@ -576,7 +576,7 @@ impl ReadTxn {
     /// Starts an [`IndexQuery`] against `index` — a builder for prefix matches,
     /// reverse order, and subtree scoping.
     pub fn query(&self, index: &str) -> IndexQuery<'_> {
-        IndexQuery::new(self, index)
+        IndexQuery::new(QueryTxn::Read(self), index)
     }
 
     /// A view of this transaction whose access paths are relative to `root`.
@@ -687,9 +687,15 @@ impl Grab for ReadTxn {
     }
 
     #[cfg(feature = "permissions")]
+    fn verifies(&self, _akey: AKey) -> bool {
+        // A snapshot holds nothing of its own: a reader with a key checks every a-node.
+        !matches!(self.principal.as_ref(), Principal::Unrestricted)
+    }
+
+    #[cfg(feature = "permissions")]
     fn verify(&self, akey: AKey, blob: &[u8]) -> AdbResult<()> {
         // An unrestricted handle has nothing to verify (and no memo to keep).
-        if matches!(self.principal.as_ref(), Principal::Unrestricted) {
+        if !self.verifies(akey) {
             return Ok(());
         }
 
