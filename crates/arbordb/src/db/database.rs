@@ -1,7 +1,8 @@
 //! The database handle and the database-wide shared state behind it.
 
-use super::DbInner;
+use super::{ArborDbBuilder, DbInner};
 use crate::{
+    cache::BlobCacheLimits,
     constants::{is_reserved_table_name, UNIQUE_NULLS_DISTINCT_FEATURE},
     engine,
     error::{AdbError, AdbResult},
@@ -16,7 +17,7 @@ use crate::perm::{
     self,
 };
 
-use redb::{backends::InMemoryBackend, Database, ReadableDatabase, TableHandle};
+use redb::{Database, ReadableDatabase, TableHandle};
 use std::{
     collections::HashMap,
     path::Path,
@@ -42,19 +43,25 @@ pub struct ArborDb {
 }
 
 impl ArborDb {
+    /// A builder to configure a database — its caches — before creating or opening
+    /// it. The constructors below use the default configuration.
+    pub fn builder() -> ArborDbBuilder {
+        ArborDbBuilder::new()
+    }
+
     /// Creates a new database file at `path` (truncating any existing one).
     pub fn create(path: impl AsRef<Path>) -> AdbResult<Self> {
-        Self::wrap(Database::create(path)?)
+        Self::builder().create(path)
     }
 
     /// Opens an existing database file at `path`.
     pub fn open(path: impl AsRef<Path>) -> AdbResult<Self> {
-        Self::wrap(Database::open(path)?)
+        Self::builder().open(path)
     }
 
     /// Creates a database kept entirely in memory (useful for tests).
     pub fn create_in_memory() -> AdbResult<Self> {
-        Self::wrap(Database::builder().create_with_backend(InMemoryBackend::new())?)
+        Self::builder().create_in_memory()
     }
 
     /// Whether the database has a permission system installed — that is, whether it
@@ -90,9 +97,10 @@ impl ArborDb {
         // no-coverage:stop
     }
 
-    /// Bootstraps the metadata table then wraps the engine handle. A protected
-    /// database opens as the guest principal; an unprotected one is unrestricted.
-    fn wrap(db: Database) -> AdbResult<Self> {
+    /// Bootstraps the metadata table then wraps the engine handle, each table's blob
+    /// cache bounded by `blob_cache`. A protected database opens as the guest
+    /// principal; an unprotected one is unrestricted.
+    pub(super) fn wrap(db: Database, blob_cache: BlobCacheLimits) -> AdbResult<Self> {
         engine::bootstrap_metadata(&db)?;
 
         // Prime the write-path flags from `$metadata`: whether any index exists, so an
@@ -127,6 +135,7 @@ impl ArborDb {
                 AtomicU64::new(0),
                 RwLock::new(()),
                 Mutex::new(HashMap::new()),
+                blob_cache,
                 AtomicBool::new(has_indexes),
                 AtomicBool::new(requires_unique_nulls_distinct),
             )),
@@ -202,17 +211,7 @@ impl ArborDb {
             }
         }
 
-        let guard = self
-            .inner
-            .version_lock()
-            .write()
-            .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))?;
-
-        txn.commit()?;
-        self.inner.bump_generation();
-        drop(guard);
-
-        Ok(())
+        self.inner.commit(txn)
     }
 }
 
@@ -532,17 +531,7 @@ impl ArborDb {
             perm::store::forget_user(&mut meta, key, uid)?;
         }
 
-        let guard = self
-            .inner
-            .version_lock()
-            .write()
-            .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))?;
-
-        txn.commit()?;
-        self.inner.bump_generation();
-        drop(guard);
-
-        Ok(())
+        self.inner.commit(txn)
     }
 }
 

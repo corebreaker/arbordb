@@ -105,6 +105,35 @@ fn open_with_authentication_accepts_master_and_rejects_bad_credentials() {
 }
 
 #[test]
+fn a_configured_builder_opens_with_authentication() {
+    let (_dir, path) = tmp_db();
+    ArborDb::create(&path).unwrap().change_password("pw").unwrap();
+
+    let mut builder = ArborDb::builder();
+    builder.blob_cache_max_entry_size(0);
+
+    {
+        let master = builder.open_with_authentication(&path, "master", "pw").unwrap();
+        assert_eq!(master.current_user(), Some("master"));
+
+        // With the blob cache off, every read verifies the engine's page in place.
+        let table = master.open_table("t").unwrap();
+        let w = table.write().unwrap();
+        w.store_value("x", &leaf(7)).unwrap();
+        w.commit().unwrap();
+
+        let r = table.read().unwrap();
+        assert_eq!(r.load_value("x").unwrap(), Some(leaf(7)));
+        assert_eq!(r.load_value("x").unwrap(), Some(leaf(7)));
+    }
+
+    assert!(matches!(
+        builder.open_with_authentication(&path, "master", "nope"),
+        Err(AdbError::AuthenticationFailed)
+    ));
+}
+
+#[test]
 fn with_authentication_on_an_unprotected_database_reports_no_permissions() {
     let (_dir, path) = tmp_db();
     let db = ArborDb::create(&path).unwrap();

@@ -10,9 +10,10 @@ A pure-Rust, typed, transactional, indexed document store, layered over an embed
 
 ArborDb stores each structured value — a tree of objects, 
 lists and scalar leaves — as **one zero-copy blob** in a single engine entry,
-arranged as a **virtual filesystem** of directories and files. A field is read straight out of the engine's page bytes,
-without decoding the rest of the value. On top of that sit a derive macro for typed access, ordered secondary indexes,
-a dynamic document type, and rooted views — all with no storage-engine type leaking into the public API.
+arranged as a **virtual filesystem** of directories and files. A field is read in place — straight out of the engine's
+page bytes, or a cached copy of a small value — without decoding the rest of the value. On top of that sit a derive
+macro for typed access, ordered secondary indexes, a dynamic document type, and rooted views — all with no
+storage-engine type leaking into the public API.
 
 It is the successor to [StratoDb](https://github.com/corebreaker/stratodb): same typed model and derive surface,
 but a different storage strategy — one blob per value, navigated in place,
@@ -88,6 +89,7 @@ uses a `VPath` (`home/city`, `tags[2]`), read zero-copy over the blob.
 
 `create_in_memory()` keeps everything in RAM;
 for a persistent file use `ArborDb::create(path)` (or `ArborDb::open(path)` to reopen one).
+`ArborDb::builder()` configures the caches first (see [Warm and cold reads](#warm-and-cold-reads)).
 
 ```rust
 use std::collections::BTreeMap;
@@ -446,7 +448,51 @@ ArborDb stays **flat as the value grows** while the flat blob grows linearly.
 ArborDb's cost is essentially constant across a 40× range of data, while decoding the whole blob costs more
 the bigger the value gets — **8.6× behind at 128 fields, and over 500× behind at 10 240 list elements**.
 (`redb + rkyv`, also zero-copy, jumps in place too but must first copy the whole unaligned engine blob into an
-aligned buffer, where ArborDb borrows the page in place — so it lands between ArborDb and `redb + bincode`.)
+aligned buffer on every read, where ArborDb reads the bytes where they lie — the engine's page, or its cached copy
+of a small value — so it lands between ArborDb and `redb + bincode`.)
+
+### Warm and cold reads
+
+Each table caches the paths it has resolved and the entries it has read up to a size limit — by default 64 KiB per
+entry, 32 MiB in all — and the commit of any write transaction, to any table, empties those caches. A read is
+**warm** when the cache already holds what it needs: the same value read again with no commit in between. It is
+**cold** on the first read of a value after a commit: it walks the path's directories again and reads each entry
+from the engine's page, copying it into the cache if it is within the limit. A larger entry is never cached: every
+read of one, warm or cold, borrows the engine's page in place. Nothing is ever decoded, so a partial read stays flat
+as the value grows; a cold one adds the engine lookups the cache saves, plus the copy of each entry it caches — a
+cost that grows with the entry up to the limit, and stops there.
+
+The in-repo benches time both sides — warm on a long-lived snapshot, cold on a new snapshot right after a commit
+(in-memory, `cargo bench -p arbordb --bench scaling -- read_one`):
+
+| List length | Entry size | Warm   | Cold    |
+|-------------|------------|--------|---------|
+| 16          | 0.2 KiB    | 131 ns | 1.37 µs |
+| 256         | 3.5 KiB    | 132 ns | 1.43 µs |
+| 4 096       | 56 KiB     | 138 ns | 2.55 µs |
+| 8 192       | 112 KiB    | 188 ns | 1.41 µs |
+
+Within the limit, a warm read stays flat and the cold one pays for the copy; past it, the cold read stays flat and
+every warm one pays for the engine lookup instead. On the `User` record
+(`cargo bench -p arbordb --features derive --bench reads -- get_one_field`), one field reads in 171 ns warm, 358 ns
+on a new snapshot with warm caches, and 3.03 µs cold — a cold read that also copies the `users` directory its path
+walks through (2 000 children, 54 KiB), sparing the next reads of other users an engine lookup. Every comparison
+table in this README measures warm reads: each backend reads the same value in a loop, with no commit in between.
+
+Both bounds are set per database, through `ArborDb::builder()`: a higher limit trades slower first reads for faster
+later ones, and a limit of `0` turns the entry cache off.
+
+```rust
+# use arbordb::ArborDb;
+# fn main() -> arbordb::AdbResult<()> {
+let db = ArborDb::builder()
+    .blob_cache_max_entry_size(256 * 1024) // cache entries of up to 256 KiB…
+    .blob_cache_size(128 * 1024 * 1024) // …within 128 MiB per table
+    .create_in_memory()?;
+# let _ = db;
+# Ok(())
+# }
+```
 
 ### Among document stores, ArborDb leads
 
@@ -495,6 +541,8 @@ the full reverse scan.
 
 - **They are indicative medians from a single machine.** Treat the *ratios* and the *scaling shape*
   (flat vs linear) as the durable signal, not the absolute times.
+- **Reads are measured warm.** Every backend reads the same value repeatedly with no commit in between; see
+  [Warm and cold reads](#warm-and-cold-reads) for a read right after a commit.
 - **Axes aren't cross-comparable.** `typed` / `indexed` run in-memory; `wide` / `lists` run on-disk. Compare
   within an axis; redb appears in both to calibrate the gap.
 - **Durability is relaxed where possible** so fsync latency doesn't dominate and flatten everything, and it

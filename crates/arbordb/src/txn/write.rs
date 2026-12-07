@@ -13,7 +13,17 @@ use crate::{
     data::{AData, AMut, ARef, AValue, Scalar},
     db::DbInner,
     durability::Durability,
-    engine::{data_def, entry_split, fetch_entry_kind, read_entry, Entry, EntryKind, INDEX_TABLE, META_TABLE},
+    engine::{
+        data_def,
+        entry_split,
+        fetch_entry_kind,
+        read_entry,
+        Entry,
+        EntryBlob,
+        EntryKind,
+        INDEX_TABLE,
+        META_TABLE,
+    },
     error::{AdbError, AdbResult},
     index::{
         maintenance,
@@ -742,7 +752,7 @@ impl WriteTxn {
 
     /// Opens a read accessor over the file at `path`, navigating its value blob
     /// zero-copy. `None` if the file is absent; errors if `path` names a directory.
-    /// The accessor owns a snapshot of the blob, so it may outlive the transaction.
+    /// The accessor holds its own copy of the blob, so it may outlive the transaction.
     /// For a *mutable* accessor use [`fetch_mut`](Self::fetch_mut).
     pub fn fetch<A: ARef<'static>>(&self, path: impl IntoArborPath) -> AdbResult<Option<A>> {
         grab::fetch(self, path)
@@ -872,14 +882,7 @@ impl WriteTxn {
         // full/`Immediate`; a relaxed level trades recent-commit crash-safety for speed).
         txn.set_durability(durability.to_engine())?;
 
-        let guard = inner
-            .version_lock()
-            .write()
-            .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))?;
-
-        txn.commit()?;
-        inner.bump_generation();
-        drop(guard);
+        inner.commit(txn)?;
 
         if recorded {
             inner.mark_requires_unique_nulls_distinct();
@@ -904,7 +907,7 @@ impl Grab for WriteTxn {
         self.resolve_buffered(&data, path)
     }
 
-    fn entry_blob(&self, akey: AKey) -> AdbResult<Option<Arc<Vec<u8>>>> {
+    fn entry_blob(&self, akey: AKey) -> AdbResult<Option<EntryBlob<'_>>> {
         // A directory buffered in this transaction has no committed blob yet; encode
         // its cached child-map so a read (a `kind`/`ls` probe) sees the current state.
         if self.dirs.dirty()
@@ -912,18 +915,18 @@ impl Grab for WriteTxn {
                 .dirs
                 .read(|dirs| dirs.get(&akey).map(|children| dir_entry(&encode_dir(children))))
         {
-            return Ok(Some(Arc::new(blob)));
+            return Ok(Some(EntryBlob::owned(blob)));
         }
 
         // A file edited in this transaction lives in the buffer (trusted, sealed only
         // at commit), so a read over this transaction's own state sees the edit.
         if let Some(entry) = self.dirs.file_get(akey) {
-            return Ok(Some(Arc::new(entry)));
+            return Ok(Some(EntryBlob::owned(entry)));
         }
 
         let data = self.txn.open_table(data_def(&self.table))?;
 
-        Ok(read_entry(&data, akey)?.map(Arc::new))
+        Ok(read_entry(&data, akey)?.map(EntryBlob::owned))
     }
 
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>> {

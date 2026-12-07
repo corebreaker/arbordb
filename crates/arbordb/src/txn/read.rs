@@ -10,7 +10,7 @@ use crate::{
     cache::PathCache,
     codec::ArchivedDir,
     data::{AData, ARef, AValue, Scalar},
-    engine::{data_def, entry_split, EntryBytes, INDEX_TABLE, META_TABLE},
+    engine::{data_def, entry_split, EntryBlob, EntryBytes, INDEX_TABLE, META_TABLE},
     entry::{Entry, EntryKind},
     error::AdbResult,
     index::{
@@ -23,7 +23,7 @@ use crate::{
     AKey,
 };
 
-use redb::{ReadOnlyTable, ReadTransaction, ReadableTable, TableError};
+use redb::{ReadOnlyTable, ReadTransaction, TableError};
 use std::sync::{Arc, OnceLock};
 
 #[cfg(feature = "permissions")]
@@ -49,10 +49,10 @@ use std::collections::HashSet;
 
 /// A read transaction over one table — a consistent, concurrent snapshot.
 ///
-/// Path resolution and hot a-node reads are amortized through the table's shared
-/// path cache, tagged with the snapshot's `generation` so a stale entry reads as
-/// a miss. The value/filesystem read methods are thin wrappers over the shared
-/// `Grab` surface.
+/// Path resolution and hot reads of small a-nodes are amortized through the table's
+/// shared caches, tagged with the snapshot's `generation` so a stale entry reads as a
+/// miss; any other read borrows the engine's page in place, copying nothing. The
+/// value/filesystem read methods are thin wrappers over the shared `Grab` surface.
 pub struct ReadTxn {
     /// The underlying engine read snapshot.
     txn:        ReadTransaction,
@@ -217,24 +217,35 @@ impl ReadTxn {
             .as_ref())
     }
 
-    /// The entry blob for `akey`, served from the blob cache or read once from the
-    /// engine (and then cached). `None` if the a-node is absent.
-    fn blob_at<R>(&self, table: &R, akey: AKey) -> AdbResult<Option<Arc<Vec<u8>>>>
-    where
-        R: ReadableTable<u128, EntryBytes>, {
+    /// The entry blob for `akey` in `table`, served from the blob cache or else read
+    /// from the engine (see [`read_blob`](Self::read_blob)). `None` if the a-node is
+    /// absent.
+    fn blob_at(&self, table: &ReadOnlyTable<u128, EntryBytes>, akey: AKey) -> AdbResult<Option<EntryBlob<'_>>> {
         if let Some(blob) = self.cache.get_blob(self.generation, akey)? {
-            return Ok(Some(blob));
+            return Ok(Some(EntryBlob::shared(blob)));
         }
 
-        match table.get(u128::from(akey))? {
-            Some(guard) => {
-                let blob = Arc::new(guard.value().to_vec());
-                self.cache.put_blob(self.generation, akey, Arc::clone(&blob))?;
+        self.read_blob(table, akey)
+    }
 
-                Ok(Some(blob))
-            }
-            None => Ok(None),
+    /// The entry blob for `akey`, read from the engine after a blob-cache miss. An
+    /// entry within the blob cache's size limit is copied once into it and shared from
+    /// there; any other — a larger one, or any entry once the caches have moved past
+    /// this snapshot — is borrowed in place from the engine's page, never copied.
+    /// `None` if the a-node is absent.
+    fn read_blob(&self, table: &ReadOnlyTable<u128, EntryBytes>, akey: AKey) -> AdbResult<Option<EntryBlob<'_>>> {
+        let Some(page) = table.get(u128::from(akey))? else {
+            return Ok(None);
+        };
+
+        if !self.cache.admits_blob(self.generation, page.value().len()) {
+            return Ok(Some(EntryBlob::page(page)));
         }
+
+        let blob = Arc::<[u8]>::from(page.value());
+        self.cache.put_blob(self.generation, akey, Arc::clone(&blob))?;
+
+        Ok(Some(EntryBlob::shared(blob)))
     }
 
     /// Whether ACL enforcement applies — a protected database read as a real
@@ -395,9 +406,7 @@ impl ReadTxn {
     /// the shared path cache (which is not principal-scoped). `None` if a component
     /// along the way is missing.
     #[cfg(feature = "permissions")]
-    fn resolve_enforced<R>(&self, table: &R, path: &APath) -> AdbResult<Option<AKey>>
-    where
-        R: ReadableTable<u128, EntryBytes>, {
+    fn resolve_enforced(&self, table: &ReadOnlyTable<u128, EntryBytes>, path: &APath) -> AdbResult<Option<AKey>> {
         let mut akey = AKey::ROOT;
         for name in path.names() {
             // One (cache-served) inode fetch per directory: the ACL authorizes the
@@ -432,9 +441,7 @@ impl ReadTxn {
     /// The caller has already consulted the path cache (a miss) and opened `table`;
     /// this is the un-enforced walk (a protected database uses
     /// [`resolve_enforced`](Self::resolve_enforced) instead).
-    fn resolve_walk<R>(&self, table: &R, path: &APath) -> AdbResult<Option<AKey>>
-    where
-        R: ReadableTable<u128, EntryBytes>, {
+    fn resolve_walk(&self, table: &ReadOnlyTable<u128, EntryBytes>, path: &APath) -> AdbResult<Option<AKey>> {
         let mut akey = AKey::ROOT;
         for name in path.names() {
             let Some(blob) = self.blob_at(table, akey)? else {
@@ -481,7 +488,7 @@ impl ReadTxn {
 
     /// Opens a read accessor over the file at `path`, navigating its value blob
     /// zero-copy. `None` if the file is absent; errors if `path` names a directory.
-    /// The accessor owns a snapshot of the blob, so it may outlive the transaction.
+    /// The accessor holds its own copy of the blob, so it may outlive the transaction.
     pub fn fetch<A: ARef<'static>>(&self, path: impl IntoArborPath) -> AdbResult<Option<A>> {
         grab::fetch(self, path)
     }
@@ -620,14 +627,14 @@ impl Grab for ReadTxn {
         self.resolve_walk(table, path)
     }
 
-    fn entry_blob(&self, akey: AKey) -> AdbResult<Option<Arc<Vec<u8>>>> {
+    fn entry_blob(&self, akey: AKey) -> AdbResult<Option<EntryBlob<'_>>> {
         // Warm path: a cached blob is served without opening the data table.
         if let Some(blob) = self.cache.get_blob(self.generation, akey)? {
-            return Ok(Some(blob));
+            return Ok(Some(EntryBlob::shared(blob)));
         }
 
         match self.data()? {
-            Some(table) => self.blob_at(table, akey),
+            Some(table) => self.read_blob(table, akey),
             None => Ok(None),
         }
     }
@@ -754,5 +761,153 @@ impl Drop for ReadTxn {
         };
 
         self.inner.deposit_access(&self.table, entries);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{cache::BlobCacheLimits, data::Scalar, path::APath, value::Value, ArborDb};
+
+    use std::collections::BTreeMap;
+
+    /// A file holding `id` and a list of `len` integers — too large for the default
+    /// blob cache once `len` reaches about five thousand.
+    fn numbers(id: i64, len: i64) -> Value {
+        Value::Node(BTreeMap::from([
+            (String::from("id"), Value::Leaf(Scalar::I64(id))),
+            (
+                String::from("xs"),
+                Value::List((0..len).map(|x| Value::Leaf(Scalar::I64(x))).collect()),
+            ),
+        ]))
+    }
+
+    #[test]
+    fn a_large_entry_is_read_in_place_and_never_cached() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+
+        let w = table.write().unwrap();
+        w.store_value("big", &numbers(1, 10_000)).unwrap();
+        w.commit().unwrap();
+
+        let r = table.read().unwrap();
+        for _ in 0..3 {
+            assert_eq!(r.get_as::<i64>("big", "id").unwrap(), Some(1));
+            assert_eq!(r.get_as::<i64>("big", "xs[9999]").unwrap(), Some(9_999));
+        }
+
+        // Only the root directory, which the path walked through, is held.
+        let (count, weight) = r.cache.blob_usage();
+        assert_eq!(count, 1);
+        assert!(weight < BlobCacheLimits::weight(64), "{weight} bytes cached");
+    }
+
+    #[test]
+    fn a_raised_entry_limit_caches_a_large_entry() {
+        let db = ArborDb::builder()
+            .blob_cache_max_entry_size(1024 * 1024)
+            .create_in_memory()
+            .unwrap();
+        let table = db.open_table("t").unwrap();
+
+        let w = table.write().unwrap();
+        w.store_value("big", &numbers(1, 10_000)).unwrap();
+        w.commit().unwrap();
+
+        let r = table.read().unwrap();
+        for _ in 0..3 {
+            assert_eq!(r.get_as::<i64>("big", "id").unwrap(), Some(1));
+            assert_eq!(r.get_as::<i64>("big", "xs[9999]").unwrap(), Some(9_999));
+        }
+
+        // The root directory and the large entry, copied once.
+        let (count, weight) = r.cache.blob_usage();
+        assert_eq!(count, 2);
+        assert!(weight > 100_000, "{weight} bytes cached");
+    }
+
+    #[test]
+    fn a_zero_limit_caches_no_entry() {
+        let mut no_entry = ArborDb::builder();
+        no_entry.blob_cache_max_entry_size(0);
+
+        let mut no_room = ArborDb::builder();
+        no_room.blob_cache_size(0);
+
+        for builder in [no_entry, no_room] {
+            let db = builder.create_in_memory().unwrap();
+            let table = db.open_table("t").unwrap();
+
+            let w = table.write().unwrap();
+            w.store_value("small", &numbers(1, 4)).unwrap();
+            w.commit().unwrap();
+
+            let r = table.read().unwrap();
+            for _ in 0..3 {
+                assert_eq!(r.get_as::<i64>("small", "xs[3]").unwrap(), Some(3));
+            }
+
+            // Every read borrowed the engine's page; the paths are still cached.
+            assert_eq!(r.cache.blob_usage(), (0, 0));
+            assert!(
+                r.cache
+                    .get_path(r.generation, &APath::parse("small").unwrap())
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn the_caches_hold_a_single_generation_across_commits() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+
+        for round in 0..20 {
+            let w = table.write().unwrap();
+            w.store_value(format!("v{round}").as_str(), &numbers(round, 4)).unwrap();
+            w.commit().unwrap();
+
+            let r = table.read().unwrap();
+            assert_eq!(r.get_as::<i64>("v0", "id").unwrap(), Some(0));
+            assert_eq!(r.get_as::<i64>("v0", "xs[3]").unwrap(), Some(3));
+
+            // This generation's entries alone: the root directory and `v0`, once each.
+            assert_eq!(r.cache.blob_usage().0, 2);
+            assert_eq!(r.cache.blob_generation(), r.generation);
+        }
+    }
+
+    #[test]
+    fn a_snapshot_older_than_a_commit_neither_reads_nor_fills_the_caches() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+
+        let w = table.write().unwrap();
+        w.store_value("a", &numbers(1, 4)).unwrap();
+        w.commit().unwrap();
+
+        let old = table.read().unwrap();
+        assert_eq!(old.get_as::<i64>("a", "id").unwrap(), Some(1));
+        assert_eq!(old.cache.blob_usage().0, 2);
+
+        let w = table.write().unwrap();
+        w.store_value("a", &numbers(2, 4)).unwrap();
+        w.commit().unwrap();
+
+        // The commit retired everything the old snapshot cached, and the caches turn it
+        // away from then on: it reads its own pages, caching nothing.
+        assert_eq!(old.cache.blob_usage(), (0, 0));
+        assert_eq!(old.get_as::<i64>("a", "id").unwrap(), Some(1));
+        assert_eq!(old.cache.blob_usage(), (0, 0));
+
+        let new = table.read().unwrap();
+        assert_eq!(new.get_as::<i64>("a", "id").unwrap(), Some(2));
+        assert_eq!(new.cache.blob_usage().0, 2);
+
+        // Neither snapshot sees the other's version.
+        assert_eq!(old.get_as::<i64>("a", "id").unwrap(), Some(1));
+        assert_eq!(new.get_as::<i64>("a", "id").unwrap(), Some(2));
     }
 }

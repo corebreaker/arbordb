@@ -25,7 +25,7 @@ use super::{
 use crate::{
     codec::ArchivedValue,
     data::Scalar,
-    engine::{entry_split, EntryBytes, EntryKind, read_entry},
+    engine::{entry_split, EntryBytes, EntryKind},
     error::AdbResult,
     vnode::NodeKind,
     path::{APath, VPath},
@@ -135,11 +135,12 @@ where
 fn column_scalar<R>(data: &R, entity: AKey, column: &VPath) -> AdbResult<Scalar>
 where
     R: ReadableTable<u128, EntryBytes>, {
-    let Some(entry) = read_entry(data, entity)? else {
+    // Borrowed in place: only the one scalar is kept.
+    let Some(entry) = data.get(u128::from(entity))? else {
         return Ok(Scalar::Null);
     };
 
-    let (kind, payload) = entry_split(&entry)?;
+    let (kind, payload) = entry_split(entry.value())?;
     if kind != EntryKind::File {
         return Ok(Scalar::Null);
     }
