@@ -7,9 +7,9 @@
 //!   offset tables (O(log N) to find an object field, O(1) to jump to a list element) without decoding any sibling.
 //!   This is ArborDb's headline: the cost stays **flat** as the value grows.
 //! - `*_read_one_field_cold` / `*_read_one_element_cold` — the same read on a new snapshot right after a commit
-//!   (untimed). The commit retires the table's caches, so the read walks the path again and reads the entry straight
-//!   from the engine's page — the first read of a value after any write. The warm reads above reuse one snapshot and
-//!   hit the caches instead.
+//!   (untimed). The commit retires the table's caches, so the read walks the path again and reads the entry from the
+//!   engine's page, copying it into the cache if it is within the size limit (64 KiB by default) — the first read of a
+//!   value after any write. The warm reads above reuse one snapshot and hit the caches instead.
 //! - `*_load_all` — recompose the whole value. This is the linear-in-N baseline the partial read avoids; it is here
 //!   only to make the flat read line legible against something that grows.
 //! - `*_write_one_field` / `*_write_one_element` — change one leaf and persist it through `store_value`, which

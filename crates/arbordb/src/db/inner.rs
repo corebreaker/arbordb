@@ -2,7 +2,7 @@
 
 use crate::{
     error::{AdbError, AdbResult},
-    cache::PathCache,
+    cache::{BlobCacheLimits, PathCache},
 };
 
 use redb::{Database, WriteTransaction};
@@ -28,6 +28,8 @@ pub(crate) struct DbInner {
     version_lock:                   RwLock<()>,
     /// Per-table caches, created lazily on first use.
     caches:                         Mutex<HashMap<String, Arc<PathCache>>>,
+    /// How much each table's blob cache keeps.
+    blob_cache:                     BlobCacheLimits,
     /// Whether any secondary index exists anywhere in the database. Primed at open
     /// and set on index creation; lets a mutation on an index-free database skip the
     /// registry read entirely. Only ever set (never cleared), so it is a conservative
@@ -54,6 +56,7 @@ impl DbInner {
         generation: AtomicU64,
         version_lock: RwLock<()>,
         caches: Mutex<HashMap<String, Arc<PathCache>>>,
+        blob_cache: BlobCacheLimits,
         has_indexes: AtomicBool,
         requires_unique_nulls_distinct: AtomicBool,
     ) -> Self {
@@ -62,6 +65,7 @@ impl DbInner {
             generation,
             version_lock,
             caches,
+            blob_cache,
             has_indexes,
             requires_unique_nulls_distinct,
             #[cfg(feature = "entry-timestamps")]
@@ -157,7 +161,7 @@ impl DbInner {
 
         let cache = caches
             .entry(name.to_string())
-            .or_insert_with(|| Arc::new(PathCache::new()));
+            .or_insert_with(|| Arc::new(PathCache::new(self.blob_cache)));
 
         Ok(Arc::clone(cache))
     }

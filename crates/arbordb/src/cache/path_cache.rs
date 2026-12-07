@@ -1,8 +1,11 @@
-//! [`PathCache`]: one table's caches — path resolutions, small entry blobs and, on a
-//! protected database, inode bytes and MAC verifications — each holding a single
-//! database generation (see [`Generational`]).
+//! [`PathCache`]: one table's caches — path resolutions, entry blobs up to a size
+//! limit and, on a protected database, inode bytes and MAC verifications — each
+//! holding a single database generation (see [`Generational`]).
 
-use super::generational::{Generational, Retired};
+use super::{
+    generational::{Generational, Retired},
+    BlobCacheLimits,
+};
 use crate::{
     error::{AdbError, AdbResult},
     path::APath,
@@ -23,16 +26,6 @@ use std::{
 /// Capacity of the path-resolution cache, in entries.
 const PATH_CAPACITY: usize = 64 * 1024;
 
-/// Capacity of the entry-blob cache, in entries.
-const BLOB_CAPACITY: usize = 16 * 1024;
-
-/// The most bytes the entry-blob cache holds at once.
-const BLOB_BUDGET: usize = 32 * 1024 * 1024;
-
-/// The largest entry the blob cache keeps a copy of. A larger one is read in place,
-/// out of the engine's page, on every read — and never copied.
-const BLOB_MAX_LEN: usize = 16 * 1024;
-
 /// Capacity of the inode-bytes cache, in entries (protected databases only).
 #[cfg(feature = "permissions")]
 const INODE_CAPACITY: usize = 16 * 1024;
@@ -41,11 +34,16 @@ const INODE_CAPACITY: usize = 16 * 1024;
 pub(crate) struct PathCache {
     /// The newest generation any cache below has been shown — a lock-free summary, so
     /// a stale snapshot finds out without locking that the caches no longer serve it.
-    newest: AtomicU64,
+    newest:      AtomicU64,
     /// The path-resolution cache (`APath` → `AKey`).
-    paths:  Mutex<Generational<APath, AKey>>,
-    /// The entry-blob cache (`AKey` → a copy of a small entry's bytes).
-    blobs:  Mutex<Generational<AKey, Arc<[u8]>>>,
+    paths:       Mutex<Generational<APath, AKey>>,
+    /// The entry-blob cache (`AKey` → a copy of an entry's bytes). Bounded by its size
+    /// alone: each entry also weighs its bookkeeping, so no count of entries is needed
+    /// to keep tiny ones from piling up.
+    blobs:       Mutex<Generational<AKey, Arc<[u8]>>>,
+    /// Which entries the blob cache keeps a copy of. Any other is read in place, out
+    /// of the engine's page, on every read — and never copied.
+    blob_limits: BlobCacheLimits,
 
     /// The inode-bytes cache (`AKey` → raw `$inodes` blob). Holds only the undecoded,
     /// principal-independent metadata bytes, so it is sound to share across
@@ -66,14 +64,16 @@ pub(crate) struct PathCache {
 }
 
 impl PathCache {
-    /// A fresh, empty set of caches.
-    pub(crate) fn new() -> Self {
+    /// A fresh, empty set of caches, the blob cache bounded by `limits`.
+    pub(crate) fn new(limits: BlobCacheLimits) -> Self {
         Self {
             newest:                                        AtomicU64::new(0),
             paths:                                         Mutex::new(Generational::new(PATH_CAPACITY)),
             blobs:                                         Mutex::new(
-                Generational::new(BLOB_CAPACITY).with_budget(BLOB_BUDGET, |blob: &Arc<[u8]>| blob.len()),
+                Generational::new(usize::MAX)
+                    .with_budget(limits.size, |blob: &Arc<[u8]>| BlobCacheLimits::weight(blob.len())),
             ),
+            blob_limits:                                   limits,
             #[cfg(feature = "permissions")]
             inodes:                                        Mutex::new(Generational::new(INODE_CAPACITY)),
             #[cfg(feature = "permissions")]
@@ -92,10 +92,11 @@ impl PathCache {
     }
 
     /// Whether the blob cache would keep a copy of an entry of `len` bytes read under
-    /// `generation` — a small one, read by a snapshot the caches still serve. Any other
-    /// entry is read in place, out of the engine's page, rather than copied.
+    /// `generation` — one within its size limit, read by a snapshot the caches still
+    /// serve. Any other entry is read in place, out of the engine's page, rather than
+    /// copied.
     pub(crate) fn admits_blob(&self, generation: u64, len: usize) -> bool {
-        len <= BLOB_MAX_LEN && self.serves(generation)
+        self.blob_limits.admits(len) && self.serves(generation)
     }
 
     /// The cached copy of `akey`'s entry under `generation`, if present.
@@ -217,7 +218,8 @@ impl PathCache {
         // no-coverage:stop
     }
 
-    /// The number of cached blobs and their total size, in bytes.
+    /// The number of cached blobs and their total weight (see
+    /// [`BlobCacheLimits::weight`]).
     #[cfg(test)]
     pub(crate) fn blob_usage(&self) -> (usize, usize) {
         let blobs = self.blobs.lock().unwrap();
@@ -240,38 +242,58 @@ mod tests {
         Arc::from(vec![0u8; len])
     }
 
-    #[test]
-    fn only_small_entries_of_a_served_snapshot_are_admitted() {
-        let cache = PathCache::new();
-
-        assert!(cache.admits_blob(1, 0));
-        assert!(cache.admits_blob(1, BLOB_MAX_LEN));
-        assert!(!cache.admits_blob(1, BLOB_MAX_LEN + 1));
-
-        // Once the caches have moved on, an older snapshot's entries are read in place.
-        cache.retire(2);
-        assert!(!cache.admits_blob(1, 0));
-        assert!(cache.admits_blob(2, 0));
+    /// Caches whose blob cache keeps entries of up to `max_entry` bytes, within `size`.
+    fn caches(max_entry: usize, size: usize) -> PathCache {
+        PathCache::new(BlobCacheLimits {
+            max_entry,
+            size,
+        })
     }
 
     #[test]
-    fn the_blob_cache_holds_its_budget_at_most() {
-        let cache = PathCache::new();
-        let count = BLOB_BUDGET / BLOB_MAX_LEN;
+    fn only_entries_within_the_limits_of_a_served_snapshot_are_admitted() {
+        let cache = caches(100, 1_000);
 
-        // One more maximal entry than the budget fits evicts the oldest.
-        for i in 0..=count {
-            cache.put_blob(1, AKey::from(i as u128), blob(BLOB_MAX_LEN)).unwrap();
+        assert!(cache.admits_blob(1, 1));
+        assert!(cache.admits_blob(1, 100));
+        assert!(!cache.admits_blob(1, 101));
+
+        // Once the caches have moved on, an older snapshot's entries are read in place.
+        cache.retire(2);
+        assert!(!cache.admits_blob(1, 1));
+        assert!(cache.admits_blob(2, 1));
+    }
+
+    #[test]
+    fn the_blob_cache_holds_its_size_at_most() {
+        let size = 10 * BlobCacheLimits::weight(100);
+        let cache = caches(100, size);
+
+        // One more maximal entry than the size fits evicts the oldest.
+        for i in 0..=10 {
+            cache.put_blob(1, AKey::from(i), blob(100)).unwrap();
         }
 
-        assert_eq!(cache.blob_usage(), (count, BLOB_BUDGET));
+        assert_eq!(cache.blob_usage(), (10, size));
         assert_eq!(cache.get_blob(1, AKey::from(0)).unwrap(), None);
-        assert!(cache.get_blob(1, AKey::from(count as u128)).unwrap().is_some());
+        assert!(cache.get_blob(1, AKey::from(10)).unwrap().is_some());
+    }
+
+    #[test]
+    fn tiny_entries_count_their_bookkeeping_against_the_size() {
+        let cache = caches(100, 4 * BlobCacheLimits::weight(1));
+
+        // Four one-byte entries fill the cache, though they hold four bytes in all.
+        for i in 0..8 {
+            cache.put_blob(1, AKey::from(i), blob(1)).unwrap();
+        }
+
+        assert_eq!(cache.blob_usage(), (4, 4 * BlobCacheLimits::weight(1)));
     }
 
     #[test]
     fn retire_empties_every_cache_and_turns_older_snapshots_away() {
-        let cache = PathCache::new();
+        let cache = caches(100, 1_000);
         let path = APath::parse("a/b").unwrap();
         let akey = AKey::from(7);
 
@@ -286,7 +308,7 @@ mod tests {
 
         assert!(cache.serves(1));
         assert_eq!(cache.get_path(1, &path).unwrap(), Some(akey));
-        assert_eq!(cache.blob_usage(), (1, 8));
+        assert_eq!(cache.blob_usage(), (1, BlobCacheLimits::weight(8)));
 
         cache.retire(2);
 
@@ -311,7 +333,7 @@ mod tests {
 
     #[test]
     fn a_newer_insert_moves_the_caches_on_without_a_retire() {
-        let cache = PathCache::new();
+        let cache = caches(100, 1_000);
         cache.put_blob(1, AKey::from(1), blob(8)).unwrap();
 
         // A snapshot of generation 3 inserts before any commit's retire reached here.
@@ -319,12 +341,12 @@ mod tests {
 
         assert!(!cache.serves(2));
         assert_eq!(cache.blob_generation(), 3);
-        assert_eq!(cache.blob_usage(), (1, 4));
+        assert_eq!(cache.blob_usage(), (1, BlobCacheLimits::weight(4)));
     }
 
     #[test]
     fn a_snapshot_older_than_any_cache_is_turned_away_by_all() {
-        let cache = PathCache::new();
+        let cache = caches(100, 1_000);
         let path = APath::parse("a").unwrap();
         cache.put_path(1, path.clone(), AKey::from(1)).unwrap();
 

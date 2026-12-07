@@ -228,11 +228,11 @@ impl ReadTxn {
         self.read_blob(table, akey)
     }
 
-    /// The entry blob for `akey`, read from the engine after a blob-cache miss. A
-    /// small entry is copied once into the blob cache and shared from there; any other
-    /// — a large one, or any entry once the caches have moved past this snapshot — is
-    /// borrowed in place from the engine's page, never copied. `None` if the a-node is
-    /// absent.
+    /// The entry blob for `akey`, read from the engine after a blob-cache miss. An
+    /// entry within the blob cache's size limit is copied once into it and shared from
+    /// there; any other — a larger one, or any entry once the caches have moved past
+    /// this snapshot — is borrowed in place from the engine's page, never copied.
+    /// `None` if the a-node is absent.
     fn read_blob(&self, table: &ReadOnlyTable<u128, EntryBytes>, akey: AKey) -> AdbResult<Option<EntryBlob<'_>>> {
         let Some(page) = table.get(u128::from(akey))? else {
             return Ok(None);
@@ -766,12 +766,12 @@ impl Drop for ReadTxn {
 
 #[cfg(test)]
 mod tests {
-    use crate::{data::Scalar, value::Value, ArborDb};
+    use crate::{cache::BlobCacheLimits, data::Scalar, path::APath, value::Value, ArborDb};
 
     use std::collections::BTreeMap;
 
-    /// A file holding `id` and a list of `len` integers — too large for the blob cache
-    /// once `len` reaches a few thousand.
+    /// A file holding `id` and a list of `len` integers — too large for the default
+    /// blob cache once `len` reaches about five thousand.
     fn numbers(id: i64, len: i64) -> Value {
         Value::Node(BTreeMap::from([
             (String::from("id"), Value::Leaf(Scalar::I64(id))),
@@ -800,7 +800,63 @@ mod tests {
         // Only the root directory, which the path walked through, is held.
         let (count, weight) = r.cache.blob_usage();
         assert_eq!(count, 1);
-        assert!(weight < 64, "{weight} bytes cached");
+        assert!(weight < BlobCacheLimits::weight(64), "{weight} bytes cached");
+    }
+
+    #[test]
+    fn a_raised_entry_limit_caches_a_large_entry() {
+        let db = ArborDb::builder()
+            .blob_cache_max_entry_size(1024 * 1024)
+            .create_in_memory()
+            .unwrap();
+        let table = db.open_table("t").unwrap();
+
+        let w = table.write().unwrap();
+        w.store_value("big", &numbers(1, 10_000)).unwrap();
+        w.commit().unwrap();
+
+        let r = table.read().unwrap();
+        for _ in 0..3 {
+            assert_eq!(r.get_as::<i64>("big", "id").unwrap(), Some(1));
+            assert_eq!(r.get_as::<i64>("big", "xs[9999]").unwrap(), Some(9_999));
+        }
+
+        // The root directory and the large entry, copied once.
+        let (count, weight) = r.cache.blob_usage();
+        assert_eq!(count, 2);
+        assert!(weight > 100_000, "{weight} bytes cached");
+    }
+
+    #[test]
+    fn a_zero_limit_caches_no_entry() {
+        let mut no_entry = ArborDb::builder();
+        no_entry.blob_cache_max_entry_size(0);
+
+        let mut no_room = ArborDb::builder();
+        no_room.blob_cache_size(0);
+
+        for builder in [no_entry, no_room] {
+            let db = builder.create_in_memory().unwrap();
+            let table = db.open_table("t").unwrap();
+
+            let w = table.write().unwrap();
+            w.store_value("small", &numbers(1, 4)).unwrap();
+            w.commit().unwrap();
+
+            let r = table.read().unwrap();
+            for _ in 0..3 {
+                assert_eq!(r.get_as::<i64>("small", "xs[3]").unwrap(), Some(3));
+            }
+
+            // Every read borrowed the engine's page; the paths are still cached.
+            assert_eq!(r.cache.blob_usage(), (0, 0));
+            assert!(
+                r.cache
+                    .get_path(r.generation, &APath::parse("small").unwrap())
+                    .unwrap()
+                    .is_some()
+            );
+        }
     }
 
     #[test]

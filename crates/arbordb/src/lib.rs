@@ -107,7 +107,7 @@ pub mod entry {
 
 pub use self::{
     data::AData,
-    db::ArborDb,
+    db::{ArborDb, ArborDbBuilder},
     durability::Durability,
     error::{AdbError, AdbResult},
     key::AKey,

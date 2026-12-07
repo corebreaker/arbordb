@@ -13,13 +13,15 @@
 //! a snapshot older than the cache neither reads nor fills it — it reads straight
 //! from its own pages instead.
 //!
-//! **Small blobs only.** A read never needs a copy to navigate an entry: on a miss it
-//! borrows the engine's page in place (see [`EntryBlob`](crate::engine::EntryBlob)).
+//! **Bounded blobs only.** A read never needs a copy to navigate an entry: on a miss
+//! it borrows the engine's page in place (see [`EntryBlob`](crate::engine::EntryBlob)).
 //! The blob cache only spares a warm read the engine lookup, so it keeps copies of
-//! small entries alone, within a byte budget; a larger entry is read in place every
-//! time, never copied.
+//! entries up to a size limit alone, within a memory budget — both set through
+//! [`ArborDbBuilder`](crate::ArborDbBuilder), see [`BlobCacheLimits`]; a larger entry
+//! is read in place every time, never copied.
 
 mod generational;
+mod limits;
 mod path_cache;
 
-pub(crate) use self::path_cache::PathCache;
+pub(crate) use self::{limits::BlobCacheLimits, path_cache::PathCache};

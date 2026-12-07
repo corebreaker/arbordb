@@ -1,7 +1,7 @@
 //! Cold reads: a snapshot reading an a-node its caches do not hold — the first read
 //! after a commit, a snapshot older than the latest commit, or an entry too large to
 //! cache — reads the engine's page in place, and returns exactly what a warm,
-//! cache-served read does.
+//! cache-served read does, whatever the blob cache is configured to keep.
 
 use arbordb::{
     data::{Scalar, Seq},
@@ -14,8 +14,9 @@ use arbordb::{
 
 use std::collections::BTreeMap;
 
-/// A file holding `id` and a list `xs` of the integers `0..len`. Past a few thousand
-/// elements its entry is too large for the blob cache, so it is always read in place.
+/// A file holding `id` and a list `xs` of the integers `0..len`. Past about five
+/// thousand elements its entry is too large for the default blob cache, so it is
+/// always read in place.
 fn numbers(id: i64, len: i64) -> Value {
     Value::Node(BTreeMap::from([
         (String::from("id"), Value::Leaf(Scalar::I64(id))),
@@ -111,6 +112,35 @@ fn a_snapshot_older_than_the_latest_commit_still_reads_its_own_version() {
     // The caches no longer serve the old snapshot, which reads its pages instead.
     reads_everything(&old, 1);
     reads_everything(&new, 3);
+}
+
+#[test]
+fn every_read_returns_the_same_whatever_the_blob_cache_keeps() {
+    // No entry at all, then every entry, however large.
+    let mut nothing = ArborDb::builder();
+    nothing.blob_cache_max_entry_size(0);
+
+    let mut everything = ArborDb::builder();
+    everything
+        .blob_cache_max_entry_size(usize::MAX)
+        .blob_cache_size(usize::MAX);
+
+    for builder in [nothing, everything] {
+        let db = builder.create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        store_files(&table, 1);
+
+        let old = table.read().unwrap();
+        reads_everything(&old, 1);
+        reads_everything(&old, 1);
+
+        store_files(&table, 2);
+
+        let new = table.read().unwrap();
+        reads_everything(&new, 2);
+        reads_everything(&new, 2);
+        reads_everything(&old, 1);
+    }
 }
 
 #[test]

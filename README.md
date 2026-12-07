@@ -89,6 +89,7 @@ uses a `VPath` (`home/city`, `tags[2]`), read zero-copy over the blob.
 
 `create_in_memory()` keeps everything in RAM;
 for a persistent file use `ArborDb::create(path)` (or `ArborDb::open(path)` to reopen one).
+`ArborDb::builder()` configures the caches first (see [Warm and cold reads](#warm-and-cold-reads)).
 
 ```rust
 use std::collections::BTreeMap;
@@ -452,28 +453,46 @@ of a small value — so it lands between ArborDb and `redb + bincode`.)
 
 ### Warm and cold reads
 
-Each table caches the paths it has resolved and its **small** entries — up to 16 KiB each, 32 MiB in all — and the
-commit of any write transaction, to any table, empties those caches. A read is **warm** when the cache already holds
-what it needs: the same value read again with no commit in between. It is **cold** on the first read of a value
-after a commit: it walks the path's directories again and reads the entry straight from the engine's page. A larger
-entry is never cached, so every read of one, warm or cold, borrows the engine's page in place. Either way nothing is
-decoded and nothing is copied but a small entry the cache keeps — so a cold partial read stays flat as the value
-grows too; it only adds the engine lookups the cache saves.
+Each table caches the paths it has resolved and the entries it has read up to a size limit — by default 64 KiB per
+entry, 32 MiB in all — and the commit of any write transaction, to any table, empties those caches. A read is
+**warm** when the cache already holds what it needs: the same value read again with no commit in between. It is
+**cold** on the first read of a value after a commit: it walks the path's directories again and reads each entry
+from the engine's page, copying it into the cache if it is within the limit. A larger entry is never cached: every
+read of one, warm or cold, borrows the engine's page in place. Nothing is ever decoded, so a partial read stays flat
+as the value grows; a cold one adds the engine lookups the cache saves, plus the copy of each entry it caches — a
+cost that grows with the entry up to the limit, and stops there.
 
 The in-repo benches time both sides — warm on a long-lived snapshot, cold on a new snapshot right after a commit
 (in-memory, `cargo bench -p arbordb --bench scaling -- read_one`):
 
 | List length | Entry size | Warm   | Cold    |
 |-------------|------------|--------|---------|
-| 16          | 0.2 KiB    | 150 ns | 1.77 µs |
-| 256         | 3.5 KiB    | 177 ns | 1.67 µs |
-| 4 096       | 56 KiB     | 256 ns | 1.78 µs |
-| 8 192       | 112 KiB    | 247 ns | 1.76 µs |
+| 16          | 0.2 KiB    | 131 ns | 1.37 µs |
+| 256         | 3.5 KiB    | 132 ns | 1.43 µs |
+| 4 096       | 56 KiB     | 138 ns | 2.55 µs |
+| 8 192       | 112 KiB    | 188 ns | 1.41 µs |
 
-A cold read pays for opening the engine's table and walking the path again, not for the value: on the `User`
-record (`cargo bench -p arbordb --features derive --bench reads -- get_one_field`), one field reads in 194 ns warm,
-420 ns on a new snapshot with warm caches, and 2.21 µs cold. Every comparison table in this README measures warm
-reads: each backend reads the same value in a loop, with no commit in between.
+Within the limit, a warm read stays flat and the cold one pays for the copy; past it, the cold read stays flat and
+every warm one pays for the engine lookup instead. On the `User` record
+(`cargo bench -p arbordb --features derive --bench reads -- get_one_field`), one field reads in 171 ns warm, 358 ns
+on a new snapshot with warm caches, and 3.03 µs cold — a cold read that also copies the `users` directory its path
+walks through (2 000 children, 54 KiB), sparing the next reads of other users an engine lookup. Every comparison
+table in this README measures warm reads: each backend reads the same value in a loop, with no commit in between.
+
+Both bounds are set per database, through `ArborDb::builder()`: a higher limit trades slower first reads for faster
+later ones, and a limit of `0` turns the entry cache off.
+
+```rust
+# use arbordb::ArborDb;
+# fn main() -> arbordb::AdbResult<()> {
+let db = ArborDb::builder()
+    .blob_cache_max_entry_size(256 * 1024) // cache entries of up to 256 KiB…
+    .blob_cache_size(128 * 1024 * 1024) // …within 128 MiB per table
+    .create_in_memory()?;
+# let _ = db;
+# Ok(())
+# }
+```
 
 ### Among document stores, ArborDb leads
 
