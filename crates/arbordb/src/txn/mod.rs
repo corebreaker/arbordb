@@ -1,6 +1,7 @@
 //! Opaque read and write transactions over a table.
 
 mod context;
+mod own_state;
 mod query;
 mod read;
 mod rooted;

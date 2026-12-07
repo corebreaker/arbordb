@@ -10,18 +10,32 @@
 //!
 //! [`IndexArity`]: crate::AdbError::IndexArity
 
-use super::grab::{self, Grab};
+use super::{
+    grab::{self, Grab},
+    ReadTxn,
+    WriteTxn,
+};
+
 use crate::{
     data::{AData, Scalar},
     error::AdbResult,
     path::APath,
 };
 
+/// The transaction an [`IndexQuery`] runs against.
+#[derive(Clone, Copy)]
+pub(crate) enum QueryTxn<'t> {
+    /// A read snapshot.
+    Read(&'t ReadTxn),
+    /// A write transaction, read over its own uncommitted state.
+    Write(&'t WriteTxn),
+}
+
 /// A pending index query: an exact or prefix match against an index, optionally
 /// reversed or subtree-scoped. Build it up, then [`run`](IndexQuery::run).
 pub struct IndexQuery<'t> {
     /// The transaction the query runs against (a read or a write snapshot).
-    txn:     &'t dyn Grab,
+    txn:     QueryTxn<'t>,
     /// The name of the index to scan.
     index:   String,
     /// The leading column values to match (empty matches every entity).
@@ -33,7 +47,7 @@ pub struct IndexQuery<'t> {
 }
 
 impl<'t> IndexQuery<'t> {
-    pub(crate) fn new(txn: &'t dyn Grab, index: &str) -> Self {
+    pub(crate) fn new(txn: QueryTxn<'t>, index: &str) -> Self {
         Self {
             txn,
             index: index.to_string(),
@@ -71,6 +85,16 @@ impl<'t> IndexQuery<'t> {
 
     /// Runs the query, recomposing each matched entity as a `T`.
     pub fn run<T: AData>(self) -> AdbResult<Vec<T>> {
-        grab::execute_query(self.txn, &self.index, &self.prefix, self.reverse, &self.root)
+        // A writer's own state is opened here, for the span of the run alone,
+        // so that the writer stays free to mutate between building the query and running it.
+        match self.txn {
+            QueryTxn::Read(txn) => self.run_over(txn),
+            QueryTxn::Write(txn) => self.run_over(&txn.own_state()?),
+        }
+    }
+
+    /// Runs the query over the read primitives `src` lends.
+    fn run_over<T: AData>(&self, src: &dyn Grab) -> AdbResult<Vec<T>> {
+        grab::execute_query(src, &self.index, &self.prefix, self.reverse, &self.root)
     }
 }

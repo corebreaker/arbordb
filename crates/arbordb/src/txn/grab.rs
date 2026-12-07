@@ -6,15 +6,15 @@
 //! transaction, with no window for another commit to slip between the read and
 //! the write. Both expose the *same* value/filesystem reads.
 //!
-//! The two differ only in a handful of **primitives** — how a path resolves, how a
-//! blob is fetched (a reader amortizes both through generation-keyed caches and
-//! otherwise borrows the engine's page in place; a writer reads its own tables
-//! directly, never the caches), and how a principal is authorized. Those
-//! primitives are the [`Grab`] trait; every actual read method is a free function
-//! written once against `&dyn ReadOps`, and each transaction type exposes them as
-//! thin inherent wrappers.
+//! The two differ only in a handful of **primitives** — how a path resolves, how a blob is fetched,
+//! and how a principal is authorized.
+//! A reader amortizes the first two through generation-keyed caches and otherwise borrows the engine's page in place.
+//! A writer never uses the caches: each of its reads goes through an [`OwnState`](super::own_state::OwnState),
+//! which opens its data table once for the span of the read and borrows the engine's pages in place too,
+//! except for the entries the writer holds in its write-back cache. Those primitives are the [`Grab`] trait;
+//! every actual read method is a free function written once against `&dyn Grab`,
+//! and each transaction type exposes them as thin inherent wrappers.
 
-use super::IndexQuery;
 use crate::{
     access::{ArchivedReader, Reader},
     codec::{decode, ArchivedDir, ArchivedValue},
@@ -42,19 +42,31 @@ use crate::inode::NodeTimestamps;
 /// The transaction-specific primitives the shared read surface is built on.
 ///
 /// A reader implements these over a committed snapshot (amortized by its caches);
-/// a writer implements them over its own uncommitted tables (never the caches).
-/// The trait is object-safe on purpose, so [`IndexQuery`] can hold a `&dyn ReadOps`
-/// and every read method can be one generic-free free function.
+/// a writer over its own uncommitted tables (never the caches),
+/// through an [`OwnState`](super::own_state::OwnState) holding its data table open for one read.
+/// The trait is object-safe on purpose, so every read method can be one generic-free free function over a `&dyn Grab`.
 pub(crate) trait Grab {
     /// Resolves an access path to an a-node key. The table root always resolves (to
     /// [`AKey::ROOT`]) even before it is materialized; any other missing component
     /// is `None`.
     fn resolve(&self, path: &APath) -> AdbResult<Option<AKey>>;
 
-    /// The entry blob for `akey`, or `None` if the a-node is absent, held for as long
-    /// as the read that asked for it lasts: a reader lends the engine's page or its
-    /// cached copy, a writer hands over its own bytes.
+    /// The entry blob for `akey`, or `None` if the a-node is absent,
+    /// held for as long as the read that asked for it lasts: a reader lends the engine's page or its cached copy,
+    /// a writer the engine's page or the entry it buffered.
     fn entry_blob(&self, akey: AKey) -> AdbResult<Option<EntryBlob<'_>>>;
+
+    /// The filesystem kind of a-node `akey`, or `None` if it is absent, read from its entry's tag alone:
+    /// the entry is not verified, and only its kind is handed back.
+    /// The default still takes the whole entry through [`entry_blob`](Self::entry_blob), with what that costs:
+    /// a reader copies a small entry into its blob cache on a miss.
+    /// An implementor that can read the tag in place overrides it, as [`OwnState`](super::own_state::OwnState) does.
+    fn entry_kind(&self, akey: AKey) -> AdbResult<Option<EntryKind>> {
+        match self.entry_blob(akey)? {
+            Some(blob) => Ok(Some(get_entry_kind(&blob)?)),
+            None => Ok(None),
+        }
+    }
 
     /// Looks up a registered index by name (empty registry ⇒ `None`).
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>>;
@@ -69,6 +81,15 @@ pub(crate) trait Grab {
     /// Checks the `needed` grade on `akey`. A no-op when enforcement is off.
     #[cfg(feature = "permissions")]
     fn authorize(&self, akey: AKey, needed: Rights) -> AdbResult<()>;
+
+    /// Whether a read of `akey`'s content checks its integrity tag here: not on a handle with no key to check it with,
+    /// nor on an entry a writer buffered — its own state, trusted until the commit seals it.
+    /// When it does not, [`verify`] is a no-op for `akey`,
+    /// and a read that needs nothing but its kind reads its tag alone.
+    ///
+    /// [`verify`]: Self::verify
+    #[cfg(feature = "permissions")]
+    fn verifies(&self, akey: AKey) -> bool;
 
     /// Verifies `akey`'s integrity tag over `blob`. A no-op unless this handle holds
     /// the integrity key.
@@ -280,12 +301,12 @@ pub(crate) fn get_as<V: AValue>(
 
 /// The filesystem kind (file or directory) at `path`, or `None` if absent.
 ///
-/// Under the `permissions` feature this is a full read of the target a-node, not a
-/// cheap stat: it requires `Rights::Access` on the a-node *itself* (not merely the
-/// traversal right on its ancestors, which `resolve` already checks) and verifies
-/// the a-node's own integrity tag. So it can neither probe the existence or kind of an
-/// a-node the caller may not read, nor report a tampered kind tag — matching the
-/// guarantees of `load`/`fetch`/`get`.
+/// Under the `permissions` feature this is a full read of the target a-node, not a cheap stat:
+/// it requires `Rights::Access` on the a-node *itself* (not merely the traversal right on its ancestors,
+/// which `resolve` already checks) and verifies the a-node's own integrity tag.
+/// So it can neither probe the existence or kind of an a-node the caller may not read, nor report a tampered kind tag —
+/// matching the guarantees of `load`/`fetch`/`get`. Where no integrity tag is checked,
+/// the kind is read from the entry's own tag alone.
 pub(crate) fn kind(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<Option<EntryKind>> {
     let path = path.into_arbor_path()?;
 
@@ -294,16 +315,22 @@ pub(crate) fn kind(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<Option
     };
 
     #[cfg(feature = "permissions")]
-    src.authorize(akey, Rights::Access)?;
+    {
+        src.authorize(akey, Rights::Access)?;
 
-    let Some(blob) = src.entry_blob(akey)? else {
-        return Ok(None);
-    };
+        // Checking the integrity tag reads the whole entry, as a read of its content does.
+        if src.verifies(akey) {
+            let Some(blob) = src.entry_blob(akey)? else {
+                return Ok(None);
+            };
 
-    #[cfg(feature = "permissions")]
-    src.verify(akey, &blob)?;
+            src.verify(akey, &blob)?;
 
-    Ok(Some(get_entry_kind(&blob)?))
+            return Ok(Some(get_entry_kind(&blob)?));
+        }
+    }
+
+    src.entry_kind(akey)
 }
 
 /// Whether a file or directory exists at `path`.
@@ -317,6 +344,8 @@ pub(crate) fn exists(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<bool
 
 /// Lists the direct children of the directory at `path`, as `(name, kind)` pairs
 /// in name order. Errors if `path` names a file.
+///
+/// Each child's `EntryKind` is read from the tag of that child's own entry alone.
 ///
 /// Scope note (`permissions`): the directory itself is ACL-checked (`Rights::Access`)
 /// and integrity-verified, but each child's reported `EntryKind` is read from that
@@ -353,11 +382,11 @@ pub(crate) fn ls(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<Vec<Entr
     let dir = ArchivedDir::new(payload)?;
     let mut out = Vec::with_capacity(dir.len()?);
     for (name, child) in dir.entries()? {
-        let child_blob = src
-            .entry_blob(child)?
+        let kind = src
+            .entry_kind(child)?
             .ok_or_else(|| AdbError::Corrupt("a directory entry points at a missing a-node".into()))?;
 
-        out.push(Entry::new(name.to_string(), get_entry_kind(&child_blob)?));
+        out.push(Entry::new(name.to_string(), kind));
     }
 
     Ok(out)
@@ -447,9 +476,10 @@ pub(crate) fn groups(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<Vec<
     Ok(names)
 }
 
-/// Finds the entities an index points at, recomposing each as a `T`.
+/// Finds the entities an index points at, recomposing each as a `T`:
+/// an exact or prefix match on `values`, in index order, over the whole table.
 pub(crate) fn find<T: AData>(src: &dyn Grab, index: &str, values: &[Scalar]) -> AdbResult<Vec<T>> {
-    IndexQuery::new(src, index).prefixed(values).run()
+    execute_query(src, index, values, false, &APath::root())
 }
 
 /// Runs a built index query: a prefix scan (exact = full prefix), optional subtree

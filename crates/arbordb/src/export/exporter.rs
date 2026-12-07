@@ -68,7 +68,9 @@ impl<P: IntoArborPath> JsonExporter<P> for WriteTxn {
     /// Exports the value the write transaction stores at `path` — including its own
     /// uncommitted changes — as JSON.
     fn export_to_json(&self, path: P, indent: Option<usize>) -> AdbResult<String> {
-        Ok(to_json(&txn_value(self, path.into_arbor_path()?)?, indent))
+        let path = path.into_arbor_path()?;
+
+        Ok(to_json(&txn_value(&self.own_state()?, path)?, indent))
     }
 }
 
@@ -76,7 +78,9 @@ impl<P: IntoArborPath> YamlExporter<P> for WriteTxn {
     /// Exports the value the write transaction stores at `path` — including its own
     /// uncommitted changes — as YAML.
     fn export_to_yaml(&self, path: P) -> AdbResult<String> {
-        Ok(to_yaml(&txn_value(self, path.into_arbor_path()?)?))
+        let path = path.into_arbor_path()?;
+
+        Ok(to_yaml(&txn_value(&self.own_state()?, path)?))
     }
 }
 

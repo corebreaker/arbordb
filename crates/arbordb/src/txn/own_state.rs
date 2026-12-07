@@ -1,0 +1,422 @@
+//! The state a write transaction reads: its own uncommitted tables and write-back cache, opened for one read.
+//!
+//! [`OwnState`] lends the reads of a [`WriteTxn`] the [`Grab`] primitives they run on:
+//! the path walk, with or without access checks, the entries and their kinds,
+//! and, under `permissions`, the writer's access and integrity checks.
+
+use super::{grab::Grab, WriteTxn};
+
+use crate::{
+    codec::encode_dir,
+    engine::{
+        child_of,
+        data_def,
+        dir_entry,
+        fetch_entry_kind,
+        get_entry_kind,
+        EntryBlob,
+        EntryBytes,
+        EntryKind,
+        INDEX_TABLE,
+        META_TABLE,
+    },
+    error::AdbResult,
+    index::{
+        registry::{self, IndexEntry},
+        scan,
+        Pattern,
+    },
+    path::APath,
+    AKey,
+};
+
+use redb::{ReadableTable, Table};
+
+#[cfg(feature = "entry-timestamps")]
+use crate::{
+    inode::{read_timestamps, NodeTimestamps, INODES_TABLE},
+    time::timestamp_now,
+};
+
+#[cfg(feature = "permissions")]
+use crate::{
+    acl::Rights,
+    codec::ArchivedDir,
+    engine::entry_split,
+    error::AdbError,
+    inode::{read_acl, read_meta, Acl},
+    perm::{self, Principal},
+};
+
+/// One read over a write transaction's own uncommitted state:
+/// the [`Grab`] primitives every read through a [`WriteTxn`] runs on.
+///
+/// It opens the transaction's data table once, for the span of the read:
+/// the path walk and every entry the read fetches share that handle, borrowing the engine's pages in place.
+/// A directory or a file this transaction buffered is read from its write-back cache instead,
+/// authoritative until the commit-time flush.
+/// The engine lets a write transaction hold one handle per table at a time, and every mutation opens its own,
+/// so an `OwnState` lives for one read only and never across a mutation.
+pub(crate) struct OwnState<'w> {
+    /// The transaction read.
+    writer: &'w WriteTxn,
+    /// The data table, open for the span of the read.
+    data:   Table<'w, u128, EntryBytes>,
+}
+
+impl<'w> OwnState<'w> {
+    /// Opens `writer`'s data table for one read.
+    pub(super) fn open(writer: &'w WriteTxn) -> AdbResult<Self> {
+        Ok(Self {
+            data: writer.txn().open_table(data_def(writer.table()))?,
+            writer,
+        })
+    }
+
+    /// Walks `path` down the directory tree with no access checks (see [`walk_enforced`](Self::walk_enforced)).
+    /// A directory this transaction buffered is read from its write-back cache, which the engine trails until commit;
+    /// any other is read in place, out of the engine's page.
+    pub(super) fn walk(&self, path: &APath) -> AdbResult<Option<AKey>> {
+        let dirs = self.writer.dirs();
+
+        let mut akey = AKey::ROOT;
+        for name in path.names() {
+            // A buffered parent is authoritative; otherwise walk the engine.
+            let next = if dirs.dirty()
+                && let Some(found) =
+                    dirs.read(|buffered| buffered.get(&akey).map(|children| children.get(name.as_str()).copied()))
+            {
+                found
+            } else {
+                child_of(&self.data, akey, name.as_str())?
+            };
+
+            match next {
+                Some(child) => akey = child,
+                None => return Ok(None),
+            }
+        }
+
+        Ok(Some(akey))
+    }
+
+    /// Walks `path` down the directory tree with an `Access` check (and integrity verify) on every directory traversed.
+    /// `None` if a component along the way is missing.
+    #[cfg(feature = "permissions")]
+    fn walk_enforced(&self, path: &APath) -> AdbResult<Option<AKey>> {
+        let writer = self.writer;
+        let inodes = writer.txn().open_table(INODES_TABLE)?;
+
+        let mut akey = AKey::ROOT;
+        for name in path.names() {
+            // One inode decode per directory: the ACL authorizes the traversal (whether
+            // or not the directory blob is buffered) and, with the MAC, verifies an
+            // engine-read directory blob just below.
+            let (acl, mac, _sig) = read_meta(&inodes, writer.table(), akey)?;
+            perm::access::authorize(writer.principal(), akey, acl.as_ref(), Rights::Access)?;
+
+            // A directory buffered by this transaction's own writes is authoritative
+            // and trusted: read the child from it, past the engine and its integrity
+            // check (a buffered blob is sealed only at the commit-time flush).
+            if writer.dirs().dirty()
+                && let Some(found) = writer
+                    .dirs()
+                    .read(|dirs| dirs.get(&akey).map(|children| children.get(name.as_str()).copied()))
+            {
+                match found {
+                    Some(child) => akey = child,
+                    None => return Ok(None),
+                }
+
+                continue;
+            }
+
+            // Any other is read in place, out of the engine's page.
+            let Some(page) = self.data.get(u128::from(akey))? else {
+                return Ok(None);
+            };
+
+            // A tampered directory blob could redirect a name to another a-node, so
+            // verify each directory descended through.
+            self.check_mac(akey, page.value(), acl.as_ref(), mac)?;
+
+            let (kind, payload) = entry_split(page.value())?;
+            if kind != EntryKind::Dir {
+                return Ok(None);
+            }
+
+            match ArchivedDir::new(payload)?.get(name.as_str())? {
+                Some(child) => akey = child,
+                None => return Ok(None),
+            }
+        }
+
+        Ok(Some(akey))
+    }
+
+    /// Whether `akey` is a directory this transaction buffered.
+    fn buffers_dir(&self, akey: AKey) -> bool {
+        let dirs = self.writer.dirs();
+
+        dirs.dirty() && dirs.read(|buffered| buffered.contains_key(&akey))
+    }
+
+    /// Whether ACL enforcement applies — a protected database written as an
+    /// authenticated user, not an unrestricted handle. (A guest cannot write.)
+    #[cfg(feature = "permissions")]
+    fn enforced(&self) -> bool {
+        !matches!(self.writer.principal(), Principal::Unrestricted)
+    }
+
+    /// Verifies a-node `akey`'s integrity tag over `entry` and its current ACL, so a
+    /// writer's own read-back (through [`load_value_at`](WriteTxn::load_value_at) and the
+    /// mutable accessor) detects a blob altered outside the library rather than
+    /// silently returning — or re-sealing over — it. A no-op unless this handle is an
+    /// authenticated user holding the integrity key.
+    #[cfg(feature = "permissions")]
+    fn verify_entry(&self, akey: AKey, entry: &[u8]) -> AdbResult<()> {
+        if !matches!(self.writer.principal(), Principal::User(_)) {
+            return Ok(());
+        }
+
+        let inodes = self.writer.txn().open_table(INODES_TABLE)?;
+
+        self.verify_with(&inodes, akey, entry)
+    }
+
+    /// Verifies `akey`'s keyed MAC over `entry`, reading its ACL and MAC from an
+    /// already-open `$inodes` handle in a **single** decode (a write transaction
+    /// refuses a second open of the same table, so the handle is threaded through).
+    /// A no-op unless this handle is an authenticated user.
+    ///
+    /// The bound is the shape [`INODES_TABLE`] gives `$inodes`, byte slices for keys and values.
+    /// The engine names a borrowed key or value type by its `'static` form;
+    /// what a read returns still borrows the guard it comes through.
+    #[cfg(feature = "permissions")]
+    fn verify_with<R>(&self, inodes: &R, akey: AKey, entry: &[u8]) -> AdbResult<()>
+    where
+        R: ReadableTable<&'static [u8], &'static [u8]>, {
+        if !matches!(self.writer.principal(), Principal::User(_)) {
+            return Ok(());
+        }
+
+        let (acl, mac, _sig) = read_meta(inodes, self.writer.table(), akey)?;
+
+        self.check_mac(akey, entry, acl.as_ref(), mac)
+    }
+
+    /// Checks `akey`'s keyed MAC over `entry`, given its ACL and MAC the caller has
+    /// **already decoded**. A no-op unless this handle is an authenticated user — the
+    /// only writer that holds the key (a guest cannot write).
+    #[cfg(feature = "permissions")]
+    fn check_mac(&self, akey: AKey, entry: &[u8], acl: Option<&Acl>, mac: Option<[u8; 32]>) -> AdbResult<()> {
+        let Principal::User(session) = self.writer.principal() else {
+            return Ok(());
+        };
+
+        let acl = acl.map(|acl| acl.encode()).unwrap_or_default();
+        let expected = perm::integrity::mac_value(session.key(), self.writer.table(), akey, entry, &acl);
+
+        match mac {
+            Some(mac) if perm::integrity::ct_eq(&mac, &expected) => Ok(()),
+            _ => Err(AdbError::Tampered(format!(
+                "integrity check failed for an a-node in table '{}'",
+                self.writer.table()
+            ))),
+        }
+    }
+}
+
+impl Grab for OwnState<'_> {
+    fn resolve(&self, path: &APath) -> AdbResult<Option<AKey>> {
+        // Under `permissions`, an enforced handle walks with a per-directory ACL check.
+        #[cfg(feature = "permissions")]
+        if self.enforced() {
+            return self.walk_enforced(path);
+        }
+
+        // A reader on this transaction must see directories buffered by its own
+        // uncommitted writes, so the walk consults the write-back cache per segment.
+        self.walk(path)
+    }
+
+    fn entry_blob(&self, akey: AKey) -> AdbResult<Option<EntryBlob<'_>>> {
+        let dirs = self.writer.dirs();
+
+        // A directory buffered in this transaction has no engine blob yet;
+        // encode its cached child-map so a read (an `ls`) sees the current state.
+        if dirs.dirty()
+            && let Some(blob) =
+                dirs.read(|buffered| buffered.get(&akey).map(|children| dir_entry(&encode_dir(children))))
+        {
+            return Ok(Some(EntryBlob::owned(blob)));
+        }
+
+        // A file edited in this transaction lives in the buffer (trusted, sealed only
+        // at commit), so a read over this transaction's own state sees the edit.
+        if let Some(entry) = dirs.file_get(akey) {
+            return Ok(Some(EntryBlob::buffered(entry)));
+        }
+
+        // Any other entry is the engine's, borrowed in place for the span of the read.
+        Ok(self.data.get(u128::from(akey))?.map(EntryBlob::page))
+    }
+
+    fn entry_kind(&self, akey: AKey) -> AdbResult<Option<EntryKind>> {
+        // A buffered directory is known as one without being encoded,
+        // and a buffered file's tag is read where the buffer holds it.
+        if self.buffers_dir(akey) {
+            return Ok(Some(EntryKind::Dir));
+        }
+
+        if let Some(entry) = self.writer.dirs().file_get(akey) {
+            return Ok(Some(get_entry_kind(&entry)?));
+        }
+
+        // Any other entry's tag is read in place, out of the engine's page.
+        fetch_entry_kind(&self.data, akey)
+    }
+
+    fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>> {
+        let meta = self.writer.txn().open_table(META_TABLE)?;
+
+        registry::lookup(&meta, self.writer.table(), index)
+    }
+
+    fn scan_index(&self, entry: &IndexEntry, cols: &[u8]) -> AdbResult<Vec<AKey>> {
+        let index_table = self.writer.txn().open_table(INDEX_TABLE)?;
+
+        scan::scan_prefix(&index_table, entry.id(), cols, entry.def().unique())
+    }
+
+    fn affected_under(&self, pattern: &Pattern, root: &APath) -> AdbResult<Vec<AKey>> {
+        pattern.affected_entities(&self.data, root)
+    }
+
+    #[cfg(feature = "permissions")]
+    fn authorize(&self, akey: AKey, needed: Rights) -> AdbResult<()> {
+        if !self.enforced() {
+            return Ok(());
+        }
+
+        let inodes = self.writer.txn().open_table(INODES_TABLE)?;
+        let acl = read_acl(&inodes, self.writer.table(), akey)?;
+
+        perm::access::authorize(self.writer.principal(), akey, acl.as_ref(), needed)
+    }
+
+    #[cfg(feature = "permissions")]
+    fn verifies(&self, akey: AKey) -> bool {
+        // Only a writer holding the integrity key checks a tag, and never on an entry this transaction buffered:
+        // that is its own trusted state, whose tags are sealed only at the commit-time flush.
+        matches!(self.writer.principal(), Principal::User(_))
+            && !self.buffers_dir(akey)
+            && !self.writer.dirs().file_contains(akey)
+    }
+
+    #[cfg(feature = "permissions")]
+    fn verify(&self, akey: AKey, blob: &[u8]) -> AdbResult<()> {
+        if !self.verifies(akey) {
+            return Ok(());
+        }
+
+        self.verify_entry(akey, blob)
+    }
+
+    #[cfg(feature = "permissions")]
+    fn acl_of(&self, akey: AKey) -> AdbResult<Option<Acl>> {
+        let inodes = self.writer.txn().open_table(INODES_TABLE)?;
+
+        read_acl(&inodes, self.writer.table(), akey)
+    }
+
+    #[cfg(feature = "permissions")]
+    fn gid_of(&self, group: &str) -> AdbResult<Option<u32>> {
+        let meta = self.writer.txn().open_table(META_TABLE)?;
+
+        perm::store::gid_of(&meta, group)
+    }
+
+    #[cfg(feature = "permissions")]
+    fn user_name(&self, uid: u32) -> AdbResult<Option<String>> {
+        let meta = self.writer.txn().open_table(META_TABLE)?;
+
+        perm::store::name_of_user(&meta, uid)
+    }
+
+    #[cfg(feature = "permissions")]
+    fn group_name(&self, gid: u32) -> AdbResult<Option<String>> {
+        let meta = self.writer.txn().open_table(META_TABLE)?;
+
+        perm::store::name_of_group(&meta, gid)
+    }
+
+    #[cfg(feature = "entry-timestamps")]
+    fn record_access(&self, akey: AKey) {
+        // A writer deposits directly into the database-wide log; `commit` persists
+        // it in this same transaction.
+        self.writer
+            .inner()
+            .deposit_access(self.writer.table(), vec![(akey, timestamp_now())]);
+    }
+
+    #[cfg(feature = "entry-timestamps")]
+    fn timestamps_of(&self, akey: AKey) -> AdbResult<Option<NodeTimestamps>> {
+        let inodes = self.writer.txn().open_table(INODES_TABLE)?;
+
+        read_timestamps(&inodes, self.writer.table(), akey)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{data::Scalar, path::VPath, ArborDb};
+
+    #[test]
+    fn a_read_takes_the_buffered_entries_where_the_write_back_cache_holds_them() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let n = APath::parse("d/n").unwrap();
+
+        {
+            let w = table.write().unwrap();
+            w.store::<i64>("d/n", &1).unwrap();
+            w.commit().unwrap();
+        }
+
+        // On an index-free database, linking a child buffers its directory,
+        // and editing an existing file buffers its entry.
+        let w = table.write().unwrap();
+        w.store::<i64>("d/m", &2).unwrap();
+        w.put_scalar_at(&n, None, &VPath::root(), Scalar::I64(5)).unwrap();
+
+        let state = w.own_state().unwrap();
+        let dir = state.walk(&APath::parse("d").unwrap()).unwrap().unwrap();
+        let file = state.walk(&n).unwrap().unwrap();
+        let fresh = state.walk(&APath::parse("d/m").unwrap()).unwrap().unwrap();
+
+        // The write-back cache holds the directory and the edited file, but not the fresh file: it writes through.
+        assert!(state.buffers_dir(dir));
+        assert!(w.dirs().file_get(fresh).is_none());
+        let buffered = w.dirs().file_get(file).unwrap();
+
+        // The buffered file is shared, not copied; a directory is known as one without being encoded.
+        let blob = state.entry_blob(file).unwrap().unwrap();
+        assert_eq!(blob.as_ptr(), buffered.as_ptr());
+        assert_eq!(state.entry_kind(file).unwrap(), Some(EntryKind::File));
+        assert_eq!(state.entry_kind(dir).unwrap(), Some(EntryKind::Dir));
+
+        // Any other entry's kind is read from the engine's page.
+        assert_eq!(state.entry_kind(fresh).unwrap(), Some(EntryKind::File));
+        assert_eq!(state.entry_kind(AKey::generate()).unwrap(), None);
+
+        // Once the read is over, the transaction writes again.
+        drop(blob);
+        drop(state);
+
+        w.store::<i64>("d/o", &3).unwrap();
+        assert_eq!(w.get_as::<i64>("d/n", "").unwrap(), Some(5));
+        assert_eq!(w.get_as::<i64>("d/m", "").unwrap(), Some(2));
+    }
+}
