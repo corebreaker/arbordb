@@ -27,10 +27,10 @@ fn available() -> usize {
 
 /// Applies `job` to each of `items` and returns the results in `items` order.
 ///
-/// The batch is spread across as many threads as give each at least `per_thread` items, the calling thread among
-/// them; one too small for two threads runs on the calling thread alone. A thread the system refuses to spawn leaves
-/// its share to the others, so the batch always completes, and a panicking job resumes its panic on the calling
-/// thread.
+/// The batch is spread across as many threads as give each at least `per_thread` items, the calling thread among them;
+/// one too small for two threads runs on the calling thread alone. A `per_thread` of 0 counts as 1.
+/// A thread the system refuses to spawn leaves its share to the others, so the batch always completes,
+/// and a panicking job resumes its panic on the calling thread.
 pub(crate) fn map<T, R>(items: &[T], per_thread: usize, job: impl Fn(&T) -> R + Sync) -> Vec<R>
 where
     T: Sync,
@@ -41,6 +41,11 @@ where
     }
 
     // Each thread claims the next unclaimed item until none is left, so a faster core simply takes more of them.
+    //
+    // `work` captures shared references alone, which makes it `Copy`: each helper thread is handed a copy by value,
+    // and the calling thread then runs the original (clippy wants the value rather than a borrow while it is `Copy`).
+    // Should `work` ever own some state, lend it to the helpers as `&work` instead of handing each a clone,
+    // which would give every thread a state of its own.
     let next = AtomicUsize::new(0);
     let work = || {
         let mut done = Vec::new();
@@ -62,7 +67,7 @@ where
                 break;
             }
 
-            // The closure borrows only shared state, so each thread runs its own copy of it.
+            // Hands this helper a copy of `work`: see why it must stay `Copy` where it is defined.
             if let Ok(helper) = thread::Builder::new().spawn_scoped(scope, work) {
                 helpers.push(helper);
             }

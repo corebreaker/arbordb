@@ -22,7 +22,9 @@ const SEALS_PER_THREAD: usize = 16;
 pub(crate) struct Sealable<'a> {
     /// The a-node's key.
     pub(crate) akey:  AKey,
-    /// The a-node's stored entry: its kind tag, then its blob.
+    /// The a-node's stored entry, as [`entry_split`](crate::engine::entry_split) reads it:
+    /// its kind tag ([`EntryKind`](crate::engine::EntryKind)), then its blob. Both tags cover the whole entry,
+    /// so they bind the kind as well as the blob.
     pub(crate) entry: &'a [u8],
     /// The a-node's encoded ACL, empty when it has none.
     pub(crate) acl:   Vec<u8>,
