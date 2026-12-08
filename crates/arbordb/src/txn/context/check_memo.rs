@@ -55,10 +55,10 @@ impl CheckMemo {
 
     /// Records that the principal was granted `rights` on a-node `akey`, keeping the strongest grade granted so far.
     pub(in crate::txn) fn grant(&self, akey: AKey, rights: Rights) {
-        let mut granted = lock(&self.granted);
-        let strongest = granted.entry(akey).or_insert(rights);
-
-        *strongest = (*strongest).max(rights);
+        lock(&self.granted)
+            .entry(akey)
+            .and_modify(|strongest| *strongest = (*strongest).max(rights))
+            .or_insert(rights);
     }
 
     /// Forgets that a-node `akey` was verified: its entry was just written.
