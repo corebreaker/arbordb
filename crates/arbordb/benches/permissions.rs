@@ -17,14 +17,19 @@
 //! whose protected arm seals every a-node they write at the commit, as one batch:
 //! run them with the `parallel` feature as well, which spreads that batch across threads.
 //!
+//! `perm_wide_dir_edit`, `perm_wide_dir_store` and `perm_wide_dir_read` time whole transactions too,
+//! editing in place, overwriting or reading every value of one directory, at two sizes of it.
+//! A protected writer verifies that directory, and checks its principal's right on it, once in the transaction,
+//! not on every operation walking through it: the throughput of each arm stays flat as the directory grows.
+//!
 //! Run with: `cargo bench -p arbordb --features "derive permissions" --bench permissions`
 //! (and `--features "derive permissions parallel"` to seal across threads).
 
 mod common;
 use common::{ArborUserMut, User, RING};
 
-use arbordb::{ArborDb, Table};
-use criterion::{criterion_group, criterion_main, Criterion, Throughput};
+use arbordb::{data::LeafMut, ArborDb, Table};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use std::{
     hint::black_box,
     time::{Duration, Instant},
@@ -35,6 +40,19 @@ const BULK: usize = 1_024;
 
 /// How many directories a bulk store spreads its entities over.
 const BULK_DIRS: usize = 8;
+
+/// The sizes of the one directory whose every value a wide-directory transaction edits, overwrites or reads.
+const WIDE_SIZES: [usize; 2] = [1_024, 8_192];
+
+/// A wide-directory transaction: it does one operation on every value at the given paths, then commits.
+type WideTxn = fn(&Table, &[String], i64);
+
+/// The wide-directory groups, each named after the transaction it times.
+const WIDE_TXNS: [(&str, WideTxn); 3] = [
+    ("perm_wide_dir_edit", edit_all),
+    ("perm_wide_dir_store", store_all),
+    ("perm_wide_dir_read", read_all),
+];
 
 /// A [`RING`]-sized in-memory fixture, either promoted to a protected (master)
 /// database or left unprotected, populated in a single transaction.
@@ -79,6 +97,49 @@ impl Fixture {
         w.rm(path).expect("rm");
         w.commit().expect("commit");
     }
+
+    /// Stores `i` at the `i`-th of `paths`, in a transaction of its own: the untimed set-up of timed transactions.
+    fn seed(&self, paths: &[String]) {
+        let w = self.table.write().expect("begin write");
+        for (i, path) in paths.iter().enumerate() {
+            w.store::<i64>(path, &(i as i64)).expect("store");
+        }
+
+        w.commit().expect("commit");
+    }
+}
+
+/// Edits in place, through `fetch_mut`, every value at `paths` in one transaction of `table`, then commits.
+fn edit_all(table: &Table, paths: &[String], round: i64) {
+    let w = table.write().expect("begin write");
+    for (i, path) in paths.iter().enumerate() {
+        let value: LeafMut<'_, i64> = w.fetch_mut(black_box(path)).expect("fetch_mut").expect("present");
+        value.set(black_box(&(i as i64 + round))).expect("set");
+    }
+
+    w.commit().expect("commit");
+}
+
+/// Overwrites, through `store`, every value at `paths` in one transaction of `table`, then commits.
+fn store_all(table: &Table, paths: &[String], round: i64) {
+    let w = table.write().expect("begin write");
+    for (i, path) in paths.iter().enumerate() {
+        w.store::<i64>(black_box(path), black_box(&(i as i64 + round)))
+            .expect("store");
+    }
+
+    w.commit().expect("commit");
+}
+
+/// Reads, through the writer, every value at `paths` in one transaction of `table`, then commits.
+fn read_all(table: &Table, paths: &[String], _round: i64) {
+    let w = table.write().expect("begin write");
+    for path in paths {
+        let value: Option<i64> = w.load(black_box(path)).expect("load");
+        black_box(value);
+    }
+
+    w.commit().expect("commit");
 }
 
 fn permissions(c: &mut Criterion) {
@@ -223,6 +284,36 @@ fn permissions(c: &mut Criterion) {
                     elapsed
                 })
             });
+        }
+
+        group.finish();
+    }
+
+    // Edit in place, overwrite or read every value of one directory in one transaction, then commit,
+    // the directory holding a thousand values, then eight times as many. The protected arm verifies the directory,
+    // and checks its master's right on it, once in the transaction: an operation costs the same in either.
+    // The directory is seeded before each arm, untimed, and removed after it.
+    for (name, txn) in WIDE_TXNS {
+        let mut group = c.benchmark_group(name);
+        group.sample_size(10);
+
+        for size in WIDE_SIZES {
+            group.throughput(Throughput::Elements(size as u64));
+
+            let paths: Vec<String> = (0..size).map(|i| format!("wide/v{i}")).collect();
+            for (arm, fixture) in [("unprotected", &plain), ("protected", &protected)] {
+                fixture.seed(&paths);
+
+                let mut round = 0i64;
+                group.bench_with_input(BenchmarkId::new(arm, size), &paths, |b, paths| {
+                    b.iter(|| {
+                        round += 1;
+                        txn(&fixture.table, paths, round)
+                    })
+                });
+
+                fixture.remove("wide");
+            }
         }
 
         group.finish();

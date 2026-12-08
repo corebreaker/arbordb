@@ -2,7 +2,8 @@
 //!
 //! [`OwnState`] lends the reads of a [`WriteTxn`] the [`Grab`] primitives they run on:
 //! the path walk, with or without access checks, the entries and their kinds,
-//! and, under `permissions`, the writer's access and integrity checks.
+//! and, under `permissions`, the writer's access and integrity checks,
+//! each remembered for the rest of the transaction in its [`CheckMemo`](super::context::CheckMemo).
 
 use super::{grab::Grab, WriteTxn};
 
@@ -34,7 +35,7 @@ use redb::{ReadableTable, Table};
 
 #[cfg(feature = "entry-timestamps")]
 use crate::{
-    inode::{read_timestamps, NodeTimestamps, INODES_TABLE},
+    inode::{read_timestamps, InodeTable, NodeTimestamps, INODES_TABLE},
     time::timestamp_now,
 };
 
@@ -48,13 +49,17 @@ use crate::{
     perm::{self, Principal},
 };
 
+#[cfg(feature = "entry-timestamps")]
+use std::cell::OnceCell;
+
 /// One read over a write transaction's own uncommitted state:
 /// the [`Grab`] primitives every read through a [`WriteTxn`] runs on.
 ///
 /// It opens the transaction's data table once, for the span of the read:
 /// the path walk and every entry the read fetches share that handle, borrowing the engine's pages in place.
 /// A directory or a file this transaction buffered is read from its write-back cache instead,
-/// authoritative until the commit-time flush.
+/// authoritative until the commit-time flush. The `$inodes` table is opened on the first inode the read needs,
+/// and shared by the rest of it the same way: a read whose checks the transaction has all passed already opens none.
 /// The engine lets a write transaction hold one handle per table at a time, and every mutation opens its own,
 /// so an `OwnState` lives for one read only and never across a mutation.
 pub(crate) struct OwnState<'w> {
@@ -62,6 +67,9 @@ pub(crate) struct OwnState<'w> {
     writer: &'w WriteTxn,
     /// The data table, open for the span of the read.
     data:   Table<'w, u128, EntryBytes>,
+    /// The `$inodes` table, opened on the first inode the read needs and held for the rest of it.
+    #[cfg(feature = "entry-timestamps")]
+    inodes: OnceCell<InodeTable<'w>>,
 }
 
 impl<'w> OwnState<'w> {
@@ -70,7 +78,21 @@ impl<'w> OwnState<'w> {
         Ok(Self {
             data: writer.txn().open_table(data_def(writer.table()))?,
             writer,
+            #[cfg(feature = "entry-timestamps")]
+            inodes: OnceCell::new(),
         })
+    }
+
+    /// The `$inodes` table, opened on the first call and shared by every later one of this read.
+    #[cfg(feature = "entry-timestamps")]
+    fn inodes(&self) -> AdbResult<&InodeTable<'w>> {
+        if let Some(inodes) = self.inodes.get() {
+            return Ok(inodes);
+        }
+
+        let opened = self.writer.txn().open_table(INODES_TABLE)?;
+
+        Ok(self.inodes.get_or_init(|| opened))
     }
 
     /// Walks `path` down the directory tree with no access checks (see [`walk_enforced`](Self::walk_enforced)).
@@ -102,18 +124,27 @@ impl<'w> OwnState<'w> {
 
     /// Walks `path` down the directory tree with an `Access` check (and integrity verify) on every directory traversed.
     /// `None` if a component along the way is missing.
+    ///
+    /// Both checks are remembered for the rest of the transaction: a directory it has already checked is walked
+    /// through without reading its inode, nor hashing its blob, however many children it holds.
     #[cfg(feature = "permissions")]
     fn walk_enforced(&self, path: &APath) -> AdbResult<Option<AKey>> {
         let writer = self.writer;
-        let inodes = writer.txn().open_table(INODES_TABLE)?;
+        let checks = writer.checks();
 
         let mut akey = AKey::ROOT;
         for name in path.names() {
-            // One inode decode per directory: the ACL authorizes the traversal (whether
-            // or not the directory blob is buffered) and, with the MAC, verifies an
-            // engine-read directory blob just below.
-            let (acl, mac, _sig) = read_meta(&inodes, writer.table(), akey)?;
-            perm::access::authorize(writer.principal(), akey, acl.as_ref(), Rights::Access)?;
+            // The ACL authorizes the traversal, whether or not the directory blob is buffered.
+            // A directory not yet granted `Access` has its inode decoded once, for both its ACL
+            // and its MAC, which verifies an engine-read directory blob just below.
+            let mut meta = None;
+            if !checks.granted(akey, Rights::Access) {
+                let (acl, mac, _sig) = read_meta(self.inodes()?, writer.table(), akey)?;
+                perm::access::authorize(writer.principal(), akey, acl.as_ref(), Rights::Access)?;
+                checks.grant(akey, Rights::Access);
+
+                meta = Some((acl, mac));
+            }
 
             // A directory buffered by this transaction's own writes is authoritative
             // and trusted: read the child from it, past the engine and its integrity
@@ -138,8 +169,17 @@ impl<'w> OwnState<'w> {
 
             // A tampered directory blob could redirect a name to another a-node:
             // verify each directory descended through, unless this transaction wrote it straight through,
-            // its own state, trusted until the commit seals it.
-            if !writer.dirs().unsealed_contains(akey) {
+            // its own state, trusted until the commit seals it, or verified it already.
+            if !writer.dirs().unsealed_contains(akey) && !checks.verified(akey) {
+                let (acl, mac) = match meta {
+                    Some(meta) => meta,
+                    None => {
+                        let (acl, mac, _sig) = read_meta(self.inodes()?, writer.table(), akey)?;
+
+                        (acl, mac)
+                    }
+                };
+
                 self.check_mac(akey, page.value(), acl.as_ref(), mac)?;
             }
 
@@ -174,42 +214,22 @@ impl<'w> OwnState<'w> {
     /// Verifies a-node `akey`'s integrity tag over `entry` and its current ACL, so a
     /// writer's own read-back (through [`load_value_at`](WriteTxn::load_value_at) and the
     /// mutable accessor) detects a blob altered outside the library rather than
-    /// silently returning — or re-sealing over — it. A no-op unless this handle is an
-    /// authenticated user holding the integrity key.
+    /// silently returning — or re-sealing over — it. Its ACL and MAC come from a **single** decode of its inode.
+    /// A no-op unless this handle is an authenticated user holding the integrity key.
     #[cfg(feature = "permissions")]
     fn verify_entry(&self, akey: AKey, entry: &[u8]) -> AdbResult<()> {
         if !matches!(self.writer.principal(), Principal::User(_)) {
             return Ok(());
         }
 
-        let inodes = self.writer.txn().open_table(INODES_TABLE)?;
-
-        self.verify_with(&inodes, akey, entry)
-    }
-
-    /// Verifies `akey`'s keyed MAC over `entry`, reading its ACL and MAC from an
-    /// already-open `$inodes` handle in a **single** decode (a write transaction
-    /// refuses a second open of the same table, so the handle is threaded through).
-    /// A no-op unless this handle is an authenticated user.
-    ///
-    /// The bound is the shape [`INODES_TABLE`] gives `$inodes`, byte slices for keys and values.
-    /// The engine names a borrowed key or value type by its `'static` form;
-    /// what a read returns still borrows the guard it comes through.
-    #[cfg(feature = "permissions")]
-    fn verify_with<R>(&self, inodes: &R, akey: AKey, entry: &[u8]) -> AdbResult<()>
-    where
-        R: ReadableTable<&'static [u8], &'static [u8]>, {
-        if !matches!(self.writer.principal(), Principal::User(_)) {
-            return Ok(());
-        }
-
-        let (acl, mac, _sig) = read_meta(inodes, self.writer.table(), akey)?;
+        let (acl, mac, _sig) = read_meta(self.inodes()?, self.writer.table(), akey)?;
 
         self.check_mac(akey, entry, acl.as_ref(), mac)
     }
 
     /// Checks `akey`'s keyed MAC over `entry`, given its ACL and MAC the caller has
-    /// **already decoded**. A no-op unless this handle is an authenticated user — the
+    /// **already decoded**, and remembers a match for the rest of the transaction.
+    /// A no-op unless this handle is an authenticated user — the
     /// only writer that holds the key (a guest cannot write).
     #[cfg(feature = "permissions")]
     fn check_mac(&self, akey: AKey, entry: &[u8], acl: Option<&Acl>, mac: Option<[u8; 32]>) -> AdbResult<()> {
@@ -221,7 +241,11 @@ impl<'w> OwnState<'w> {
         let expected = perm::integrity::mac_value(session.key(), self.writer.table(), akey, entry, &acl);
 
         match mac {
-            Some(mac) if perm::integrity::ct_eq(&mac, &expected) => Ok(()),
+            Some(mac) if perm::integrity::ct_eq(&mac, &expected) => {
+                self.writer.checks().mark_verified(akey);
+
+                Ok(())
+            }
             _ => Err(AdbError::Tampered(format!(
                 "integrity check failed for an a-node in table '{}'",
                 self.writer.table()
@@ -298,14 +322,19 @@ impl Grab for OwnState<'_> {
 
     #[cfg(feature = "permissions")]
     fn authorize(&self, akey: AKey, needed: Rights) -> AdbResult<()> {
-        if !self.enforced() {
+        // A grade granted earlier in the transaction answers the check of any weaker one,
+        // until a change of the a-node's ACL forgets it.
+        let checks = self.writer.checks();
+        if !self.enforced() || checks.granted(akey, needed) {
             return Ok(());
         }
 
-        let inodes = self.writer.txn().open_table(INODES_TABLE)?;
-        let acl = read_acl(&inodes, self.writer.table(), akey)?;
+        let acl = read_acl(self.inodes()?, self.writer.table(), akey)?;
+        perm::access::authorize(self.writer.principal(), akey, acl.as_ref(), needed)?;
 
-        perm::access::authorize(self.writer.principal(), akey, acl.as_ref(), needed)
+        checks.grant(akey, needed);
+
+        Ok(())
     }
 
     #[cfg(feature = "permissions")]
@@ -313,10 +342,12 @@ impl Grab for OwnState<'_> {
         // Only a writer holding the integrity key checks a tag,
         // and never on an entry this transaction buffered or wrote straight through:
         // that is its own trusted state, whose tags are sealed only at commit.
+        // Nor on one it verified already: its entry and its ACL have not changed since.
         matches!(self.writer.principal(), Principal::User(_))
             && !self.buffers_dir(akey)
             && !self.writer.dirs().file_contains(akey)
             && !self.writer.dirs().unsealed_contains(akey)
+            && !self.writer.checks().verified(akey)
     }
 
     #[cfg(feature = "permissions")]
@@ -330,9 +361,7 @@ impl Grab for OwnState<'_> {
 
     #[cfg(feature = "permissions")]
     fn acl_of(&self, akey: AKey) -> AdbResult<Option<Acl>> {
-        let inodes = self.writer.txn().open_table(INODES_TABLE)?;
-
-        read_acl(&inodes, self.writer.table(), akey)
+        read_acl(self.inodes()?, self.writer.table(), akey)
     }
 
     #[cfg(feature = "permissions")]
@@ -367,9 +396,7 @@ impl Grab for OwnState<'_> {
 
     #[cfg(feature = "entry-timestamps")]
     fn timestamps_of(&self, akey: AKey) -> AdbResult<Option<NodeTimestamps>> {
-        let inodes = self.writer.txn().open_table(INODES_TABLE)?;
-
-        read_timestamps(&inodes, self.writer.table(), akey)
+        read_timestamps(self.inodes()?, self.writer.table(), akey)
     }
 }
 

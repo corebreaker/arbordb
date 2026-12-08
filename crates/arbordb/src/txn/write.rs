@@ -44,6 +44,9 @@ use crate::{
 
 use super::context::WriteBuffer;
 
+#[cfg(feature = "permissions")]
+use super::context::CheckMemo;
+
 /// Deletes every value owned by `uid` in `table`, within `txn`, bypassing ACL
 /// checks (the caller must already be an authorized administrator). Used by user
 /// removal so that no value is left orphaned.
@@ -54,7 +57,8 @@ pub(crate) fn reap_owned_in(txn: &WriteTransaction, table: &str, uid: u32, princ
     // Reaping writes straight through the engine (buffering off), so each unlink lands at once,
     // and every directory it changes is sealed once, at the end.
     let dirs = WriteBuffer::new(false);
-    let mut ctx = Context::new(&mut data, &mut inodes, table, principal, &dirs);
+    let checks = CheckMemo::default();
+    let mut ctx = Context::new(&mut data, &mut inodes, table, principal, &dirs, &checks);
 
     ctx.reap_owned(uid)?;
     ctx.seal_unsealed()
@@ -93,6 +97,13 @@ pub struct WriteTxn {
     /// The identity performing the writes; drives ACL enforcement.
     #[cfg(feature = "permissions")]
     principal: Arc<Principal>,
+
+    /// The checks this transaction has passed — the a-nodes whose integrity it verified,
+    /// and the strongest grade its principal was granted on each a-node — remembered for its whole life
+    /// and shared by every mutation and every read of it, so that each a-node is verified once,
+    /// however many operations walk through it (see [`CheckMemo`]).
+    #[cfg(feature = "permissions")]
+    checks: CheckMemo,
 }
 
 impl WriteTxn {
@@ -114,6 +125,8 @@ impl WriteTxn {
             keeps_null_distinct: AtomicBool::new(false),
             #[cfg(feature = "permissions")]
             principal,
+            #[cfg(feature = "permissions")]
+            checks: CheckMemo::default(),
         }
     }
 
@@ -153,6 +166,12 @@ impl WriteTxn {
         &self.principal
     }
 
+    /// The checks this transaction has passed, remembered for its whole life.
+    #[cfg(feature = "permissions")]
+    pub(super) fn checks(&self) -> &CheckMemo {
+        &self.checks
+    }
+
     /// The database-wide shared state.
     #[cfg(feature = "entry-timestamps")]
     pub(super) fn inner(&self) -> &DbInner {
@@ -163,14 +182,14 @@ impl WriteTxn {
     /// the buffer-aware walk plus a kind probe from the entry's tag alone —
     /// so `fetch_mut` opens the data table once rather than twice.
     ///
-    /// The walk performs no access checks; under `permissions` it is used only to find
-    /// a file's identity and kind, and the enforced re-resolution on the write itself
-    /// (see [`put_scalar_into`](super::context::table::put_scalar_into)) is what checks
-    /// the ACLs.
+    /// The walk is the one every read of the transaction takes: under `permissions`, it checks `Access` on each
+    /// directory it traverses and the integrity of each one it reads out of the engine, so that the key it finds may
+    /// stand for those checks as the hint of the writes through the cursor
+    /// (see [`put_scalar_into`](super::context::table::put_scalar_into)).
     fn resolve_with_kind(&self, path: &APath) -> AdbResult<(Option<AKey>, Option<EntryKind>)> {
         let state = self.own_state()?;
 
-        let Some(akey) = state.walk(path)? else {
+        let Some(akey) = state.resolve(path)? else {
             return Ok((None, None));
         };
 
@@ -243,10 +262,10 @@ impl WriteTxn {
     /// Registered indexes are maintained across either path.
     ///
     /// `hint` is an a-node key the caller already resolved for `path`, paired with the
-    /// transaction's structural-change count at that moment — a mutable accessor from
+    /// transaction's resolution epoch at that moment — a mutable accessor from
     /// [`fetch_mut`](Self::fetch_mut) supplies one so the common in-place patch skips
-    /// re-walking the directory tree; it is trusted only while that count is unchanged,
-    /// so an interleaved relink of `path` drops it (see [`table::put_scalar_into`]).
+    /// re-walking the directory tree; it is trusted only while that epoch is unchanged,
+    /// so an interleaved relink of `path`, or an ACL change, drops it (see [`table::put_scalar_into`]).
     pub(crate) fn put_scalar_at(
         &self,
         path: &APath,
@@ -259,19 +278,23 @@ impl WriteTxn {
         })
     }
 
-    /// The transaction's structural-change count — every `name → child` relink bumps
-    /// it. A mutable accessor from [`fetch_mut`](Self::fetch_mut) captures it when
-    /// opened and passes its key hint to the in-place scalar patch only while the count
-    /// is unchanged, so an interleaved `mv`/`rm`/`store` makes the write re-resolve the
-    /// path instead of trusting a hint the relink may have repointed.
-    pub(crate) fn structure_epoch(&self) -> u64 {
-        self.dirs.structure_epoch()
+    /// The transaction's resolution epoch — every `name → child` relink bumps it, and under `permissions`
+    /// every ACL change. A mutable accessor from [`fetch_mut`](Self::fetch_mut) captures it when
+    /// opened and passes its key hint to the in-place scalar patch only while the epoch
+    /// is unchanged, so an interleaved `mv`/`rm`/`store` or `set_acl` makes the write re-resolve the
+    /// path instead of trusting a hint the relink may have repointed, or the ACL change closed.
+    pub(crate) fn resolution_epoch(&self) -> u64 {
+        self.dirs.resolution_epoch()
     }
 
     /// Opens a mutable accessor over the file at `path`, or `None` if absent. A scalar
     /// overwrite through the accessor that keeps the leaf's byte width patches the blob
     /// in place (no decode, no re-encode); a structural change still rewrites it. The
     /// accessor borrows the transaction, so drop it before `commit`.
+    ///
+    /// Under `permissions`, it walks `path` as a read does: a directory on it the principal may not traverse fails
+    /// with [`AdbError::PermissionDenied`], and one altered outside the library with [`AdbError::Tampered`].
+    /// Each read or write through the accessor verifies the file's integrity, and a write checks `Modify` on it too.
     pub fn fetch_mut<'t, A: AMut<'t>>(&'t self, path: impl IntoArborPath) -> AdbResult<Option<A>> {
         let apath = path.into_arbor_path()?;
 
@@ -281,8 +304,9 @@ impl WriteTxn {
         //
         // The resolution is cache-aware, so a file stored earlier in this same
         // transaction — its parent directory still buffered, not yet in the engine —
-        // is found here too. Under `permissions` it performs no access checks; the
-        // enforced re-resolution on the write itself is what checks the ACLs.
+        // is found here too. Under `permissions` it is the walk every read of the transaction takes:
+        // a path the principal may not traverse, or one through a directory altered outside the library,
+        // is refused here, and the hint stands for the checks it passed.
         let (resolved, kind) = self.resolve_with_kind(&apath)?;
 
         let akey = match (resolved, kind) {
@@ -293,9 +317,9 @@ impl WriteTxn {
             _ => return Ok(None),
         };
 
-        // Capture the structural-change count now, so a scalar patch through the cursor
-        // trusts its `akey` hint only while no interleaved relink has repointed `apath`.
-        let epoch = self.structure_epoch();
+        // Capture the resolution epoch now, so a scalar patch through the cursor trusts its `akey` hint
+        // only while no interleaved relink has repointed `apath`, nor any ACL change closed it.
+        let epoch = self.resolution_epoch();
         let cursor: Arc<dyn Writer + 't> = Arc::new(MutCursor::open(self, apath, akey, epoch));
 
         Ok(Some(A::open(cursor, VPath::root())))
@@ -308,8 +332,8 @@ impl WriteTxn {
         let state = self.own_state()?;
 
         // Buffer-aware walk, so a file under a directory created earlier in this
-        // transaction is found. No access checks — this is the writer's own read; the
-        // enforced walk runs on the write itself.
+        // transaction is found. No access checks — this is a mutable accessor's read of the file it is open on,
+        // whose path `fetch_mut` resolved through the enforced walk.
         let Some(akey) = state.walk(path)? else {
             return Ok(None);
         };
@@ -339,7 +363,14 @@ impl WriteTxn {
         let mut inodes = self.txn.open_table(INODES_TABLE)?;
 
         #[cfg(feature = "permissions")]
-        let mut ctx = Context::new(&mut data, &mut inodes, &self.table, self.principal.as_ref(), &self.dirs);
+        let mut ctx = Context::new(
+            &mut data,
+            &mut inodes,
+            &self.table,
+            self.principal.as_ref(),
+            &self.dirs,
+            &self.checks,
+        );
         #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
         let mut ctx = Context::new(&mut data, &mut inodes, &self.table, &self.dirs);
         #[cfg(not(feature = "entry-timestamps"))]
@@ -365,7 +396,14 @@ impl WriteTxn {
 
         let mut data = self.txn.open_table(data_def(&self.table))?;
         let mut inodes = self.txn.open_table(INODES_TABLE)?;
-        let mut ctx = Context::new(&mut data, &mut inodes, &self.table, self.principal.as_ref(), &self.dirs);
+        let mut ctx = Context::new(
+            &mut data,
+            &mut inodes,
+            &self.table,
+            self.principal.as_ref(),
+            &self.dirs,
+            &self.checks,
+        );
 
         table::chown_into(&mut ctx, &path, new_uid)
     }
@@ -394,7 +432,14 @@ impl WriteTxn {
 
         let mut data = self.txn.open_table(data_def(&self.table))?;
         let mut inodes = self.txn.open_table(INODES_TABLE)?;
-        let mut ctx = Context::new(&mut data, &mut inodes, &self.table, self.principal.as_ref(), &self.dirs);
+        let mut ctx = Context::new(
+            &mut data,
+            &mut inodes,
+            &self.table,
+            self.principal.as_ref(),
+            &self.dirs,
+            &self.checks,
+        );
 
         table::set_acl_into(&mut ctx, &path, |acl| match class {
             AclClass::User => acl.set_owner_rights(rights),
@@ -414,7 +459,14 @@ impl WriteTxn {
 
         let mut data = self.txn.open_table(data_def(&self.table))?;
         let mut inodes = self.txn.open_table(INODES_TABLE)?;
-        let mut ctx = Context::new(&mut data, &mut inodes, &self.table, self.principal.as_ref(), &self.dirs);
+        let mut ctx = Context::new(
+            &mut data,
+            &mut inodes,
+            &self.table,
+            self.principal.as_ref(),
+            &self.dirs,
+            &self.checks,
+        );
 
         table::set_acl_into(&mut ctx, &path, |acl| acl.add_group(gid))
     }
@@ -428,7 +480,14 @@ impl WriteTxn {
 
         let mut data = self.txn.open_table(data_def(&self.table))?;
         let mut inodes = self.txn.open_table(INODES_TABLE)?;
-        let mut ctx = Context::new(&mut data, &mut inodes, &self.table, self.principal.as_ref(), &self.dirs);
+        let mut ctx = Context::new(
+            &mut data,
+            &mut inodes,
+            &self.table,
+            self.principal.as_ref(),
+            &self.dirs,
+            &self.checks,
+        );
 
         table::set_acl_into(&mut ctx, &path, |acl| acl.remove_group(gid))
     }
@@ -523,7 +582,14 @@ impl WriteTxn {
 
         if indexes.is_empty() {
             #[cfg(feature = "permissions")]
-            let mut ctx = Context::new(&mut data, &mut inodes, &self.table, self.principal.as_ref(), &self.dirs);
+            let mut ctx = Context::new(
+                &mut data,
+                &mut inodes,
+                &self.table,
+                self.principal.as_ref(),
+                &self.dirs,
+                &self.checks,
+            );
             #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
             let mut ctx = Context::new(&mut data, &mut inodes, &self.table, &self.dirs);
             #[cfg(not(feature = "entry-timestamps"))]
@@ -540,7 +606,14 @@ impl WriteTxn {
             let (dirs, files) = self.dirs.take_and_disable();
             if !dirs.is_empty() || !files.is_empty() {
                 #[cfg(feature = "permissions")]
-                let mut ctx = Context::new(&mut data, &mut inodes, &self.table, self.principal.as_ref(), &self.dirs);
+                let mut ctx = Context::new(
+                    &mut data,
+                    &mut inodes,
+                    &self.table,
+                    self.principal.as_ref(),
+                    &self.dirs,
+                    &self.checks,
+                );
                 #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
                 let mut ctx = Context::new(&mut data, &mut inodes, &self.table, &self.dirs);
                 #[cfg(not(feature = "entry-timestamps"))]
@@ -560,7 +633,14 @@ impl WriteTxn {
         // maintenance keeps its shared borrow of the data table before and after.
         let result = {
             #[cfg(feature = "permissions")]
-            let mut ctx = Context::new(&mut data, &mut inodes, &self.table, self.principal.as_ref(), &self.dirs);
+            let mut ctx = Context::new(
+                &mut data,
+                &mut inodes,
+                &self.table,
+                self.principal.as_ref(),
+                &self.dirs,
+                &self.checks,
+            );
             #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
             let mut ctx = Context::new(&mut data, &mut inodes, &self.table, &self.dirs);
             #[cfg(not(feature = "entry-timestamps"))]
@@ -697,6 +777,8 @@ impl WriteTxn {
             keeps_null_distinct,
             #[cfg(feature = "permissions")]
             principal,
+            #[cfg(feature = "permissions")]
+            checks,
         } = self;
 
         // Flush the write-back cache and seal what this transaction wrote:
@@ -713,7 +795,7 @@ impl WriteTxn {
                 let mut inodes = txn.open_table(INODES_TABLE)?;
 
                 #[cfg(feature = "permissions")]
-                let mut ctx = Context::new(&mut data, &mut inodes, &table, principal.as_ref(), &dirs);
+                let mut ctx = Context::new(&mut data, &mut inodes, &table, principal.as_ref(), &dirs, &checks);
                 #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
                 let mut ctx = Context::new(&mut data, &mut inodes, &table, &dirs);
                 #[cfg(not(feature = "entry-timestamps"))]
@@ -916,7 +998,7 @@ mod tests {
             // would carry. Resolved through the transaction's own (cache-aware) surface
             // so it sees the just-stored file whose parent directory is still buffered.
             let akey = Grab::resolve(&w.own_state().unwrap(), &alice).unwrap().unwrap();
-            let epoch = w.structure_epoch();
+            let epoch = w.resolution_epoch();
 
             w.put_scalar_at(&alice, Some((akey, epoch)), &age, Scalar::I64(31))
                 .unwrap();
@@ -942,7 +1024,7 @@ mod tests {
             // was removed) is not trusted: the write resolves the path afresh and still
             // lands on the real file, exactly as the un-hinted path does.
             let stale = AKey::generate();
-            w.put_scalar_at(&alice, Some((stale, w.structure_epoch())), &age, Scalar::I64(31))
+            w.put_scalar_at(&alice, Some((stale, w.resolution_epoch())), &age, Scalar::I64(31))
                 .unwrap();
             w.commit().unwrap();
         }
@@ -965,13 +1047,13 @@ mod tests {
             w.store::<i64>("a/b", &30).unwrap();
 
             // The hint a mutable cursor would carry: the file's key and the
-            // structural-change count at the moment it was resolved.
+            // resolution epoch at the moment it was resolved.
             let akey = Grab::resolve(&w.own_state().unwrap(), &src).unwrap().unwrap();
-            let epoch = w.structure_epoch();
+            let epoch = w.resolution_epoch();
 
             // `mv` relinks that key to `c/d`; since an `AKey` is stable across renames
             // the hinted key is still live, but `a/b` no longer resolves to it. The
-            // bumped structural-change count invalidates the hint, so the write
+            // bumped resolution epoch invalidates the hint, so the write
             // re-resolves `a/b` afresh — recreating the file there — instead of silently
             // patching the moved `c/d` entry the hint still names.
             w.mv("a/b", "c/d").unwrap();
@@ -1048,5 +1130,68 @@ mod tests {
         for i in 0..count {
             assert_eq!(r.load::<i64>(format!("d/v{i}")).unwrap(), Some(i));
         }
+    }
+
+    #[cfg(feature = "permissions")]
+    #[test]
+    fn a_transaction_remembers_the_checks_it_passed_until_a_write_forgets_them() {
+        use crate::data::LeafMut;
+
+        let db = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
+        let table = db.open_table("t").unwrap();
+        {
+            let w = table.write().unwrap();
+            w.store("d/x", &1i64).unwrap();
+            w.store("d/y", &2i64).unwrap();
+            w.commit().unwrap();
+        }
+
+        let w = table.write().unwrap();
+        let key = |path: &str| {
+            let state = w.own_state().unwrap();
+
+            state.walk(&APath::parse(path).unwrap()).unwrap().unwrap()
+        };
+
+        let (dir, x, y) = (key("d"), key("d/x"), key("d/y"));
+
+        // A read verifies the directory it walks through and the value it reads, and remembers the grades it needed.
+        assert_eq!(w.load::<i64>("d/x").unwrap(), Some(1));
+        assert_eq!(w.load::<i64>("d/y").unwrap(), Some(2));
+        assert!(w.checks().verified(dir));
+        assert!(w.checks().verified(x));
+        assert!(w.checks().granted(dir, Rights::Access));
+        assert!(w.checks().granted(x, Rights::Access));
+        assert!(!w.checks().granted(x, Rights::Modify));
+
+        // An edit checks `Modify` on its value, then buffers it: the transaction's own state, no longer verified.
+        let value: LeafMut<'_, i64> = w.fetch_mut("d/x").unwrap().unwrap();
+        value.set(&10).unwrap();
+        assert!(!w.checks().verified(x));
+        assert!(w.checks().granted(x, Rights::Modify));
+
+        // An overwrite writes its value straight through: it forgets that it was verified, and keeps its grades.
+        w.store("d/y", &20i64).unwrap();
+        assert!(!w.checks().verified(y));
+        assert!(w.checks().granted(y, Rights::Modify));
+
+        // An ACL change forgets every check of its a-node, and stales the key of every mutable accessor.
+        let epoch = w.resolution_epoch();
+        w.set_acl("d", AclClass::Other, Rights::None).unwrap();
+        assert!(!w.checks().verified(dir));
+        assert!(!w.checks().granted(dir, Rights::Access));
+        assert!(w.resolution_epoch() > epoch);
+
+        // The next walk through the directory checks it again, against its new ACL and the seal that ACL brought.
+        assert_eq!(w.get_as::<i64>("d/x", "").unwrap(), Some(10));
+        assert!(w.checks().verified(dir));
+        assert!(w.checks().granted(dir, Rights::Access));
+
+        // A removal forgets every check of the a-node it removes.
+        w.rm("d/y").unwrap();
+        assert!(!w.checks().granted(y, Rights::Access));
+
+        drop(value);
+        w.commit().unwrap();
     }
 }

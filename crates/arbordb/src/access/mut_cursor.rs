@@ -26,21 +26,21 @@ pub(crate) struct MutCursor<'t> {
     /// The access path of the file this cursor operates on.
     apath: APath,
     /// The a-node key `fetch_mut` resolved for `apath` — a hint that lets the in-place
-    /// scalar patch skip re-walking the directory tree. Passed on only while the
-    /// transaction's structural-change count still matches [`epoch`](Self::epoch), so a
-    /// path removed or relinked since falls back to a fresh resolve.
+    /// scalar patch skip re-walking the directory tree, and under `permissions` re-checking it.
+    /// Passed on only while the transaction's resolution epoch still matches [`epoch`](Self::epoch),
+    /// so a path removed, relinked or closed by an ACL change since falls back to a fresh resolve.
     akey:  AKey,
-    /// The transaction's structural-change count when this cursor was opened. The key
+    /// The transaction's resolution epoch when this cursor was opened. The key
     /// hint is passed to the in-place scalar patch only while this still matches the
-    /// transaction's current count — an interleaved `mv`/`rm`/`store` bumps it, so the
+    /// transaction's current epoch — an interleaved `mv`/`rm`/`store` or ACL change bumps it, so the
     /// write re-resolves `apath` afresh instead of trusting a hint the relink may have
-    /// repointed.
+    /// repointed, or the ACL change closed.
     epoch: u64,
 }
 
 impl<'t> MutCursor<'t> {
     /// Opens a cursor over the file at `apath`, whose a-node `fetch_mut` resolved to
-    /// `akey` at structural-change count `epoch`.
+    /// `akey` at resolution epoch `epoch`.
     pub(crate) fn open(txn: &'t WriteTxn, apath: APath, akey: AKey, epoch: u64) -> Self {
         Self {
             txn,

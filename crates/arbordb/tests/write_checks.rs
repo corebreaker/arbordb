@@ -1,0 +1,299 @@
+//! A protected write transaction remembers the checks it passes for its whole life — the integrity of each a-node it
+//! verified, and the grade its principal was granted on each — so editing, overwriting or reading many values under
+//! one directory verifies that directory once, not once per operation. What it remembers never outlives what it
+//! covers: a blob altered at rest is caught by the first read of a fresh transaction, and an ACL changed earlier in a
+//! transaction is enforced on every later operation of it, including a write through a mutable accessor opened before
+//! the change.
+
+#![cfg(feature = "permissions")]
+
+use arbordb::{
+    acl::{AclClass, Rights},
+    data::LeafMut,
+    AdbError,
+    ArborDb,
+};
+
+use redb::{Database, ReadableTable, TableDefinition};
+use std::path::{Path, PathBuf};
+
+/// The data table backing the `"t"` table — an `AKey` (`u128`) to an entry blob.
+const DATA: TableDefinition<u128, &'static [u8]> = TableDefinition::new("t");
+
+/// How many values each test stores under one directory.
+const COUNT: i64 = 64;
+
+/// The text stored in the file the tamper of a value alters, distinctive enough to find its blob.
+const TEXT: &str = "payload_gamma";
+
+fn tmp_db() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.redb");
+
+    (dir, path)
+}
+
+/// The path of the `i`-th value: all of them sit in one directory, whose blob alone holds their names.
+fn value_path(i: i64) -> String {
+    format!("dir_alpha/value_{i}")
+}
+
+/// The path of the file holding [`TEXT`], in the same directory.
+const TEXT_PATH: &str = "dir_alpha/text";
+
+/// Creates a protected database at `path`, its master authenticated by the password `pw`,
+/// with the values `0..COUNT` and the text file stored in table `t`.
+fn seed(path: &Path) {
+    let db = ArborDb::create(path).unwrap().change_password("pw").unwrap();
+    let w = db.open_table("t").unwrap().write().unwrap();
+    for i in 0..COUNT {
+        w.store(value_path(i), &i).unwrap();
+    }
+
+    w.store(TEXT_PATH, &String::from(TEXT)).unwrap();
+    w.commit().unwrap();
+}
+
+/// Opens the database at `path` as its master.
+fn open_master(path: &Path) -> ArborDb {
+    ArborDb::open_with_authentication(path, "master", "pw").unwrap()
+}
+
+/// Flips the last byte of the first data-table entry whose blob contains `needle` —
+/// exactly the reach an attacker holding only redb (and not the integrity key) has.
+fn tamper_entry_containing(path: &Path, needle: &[u8]) {
+    let db = Database::open(path).unwrap();
+    let txn = db.begin_write().unwrap();
+    {
+        let mut table = txn.open_table(DATA).unwrap();
+
+        let mut found = None;
+        for item in table.iter().unwrap() {
+            let (key, value) = item.unwrap();
+            if value.value().windows(needle.len()).any(|window| window == needle) {
+                found = Some(key.value());
+                break;
+            }
+        }
+
+        let key = found.expect("no data entry contained the needle");
+        if let Some(mut data) = table.get_mut(key).unwrap() {
+            let mut bytes = data.value().to_vec();
+            let last = bytes.len() - 1;
+            bytes[last] ^= 0x01;
+            data.insert(bytes.as_slice()).unwrap();
+        }
+    }
+    txn.commit().unwrap();
+}
+
+/// Reads, edits and overwrites every value in one transaction of `db`, which so checks the directory they sit in
+/// on every operation, and leaves the `i`-th holding `i + 2`.
+fn work_through(db: &ArborDb) {
+    let w = db.open_table("t").unwrap().write().unwrap();
+    for i in 0..COUNT {
+        assert_eq!(w.load::<i64>(value_path(i)).unwrap(), Some(i));
+
+        let value: LeafMut<'_, i64> = w.fetch_mut(value_path(i)).unwrap().unwrap();
+        value.set(&(i + 1)).unwrap();
+    }
+
+    for i in 0..COUNT {
+        w.store(value_path(i), &(i + 2)).unwrap();
+    }
+
+    w.commit().unwrap();
+}
+
+#[test]
+fn a_directory_altered_at_rest_is_caught_by_the_first_operation_of_a_fresh_transaction() {
+    let (_dir, path) = tmp_db();
+    seed(&path);
+
+    // A transaction walks through the directory on every operation, and checks it once.
+    work_through(&open_master(&path));
+
+    // The directory blob alone holds the names of the values.
+    tamper_entry_containing(&path, b"value_0");
+
+    // A fresh transaction remembers nothing of the last one, so each of its operations walking through the directory
+    // verifies it again, and refuses it: none trusts what the first one failed to verify.
+    let db = open_master(&path);
+    let w = db.open_table("t").unwrap().write().unwrap();
+
+    assert!(matches!(w.load::<i64>(value_path(1)), Err(AdbError::Tampered(_))));
+    assert!(matches!(w.get_as::<i64>(value_path(2), ""), Err(AdbError::Tampered(_))));
+    assert!(matches!(
+        w.fetch_mut::<LeafMut<'_, i64>>(value_path(3)),
+        Err(AdbError::Tampered(_))
+    ));
+    assert!(matches!(w.store(value_path(4), &0i64), Err(AdbError::Tampered(_))));
+    assert!(matches!(w.store("dir_alpha/fresh", &0i64), Err(AdbError::Tampered(_))));
+    drop(w);
+
+    // So does a read transaction.
+    let r = db.open_table("t").unwrap().read().unwrap();
+    assert!(matches!(r.load::<i64>(value_path(5)), Err(AdbError::Tampered(_))));
+}
+
+#[test]
+fn a_value_altered_at_rest_is_caught_by_the_first_operation_of_a_fresh_transaction_that_reads_it() {
+    let (_dir, path) = tmp_db();
+    seed(&path);
+
+    {
+        let db = open_master(&path);
+        work_through(&db);
+
+        let w = db.open_table("t").unwrap().write().unwrap();
+        assert_eq!(w.load::<String>(TEXT_PATH).unwrap(), Some(String::from(TEXT)));
+    }
+
+    tamper_entry_containing(&path, TEXT.as_bytes());
+
+    let db = open_master(&path);
+    let w = db.open_table("t").unwrap().write().unwrap();
+
+    // The directory is intact, so a mutable accessor opens on the value, whose kind alone it reads;
+    // each read or write through it verifies the value first, and refuses it.
+    let text: LeafMut<'_, String> = w.fetch_mut(TEXT_PATH).unwrap().unwrap();
+    assert!(matches!(text.get(), Err(AdbError::Tampered(_))));
+    assert!(matches!(
+        text.set(&String::from("payload_delta")),
+        Err(AdbError::Tampered(_))
+    ));
+    drop(text);
+
+    // An overwrite reads the value it replaces, and a read verifies it, however many times.
+    assert!(matches!(
+        w.store(TEXT_PATH, &String::from("other")),
+        Err(AdbError::Tampered(_))
+    ));
+    assert!(matches!(w.load::<String>(TEXT_PATH), Err(AdbError::Tampered(_))));
+    assert!(matches!(w.load::<String>(TEXT_PATH), Err(AdbError::Tampered(_))));
+
+    // The values beside it, under the same directory, are still read and written.
+    assert_eq!(w.load::<i64>(value_path(0)).unwrap(), Some(2));
+    w.store(value_path(0), &-1i64).unwrap();
+}
+
+#[test]
+fn an_acl_change_earlier_in_a_transaction_is_enforced_on_every_later_operation_of_it() {
+    let (_dir, path) = tmp_db();
+
+    ArborDb::create(&path)
+        .unwrap()
+        .change_password("pw")
+        .unwrap()
+        .add_user("alice", "alice-pw", false)
+        .unwrap();
+
+    let alice = ArborDb::open_with_authentication(&path, "alice", "alice-pw").unwrap();
+    let table = alice.open_table("t").unwrap();
+    {
+        let w = table.write().unwrap();
+        for i in 0..COUNT {
+            w.store(value_path(i), &i).unwrap();
+        }
+
+        w.commit().unwrap();
+    }
+
+    let w = table.write().unwrap();
+
+    // Alice owns the directory: every operation under it is granted, and the grants are remembered.
+    for i in 0..COUNT {
+        assert_eq!(w.load::<i64>(value_path(i)).unwrap(), Some(i));
+    }
+
+    let opened: LeafMut<'_, i64> = w.fetch_mut(value_path(0)).unwrap().unwrap();
+    opened.set(&-1).unwrap();
+    w.store(value_path(1), &-1i64).unwrap();
+
+    // Then she takes every right on it from herself.
+    w.set_acl("dir_alpha", AclClass::User, Rights::None).unwrap();
+
+    // No operation of the transaction may walk through the directory any longer, a read, an edit or an overwrite,
+    // nor may the accessor opened before the change write through the key it resolved then.
+    assert!(matches!(
+        w.load::<i64>(value_path(2)),
+        Err(AdbError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        w.get_as::<i64>(value_path(3), ""),
+        Err(AdbError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        w.fetch_mut::<LeafMut<'_, i64>>(value_path(4)),
+        Err(AdbError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        w.store(value_path(5), &0i64),
+        Err(AdbError::PermissionDenied(_))
+    ));
+    assert!(matches!(opened.set(&-2), Err(AdbError::PermissionDenied(_))));
+
+    // Nor may she give the rights back: changing an ACL needs `Modify` on its a-node.
+    assert!(matches!(
+        w.set_acl("dir_alpha", AclClass::User, Rights::Delete),
+        Err(AdbError::PermissionDenied(_))
+    ));
+}
+
+#[test]
+fn a_mutable_accessor_cannot_open_on_a_value_under_a_directory_its_principal_may_not_traverse() {
+    let (_dir, path) = tmp_db();
+
+    {
+        let master = ArborDb::create(&path).unwrap().change_password("pw").unwrap();
+        master.add_user("alice", "alice-pw", false).unwrap();
+        master.add_user("bob", "bob-pw", false).unwrap();
+    }
+
+    {
+        let alice = ArborDb::open_with_authentication(&path, "alice", "alice-pw").unwrap();
+        let w = alice.open_table("t").unwrap().write().unwrap();
+        w.store("private/value", &7i64).unwrap();
+        w.set_acl("private", AclClass::Other, Rights::None).unwrap();
+        w.commit().unwrap();
+    }
+
+    // Bob may not traverse Alice's directory: opening a mutable accessor walks through it as every read does,
+    // and is refused there, so no read nor write through one can reach the value behind it.
+    let bob = ArborDb::open_with_authentication(&path, "bob", "bob-pw").unwrap();
+    let w = bob.open_table("t").unwrap().write().unwrap();
+    assert!(matches!(
+        w.fetch_mut::<LeafMut<'_, i64>>("private/value"),
+        Err(AdbError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        w.load::<i64>("private/value"),
+        Err(AdbError::PermissionDenied(_))
+    ));
+}
+
+#[test]
+fn a_write_through_a_mutable_accessor_follows_its_path_once_it_is_relinked() {
+    let (_dir, path) = tmp_db();
+    seed(&path);
+
+    let db = open_master(&path);
+    let table = db.open_table("t").unwrap();
+    {
+        let w = table.write().unwrap();
+        let value: LeafMut<'_, i64> = w.fetch_mut(value_path(0)).unwrap().unwrap();
+        value.set(&100).unwrap();
+
+        // The accessor's key moves with the value; its path now names nothing, so a write through it re-resolves
+        // the path, and creates a value there, rather than patching the one moved away.
+        w.mv(value_path(0), "moved").unwrap();
+        value.set(&200).unwrap();
+
+        drop(value);
+        w.commit().unwrap();
+    }
+
+    let r = table.read().unwrap();
+    assert_eq!(r.load::<i64>("moved").unwrap(), Some(100));
+    assert_eq!(r.load::<i64>(value_path(0)).unwrap(), Some(200));
+}
