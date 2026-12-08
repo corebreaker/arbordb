@@ -112,14 +112,16 @@ The root is `AKey::ROOT`. A file's value is never shredded — it is one blob. r
 
 **Filesystem API + caching.** Public ops `ls` / `mv` (relink, O(1), identity preserved) /
 `cp` (deep copy under fresh AKeys) / `mkdir` / `rm` (cascade), plus value ops `store` / `load` / `get` / `kind`.
-A per-table `PathCache` — a path LRU (`APath → AKey`)
-and a blob LRU (`AKey →` a private `Arc<[u8]>` copy of an entry within a size limit:
+A per-table `PathCache` — a path LRU (`APath → AKey`),
+a blob LRU (`AKey →` a private `Arc<[u8]>` copy of an entry within a size limit:
 by default ≤ 64 KiB each and 32 MiB per table, counting a fixed bookkeeping cost per entry,
-both set through `ArborDb::builder()`) — amortizes resolution and hot reads,
+both set through `ArborDb::builder()`) and a kind LRU (`AKey → EntryKind`) — amortizes resolution and hot reads,
 kept coherent by a DB-wide generation counter + a `version_lock` (StratoDb-style).
 Each LRU holds a **single** generation: a commit bumps the generation and retires every table's caches at once,
 and a snapshot older than the caches neither reads nor fills them.
 A miss (or a larger entry) borrows the redb page in place for the span of the read (`engine::EntryBlob`).
+A read that needs nothing but a kind — `kind`, `exists`, each child of an `ls` —
+reads the entry's tag in place on a miss and caches the kind alone: a listing never copies a child into the blob cache.
 Writers never use the caches:
 each read through a `WriteTxn` runs over an `OwnState` (`txn/own_state.rs`) that opens the data table once for its span
 and borrows the pages in place too,

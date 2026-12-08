@@ -1,12 +1,13 @@
-//! [`PathCache`]: one table's caches — path resolutions, entry blobs up to a size
-//! limit and, on a protected database, inode bytes and MAC verifications — each
-//! holding a single database generation (see [`Generational`]).
+//! [`PathCache`]: one table's caches — path resolutions, entry blobs up to a size limit, a-node kinds and,
+//! on a protected database, inode bytes and MAC verifications —
+//! each holding a single database generation (see [`Generational`]).
 
 use super::{
     generational::{Generational, Retired},
     BlobCacheLimits,
 };
 use crate::{
+    entry::EntryKind,
     error::{AdbError, AdbResult},
     path::APath,
     AKey,
@@ -26,6 +27,9 @@ use std::{
 /// Capacity of the path-resolution cache, in entries.
 const PATH_CAPACITY: usize = 64 * 1024;
 
+/// Capacity of the kind cache, in entries.
+const KIND_CAPACITY: usize = 64 * 1024;
+
 /// Capacity of the inode-bytes cache, in entries (protected databases only).
 #[cfg(feature = "permissions")]
 const INODE_CAPACITY: usize = 16 * 1024;
@@ -44,6 +48,9 @@ pub(crate) struct PathCache {
     /// Which entries the blob cache keeps a copy of. Any other is read in place, out
     /// of the engine's page, on every read — and never copied.
     blob_limits: BlobCacheLimits,
+    /// The kind cache (`AKey` → [`EntryKind`]): the kind of each a-node read from its entry's tag alone,
+    /// so that a read needing nothing else — `kind`, `exists`, each child of an `ls` — never copies the entry.
+    kinds:       Mutex<Generational<AKey, EntryKind>>,
 
     /// The inode-bytes cache (`AKey` → raw `$inodes` blob). Holds only the undecoded,
     /// principal-independent metadata bytes, so it is sound to share across
@@ -74,6 +81,7 @@ impl PathCache {
                     .with_budget(limits.size, |blob: &Arc<[u8]>| BlobCacheLimits::weight(blob.len())),
             ),
             blob_limits:                                   limits,
+            kinds:                                         Mutex::new(Generational::new(KIND_CAPACITY)),
             #[cfg(feature = "permissions")]
             inodes:                                        Mutex::new(Generational::new(INODE_CAPACITY)),
             #[cfg(feature = "permissions")]
@@ -108,6 +116,16 @@ impl PathCache {
     /// [admits](Self::admits_blob).
     pub(crate) fn put_blob(&self, generation: u64, akey: AKey, blob: Arc<[u8]>) -> AdbResult<()> {
         self.put(&self.blobs, generation, akey, blob)
+    }
+
+    /// The cached kind of `akey` under `generation`, if present.
+    pub(crate) fn get_kind(&self, generation: u64, akey: AKey) -> AdbResult<Option<EntryKind>> {
+        self.lookup(&self.kinds, generation, &akey, |kind| *kind)
+    }
+
+    /// Caches the kind of `akey`, read under `generation` from its entry's tag.
+    pub(crate) fn put_kind(&self, generation: u64, akey: AKey, kind: EntryKind) -> AdbResult<()> {
+        self.put(&self.kinds, generation, akey, kind)
     }
 
     /// The cached raw inode blob for `akey` under `generation`, if present.
@@ -147,6 +165,7 @@ impl PathCache {
         // dropped only at the end, with no lock held.
         let _paths = Self::retire_one(&self.paths, generation);
         let _blobs = Self::retire_one(&self.blobs, generation);
+        let _kinds = Self::retire_one(&self.kinds, generation);
 
         #[cfg(feature = "permissions")]
         let _inodes = Self::retire_one(&self.inodes, generation);
@@ -232,6 +251,12 @@ impl PathCache {
     pub(crate) fn blob_generation(&self) -> u64 {
         self.blobs.lock().unwrap().generation()
     }
+
+    /// The number of cached kinds.
+    #[cfg(test)]
+    pub(crate) fn kind_count(&self) -> usize {
+        self.kinds.lock().unwrap().len()
+    }
 }
 
 #[cfg(test)]
@@ -299,6 +324,7 @@ mod tests {
 
         cache.put_path(1, path.clone(), akey).unwrap();
         cache.put_blob(1, akey, blob(8)).unwrap();
+        cache.put_kind(1, akey, EntryKind::File).unwrap();
 
         #[cfg(feature = "permissions")]
         {
@@ -309,6 +335,7 @@ mod tests {
         assert!(cache.serves(1));
         assert_eq!(cache.get_path(1, &path).unwrap(), Some(akey));
         assert_eq!(cache.blob_usage(), (1, BlobCacheLimits::weight(8)));
+        assert_eq!(cache.get_kind(1, akey).unwrap(), Some(EntryKind::File));
 
         cache.retire(2);
 
@@ -317,8 +344,10 @@ mod tests {
         assert!(cache.serves(2));
         assert_eq!(cache.blob_generation(), 2);
         assert_eq!(cache.blob_usage(), (0, 0));
+        assert_eq!(cache.kind_count(), 0);
         assert_eq!(cache.get_path(1, &path).unwrap(), None);
         assert_eq!(cache.get_path(2, &path).unwrap(), None);
+        assert_eq!(cache.get_kind(1, akey).unwrap(), None);
 
         #[cfg(feature = "permissions")]
         {
