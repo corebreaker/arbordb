@@ -69,6 +69,11 @@ jobs:
             blank-line-separated statement groups and section separators in tests; the redb
             engine kept fully opaque (no `redb::` type in the public API).
 
+            Write everything you post on GitHub in English:
+            the review, its inline comments, and the progress comment you keep updated while you work,
+            from its first update to its last.
+            The French that `CLAUDE.md` asks for is for the conversation with the user only, never for GitHub.
+
             Review PR #${{ github.event.issue.number }}:
 
             1. Fetch the full diff via `gh pr diff ${{ github.event.issue.number }}` and the
@@ -198,6 +203,11 @@ jobs:
             `AdbError` (never `anyhow` or `Box<dyn Error>`); no `unwrap` in production code;
             blank-line-separated statement groups and section separators in tests; the redb
             engine kept fully opaque (no `redb::` type in the public API).
+
+            Write everything you post on GitHub in English:
+            the review, its inline comments, and the progress comment you keep updated while you work,
+            from its first update to its last.
+            The French that `CLAUDE.md` asks for is for the conversation with the user only, never for GitHub.
 
             Review PR #${{ github.event.issue.number }}:
 

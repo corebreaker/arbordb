@@ -2,7 +2,10 @@
 
 ## Language
 
-All communication with the user is in **French**. Code, identifiers, comments, doc-strings, commit messages, and test names stay in **English**.
+All communication with the user, in the conversation, is in **French**.
+Code, identifiers, comments, doc-strings, commit messages, and test names stay in **English**,
+and so does everything written on GitHub: issues, pull requests, reviews, and every comment on them,
+the review bot's progress comment included.
 
 ---
 
