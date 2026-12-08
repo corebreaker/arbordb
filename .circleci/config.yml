@@ -54,6 +54,12 @@ jobs:
       - run:
           name: Build docs
           command: "cargo doc --all-features --no-deps"
+      - run:
+          name: Build private docs (all features)
+          command: "cargo doc --all-features --no-deps --document-private-items"
+      - run:
+          name: Build private docs (default features)
+          command: "cargo doc --no-deps --document-private-items"
 
   test:
     docker:

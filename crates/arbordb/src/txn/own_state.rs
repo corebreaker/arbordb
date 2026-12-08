@@ -3,7 +3,7 @@
 //! [`OwnState`] lends the reads of a [`WriteTxn`] the [`Grab`] primitives they run on:
 //! the path walk, with or without access checks, the entries and their kinds,
 //! and, under `permissions`, the writer's access and integrity checks,
-//! each remembered for the rest of the transaction in its [`CheckMemo`](super::context::CheckMemo).
+//! each remembered for the rest of the transaction in its `CheckMemo`.
 
 use super::{grab::Grab, WriteTxn};
 
@@ -95,7 +95,7 @@ impl<'w> OwnState<'w> {
         Ok(self.inodes.get_or_init(|| opened))
     }
 
-    /// Walks `path` down the directory tree with no access checks (see [`walk_enforced`](Self::walk_enforced)).
+    /// Walks `path` down the directory tree with no access checks (see `walk_enforced`).
     /// A directory this transaction buffered is read from its write-back cache, which the engine trails until commit;
     /// any other is read in place, out of the engine's page.
     pub(super) fn walk(&self, path: &APath) -> AdbResult<Option<AKey>> {

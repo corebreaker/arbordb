@@ -154,7 +154,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
     ///
     /// Under `permissions`, an authenticated user also stamps a fresh a-node's default ACL at once,
     /// for an access check later in the transaction to see, but leaves both its integrity tags to the commit,
-    /// which seals every a-node written this way in batches (see [`seal_unsealed`](Self::seal_unsealed)).
+    /// which seals every a-node written this way in batches (see `seal_unsealed`).
     pub(super) fn put_entry(&mut self, akey: AKey, entry: &[u8]) -> AdbResult<()> {
         self.write_entry(akey, entry)?;
 

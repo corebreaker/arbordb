@@ -54,6 +54,9 @@ cargo test --all-features --all-targets          # tests (lib + integration + be
 cargo test --all-features --doc                  # doctests (--all-targets skips them)
 cargo clippy --all-targets -- -D warnings        # lint — default features
 cargo clippy --all-targets --features derive -- -D warnings   # lint — with derive (once it exists)
+RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps   # docs — public items
+RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps --document-private-items   # docs — private items
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items   # docs — private items, default features
 cargo +nightly fmt --check                        # formatter (nightly ONLY)
 ```
 

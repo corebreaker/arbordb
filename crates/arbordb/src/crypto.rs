@@ -166,8 +166,8 @@ pub(crate) fn wrap_key(password: &str, key: &[u8]) -> AdbResult<([u8; SALT_LEN],
     Ok((salt, nonce, ciphertext))
 }
 
-/// Unwraps a key produced by [`wrap_key`], or [`AuthenticationFailed`] when
-/// `password` is wrong (the AEAD tag will not verify).
+/// Unwraps a key produced by [`wrap_key`],
+/// or [`AuthenticationFailed`](AdbError::AuthenticationFailed) when `password` is wrong (the AEAD tag will not verify).
 pub(crate) fn unwrap_key(password: &str, salt: &[u8], nonce: &[u8], ciphertext: &[u8]) -> AdbResult<Vec<u8>> {
     let kek = derive_kek(password, salt)?;
     let cipher = XChaCha20Poly1305::new_from_slice(&kek)
