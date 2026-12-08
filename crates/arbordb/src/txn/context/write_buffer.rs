@@ -63,6 +63,8 @@ type FileEntry = Arc<Vec<u8>>;
 /// the a-nodes awaiting their seal under `permissions`, and the flags that gate access to them.
 /// A [`Mutex`] (not a `RefCell`) keeps the enclosing write transaction — and a mutable accessor borrowing it — `Sync`;
 /// it is only ever locked single-threaded.
+/// Its [`Default`] holds nothing and does not buffer (see [`new`](Self::new)).
+#[derive(Default)]
 pub(in crate::txn) struct WriteBuffer {
     /// Whether writes buffer here at all. Off for an indexed database (its index
     /// maintenance reads the engine directly, so writes must land there).
@@ -94,19 +96,12 @@ pub(in crate::txn) struct WriteBuffer {
 }
 
 impl WriteBuffer {
-    /// A fresh buffer. With `buffering` off the writers bypass it (writes go direct).
+    /// A fresh buffer, holding nothing and counting no structural change.
+    /// With `buffering` off the writers bypass it (writes go direct).
     pub(in crate::txn) fn new(buffering: bool) -> Self {
         Self {
             buffering: AtomicBool::new(buffering),
-            dirs_dirty: AtomicBool::new(false),
-            dirs: Mutex::new(HashMap::new()),
-            files_dirty: AtomicBool::new(false),
-            files: Mutex::new(HashMap::new()),
-            #[cfg(feature = "permissions")]
-            unsealed_dirty: AtomicBool::new(false),
-            #[cfg(feature = "permissions")]
-            unsealed: Mutex::new(HashSet::new()),
-            structure: AtomicU64::new(0),
+            ..Self::default()
         }
     }
 

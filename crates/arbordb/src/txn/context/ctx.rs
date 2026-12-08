@@ -287,10 +287,10 @@ impl<'txn, 'a> Context<'txn, 'a> {
                 .iter()
                 .zip(&pages)
                 .zip(&pending)
-                .map(|((&akey, page), unsealed)| Sealable {
-                    akey,
+                .map(|((akey, page), unsealed)| Sealable {
+                    akey:  *akey,
                     entry: page.value(),
-                    acl: unsealed.acl(),
+                    acl:   unsealed.acl(),
                 })
                 .collect();
 
