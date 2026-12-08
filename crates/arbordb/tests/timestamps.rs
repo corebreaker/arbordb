@@ -3,8 +3,12 @@
 
 #![cfg(feature = "entry-timestamps")]
 
-use arbordb::{data::Scalar, ArborDb, Value};
-use std::{thread::sleep, time::Duration};
+use arbordb::{
+    data::{LeafMut, MapMut, Scalar},
+    ArborDb,
+    Value,
+};
+use std::{collections::BTreeMap, thread::sleep, time::Duration};
 
 fn leaf(n: i64) -> Value {
     Value::Leaf(Scalar::I64(n))
@@ -228,6 +232,90 @@ fn a_committed_write_flushes_buffered_access_times() {
         after.accessed() > before.accessed(),
         "a later committed write flushes buffered access times"
     );
+}
+
+#[test]
+fn a_read_through_a_mutable_accessor_advances_the_access_time() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let t = db.open_table("t").unwrap();
+    let times = |path: &str| t.read().unwrap().times(path).unwrap().unwrap();
+
+    {
+        let map = BTreeMap::from([(String::from("key"), 2i64)]);
+        let w = t.write().unwrap();
+        w.store("leaf", &1i64).unwrap();
+        w.store("map", &map).unwrap();
+        w.commit().unwrap();
+    }
+    let before = [times("leaf"), times("map")];
+
+    sleep(Duration::from_millis(5));
+
+    // A read through an accessor is an access of its value, as a `load` is; the commit persists it.
+    {
+        let w = t.write().unwrap();
+        let leaf: LeafMut<'_, i64> = w.fetch_mut("leaf").unwrap().unwrap();
+        let map: MapMut<'_, i64> = w.fetch_mut("map").unwrap().unwrap();
+        assert_eq!(leaf.get().unwrap(), 1);
+        assert_eq!(map.keys().unwrap(), ["key"]);
+
+        drop(leaf);
+        drop(map);
+        w.commit().unwrap();
+    }
+
+    for (before, after) in before.into_iter().zip([times("leaf"), times("map")]) {
+        assert_eq!(after.modified(), before.modified(), "a read modifies nothing");
+        assert!(
+            after.accessed() > before.accessed(),
+            "a read through an accessor advances the access time"
+        );
+    }
+}
+
+#[test]
+fn a_write_through_a_mutable_accessor_does_not_bump_the_access_time() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let t = db.open_table("t").unwrap();
+    let times = |path: &str| t.read().unwrap().times(path).unwrap().unwrap();
+
+    {
+        let map = BTreeMap::from([(String::from("old"), vec![1i64])]);
+        let w = t.write().unwrap();
+        w.store("leaf", &1i64).unwrap();
+        w.store("map", &map).unwrap();
+        w.commit().unwrap();
+    }
+    let before = [times("leaf"), times("map")];
+
+    sleep(Duration::from_millis(5));
+
+    // An in-place scalar patch, then structural writes that each load the value to rewrite it whole:
+    // `insert` removes the entry it replaces and makes room for a list, `remove` takes an entry away.
+    {
+        let w = t.write().unwrap();
+        let leaf: LeafMut<'_, i64> = w.fetch_mut("leaf").unwrap().unwrap();
+        let map: MapMut<'_, Vec<i64>> = w.fetch_mut("map").unwrap().unwrap();
+        leaf.set(&2).unwrap();
+        map.insert("new", &vec![2, 3]).unwrap();
+        assert!(map.remove("old").unwrap());
+
+        drop(leaf);
+        drop(map);
+        w.commit().unwrap();
+    }
+
+    for (before, after) in before.into_iter().zip([times("leaf"), times("map")]) {
+        assert!(
+            after.modified() > before.modified(),
+            "a write through an accessor modifies its value"
+        );
+        assert_eq!(
+            after.accessed(),
+            before.accessed(),
+            "a write does not bump the access time"
+        );
+    }
 }
 
 #[test]

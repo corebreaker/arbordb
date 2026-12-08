@@ -12,6 +12,8 @@
 //! until a relink or an ACL change in the transaction makes them walk the file's path again.
 //! Under `permissions`, each read checks `Access` on the file, as each write checks `Modify` on it:
 //! through a mutable accessor, a principal reads no more than a `load` would return it.
+//! Under `entry-timestamps`, each read is recorded as an access of the file, as a `load` is,
+//! and no write is, even a structural one that loads the value to rewrite it.
 
 use super::{Reader, Writer};
 use crate::{
@@ -62,10 +64,19 @@ impl<'t> MutCursor<'t> {
         Some((self.akey, self.epoch))
     }
 
-    /// The file's current value (an empty default if it has vanished).
-    /// Under `permissions`, a principal that may not read the file is refused it.
+    /// The file's current value, for a read through the accessor (an empty default if it has vanished).
+    /// Under `permissions`, a principal that may not read the file is refused it;
+    /// under `entry-timestamps`, the read is recorded as an access of the file.
     fn value(&self) -> AdbResult<Value> {
         Ok(self.txn.load_value_at(&self.apath, self.hint())?.unwrap_or_default())
+    }
+
+    /// The file's current value, for a structural write that edits it and writes it back whole
+    /// (an empty default if it has vanished): checked as for a read, but recorded as no access of the file.
+    fn value_to_rewrite(&self) -> AdbResult<Value> {
+        let value = self.txn.load_value_to_rewrite_at(&self.apath, self.hint())?;
+
+        Ok(value.unwrap_or_default())
     }
 
     /// Re-encodes `value` and writes it back to the file.
@@ -110,7 +121,7 @@ impl Writer for MutCursor<'_> {
     }
 
     fn ensure_container(&self, at: &VPath, list: bool) -> AdbResult<()> {
-        let mut value = self.value()?;
+        let mut value = self.value_to_rewrite()?;
         let matches = match value.subtree(at) {
             Some(Value::List(_)) => list,
             Some(Value::Node(_)) => !list,
@@ -131,7 +142,7 @@ impl Writer for MutCursor<'_> {
     }
 
     fn remove(&self, at: &VPath) -> AdbResult<bool> {
-        let mut value = self.value()?;
+        let mut value = self.value_to_rewrite()?;
         let removed = value.remove_value(at);
         self.write(&value)?;
 

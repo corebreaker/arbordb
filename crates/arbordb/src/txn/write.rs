@@ -297,6 +297,9 @@ impl WriteTxn {
     /// Each read through the accessor checks `Access` on the file, as a `load` does, and each write `Modify`;
     /// both verify its integrity, and both enforce an ACL the transaction changes once the accessor is open,
     /// on the file or on a directory of `path`.
+    ///
+    /// Under `entry-timestamps`, each read through the accessor is recorded as an access of the file, as a `load` is,
+    /// and no write through it is, even one that loads the value to rewrite it.
     pub fn fetch_mut<'t, A: AMut<'t>>(&'t self, path: impl IntoArborPath) -> AdbResult<Option<A>> {
         let apath = path.into_arbor_path()?;
 
@@ -338,10 +341,43 @@ impl WriteTxn {
     /// While that epoch is unchanged, `path` still resolves to the hinted a-node,
     /// through directories its principal may still traverse: the read takes that a-node without walking them again.
     /// Otherwise it walks `path` afresh, as every read of the transaction does.
-    /// Either way, under `permissions`, it checks `Access` on the file and verifies its integrity, as a `load` does.
+    /// Either way, under `permissions`, it checks `Access` on the file and verifies its integrity, as a `load` does,
+    /// and under `entry-timestamps` it records the read as an access of the file, as a `load` does too.
     pub(crate) fn load_value_at(&self, path: &APath, hint: Option<(AKey, u64)>) -> AdbResult<Option<Value>> {
         let state = self.own_state()?;
+        let Some(akey) = self.accessor_target(&state, path, hint)? else {
+            return Ok(None);
+        };
 
+        #[cfg(feature = "entry-timestamps")]
+        state.record_access(akey);
+
+        Self::accessor_value(&state, path, akey)
+    }
+
+    /// Loads the current (uncommitted) value of the file at `path` for a structural write through a mutable accessor,
+    /// which edits the value and writes it back whole, or `None` if absent. Errors if `path` names a directory.
+    ///
+    /// It finds the file and checks it as [`load_value_at`](Self::load_value_at) does, but records no access of it:
+    /// a write is no access, even one that loads the value to rewrite it, as an overwrite through `store` is none.
+    pub(crate) fn load_value_to_rewrite_at(&self, path: &APath, hint: Option<(AKey, u64)>) -> AdbResult<Option<Value>> {
+        let state = self.own_state()?;
+        let Some(akey) = self.accessor_target(&state, path, hint)? else {
+            return Ok(None);
+        };
+
+        Self::accessor_value(&state, path, akey)
+    }
+
+    /// The a-node that an operation of a mutable accessor on `path` reaches, given the accessor's `hint`
+    /// (see [`load_value_at`](Self::load_value_at)), or `None` if absent.
+    /// Under `permissions`, its principal must be allowed to read it.
+    fn accessor_target(
+        &self,
+        state: &OwnState<'_>,
+        path: &APath,
+        hint: Option<(AKey, u64)>,
+    ) -> AdbResult<Option<AKey>> {
         // The hinted a-node while the epoch is unchanged; otherwise `path`, walked afresh as every read walks it:
         // through the write-back cache, so that a file under a directory created earlier in this transaction is found,
         // and under `permissions` checking `Access` on each directory it traverses.
@@ -358,6 +394,12 @@ impl WriteTxn {
         #[cfg(feature = "permissions")]
         state.authorize(akey, Rights::Access)?;
 
+        Ok(Some(akey))
+    }
+
+    /// The value of the file `akey` that a mutable accessor reached at `path`,
+    /// decoded straight out of its entry, or `None` if it has none. Errors if `path` names a directory.
+    fn accessor_value(state: &OwnState<'_>, path: &APath, akey: AKey) -> AdbResult<Option<Value>> {
         let Some(entry) = state.entry_blob(akey)? else {
             return Ok(None);
         };
