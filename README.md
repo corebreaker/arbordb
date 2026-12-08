@@ -373,7 +373,9 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   editing, overwriting or reading many values under one directory verifies that directory once, not on every operation,
   so the cost of an operation stays flat however many values the directory holds.
   `fetch_mut` checks the path to the value as a read does, when it opens its accessor,
-  and that accessor writes without walking the path again, until the transaction relinks an a-node or changes an ACL.
+  and that accessor reads and writes without walking the path again,
+  until the transaction relinks an a-node or changes an ACL.
+  Each read through it checks `Access` on the value, as a `load` does, and each write checks `Modify`.
   What a write transaction changes, it forgets: an ACL it sets is enforced on every later operation of it,
   through an accessor opened before the change too. A fresh transaction remembers nothing,
   so a blob altered at rest is caught by its first read.

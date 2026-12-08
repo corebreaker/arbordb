@@ -2,20 +2,27 @@
 //! verified, and the grade its principal was granted on each — so editing, overwriting or reading many values under
 //! one directory verifies that directory once, not once per operation. What it remembers never outlives what it
 //! covers: a blob altered at rest is caught by the first read of a fresh transaction, and an ACL changed earlier in a
-//! transaction is enforced on every later operation of it, including a write through a mutable accessor opened before
-//! the change.
+//! transaction is enforced on every later operation of it, including a read or a write through a mutable accessor
+//! opened before the change.
+//!
+//! A mutable accessor checks what a `load` checks: each read through it needs `Access` on its value,
+//! as each write through it needs `Modify`, whatever accessor it is.
 
 #![cfg(feature = "permissions")]
 
 use arbordb::{
     acl::{AclClass, Rights},
-    data::LeafMut,
+    data::{LeafMut, MapMut, SeqMut},
     AdbError,
+    AdbResult,
     ArborDb,
 };
 
 use redb::{Database, ReadableTable, TableDefinition};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 /// The data table backing the `"t"` table — an `AKey` (`u128`) to an entry blob.
 const DATA: TableDefinition<u128, &'static [u8]> = TableDefinition::new("t");
@@ -57,6 +64,30 @@ fn seed(path: &Path) {
 /// Opens the database at `path` as its master.
 fn open_master(path: &Path) -> ArborDb {
     ArborDb::open_with_authentication(path, "master", "pw").unwrap()
+}
+
+/// Creates a protected database at `path` with two users besides its master, `alice` and `bob`,
+/// each authenticated by the password `{name}-pw`.
+fn create_with_users(path: &Path) {
+    let master = ArborDb::create(path).unwrap().change_password("pw").unwrap();
+    master.add_user("alice", "alice-pw", false).unwrap();
+    master.add_user("bob", "bob-pw", false).unwrap();
+}
+
+/// Opens the database at `path` as `user`.
+fn open_as(path: &Path, user: &str) -> ArborDb {
+    ArborDb::open_with_authentication(path, user, &format!("{user}-pw")).unwrap()
+}
+
+/// Asserts that `result` refuses its principal the right it needed.
+#[track_caller]
+fn assert_denied<T>(result: AdbResult<T>) {
+    let error = result.err();
+
+    assert!(
+        matches!(error, Some(AdbError::PermissionDenied(_))),
+        "expected a refusal, got {error:?}"
+    );
 }
 
 /// Flips the last byte of the first data-table entry whose blob contains `needle` —
@@ -208,13 +239,15 @@ fn an_acl_change_earlier_in_a_transaction_is_enforced_on_every_later_operation_o
 
     let opened: LeafMut<'_, i64> = w.fetch_mut(value_path(0)).unwrap().unwrap();
     opened.set(&-1).unwrap();
+    assert_eq!(opened.get().unwrap(), -1);
     w.store(value_path(1), &-1i64).unwrap();
 
     // Then she takes every right on it from herself.
     w.set_acl("dir_alpha", AclClass::User, Rights::None).unwrap();
 
     // No operation of the transaction may walk through the directory any longer, a read, an edit or an overwrite,
-    // nor may the accessor opened before the change write through the key it resolved then.
+    // nor may the accessor opened before the change read or write through the key it resolved then.
+    assert!(matches!(opened.get(), Err(AdbError::PermissionDenied(_))));
     assert!(matches!(
         w.load::<i64>(value_path(2)),
         Err(AdbError::PermissionDenied(_))
@@ -243,15 +276,10 @@ fn an_acl_change_earlier_in_a_transaction_is_enforced_on_every_later_operation_o
 #[test]
 fn a_mutable_accessor_cannot_open_on_a_value_under_a_directory_its_principal_may_not_traverse() {
     let (_dir, path) = tmp_db();
+    create_with_users(&path);
 
     {
-        let master = ArborDb::create(&path).unwrap().change_password("pw").unwrap();
-        master.add_user("alice", "alice-pw", false).unwrap();
-        master.add_user("bob", "bob-pw", false).unwrap();
-    }
-
-    {
-        let alice = ArborDb::open_with_authentication(&path, "alice", "alice-pw").unwrap();
+        let alice = open_as(&path, "alice");
         let w = alice.open_table("t").unwrap().write().unwrap();
         w.store("private/value", &7i64).unwrap();
         w.set_acl("private", AclClass::Other, Rights::None).unwrap();
@@ -260,7 +288,7 @@ fn a_mutable_accessor_cannot_open_on_a_value_under_a_directory_its_principal_may
 
     // Bob may not traverse Alice's directory: opening a mutable accessor walks through it as every read does,
     // and is refused there, so no read nor write through one can reach the value behind it.
-    let bob = ArborDb::open_with_authentication(&path, "bob", "bob-pw").unwrap();
+    let bob = open_as(&path, "bob");
     let w = bob.open_table("t").unwrap().write().unwrap();
     assert!(matches!(
         w.fetch_mut::<LeafMut<'_, i64>>("private/value"),
@@ -270,6 +298,77 @@ fn a_mutable_accessor_cannot_open_on_a_value_under_a_directory_its_principal_may
         w.load::<i64>("private/value"),
         Err(AdbError::PermissionDenied(_))
     ));
+}
+
+#[test]
+fn a_read_through_a_mutable_accessor_is_refused_on_a_value_whose_own_acl_denies_access() {
+    let (_dir, path) = tmp_db();
+    create_with_users(&path);
+
+    // Alice stores her values in a directory everyone may traverse, as anyone may a fresh one,
+    // and hides all of them but the last from everyone else.
+    {
+        let alice = open_as(&path, "alice");
+        let w = alice.open_table("t").unwrap().write().unwrap();
+        w.store("shared/leaf", &7i64).unwrap();
+        w.store("shared/seq", &vec![1i64, 2, 3]).unwrap();
+        w.store("shared/map", &BTreeMap::from([(String::from("key"), 1i64)]))
+            .unwrap();
+        w.store("shared/open", &9i64).unwrap();
+
+        for hidden in ["shared/leaf", "shared/seq", "shared/map"] {
+            w.set_acl(hidden, AclClass::Other, Rights::None).unwrap();
+        }
+
+        w.commit().unwrap();
+    }
+
+    let bob = open_as(&path, "bob");
+    let w = bob.open_table("t").unwrap().write().unwrap();
+    assert_denied(w.load::<i64>("shared/leaf"));
+
+    // Bob may traverse the directory, so a mutable accessor opens on each hidden value, reading its kind alone;
+    // but every read through it is refused, as a `load` of the value is, whatever accessor it is.
+    let leaf: LeafMut<'_, i64> = w.fetch_mut("shared/leaf").unwrap().unwrap();
+    assert_denied(leaf.get());
+
+    let seq: SeqMut<'_, i64> = w.fetch_mut("shared/seq").unwrap().unwrap();
+    assert_denied(seq.len());
+    assert_denied(seq.get(0));
+
+    let map: MapMut<'_, i64> = w.fetch_mut("shared/map").unwrap().unwrap();
+    assert_denied(map.keys());
+    assert_denied(map.get("key"));
+
+    // A value he may read, he reads through an accessor too, though he may not write it.
+    let open: LeafMut<'_, i64> = w.fetch_mut("shared/open").unwrap().unwrap();
+    assert_eq!(open.get().unwrap(), 9);
+    assert_denied(open.set(&0));
+}
+
+#[test]
+fn an_acl_change_on_a_value_is_enforced_on_the_reads_through_an_accessor_opened_before_it() {
+    let (_dir, path) = tmp_db();
+    create_with_users(&path);
+
+    let alice = open_as(&path, "alice");
+    let table = alice.open_table("t").unwrap();
+    {
+        let w = table.write().unwrap();
+        w.store(value_path(0), &0i64).unwrap();
+        w.commit().unwrap();
+    }
+
+    let w = table.write().unwrap();
+    let value: LeafMut<'_, i64> = w.fetch_mut(value_path(0)).unwrap().unwrap();
+    assert_eq!(value.get().unwrap(), 0);
+
+    // Alice takes every right on the value from herself: she still traverses its directory,
+    // but may no longer read the value, through the accessor she opened before the change or otherwise.
+    w.set_acl(value_path(0), AclClass::User, Rights::None).unwrap();
+
+    assert_denied(value.get());
+    assert_denied(w.load::<i64>(value_path(0)));
 }
 
 #[test]
@@ -296,4 +395,49 @@ fn a_write_through_a_mutable_accessor_follows_its_path_once_it_is_relinked() {
     let r = table.read().unwrap();
     assert_eq!(r.load::<i64>("moved").unwrap(), Some(100));
     assert_eq!(r.load::<i64>(value_path(0)).unwrap(), Some(200));
+}
+
+/// A derived accessor reads through the same cursor as the containers do, and is refused the same reads.
+#[cfg(feature = "derive")]
+mod derived {
+    use super::{assert_denied, create_with_users, open_as, tmp_db};
+
+    use arbordb::{
+        acl::{AclClass, Rights},
+        AData,
+    };
+
+    /// A value with a scalar field and a list field.
+    #[derive(AData, Debug, PartialEq)]
+    struct Account {
+        balance: i64,
+        history: Vec<i64>,
+    }
+
+    #[test]
+    fn a_read_through_a_derived_mutable_accessor_is_refused_on_a_value_whose_own_acl_denies_access() {
+        let (_dir, path) = tmp_db();
+        create_with_users(&path);
+
+        {
+            let alice = open_as(&path, "alice");
+            let w = alice.open_table("t").unwrap().write().unwrap();
+            let account = Account {
+                balance: 100,
+                history: vec![50, 50],
+            };
+
+            w.store("shared/account", &account).unwrap();
+            w.set_acl("shared/account", AclClass::Other, Rights::None).unwrap();
+            w.commit().unwrap();
+        }
+
+        let bob = open_as(&path, "bob");
+        let w = bob.open_table("t").unwrap().write().unwrap();
+        assert_denied(w.load::<Account>("shared/account"));
+
+        let account: ArborAccountMut<'_> = w.fetch_mut("shared/account").unwrap().unwrap();
+        assert_denied(account.balance_mut().get());
+        assert_denied(account.history_mut().len());
+    }
 }

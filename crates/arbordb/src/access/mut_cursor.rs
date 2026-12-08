@@ -7,6 +7,13 @@
 //! or a width-changing scalar) still re-encodes and rewrites the whole blob. Reads
 //! and structural edits load the current value; sequential edits accumulate because
 //! each reads the latest committed-in-txn state.
+//!
+//! Its reads take the file through the a-node key `fetch_mut` resolved, as its in-place patches do,
+//! until a relink or an ACL change in the transaction makes them walk the file's path again.
+//! Under `permissions`, each read checks `Access` on the file, as each write checks `Modify` on it:
+//! through a mutable accessor, a principal reads no more than a `load` would return it.
+//! Under `entry-timestamps`, each read is recorded as an access of the file, as a `load` is,
+//! and no write is, even a structural one that loads the value to rewrite it.
 
 use super::{Reader, Writer};
 use crate::{
@@ -25,16 +32,17 @@ pub(crate) struct MutCursor<'t> {
     txn:   &'t WriteTxn,
     /// The access path of the file this cursor operates on.
     apath: APath,
-    /// The a-node key `fetch_mut` resolved for `apath` — a hint that lets the in-place
-    /// scalar patch skip re-walking the directory tree, and under `permissions` re-checking it.
+    /// The a-node key `fetch_mut` resolved for `apath`:
+    /// a hint that lets a read or an in-place scalar patch skip re-walking the directory tree,
+    /// and under `permissions` re-checking it.
     /// Passed on only while the transaction's resolution epoch still matches [`epoch`](Self::epoch),
     /// so a path removed, relinked or closed by an ACL change since falls back to a fresh resolve.
     akey:  AKey,
-    /// The transaction's resolution epoch when this cursor was opened. The key
-    /// hint is passed to the in-place scalar patch only while this still matches the
-    /// transaction's current epoch — an interleaved `mv`/`rm`/`store` or ACL change bumps it, so the
-    /// write re-resolves `apath` afresh instead of trusting a hint the relink may have
-    /// repointed, or the ACL change closed.
+    /// The transaction's resolution epoch when this cursor was opened.
+    /// A read or an in-place scalar patch is passed the key hint only while the transaction's epoch still matches it:
+    /// an interleaved `mv`/`rm`/`store` or ACL change bumps the epoch,
+    /// so the read or the write re-resolves `apath` afresh instead of trusting a hint the relink may have repointed,
+    /// or the ACL change closed.
     epoch: u64,
 }
 
@@ -50,9 +58,25 @@ impl<'t> MutCursor<'t> {
         }
     }
 
-    /// The file's current value (an empty default if it has vanished).
+    /// The key hint this cursor passes on to a read or an in-place scalar patch,
+    /// paired with the resolution epoch it is trusted against.
+    fn hint(&self) -> Option<(AKey, u64)> {
+        Some((self.akey, self.epoch))
+    }
+
+    /// The file's current value, for a read through the accessor (an empty default if it has vanished).
+    /// Under `permissions`, a principal that may not read the file is refused it;
+    /// under `entry-timestamps`, the read is recorded as an access of the file.
     fn value(&self) -> AdbResult<Value> {
-        Ok(self.txn.load_value_at(&self.apath)?.unwrap_or_default())
+        Ok(self.txn.load_value_at(&self.apath, self.hint())?.unwrap_or_default())
+    }
+
+    /// The file's current value, for a structural write that edits it and writes it back whole
+    /// (an empty default if it has vanished): checked as for a read, but recorded as no access of the file.
+    fn value_to_rewrite(&self) -> AdbResult<Value> {
+        let value = self.txn.load_value_to_rewrite_at(&self.apath, self.hint())?;
+
+        Ok(value.unwrap_or_default())
     }
 
     /// Re-encodes `value` and writes it back to the file.
@@ -93,12 +117,11 @@ impl Reader for MutCursor<'_> {
 
 impl Writer for MutCursor<'_> {
     fn put_scalar(&self, at: &VPath, scalar: Scalar) -> AdbResult<()> {
-        self.txn
-            .put_scalar_at(&self.apath, Some((self.akey, self.epoch)), at, scalar)
+        self.txn.put_scalar_at(&self.apath, self.hint(), at, scalar)
     }
 
     fn ensure_container(&self, at: &VPath, list: bool) -> AdbResult<()> {
-        let mut value = self.value()?;
+        let mut value = self.value_to_rewrite()?;
         let matches = match value.subtree(at) {
             Some(Value::List(_)) => list,
             Some(Value::Node(_)) => !list,
@@ -119,7 +142,7 @@ impl Writer for MutCursor<'_> {
     }
 
     fn remove(&self, at: &VPath) -> AdbResult<bool> {
-        let mut value = self.value()?;
+        let mut value = self.value_to_rewrite()?;
         let removed = value.remove_value(at);
         self.write(&value)?;
 
