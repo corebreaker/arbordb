@@ -7,8 +7,9 @@ use redb::ReadableTable;
 
 /// An a-node's inode, read for a protected write and held until both its integrity tags are known.
 ///
-/// [`stamp_and_seal`](super::stamp_and_seal) seals one a-node through it; a batch reads every inode it writes first,
-/// seals all the a-nodes at once, then writes each inode back with [`seal`](Self::seal).
+/// A write stamps the inode through it and writes it back with [`write`](Self::write), its tags left for later
+/// (see [`stamp`](super::stamp)); a batch reads every inode it seals first, seals all the a-nodes at once,
+/// then writes each inode back with [`seal`](Self::seal).
 pub(crate) struct UnsealedInode {
     /// The inode's `$inodes` key.
     key:   Vec<u8>,
@@ -32,6 +33,12 @@ impl UnsealedInode {
         self.inode.set_mac(mac);
         self.inode.set_sig(sig);
 
+        self.write(inodes)
+    }
+
+    /// Writes the inode back as it stands, every section at once.
+    /// Tags it held before are kept as they were, until a seal replaces them.
+    pub(crate) fn write(self, inodes: &mut InodeTable) -> AdbResult<()> {
         inodes.insert(self.key.as_slice(), self.inode.encode().as_slice())?;
 
         Ok(())

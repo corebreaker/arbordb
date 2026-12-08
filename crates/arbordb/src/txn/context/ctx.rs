@@ -29,7 +29,7 @@ use smol_str::SmolStr;
 use std::collections::BTreeMap;
 
 #[cfg(feature = "permissions")]
-use std::{cell::RefCell, collections::HashSet, sync::Arc};
+use std::{cell::RefCell, collections::HashSet};
 
 /// The per-transaction data table (borrows the write transaction).
 pub(in super::super) type DataTable<'txn> = redb::Table<'txn, u128, EntryBytes>;
@@ -60,6 +60,8 @@ pub(in super::super) struct Context<'txn, 'a> {
     /// transaction's own uncommitted state, so it is trusted without an integrity
     /// re-check; a new directory's ACL is still stamped eagerly (see
     /// [`table::put_dir`](super::table::put_dir)) so a mid-transaction access check sees it.
+    /// Under `permissions` it also records the a-nodes written straight through, trusted the same way,
+    /// whose seals wait for the commit.
     dirs: &'a WriteBuffer,
 
     /// The identity performing the mutation; drives ACL enforcement.
@@ -156,6 +158,10 @@ impl<'txn, 'a> Context<'txn, 'a> {
 
     /// Writes an a-node's entry blob and refreshes its inode — on creation all
     /// three times are set; on overwrite only `modified` moves.
+    ///
+    /// Under `permissions`, an authenticated user also stamps a fresh a-node's default ACL at once,
+    /// for an access check later in the transaction to see, but leaves both its integrity tags to the commit,
+    /// which seals every a-node written this way in batches (see [`seal_unsealed`](Self::seal_unsealed)).
     pub(super) fn put_entry(&mut self, akey: AKey, entry: &[u8]) -> AdbResult<()> {
         self.write_entry(akey, entry)?;
 
@@ -163,23 +169,17 @@ impl<'txn, 'a> Context<'txn, 'a> {
         #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
         inode::touch(self.inodes, self.table, akey, self.now)?;
 
-        // Protected build: an authenticated user stamps the timestamps, the default
-        // ACL, and both integrity tags in one read-modify-write of the inode; an
-        // unrestricted handle (an unprotected database) only records the write time.
+        // Protected build: an authenticated user stamps the timestamps and the default ACL,
+        // in one read-modify-write of the inode, and records the a-node as unsealed, for the commit to seal;
+        // an unrestricted handle (an unprotected database) only records the write time.
         #[cfg(feature = "permissions")]
         match self.principal {
             Principal::User(session) => {
-                let table = self.table;
-                let now = self.now;
                 // The root carries no ACL; every other fresh a-node is owned by the writer.
                 let owner = (akey != AKey::ROOT).then_some(session.uid());
 
-                inode::stamp_and_seal(self.inodes, table, akey, now, owner, |acl| {
-                    (
-                        perm::integrity::mac_value(session.key(), table, akey, entry, acl),
-                        perm::integrity::sign_value(session.signer(), table, akey, entry, acl),
-                    )
-                })?;
+                inode::stamp(self.inodes, self.table, akey, self.now, owner)?;
+                self.dirs.unsealed_put(akey);
             }
             _ => inode::touch(self.inodes, self.table, akey, self.now)?,
         }
@@ -188,7 +188,8 @@ impl<'txn, 'a> Context<'txn, 'a> {
     }
 
     /// Writes a batch of a-node entries and refreshes their inodes, as [`put_entry`](Self::put_entry) does for each,
-    /// except that an authenticated user's batch is sealed at once — across threads under the `parallel` feature.
+    /// except that an authenticated user's batch is sealed at once, across threads under the `parallel` feature,
+    /// rather than left for the commit.
     pub(super) fn put_entries(&mut self, entries: &[(AKey, &[u8])]) -> AdbResult<()> {
         #[cfg(feature = "permissions")]
         if let Principal::User(session) = self.principal {
@@ -212,6 +213,10 @@ impl<'txn, 'a> Context<'txn, 'a> {
         for &(akey, entry) in entries {
             self.write_entry(akey, entry)?;
 
+            // These bytes supersede any written straight through before them, and are sealed below:
+            // the commit's seal of the unsealed a-nodes must not seal this one again.
+            self.dirs.unsealed_forget(akey);
+
             // The root carries no ACL; every other fresh a-node is owned by the writer.
             let owner = (akey != AKey::ROOT).then_some(session.uid());
             let mut unsealed = inode::read_for_seal(self.inodes, self.table, akey, owner)?;
@@ -234,12 +239,77 @@ impl<'txn, 'a> Context<'txn, 'a> {
         Ok(())
     }
 
-    /// Writes an **existing** file's edited entry bytes. With the write-back cache
-    /// active the bytes are buffered (and written — and, under `permissions`, sealed —
-    /// once at the commit-time flush), so a burst of edits to one value pays a single
-    /// re-encode and signature; without it (an indexed database) the entry is written
-    /// straight through. Only an existing file — whose inode and ACL are already in
-    /// place — edits this way; a fresh `store` writes through so its ACL lands at once.
+    /// Seals every a-node the writes of this transaction left unsealed, before it commits,
+    /// in batches of at most [`MAX_BATCH`](perm::seal::MAX_BATCH) a-nodes spread across threads under `parallel`.
+    ///
+    /// Each a-node is sealed over the entry and the ACL it holds now, so one written several times,
+    /// or whose ACL changed since, is sealed once, over its final state.
+    /// A no-op unless this handle is an authenticated user, the only one that leaves an a-node unsealed.
+    #[cfg(feature = "permissions")]
+    pub(in super::super) fn seal_unsealed(&mut self) -> AdbResult<()> {
+        let Principal::User(session) = self.principal else {
+            return Ok(());
+        };
+
+        for akeys in self.dirs.take_unsealed().chunks(perm::seal::MAX_BATCH) {
+            self.seal_written(session, akeys)?;
+        }
+
+        Ok(())
+    }
+
+    /// Seals one batch of a-nodes written straight to the engine, their inodes already stamped:
+    /// reads each inode, borrows each entry in place, out of the engine's page, seals them all at once,
+    /// then writes each inode back with its tags.
+    #[cfg(feature = "permissions")]
+    fn seal_written(&mut self, session: &Session, akeys: &[AKey]) -> AdbResult<()> {
+        // Each inode was stamped as its a-node was written, its ACL included: only its tags are left.
+        let mut pending = Vec::with_capacity(akeys.len());
+        for &akey in akeys {
+            pending.push(inode::read_for_seal(self.inodes, self.table, akey, None)?);
+        }
+
+        // The entries are borrowed for the seal alone, and released before the inodes are written back.
+        let seals = {
+            let mut pages = Vec::with_capacity(akeys.len());
+            for &akey in akeys {
+                // A removed a-node leaves the unsealed set, so each one sealed here has an entry.
+                let Some(page) = self.data.get(u128::from(akey))? else {
+                    // no-coverage:start
+                    return Err(AdbError::Corrupt(String::from("sealing an a-node with no entry")));
+                    // no-coverage:stop
+                };
+
+                pages.push(page);
+            }
+
+            let batch: Vec<Sealable<'_>> = akeys
+                .iter()
+                .zip(&pages)
+                .zip(&pending)
+                .map(|((akey, page), unsealed)| Sealable {
+                    akey:  *akey,
+                    entry: page.value(),
+                    acl:   unsealed.acl(),
+                })
+                .collect();
+
+            perm::seal::seal_all(session.key(), session.signer(), self.table, &batch)
+        };
+
+        for (unsealed, seal) in pending.into_iter().zip(seals) {
+            unsealed.seal(self.inodes, seal.mac, seal.sig)?;
+        }
+
+        Ok(())
+    }
+
+    /// Writes an **existing** file's edited entry bytes.
+    /// With the write-back cache active the bytes are buffered (and written — and, under `permissions`, sealed —
+    /// once at the commit-time flush), so a burst of edits to one value pays a single re-encode and signature;
+    /// without it (an indexed database) the entry is written straight through, and its seal waits for the commit.
+    /// Only an existing file — whose inode and ACL are already in place — edits this way;
+    /// a fresh `store` writes through so its ACL lands at once.
     pub(super) fn put_file_edit(&mut self, akey: AKey, entry: Vec<u8>) -> AdbResult<()> {
         if self.buffering() {
             // The buffered bytes are read back (buffer-first) as this a-node's state; a
@@ -529,6 +599,12 @@ impl<'txn, 'a> Context<'txn, 'a> {
             return Ok(());
         }
 
+        // An a-node this transaction wrote straight through holds its own write, trusted as a buffered entry is:
+        // its tags are sealed only at commit, so the ones it holds do not cover its entry yet.
+        if self.dirs.unsealed_contains(akey) {
+            return Ok(());
+        }
+
         // The ACL and MAC come from one inode decode (the tag binds both).
         let (acl, mac, _sig) = read_meta(&*self.inodes, self.table, akey)?;
         let acl = acl.map(|acl| acl.encode()).unwrap_or_default();
@@ -620,20 +696,21 @@ impl<'txn, 'a> Context<'txn, 'a> {
 
     /// Re-seals `akey`'s integrity tags after an ACL change: the entry bytes are
     /// unchanged, but both tags also bind the ACL, so each must be recomputed.
+    /// An a-node whose seal waits for the commit is left to it, sealed there over its final entry and ACL.
     #[cfg(feature = "permissions")]
     pub(super) fn reseal_integrity(&mut self, akey: AKey) -> AdbResult<()> {
-        if let Principal::User(session) = self.principal {
-            // Read the current entry bytes buffer-first: a file edited earlier in this
-            // transaction lives in the write-back cache, not yet in the engine, and the
-            // seal must cover those pending bytes, not the stale on-disk ones. No
-            // integrity re-check here — the stored tags are exactly what this call is
-            // about to recompute (they no longer match the just-changed ACL).
-            let entry = match self.dirs.file_get(akey) {
-                Some(buffered) => buffered,
-                None => match read_entry(&*self.data, akey)? {
-                    Some(entry) => Arc::new(entry),
-                    None => return Ok(()),
-                },
+        if let Principal::User(session) = self.principal
+            && !self.seal_waits(akey)
+        {
+            // The engine holds the current entry:
+            // the commit seals instead any a-node this transaction buffered or wrote straight through.
+            // No integrity re-check here: the stored tags are exactly what this call is about to recompute,
+            // and they no longer match the just-changed ACL.
+            let Some(entry) = read_entry(&*self.data, akey)? else {
+                // A resolved a-node the transaction neither buffered nor wrote has an entry in the engine.
+                // no-coverage:start
+                return Ok(());
+                // no-coverage:stop
             };
 
             let acl = read_acl(&*self.inodes, self.table, akey)?
@@ -648,6 +725,14 @@ impl<'txn, 'a> Context<'txn, 'a> {
         }
 
         Ok(())
+    }
+
+    /// Whether `akey`'s seal waits for the commit: this transaction wrote it straight through, or buffered it.
+    #[cfg(feature = "permissions")]
+    fn seal_waits(&self, akey: AKey) -> bool {
+        self.dirs.unsealed_contains(akey)
+            || self.dirs.file_contains(akey)
+            || (self.dirs.dirty() && self.dirs.read(|dirs| dirs.contains_key(&akey)))
     }
 
     /// Deletes every value owned by `uid` in this table, bypassing ACL checks

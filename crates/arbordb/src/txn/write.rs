@@ -51,12 +51,13 @@ use super::context::WriteBuffer;
 pub(crate) fn reap_owned_in(txn: &WriteTransaction, table: &str, uid: u32, principal: &Principal) -> AdbResult<()> {
     let mut data = txn.open_table(data_def(table))?;
     let mut inodes = txn.open_table(INODES_TABLE)?;
-    // Reaping writes straight through the engine (buffering off), so each unlink and
-    // re-seal lands at once.
+    // Reaping writes straight through the engine (buffering off), so each unlink lands at once,
+    // and every directory it changes is sealed once, at the end.
     let dirs = WriteBuffer::new(false);
     let mut ctx = Context::new(&mut data, &mut inodes, table, principal, &dirs);
 
-    ctx.reap_owned(uid)
+    ctx.reap_owned(uid)?;
+    ctx.seal_unsealed()
 }
 
 /// A write transaction over one table. Changes become durable on [`commit`](WriteTxn::commit).
@@ -698,12 +699,14 @@ impl WriteTxn {
             principal,
         } = self;
 
-        // Flush the write-back cache: every directory and file this transaction
-        // buffered is written and — under `permissions` — sealed once here, all as one
-        // batch (across threads under `parallel`), rather than on each link or edit.
+        // Flush the write-back cache and seal what this transaction wrote:
+        // every directory and file it buffered is written and — under `permissions` — sealed once here,
+        // as one batch rather than on each link or edit;
+        // then every a-node it wrote straight through, its seal left for the commit, is sealed in batches of its own.
+        // Each batch is spread across threads under `parallel`.
         {
             let (buffered_dirs, buffered_files) = dirs.take();
-            if !buffered_dirs.is_empty() || !buffered_files.is_empty() {
+            if !buffered_dirs.is_empty() || !buffered_files.is_empty() || dirs.unsealed_dirty() {
                 let mut data = txn.open_table(data_def(&table))?;
 
                 #[cfg(feature = "entry-timestamps")]
@@ -717,6 +720,9 @@ impl WriteTxn {
                 let mut ctx = Context::new(&mut data, &dirs);
 
                 table::flush_buffered(&mut ctx, buffered_dirs, buffered_files)?;
+
+                #[cfg(feature = "permissions")]
+                ctx.seal_unsealed()?;
             }
         }
 
@@ -1015,5 +1021,32 @@ mod tests {
 
         let r = table.read().unwrap();
         assert_eq!(r.get_as::<i64>("k", "age").unwrap(), Some(7));
+    }
+
+    #[cfg(feature = "permissions")]
+    #[test]
+    fn a_commit_seals_more_unsealed_a_nodes_than_one_batch_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.adb");
+
+        // Under unit tests a batch holds a few dozen a-nodes, so these fresh values span several batches.
+        let count = 3 * crate::perm::seal::MAX_BATCH as i64 + 1;
+
+        {
+            let db = ArborDb::create(&path).unwrap().change_password("pw").unwrap();
+            let w = db.open_table("t").unwrap().write().unwrap();
+            for i in 0..count {
+                w.store(format!("d/v{i}"), &i).unwrap();
+            }
+
+            w.commit().unwrap();
+        }
+
+        // A guest verifies the signature of each value, whatever batch sealed it.
+        let guest = ArborDb::open(&path).unwrap();
+        let r = guest.open_table("t").unwrap().read().unwrap();
+        for i in 0..count {
+            assert_eq!(r.load::<i64>(format!("d/v{i}")).unwrap(), Some(i));
+        }
     }
 }

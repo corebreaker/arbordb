@@ -450,9 +450,10 @@ pub(in crate::txn) fn deep_copy(ctx: &mut Context, akey: AKey) -> AdbResult<AKey
 
     let fresh = AKey::generate();
 
-    // `kind` and `dir_children` consult the write-back cache, so a directory this
-    // transaction has already modified is copied in its current (buffered) state, not
-    // the stale engine one. A file's blob is always in the engine (files write through).
+    // `kind`, `dir_children` and `read_verified` read the write-back cache first,
+    // so an a-node this transaction has already changed is copied in its current state, not the stale engine one:
+    // a directory or a file edit it buffered, which it trusts as its own.
+    // Each copy is a fresh a-node, whose seal waits for the commit.
     match ctx
         .kind(akey)?
         .ok_or_else(|| AdbError::Corrupt("copying a missing a-node".into()))?

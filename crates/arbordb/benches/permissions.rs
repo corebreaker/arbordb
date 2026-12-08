@@ -12,14 +12,29 @@
 //! verification and the cache bypass), so the numbers reflect the mandatory cost of
 //! protection, not a denial.
 //!
-//! Run with: `cargo bench -p arbordb --features "derive permissions" --bench permissions`.
+//! `perm_bulk_store_commit` and `perm_cp_commit` time whole transactions,
+//! a bulk of fresh stores and a copy of the fixture's subtree,
+//! whose protected arm seals every a-node they write at the commit, as one batch:
+//! run them with the `parallel` feature as well, which spreads that batch across threads.
+//!
+//! Run with: `cargo bench -p arbordb --features "derive permissions" --bench permissions`
+//! (and `--features "derive permissions parallel"` to seal across threads).
 
 mod common;
 use common::{ArborUserMut, User, RING};
 
 use arbordb::{ArborDb, Table};
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
-use std::hint::black_box;
+use std::{
+    hint::black_box,
+    time::{Duration, Instant},
+};
+
+/// How many fresh entities one bulk-store transaction writes.
+const BULK: usize = 1_024;
+
+/// How many directories a bulk store spreads its entities over.
+const BULK_DIRS: usize = 8;
 
 /// A [`RING`]-sized in-memory fixture, either promoted to a protected (master)
 /// database or left unprotected, populated in a single transaction.
@@ -56,6 +71,13 @@ impl Fixture {
             paths: (0..RING).map(|i| format!("users/{i}")).collect(),
             users: (0..RING).map(User::sample).collect(),
         }
+    }
+
+    /// Removes `path` and its subtree in a transaction of its own: the untimed reset between two timed transactions.
+    fn remove(&self, path: &str) {
+        let w = self.table.write().expect("begin write");
+        w.rm(path).expect("rm");
+        w.commit().expect("commit");
     }
 }
 
@@ -133,6 +155,75 @@ fn permissions(c: &mut Criterion) {
                 j += 1;
             })
         });
+
+        group.finish();
+    }
+
+    // Store a bulk of fresh entities in one transaction, then commit.
+    // The protected arm stamps each file's ACL as it stores it,
+    // and seals every a-node the transaction wrote at the commit, as one batch.
+    // The bulk is removed after each timed transaction, untimed, so that each one stores fresh entities.
+    {
+        let mut group = c.benchmark_group("perm_bulk_store_commit");
+        group.throughput(Throughput::Elements(BULK as u64));
+        group.sample_size(20);
+
+        let paths: Vec<String> = (0..BULK).map(|i| format!("bulk/d{}/{i}", i % BULK_DIRS)).collect();
+
+        for (name, fixture) in [("unprotected", &plain), ("protected", &protected)] {
+            group.bench_function(name, |b| {
+                b.iter_custom(|iters| {
+                    let mut elapsed = Duration::ZERO;
+                    for _ in 0..iters {
+                        let start = Instant::now();
+
+                        let w = fixture.table.write().expect("begin write");
+                        for (i, path) in paths.iter().enumerate() {
+                            w.store::<User>(black_box(path), black_box(&fixture.users[i % RING]))
+                                .expect("store");
+                        }
+
+                        w.commit().expect("commit");
+                        elapsed += start.elapsed();
+
+                        fixture.remove("bulk");
+                    }
+
+                    elapsed
+                })
+            });
+        }
+
+        group.finish();
+    }
+
+    // Copy the fixture's whole subtree in one transaction, then commit. The protected arm verifies each source file,
+    // writes its copy under a fresh key, and seals every copied a-node at the commit, as one batch.
+    // The copy is removed after each timed transaction, untimed.
+    {
+        let mut group = c.benchmark_group("perm_cp_commit");
+        group.throughput(Throughput::Elements(RING as u64));
+        group.sample_size(20);
+
+        for (name, fixture) in [("unprotected", &plain), ("protected", &protected)] {
+            group.bench_function(name, |b| {
+                b.iter_custom(|iters| {
+                    let mut elapsed = Duration::ZERO;
+                    for _ in 0..iters {
+                        let start = Instant::now();
+
+                        let w = fixture.table.write().expect("begin write");
+                        w.cp(black_box("users"), black_box("copy")).expect("cp");
+                        w.commit().expect("commit");
+                        elapsed += start.elapsed();
+
+                        fixture.remove("copy");
+                    }
+
+                    elapsed
+                })
+            });
+        }
 
         group.finish();
     }

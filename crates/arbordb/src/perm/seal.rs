@@ -4,7 +4,8 @@
 //! An a-node's seal costs a signature (about 12 µs) and two BLAKE3 passes over its entry, and depends on no other
 //! a-node, so a batch splits freely. The caller reads every input and writes every tag back on its own thread,
 //! where the engine's tables stay; only the sealing itself is shared out. The batches are a commit's flush of its
-//! write-back cache and a promotion's back-fill of every a-node written before it.
+//! write-back cache, a commit's seal of every a-node its transaction wrote straight to the engine,
+//! and a promotion's back-fill of every a-node written before it.
 
 use super::integrity::{self, MAC_LEN};
 use crate::{
@@ -17,6 +18,19 @@ use crate::{
 /// 16 beat both 8 (more threads than the batch repays) and 32 (fewer than it keeps busy).
 #[cfg(feature = "parallel")]
 const SEALS_PER_THREAD: usize = 16;
+
+/// The most a-nodes a caller that reads its batch out of the engine hands [`seal_all`] at once.
+/// What a batch holds grows with it, some hundreds of bytes per a-node besides its entry, borrowed in place;
+/// each batch spawns its threads anew, which this many seals repay many times over.
+/// Measured on commits of 65 536 fresh values, 4 096 and an unbounded batch did no better.
+#[cfg(not(test))]
+pub(crate) const MAX_BATCH: usize = 16_384;
+
+/// The most a-nodes a caller that reads its batch out of the engine hands [`seal_all`] at once:
+/// under unit tests, few enough for a commit of some dozens of values to seal several batches,
+/// and still enough for each to be spread across threads under `parallel`.
+#[cfg(test)]
+pub(crate) const MAX_BATCH: usize = 40;
 
 /// What sealing one a-node covers: its key, its stored entry, and its encoded ACL.
 pub(crate) struct Sealable<'a> {
