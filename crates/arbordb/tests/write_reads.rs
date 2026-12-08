@@ -13,6 +13,7 @@ use arbordb::{
     entry::{Entry, EntryKind},
     export::JsonExporter,
     ArborDb,
+    Table,
     Value,
 };
 
@@ -265,6 +266,54 @@ fn a_writer_reads_the_entries_it_buffered() {
     assert!(!r.exists("d/sub").unwrap());
 }
 
+/// Reads, through mutable accessors of one write transaction of `table`,
+/// the values the transaction stores, edits, overwrites and moves around them, then commits it.
+fn read_through_accessors_as_their_transaction_writes(table: &Table) {
+    {
+        let w = table.write().unwrap();
+        w.store::<i64>("d/value", &1).unwrap();
+        w.commit().unwrap();
+    }
+
+    let w = table.write().unwrap();
+
+    // A value stored earlier in the transaction is read through an accessor, as a committed one is.
+    w.store::<i64>("d/fresh", &2).unwrap();
+    let fresh: LeafMut<'_, i64> = w.fetch_mut("d/fresh").unwrap().unwrap();
+    assert_eq!(fresh.get().unwrap(), 2);
+
+    // An accessor reads its own edits, and the overwrites of its value made beside it.
+    let value: LeafMut<'_, i64> = w.fetch_mut("d/value").unwrap().unwrap();
+    assert_eq!(value.get().unwrap(), 1);
+
+    value.set(&3).unwrap();
+    assert_eq!(value.get().unwrap(), 3);
+
+    w.store::<i64>("d/value", &4).unwrap();
+    assert_eq!(value.get().unwrap(), 4);
+
+    // Once its value is moved away, it reads what its path names: the value stored there next, not the one moved.
+    w.mv("d/value", "d/moved").unwrap();
+    w.store::<i64>("d/value", &5).unwrap();
+    assert_eq!(value.get().unwrap(), 5);
+    assert_eq!(w.load::<i64>("d/moved").unwrap(), Some(4));
+
+    drop(fresh);
+    drop(value);
+    w.commit().unwrap();
+
+    let r = table.read().unwrap();
+    assert_eq!(r.load::<i64>("d/value").unwrap(), Some(5));
+    assert_eq!(r.load::<i64>("d/moved").unwrap(), Some(4));
+}
+
+#[test]
+fn a_read_through_a_mutable_accessor_returns_what_its_transaction_wrote_before() {
+    let db = ArborDb::create_in_memory().unwrap();
+
+    read_through_accessors_as_their_transaction_writes(&db.open_table("t").unwrap());
+}
+
 /// The index query surface works over a writer's uncommitted entries too.
 #[cfg(feature = "derive")]
 mod indexed {
@@ -381,5 +430,24 @@ mod protected {
         let r = table.read().unwrap();
         assert_eq!(r.get_as::<i64>("d/n", "").unwrap(), Some(5));
         assert_eq!(r.load::<i64>("d/m").unwrap(), Some(2));
+    }
+
+    #[test]
+    fn a_protected_read_through_a_mutable_accessor_returns_what_its_transaction_wrote_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.redb");
+
+        ArborDb::create(&path)
+            .unwrap()
+            .change_password("pw")
+            .unwrap()
+            .add_user("alice", "alice-pw", false)
+            .unwrap();
+
+        // A user other than the master, so that each read through an accessor checks her right on its value,
+        // as well as the integrity of what the transaction did not write itself.
+        let alice = ArborDb::open_with_authentication(&path, "alice", "alice-pw").unwrap();
+
+        super::read_through_accessors_as_their_transaction_writes(&alice.open_table("t").unwrap());
     }
 }

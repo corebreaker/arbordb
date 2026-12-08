@@ -184,8 +184,8 @@ impl WriteTxn {
     ///
     /// The walk is the one every read of the transaction takes: under `permissions`, it checks `Access` on each
     /// directory it traverses and the integrity of each one it reads out of the engine, so that the key it finds may
-    /// stand for those checks as the hint of the writes through the cursor
-    /// (see [`put_scalar_into`](super::context::table::put_scalar_into)).
+    /// stand for those checks as the hint of the reads and the writes through the cursor
+    /// (see [`load_value_at`](Self::load_value_at) and [`put_scalar_into`](super::context::table::put_scalar_into)).
     fn resolve_with_kind(&self, path: &APath) -> AdbResult<(Option<AKey>, Option<EntryKind>)> {
         let state = self.own_state()?;
 
@@ -279,10 +279,10 @@ impl WriteTxn {
     }
 
     /// The transaction's resolution epoch — every `name → child` relink bumps it, and under `permissions`
-    /// every ACL change. A mutable accessor from [`fetch_mut`](Self::fetch_mut) captures it when
-    /// opened and passes its key hint to the in-place scalar patch only while the epoch
-    /// is unchanged, so an interleaved `mv`/`rm`/`store` or `set_acl` makes the write re-resolve the
-    /// path instead of trusting a hint the relink may have repointed, or the ACL change closed.
+    /// every ACL change. A mutable accessor from [`fetch_mut`](Self::fetch_mut) captures it when opened,
+    /// and passes its key hint to a read or an in-place scalar patch only while the epoch is unchanged:
+    /// an interleaved `mv`/`rm`/`store` or `set_acl` makes the read or the write re-resolve the path,
+    /// rather than trust a hint the relink may have repointed, or the ACL change closed.
     pub(crate) fn resolution_epoch(&self) -> u64 {
         self.dirs.resolution_epoch()
     }
@@ -294,12 +294,14 @@ impl WriteTxn {
     ///
     /// Under `permissions`, it walks `path` as a read does: a directory on it the principal may not traverse fails
     /// with [`AdbError::PermissionDenied`], and one altered outside the library with [`AdbError::Tampered`].
-    /// Each read or write through the accessor verifies the file's integrity, and a write checks `Modify` on it too.
+    /// Each read through the accessor checks `Access` on the file, as a `load` does, and each write `Modify`;
+    /// both verify its integrity, and both enforce an ACL the transaction changes once the accessor is open,
+    /// on the file or on a directory of `path`.
     pub fn fetch_mut<'t, A: AMut<'t>>(&'t self, path: impl IntoArborPath) -> AdbResult<Option<A>> {
         let apath = path.into_arbor_path()?;
 
         // Presence check without decoding the value — resolve the a-node and read its
-        // kind alone. The resolved key is handed to the cursor as a hint, so an
+        // kind alone. The resolved key is handed to the cursor as a hint, so a read or an
         // in-place scalar patch through it need not walk the directory tree again.
         //
         // The resolution is cache-aware, so a file stored earlier in this same
@@ -307,6 +309,8 @@ impl WriteTxn {
         // is found here too. Under `permissions` it is the walk every read of the transaction takes:
         // a path the principal may not traverse, or one through a directory altered outside the library,
         // is refused here, and the hint stands for the checks it passed.
+        // The file itself is checked by each operation through the cursor, for the right that operation needs:
+        // `Access` to read it, `Modify` to write it.
         let (resolved, kind) = self.resolve_with_kind(&apath)?;
 
         let akey = match (resolved, kind) {
@@ -317,7 +321,7 @@ impl WriteTxn {
             _ => return Ok(None),
         };
 
-        // Capture the resolution epoch now, so a scalar patch through the cursor trusts its `akey` hint
+        // Capture the resolution epoch now, so a read or a scalar patch through the cursor trusts its `akey` hint
         // only while no interleaved relink has repointed `apath`, nor any ACL change closed it.
         let epoch = self.resolution_epoch();
         let cursor: Arc<dyn Writer + 't> = Arc::new(MutCursor::open(self, apath, akey, epoch));
@@ -325,18 +329,34 @@ impl WriteTxn {
         Ok(Some(A::open(cursor, VPath::root())))
     }
 
-    /// Loads the current (uncommitted) value of the file at `path`, or `None` if absent.
-    /// Errors if `path` names a directory. The value is decoded straight out of the entry,
-    /// borrowed in place for the span of the load.
-    pub(crate) fn load_value_at(&self, path: &APath) -> AdbResult<Option<Value>> {
+    /// Loads the current (uncommitted) value of the file at `path` for a read through a mutable accessor,
+    /// or `None` if absent. Errors if `path` names a directory.
+    /// The value is decoded straight out of the entry, borrowed in place for the span of the load.
+    ///
+    /// `hint` is the a-node key the accessor's [`fetch_mut`](Self::fetch_mut) resolved for `path`,
+    /// paired with the transaction's resolution epoch at that moment, as for [`put_scalar_at`](Self::put_scalar_at).
+    /// While that epoch is unchanged, `path` still resolves to the hinted a-node,
+    /// through directories its principal may still traverse: the read takes that a-node without walking them again.
+    /// Otherwise it walks `path` afresh, as every read of the transaction does.
+    /// Either way, under `permissions`, it checks `Access` on the file and verifies its integrity, as a `load` does.
+    pub(crate) fn load_value_at(&self, path: &APath, hint: Option<(AKey, u64)>) -> AdbResult<Option<Value>> {
         let state = self.own_state()?;
 
-        // Buffer-aware walk, so a file under a directory created earlier in this
-        // transaction is found. No access checks — this is a mutable accessor's read of the file it is open on,
-        // whose path `fetch_mut` resolved through the enforced walk.
-        let Some(akey) = state.walk(path)? else {
-            return Ok(None);
+        // The hinted a-node while the epoch is unchanged; otherwise `path`, walked afresh as every read walks it:
+        // through the write-back cache, so that a file under a directory created earlier in this transaction is found,
+        // and under `permissions` checking `Access` on each directory it traverses.
+        let akey = match hint {
+            Some((akey, epoch)) if epoch == self.resolution_epoch() => akey,
+            _ => match state.resolve(path)? {
+                Some(akey) => akey,
+                None => return Ok(None),
+            },
         };
+
+        // The hint covers the directories of `path` alone: whichever way the file was found,
+        // its principal must be allowed to read it, as a write through the accessor must be allowed to change it.
+        #[cfg(feature = "permissions")]
+        state.authorize(akey, Rights::Access)?;
 
         let Some(entry) = state.entry_blob(akey)? else {
             return Ok(None);
