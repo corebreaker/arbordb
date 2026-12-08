@@ -10,7 +10,7 @@ use crate::{
     cache::PathCache,
     codec::ArchivedDir,
     data::{AData, ARef, AValue, Scalar},
-    engine::{data_def, entry_split, EntryBlob, EntryBytes, INDEX_TABLE, META_TABLE},
+    engine::{data_def, entry_split, fetch_entry_kind, get_entry_kind, EntryBlob, EntryBytes, INDEX_TABLE, META_TABLE},
     entry::{Entry, EntryKind},
     error::AdbResult,
     index::{
@@ -49,10 +49,12 @@ use std::collections::HashSet;
 
 /// A read transaction over one table — a consistent, concurrent snapshot.
 ///
-/// Path resolution and hot reads of small a-nodes are amortized through the table's
-/// shared caches, tagged with the snapshot's `generation` so a stale entry reads as a
-/// miss; any other read borrows the engine's page in place, copying nothing. The
-/// value/filesystem read methods are thin wrappers over the shared `Grab` surface.
+/// Path resolution and hot reads of small a-nodes are amortized through the table's shared caches,
+/// tagged with the snapshot's `generation` so a stale entry reads as a miss;
+/// any other read borrows the engine's page in place, copying nothing.
+/// A read that needs nothing but an a-node's kind — `kind`, `exists`, each child of an `ls` —
+/// caches that kind alone, never the entry.
+/// The value/filesystem read methods are thin wrappers over the shared `Grab` surface.
 pub struct ReadTxn {
     /// The underlying engine read snapshot.
     txn:        ReadTransaction,
@@ -639,6 +641,29 @@ impl Grab for ReadTxn {
         }
     }
 
+    fn entry_kind(&self, akey: AKey) -> AdbResult<Option<EntryKind>> {
+        // Warm path: a kind the caches hold, on its own or as the tag of a cached copy, opens no table.
+        if let Some(kind) = self.cache.get_kind(self.generation, akey)? {
+            return Ok(Some(kind));
+        }
+
+        if let Some(blob) = self.cache.get_blob(self.generation, akey)? {
+            return Ok(Some(get_entry_kind(&blob)?));
+        }
+
+        // A miss reads the tag in place, out of the engine's page, and caches the kind alone, never the entry.
+        let Some(table) = self.data()? else {
+            return Ok(None);
+        };
+
+        let kind = fetch_entry_kind(table, akey)?;
+        if let Some(kind) = kind {
+            self.cache.put_kind(self.generation, akey, kind)?;
+        }
+
+        Ok(kind)
+    }
+
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>> {
         let meta = self.txn.open_table(META_TABLE)?;
 
@@ -772,7 +797,7 @@ impl Drop for ReadTxn {
 
 #[cfg(test)]
 mod tests {
-    use crate::{cache::BlobCacheLimits, data::Scalar, path::APath, value::Value, ArborDb};
+    use crate::{cache::BlobCacheLimits, data::Scalar, entry::EntryKind, path::APath, value::Value, ArborDb};
 
     use std::collections::BTreeMap;
 
@@ -915,5 +940,100 @@ mod tests {
         // Neither snapshot sees the other's version.
         assert_eq!(old.get_as::<i64>("a", "id").unwrap(), Some(1));
         assert_eq!(new.get_as::<i64>("a", "id").unwrap(), Some(2));
+    }
+
+    #[test]
+    fn a_listing_caches_the_kinds_of_its_children_but_not_their_entries() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+
+        // Eight files of about 13 KiB each, well within the blob cache's limit.
+        let w = table.write().unwrap();
+        for i in 0..8 {
+            w.store_value(format!("d/{i}").as_str(), &numbers(i, 1_000)).unwrap();
+        }
+        w.commit().unwrap();
+
+        let r = table.read().unwrap();
+        assert_eq!(r.ls("d").unwrap().len(), 8);
+
+        // The blob cache holds the root, walked through, and `d`, listed: none of the files,
+        // whose kinds alone the kind cache holds.
+        assert_eq!(r.cache.blob_usage().0, 2);
+        assert_eq!(r.cache.kind_count(), 8);
+
+        // `kind` and `exists` read a file's kind there, and copy no entry either.
+        assert_eq!(r.kind("d/0").unwrap(), Some(EntryKind::File));
+        assert!(r.exists("d/7").unwrap());
+        assert_eq!(r.cache.blob_usage().0, 2);
+        assert_eq!(r.cache.kind_count(), 8);
+
+        // A new snapshot of the same generation finds the path and the kind cached: it opens no table at all.
+        let again = table.read().unwrap();
+        assert_eq!(again.kind("d/0").unwrap(), Some(EntryKind::File));
+        assert!(again.data_table.get().is_none());
+    }
+
+    #[test]
+    fn the_kind_of_a_cached_entry_is_read_from_its_copy() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+
+        let w = table.write().unwrap();
+        w.store_value("f", &numbers(1, 4)).unwrap();
+        w.commit().unwrap();
+
+        // Reading the file copies it into the blob cache, beside the root.
+        let r = table.read().unwrap();
+        assert_eq!(r.get_as::<i64>("f", "id").unwrap(), Some(1));
+        assert_eq!(r.cache.blob_usage().0, 2);
+
+        // Its kind is then read from that copy, without opening the table, and is not cached on its own.
+        let again = table.read().unwrap();
+        assert_eq!(again.kind("f").unwrap(), Some(EntryKind::File));
+        assert!(again.data_table.get().is_none());
+        assert_eq!(again.cache.kind_count(), 0);
+    }
+
+    #[test]
+    fn a_snapshot_older_than_a_commit_neither_reads_nor_fills_the_cached_kinds() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+
+        let w = table.write().unwrap();
+        w.store_value("a", &numbers(1, 4)).unwrap();
+        w.commit().unwrap();
+
+        let old = table.read().unwrap();
+        assert!(old.exists("a").unwrap());
+        assert_eq!(old.cache.kind_count(), 1);
+
+        let w = table.write().unwrap();
+        w.store_value("b", &numbers(2, 4)).unwrap();
+        w.commit().unwrap();
+
+        // The commit retired the kind the old snapshot cached, and the caches turn it away from then on:
+        // it reads its own pages, caching nothing.
+        assert_eq!(old.cache.kind_count(), 0);
+        assert!(old.exists("a").unwrap());
+        assert!(!old.exists("b").unwrap());
+        assert_eq!(old.cache.kind_count(), 0);
+
+        let new = table.read().unwrap();
+        assert!(new.exists("a").unwrap());
+        assert!(new.exists("b").unwrap());
+        assert_eq!(new.cache.kind_count(), 2);
+    }
+
+    #[test]
+    fn the_root_of_a_table_never_written_has_no_kind() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+
+        let r = table.read().unwrap();
+        assert_eq!(r.kind("").unwrap(), None);
+        assert!(!r.exists("").unwrap());
+        assert!(r.ls("").unwrap().is_empty());
+        assert_eq!(r.cache.kind_count(), 0);
     }
 }

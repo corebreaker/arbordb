@@ -487,6 +487,12 @@ read of one, warm or cold, borrows the engine's page in place. Nothing is ever d
 as the value grows; a cold one adds the engine lookups the cache saves, plus the copy of each entry it caches — a
 cost that grows with the entry up to the limit, and stops there.
 
+A read that needs only the kind of an a-node — `kind`, `exists`, and each child of an `ls` —
+takes it from the tag at the head of the entry, then caches that kind alone until the next commit, never the entry:
+a cold listing copies none of the children, however large they are,
+and leaves the entry cache to the values actually read.
+On a protected database, `kind` and `exists` still read the whole entry, to check its integrity tag.
+
 A write transaction reads its own uncommitted state, which no cache holds:
 each of its reads walks the path again and borrows every entry in place from the engine's page, copying none of them.
 
@@ -510,8 +516,13 @@ sparing the next reads of other users an engine lookup — and 1.28 µs through 
 which reads that directory in place. Every comparison table in this README measures warm reads:
 each backend reads the same value in a loop, with no commit in between.
 
-Both bounds are set per database, through `ArborDb::builder()`: a higher limit trades slower first reads for faster
-later ones, and a limit of `0` turns the entry cache off.
+Listing those 2 000 users (`cargo bench -p arbordb --features derive --bench reads -- ls`)
+takes 110 µs warm, 555 µs cold and 508 µs through a write transaction:
+a cold listing reads each child's tag in place, as a write transaction does, and caches its kind,
+which spares the next listings an engine lookup per child.
+
+Both bounds of the entry cache are set per database, through `ArborDb::builder()`:
+a higher limit trades slower first reads for faster later ones, and a limit of `0` turns the entry cache off.
 
 ```rust
 # use arbordb::ArborDb;

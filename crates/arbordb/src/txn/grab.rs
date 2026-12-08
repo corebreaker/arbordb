@@ -6,7 +6,7 @@
 //! transaction, with no window for another commit to slip between the read and
 //! the write. Both expose the *same* value/filesystem reads.
 //!
-//! The two differ only in a handful of **primitives** — how a path resolves, how a blob is fetched,
+//! The two differ only in a handful of **primitives** — how a path resolves, how a blob or a kind alone is fetched,
 //! and how a principal is authorized.
 //! A reader amortizes the first two through generation-keyed caches and otherwise borrows the engine's page in place.
 //! A writer never uses the caches: each of its reads goes through an [`OwnState`](super::own_state::OwnState),
@@ -58,15 +58,10 @@ pub(crate) trait Grab {
 
     /// The filesystem kind of a-node `akey`, or `None` if it is absent, read from its entry's tag alone:
     /// the entry is not verified, and only its kind is handed back.
-    /// The default still takes the whole entry through [`entry_blob`](Self::entry_blob), with what that costs:
-    /// a reader copies a small entry into its blob cache on a miss.
-    /// An implementor that can read the tag in place overrides it, as [`OwnState`](super::own_state::OwnState) does.
-    fn entry_kind(&self, akey: AKey) -> AdbResult<Option<EntryKind>> {
-        match self.entry_blob(akey)? {
-            Some(blob) => Ok(Some(get_entry_kind(&blob)?)),
-            None => Ok(None),
-        }
-    }
+    /// Neither transaction takes the entry for it. A reader serves a kind its caches hold,
+    /// on its own or as the tag of a cached copy, and reads any other in place, caching that kind alone;
+    /// a writer reads the tag where its write-back cache holds the entry, or else in place too.
+    fn entry_kind(&self, akey: AKey) -> AdbResult<Option<EntryKind>>;
 
     /// Looks up a registered index by name (empty registry ⇒ `None`).
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>>;
