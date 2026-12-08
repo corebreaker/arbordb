@@ -86,17 +86,17 @@ pub(in crate::txn) struct WriteBuffer {
     /// whose integrity tags wait for the commit, which seals them in batches.
     #[cfg(feature = "permissions")]
     unsealed:       Mutex<HashSet<AKey>>,
-    /// A monotonic count of structural changes to the directory tree — every
-    /// `name → child` relink (a child link or unlink) bumps it. A mutable cursor
-    /// captures it when opened and its resolved-key hint is trusted only while the
-    /// count is unchanged, so an interleaved `mv`/`rm`/`store` that could repoint the
-    /// cursor's path invalidates the hint rather than silently patching a relinked
-    /// a-node (see `resolve_target`).
-    structure:      AtomicU64,
+    /// A monotonic count of the changes that can change what a path resolves to:
+    /// every `name → child` relink (a child link or unlink), which can repoint a path to another a-node,
+    /// and, under `permissions`, every ACL change, which can deny the traversal of a directory on it.
+    /// A mutable cursor captures it when opened and its resolved-key hint is trusted only while the count is
+    /// unchanged, so an interleaved `mv`/`rm`/`store` that could repoint the cursor's path, or `set_acl` that could
+    /// close it, invalidates the hint rather than silently patching a relinked a-node (see `resolve_target`).
+    resolution:     AtomicU64,
 }
 
 impl WriteBuffer {
-    /// A fresh buffer, holding nothing and counting no structural change.
+    /// A fresh buffer, holding nothing and counting no change of a resolution.
     /// With `buffering` off the writers bypass it (writes go direct).
     pub(in crate::txn) fn new(buffering: bool) -> Self {
         Self {
@@ -259,19 +259,19 @@ impl WriteBuffer {
         akeys
     }
 
-    // -- Structural-change counter -------------------------------------------
+    // -- Resolution epoch ----------------------------------------------------
 
-    /// The current structural-change count. A mutable cursor captures it at
-    /// `fetch_mut`, and its resolved-key hint is trusted only while the count is
+    /// The current resolution epoch: the count of the changes that can change what a path resolves to.
+    /// A mutable cursor captures it at `fetch_mut`, and its resolved-key hint is trusted only while the count is
     /// unchanged (see `resolve_target`).
-    pub(in crate::txn) fn structure_epoch(&self) -> u64 {
-        self.structure.load(Ordering::Relaxed)
+    pub(in crate::txn) fn resolution_epoch(&self) -> u64 {
+        self.resolution.load(Ordering::Relaxed)
     }
 
-    /// Records a structural change — a `name → child` relink — so any cursor hint
-    /// captured before it is no longer trusted.
-    pub(in crate::txn) fn bump_structure(&self) {
-        self.structure.fetch_add(1, Ordering::Relaxed);
+    /// Records a change that can change what a path resolves to — a `name → child` relink, or an ACL change —
+    /// so any cursor hint captured before it is no longer trusted.
+    pub(in crate::txn) fn bump_resolution(&self) {
+        self.resolution.fetch_add(1, Ordering::Relaxed);
     }
 
     // -- Shared --------------------------------------------------------------

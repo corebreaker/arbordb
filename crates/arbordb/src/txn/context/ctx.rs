@@ -13,7 +13,10 @@ use crate::{
 };
 
 #[cfg(feature = "permissions")]
-use super::table::{cascade_delete, collect_owned, unlink_child};
+use super::{
+    table::{cascade_delete, collect_owned, unlink_child},
+    CheckMemo,
+};
 
 #[cfg(feature = "permissions")]
 use crate::{
@@ -27,9 +30,6 @@ use super::WriteBuffer;
 use redb::ReadableTable;
 use smol_str::SmolStr;
 use std::collections::BTreeMap;
-
-#[cfg(feature = "permissions")]
-use std::{cell::RefCell, collections::HashSet};
 
 /// The per-transaction data table (borrows the write transaction).
 pub(in super::super) type DataTable<'txn> = redb::Table<'txn, u128, EntryBytes>;
@@ -68,13 +68,12 @@ pub(in super::super) struct Context<'txn, 'a> {
     #[cfg(feature = "permissions")]
     principal: &'a Principal,
 
-    /// a-nodes already integrity-verified in this mutation, so a directory touched
-    /// twice (traversal then a child/kind probe) is MAC-verified once. Invalidated
-    /// whenever an a-node is (re)written or removed. A `RefCell` because the read
-    /// helpers take `&self`; the `Context` is a per-mutation stack local, never
-    /// shared across threads.
+    /// The checks the transaction has passed, remembered for its whole life and shared by every mutation
+    /// and every read of it (see [`CheckMemo`]): an a-node verified earlier, even by another operation,
+    /// is not verified again, nor a grade granted earlier checked again,
+    /// until a write of the a-node's entry or ACL forgets it.
     #[cfg(feature = "permissions")]
-    verified: RefCell<HashSet<AKey>>,
+    checks: &'a CheckMemo,
 }
 
 impl<'txn, 'a> Context<'txn, 'a> {
@@ -87,6 +86,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
         table: &'a str,
         principal: &'a Principal,
         dirs: &'a WriteBuffer,
+        checks: &'a CheckMemo,
     ) -> Self {
         Self {
             data,
@@ -94,21 +94,14 @@ impl<'txn, 'a> Context<'txn, 'a> {
             table,
             now: timestamp_now(),
             principal,
-            verified: RefCell::new(HashSet::new()),
             dirs,
+            checks,
         }
     }
 
     #[cfg(feature = "permissions")]
     pub(super) fn principal(&self) -> &'a Principal {
         self.principal
-    }
-
-    /// Forgets any memoized "already verified" mark for `akey` — called when its blob
-    /// or ACL changes, so a later read in the same mutation re-verifies the new bytes.
-    #[cfg(feature = "permissions")]
-    fn invalidate_verified(&self, akey: AKey) {
-        self.verified.borrow_mut().remove(&akey);
     }
 
     /// Bundles the data table with the per-a-node metadata table and the directory
@@ -149,9 +142,9 @@ impl<'txn, 'a> Context<'txn, 'a> {
         self.dirs.file_forget(akey);
 
         // The blob (and, once the caller seals it, its tags) changed; a later read in
-        // this mutation must re-verify rather than trust the pre-write memo.
+        // this transaction must re-verify rather than trust the pre-write memo.
         #[cfg(feature = "permissions")]
-        self.invalidate_verified(akey);
+        self.checks.forget_verified(akey);
 
         Ok(())
     }
@@ -315,7 +308,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
             // The buffered bytes are read back (buffer-first) as this a-node's state; a
             // later engine read would trust its pre-edit memo, so drop that mark.
             #[cfg(feature = "permissions")]
-            self.invalidate_verified(akey);
+            self.checks.forget_verified(akey);
 
             self.dirs.file_put(akey, entry);
 
@@ -329,8 +322,9 @@ impl<'txn, 'a> Context<'txn, 'a> {
     pub(super) fn remove_entry(&mut self, akey: AKey) -> AdbResult<()> {
         self.data.remove(u128::from(akey))?;
 
+        // The a-node is gone, its inode and ACL with it: nothing it passed holds any longer.
         #[cfg(feature = "permissions")]
-        self.invalidate_verified(akey);
+        self.checks.forget(akey);
 
         #[cfg(feature = "entry-timestamps")]
         inode::forget(self.inodes, self.table, akey)?;
@@ -498,20 +492,19 @@ impl<'txn, 'a> Context<'txn, 'a> {
         self.dirs.active()
     }
 
-    /// The transaction's structural-change count (see [`WriteBuffer::structure_epoch`]).
+    /// The transaction's resolution epoch (see [`WriteBuffer::resolution_epoch`]).
     /// A mutable cursor's key hint is trusted only while it is unchanged, so an
-    /// interleaved relink invalidates the hint (see [`resolve_target`]).
+    /// interleaved relink or ACL change invalidates the hint (see [`resolve_target`]).
     ///
     /// [`resolve_target`]: super::table::resolve_target
-    #[cfg(not(feature = "permissions"))]
-    pub(super) fn structure_epoch(&self) -> u64 {
-        self.dirs.structure_epoch()
+    pub(super) fn resolution_epoch(&self) -> u64 {
+        self.dirs.resolution_epoch()
     }
 
-    /// Bumps the structural-change count after a `name → child` relink, invalidating
-    /// any cursor hint captured before it.
-    pub(super) fn bump_structure(&self) {
-        self.dirs.bump_structure();
+    /// Bumps the resolution epoch after a `name → child` relink or an ACL change,
+    /// invalidating any cursor hint captured before it.
+    pub(super) fn bump_resolution(&self) {
+        self.dirs.bump_resolution();
     }
 
     /// Buffers `map` as directory `akey`'s whole child-map (a fresh or replaced
@@ -591,11 +584,11 @@ impl<'txn, 'a> Context<'txn, 'a> {
             return Ok(());
         };
 
-        // Skip a repeat verification of the same a-node within this mutation. The memo
-        // is cleared whenever the a-node is written (see `invalidate_verified`), so it
-        // never masks a change this transaction makes, and an external tamper is still
+        // Skip a repeat verification of an a-node this transaction verified already, in this operation or another.
+        // The mark is forgotten whenever the a-node's entry or ACL is written (see `CheckMemo`),
+        // so it never masks a change this transaction makes, and an external tamper is still
         // caught on the first read (a fresh transaction starts with an empty memo).
-        if self.verified.borrow().contains(&akey) {
+        if self.checks.verified(akey) {
             return Ok(());
         }
 
@@ -612,7 +605,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
 
         match mac {
             Some(mac) if perm::integrity::ct_eq(&mac, &expected) => {
-                self.verified.borrow_mut().insert(akey);
+                self.checks.mark_verified(akey);
 
                 Ok(())
             }
@@ -625,11 +618,20 @@ impl<'txn, 'a> Context<'txn, 'a> {
 
     /// Reads `akey`'s ACL — a missing one (e.g. an a-node predating protection)
     /// defaults to master-owned — and checks the principal holds the `needed` grade.
+    /// A grade granted earlier in the transaction answers the check of any weaker one without reading the ACL again,
+    /// until a change of that ACL forgets it.
     #[cfg(feature = "permissions")]
     pub(super) fn check(&self, akey: AKey, needed: Rights) -> AdbResult<()> {
-        let acl = read_acl(&*self.inodes, self.table, akey)?;
+        if self.checks.granted(akey, needed) {
+            return Ok(());
+        }
 
-        perm::access::authorize(self.principal, akey, acl.as_ref(), needed)
+        let acl = read_acl(&*self.inodes, self.table, akey)?;
+        perm::access::authorize(self.principal, akey, acl.as_ref(), needed)?;
+
+        self.checks.grant(akey, needed);
+
+        Ok(())
     }
 
     /// Checks the principal may delete `akey` and, if it is a directory, every
@@ -688,8 +690,13 @@ impl<'txn, 'a> Context<'txn, 'a> {
     /// Replaces `akey`'s ACL.
     #[cfg(feature = "permissions")]
     pub(super) fn write_acl(&mut self, akey: AKey, acl: Acl) -> AdbResult<()> {
-        // The ACL (which the integrity tag binds) changed; a later read re-verifies.
-        self.invalidate_verified(akey);
+        // The integrity tags bind the ACL, and the ACL decides every grade:
+        // a later read re-verifies the a-node, and a later check reads its new ACL.
+        self.checks.forget(akey);
+
+        // The new ACL may deny the traversal of a directory a mutable cursor's path runs through,
+        // so no key hint resolved before it is trusted after it.
+        self.bump_resolution();
 
         set_acl(self.inodes, self.table, akey, acl)
     }

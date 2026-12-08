@@ -368,6 +368,15 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   A batch of fewer than 32 seals stays on the calling thread.
   Each batch runs on threads of its own rather than on a pool shared with the application,
   whose writers, waiting on the write lock, could otherwise keep it from ever running.
+- **Checks remembered per transaction.** A write transaction, like a read transaction,
+  remembers for its whole life each a-node whose integrity it verified and the strongest right it was granted on each:
+  editing, overwriting or reading many values under one directory verifies that directory once, not on every operation,
+  so the cost of an operation stays flat however many values the directory holds.
+  `fetch_mut` checks the path to the value as a read does, when it opens its accessor,
+  and that accessor writes without walking the path again, until the transaction relinks an a-node or changes an ACL.
+  What a write transaction changes, it forgets: an ACL it sets is enforced on every later operation of it,
+  through an accessor opened before the change too. A fresh transaction remembers nothing,
+  so a blob altered at rest is caught by its first read.
 
 A binary built *without* `permissions` refuses to open a protected database (`AdbError::DatabaseProtected`);
 one built without `entry-timestamps` opens a timestamped database and ignores the timestamps.

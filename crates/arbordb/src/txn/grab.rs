@@ -83,7 +83,8 @@ pub(crate) trait Grab {
     fn authorize(&self, akey: AKey, needed: Rights) -> AdbResult<()>;
 
     /// Whether a read of `akey`'s content checks its integrity tag here: not on a handle with no key to check it with,
-    /// nor on an entry a writer buffered or wrote straight through — its own state, trusted until the commit seals it.
+    /// nor on an entry a writer buffered or wrote straight through — its own state, trusted until the commit seals it —
+    /// or verified earlier in its transaction, whose entry and ACL have not changed since.
     /// When it does not, [`verify`] is a no-op for `akey`,
     /// and a read that needs nothing but its kind reads its tag alone.
     ///

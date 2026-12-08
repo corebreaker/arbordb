@@ -89,33 +89,31 @@ fn resolve_and_read(ctx: &Context, path: &APath) -> AdbResult<(Option<AKey>, Opt
 /// where that is sound.
 ///
 /// The `hint` is an a-node key a mutable accessor resolved for `path`, paired with the
-/// transaction's structural-change count at that moment. Without access control it is
-/// trusted only while that count is unchanged: a path resolves through `name → child`
-/// links alone, so an unchanged count means `path` still resolves to the hinted a-node
-/// and the directory tree need not be re-walked. An interleaved `mv`/`rm`/`store` bumps
-/// the count — since an `AKey` is stable across renames a moved a-node stays live, but
+/// transaction's resolution epoch at that moment. It is trusted only while that epoch is unchanged:
+/// a path resolves through `name → child` links alone, so an unchanged epoch means `path` still resolves to the hinted
+/// a-node and the directory tree need not be re-walked. An interleaved `mv`/`rm`/`store` bumps
+/// the epoch — since an `AKey` is stable across renames a moved a-node stays live, but
 /// `path` no longer resolves to it — so the hint is dropped and the path re-resolved
 /// afresh (recreating the file if `path` is now gone), never silently patching an
 /// a-node the hint's identity was relinked to elsewhere.
 ///
-/// Under `permissions`, `ctx.resolve` performs the per-directory `Access` checks a
-/// scalar edit still requires, so the hint is ignored there and the path is always
-/// resolved afresh.
+/// Under `permissions`, the accessor resolved `path` as every read of the transaction does,
+/// checking `Access` on each directory it traversed and the integrity of each one it read out of the engine,
+/// so a hint stands for those checks too: an ACL change bumps the epoch as well,
+/// since it may deny one of those traversals, and a dropped hint resolves the path afresh through
+/// [`Context::resolve`], which runs them again. The target itself is still verified and checked for `Modify`
+/// by the write.
 pub(super) fn resolve_target(
     ctx: &Context,
     path: &APath,
     hint: Option<(AKey, u64)>,
 ) -> AdbResult<(Option<AKey>, Option<Vec<u8>>)> {
-    #[cfg(not(feature = "permissions"))]
     if let Some((key, epoch)) = hint
-        && epoch == ctx.structure_epoch()
+        && epoch == ctx.resolution_epoch()
         && let Some(entry) = ctx.read_verified(key)?
     {
         return Ok((Some(key), Some(entry)));
     }
-
-    #[cfg(feature = "permissions")]
-    let _ = hint;
 
     resolve_and_read(ctx, path)
 }
@@ -126,9 +124,9 @@ pub(super) fn resolve_target(
 /// file (and its parents) when it does not exist yet.
 ///
 /// `hint` is an a-node key the caller already resolved for `path` (a mutable accessor
-/// that just walked it), paired with the transaction's structural-change count at that
+/// that just walked it), paired with the transaction's resolution epoch at that
 /// moment, passed on to [`resolve_target`] to skip re-walking the directory tree while
-/// that count is unchanged.
+/// that epoch is unchanged.
 pub(in crate::txn) fn put_scalar_into(
     ctx: &mut Context,
     path: &APath,
@@ -352,9 +350,9 @@ pub(in crate::txn) fn flush_buffered(
 /// the parent's cached child-map is mutated in place (O(1)); otherwise the whole
 /// directory is read, edited, and rewritten.
 pub(in crate::txn) fn link_child(ctx: &mut Context, parent: AKey, name: &str, child: AKey) -> AdbResult<()> {
-    // A relink repoints which a-node a path resolves to, so bump the structural-change
-    // count that invalidates a mutable cursor's stale key hint (see `resolve_target`).
-    ctx.bump_structure();
+    // A relink repoints which a-node a path resolves to, so bump the resolution epoch
+    // that invalidates a mutable cursor's stale key hint (see `resolve_target`).
+    ctx.bump_resolution();
 
     if ctx.buffering() {
         return ctx.dir_link(parent, name, child);
@@ -368,9 +366,9 @@ pub(in crate::txn) fn link_child(ctx: &mut Context, parent: AKey, name: &str, ch
 
 /// Removes the `name` link from directory `parent` (in place when buffering).
 pub(in crate::txn) fn unlink_child(ctx: &mut Context, parent: AKey, name: &str) -> AdbResult<()> {
-    // A relink repoints which a-node a path resolves to, so bump the structural-change
-    // count that invalidates a mutable cursor's stale key hint (see `resolve_target`).
-    ctx.bump_structure();
+    // A relink repoints which a-node a path resolves to, so bump the resolution epoch
+    // that invalidates a mutable cursor's stale key hint (see `resolve_target`).
+    ctx.bump_resolution();
 
     if ctx.buffering() {
         return ctx.dir_unlink(parent, name);
