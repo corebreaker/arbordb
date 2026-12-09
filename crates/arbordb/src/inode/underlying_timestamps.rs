@@ -1,6 +1,5 @@
-//! [`UnderlyingTimestamps`] — the on-disk form of an a-node's three timestamps
-//! (Unix-epoch milliseconds), and its conversion to the public
-//! [`NodeTimestamps`](super::datetime::NodeTimestamps).
+//! [`UnderlyingTimestamps`] — the on-disk form of an a-node's three timestamps (Unix-epoch milliseconds),
+//! and its conversion to the public [`NodeTimestamps`].
 
 use super::NodeTimestamps;
 use crate::{

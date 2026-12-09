@@ -441,8 +441,7 @@ impl ReadTxn {
 
     /// Walks the directory tree from the root to resolve `path`, caching the result.
     /// The caller has already consulted the path cache (a miss) and opened `table`;
-    /// this is the un-enforced walk (a protected database uses
-    /// [`resolve_enforced`](Self::resolve_enforced) instead).
+    /// this is the un-enforced walk (a protected database uses `resolve_enforced` instead).
     fn resolve_walk(&self, table: &ReadOnlyTable<u128, EntryBytes>, path: &APath) -> AdbResult<Option<AKey>> {
         let mut akey = AKey::ROOT;
         for name in path.names() {

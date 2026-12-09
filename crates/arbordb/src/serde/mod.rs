@@ -23,6 +23,8 @@
 //! Separately, [`dynamic`] implements [`Serialize`](serde::Serialize) /
 //! [`Deserialize`](serde::Deserialize) for [`Value`] and [`Scalar`](crate::data::Scalar)
 //! themselves, so a `Value` can be exported to any Serde format (JSON, …).
+//!
+//! [`Value`]: crate::Value
 
 mod blob_de;
 mod blob_ser;

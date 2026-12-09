@@ -1,14 +1,12 @@
 //! The public verification key of a protected database — the "read key" a keyless
 //! guest uses to check each value's signature.
 //!
-//! It is public by nature, so it can be saved and shared freely: retrieved with
-//! [`ArborDb::pubkey`](crate::ArborDb::pubkey), moved around as raw bytes
-//! ([`as_bytes`](PublicKey::as_bytes) / [`into_bytes`](PublicKey::into_bytes) /
-//! [`from_bytes`](PublicKey::from_bytes)), read from or written to a file
-//! ([`read_key`](PublicKey::read_key) / [`write_key`](PublicKey::write_key)), stored
-//! as an ArborDb value (it implements [`AValue`](crate::data::AValue) and
-//! [`AData`](crate::data::AData)), or serialized with Serde (behind the `serde`
-//! feature).
+//! It is public by nature, so it can be saved and shared freely:
+//! retrieved with [`ArborDb::pubkey`](crate::ArborDb::pubkey), moved around as raw bytes
+//! ([`as_bytes`](PublicKey::as_bytes) / [`into_bytes`](PublicKey::into_bytes) / [`from_bytes`](PublicKey::from_bytes)),
+//! read from or written to a file ([`read_key`](PublicKey::read_key) / [`write_key`](PublicKey::write_key)),
+//! stored as an ArborDb value (it implements [`AValue`] and [`AData`]),
+//! or serialized with Serde (behind the `serde` feature).
 //!
 //! # Guest reads and trust
 //!

@@ -1,9 +1,11 @@
 //! The virtual-filesystem write helpers backing the public [`WriteTxn`] ops.
 //!
-//! These routines operate directly on the raw [`crate::txn::context::DataTable`] — resolving,
-//! linking, rewriting, and cascading over directory and file nodes — rather
-//! than on `&self`. Grouping them here keeps them off [`WriteTxn`]'s surface
-//! while letting each public op compose them.
+//! These routines operate on the raw [`DataTable`] through a [`Context`] —
+//! resolving, linking, rewriting, and cascading over directory and file nodes — rather than on `&self`.
+//! Grouping them here keeps them off [`WriteTxn`]'s surface while letting each public op compose them.
+//!
+//! [`WriteTxn`]: crate::txn::WriteTxn
+//! [`DataTable`]: ctx::DataTable
 
 mod ctx;
 mod write_buffer;
