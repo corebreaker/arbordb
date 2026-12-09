@@ -85,6 +85,12 @@ required-features = ["permissions"]
 name = "perm_wide_dir_probe"
 required-features = ["permissions"]
 
+# A warm-loop probe: does a read through a protected write transaction grow with the size of the value it reads?
+# (Diagnostic for the integrity checks a write transaction remembers for its whole life.)
+[[example]]
+name = "perm_write_read_probe"
+required-features = ["permissions"]
+
 # All benches use a `#[derive(AData)]` entity, so they need the derive macro; each
 # is a criterion binary (`harness = false`).
 [[bench]]

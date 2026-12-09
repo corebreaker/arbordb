@@ -49,6 +49,9 @@ use crate::{
     perm::{self, Principal},
 };
 
+#[cfg(feature = "permissions")]
+use std::cell::RefCell;
+
 #[cfg(feature = "entry-timestamps")]
 use std::cell::OnceCell;
 
@@ -62,15 +65,29 @@ use std::cell::OnceCell;
 /// and shared by the rest of it the same way: a read whose checks the transaction has all passed already opens none.
 /// The engine lets a write transaction hold one handle per table at a time, and every mutation opens its own,
 /// so an `OwnState` lives for one read only and never across a mutation.
+///
+/// Since no write runs during the read, an inode it decodes stays current until it ends:
+/// a file authorized and then verified by the same read has its inode decoded once, for both its ACL and its MAC.
 pub(crate) struct OwnState<'w> {
     /// The transaction read.
-    writer: &'w WriteTxn,
+    writer:  &'w WriteTxn,
     /// The data table, open for the span of the read.
-    data:   Table<'w, u128, EntryBytes>,
+    data:    Table<'w, u128, EntryBytes>,
     /// The `$inodes` table, opened on the first inode the read needs and held for the rest of it.
     #[cfg(feature = "entry-timestamps")]
-    inodes: OnceCell<InodeTable<'w>>,
+    inodes:  OnceCell<InodeTable<'w>>,
+    /// The ACL and MAC of the a-node [`authorize`](Grab::authorize) last decoded,
+    /// kept for the [`verify`](Grab::verify) that follows it, when that a-node still has to be verified.
+    /// A single slot, since every read verifies an a-node right after authorizing it:
+    /// each authorization empties it first, and a verification that finds another a-node's inode in it
+    /// fails a debug assertion, so that a read interleaving two a-nodes' checks cannot lose the decode unnoticed.
+    #[cfg(feature = "permissions")]
+    pending: RefCell<Option<PendingMeta>>,
 }
+
+/// An a-node's key, with the ACL and MAC an authorization decoded from its inode for the verification to come.
+#[cfg(feature = "permissions")]
+type PendingMeta = (AKey, Option<Acl>, Option<[u8; 32]>);
 
 impl<'w> OwnState<'w> {
     /// Opens `writer`'s data table for one read.
@@ -80,6 +97,8 @@ impl<'w> OwnState<'w> {
             writer,
             #[cfg(feature = "entry-timestamps")]
             inodes: OnceCell::new(),
+            #[cfg(feature = "permissions")]
+            pending: RefCell::new(None),
         })
     }
 
@@ -214,7 +233,8 @@ impl<'w> OwnState<'w> {
     /// Verifies a-node `akey`'s integrity tag over `entry` and its current ACL, so a
     /// writer's own read-back (through [`load_value_at`](WriteTxn::load_value_at) and the
     /// mutable accessor) detects a blob altered outside the library rather than
-    /// silently returning — or re-sealing over — it. Its ACL and MAC come from a **single** decode of its inode.
+    /// silently returning — or re-sealing over — it. Its ACL and MAC come from a **single** decode of its inode,
+    /// the one that authorized the read when it did not hold `Access` on `akey` yet.
     /// A no-op unless this handle is an authenticated user holding the integrity key.
     #[cfg(feature = "permissions")]
     fn verify_entry(&self, akey: AKey, entry: &[u8]) -> AdbResult<()> {
@@ -222,7 +242,22 @@ impl<'w> OwnState<'w> {
             return Ok(());
         }
 
-        let (acl, mac, _sig) = read_meta(self.inodes()?, self.writer.table(), akey)?;
+        let kept = self.pending.borrow_mut().take_if(|(pending, ..)| *pending == akey);
+        let (acl, mac) = match kept {
+            Some((_, acl, mac)) => (acl, mac),
+            None => {
+                // The slot holds only the a-node of the latest authorization:
+                // another one's inode here means a read authorized it between `akey`'s authorization and verification.
+                debug_assert!(
+                    self.pending.borrow().is_none(),
+                    "an a-node was authorized between the authorization and the verification of another"
+                );
+
+                let (acl, mac, _sig) = read_meta(self.inodes()?, self.writer.table(), akey)?;
+
+                (acl, mac)
+            }
+        };
 
         self.check_mac(akey, entry, acl.as_ref(), mac)
     }
@@ -322,6 +357,10 @@ impl Grab for OwnState<'_> {
 
     #[cfg(feature = "permissions")]
     fn authorize(&self, akey: AKey, needed: Rights) -> AdbResult<()> {
+        // What an earlier authorization kept is for a verification that did not come, its entry being absent:
+        // drop it, so that the slot only ever holds the a-node of the latest authorization.
+        self.pending.take();
+
         // A grade granted earlier in the transaction answers the check of any weaker one,
         // until a change of the a-node's ACL forgets it.
         let checks = self.writer.checks();
@@ -329,10 +368,15 @@ impl Grab for OwnState<'_> {
             return Ok(());
         }
 
-        let acl = read_acl(self.inodes()?, self.writer.table(), akey)?;
+        // One decode of the inode yields both the ACL and the MAC:
+        // the MAC is kept for the verification that follows, unless the a-node needs none.
+        let (acl, mac, _sig) = read_meta(self.inodes()?, self.writer.table(), akey)?;
         perm::access::authorize(self.writer.principal(), akey, acl.as_ref(), needed)?;
 
         checks.grant(akey, needed);
+        if self.verifies(akey) {
+            self.pending.replace(Some((akey, acl, mac)));
+        }
 
         Ok(())
     }
@@ -450,5 +494,73 @@ mod tests {
         w.store::<i64>("d/o", &3).unwrap();
         assert_eq!(w.get_as::<i64>("d/n", "").unwrap(), Some(5));
         assert_eq!(w.get_as::<i64>("d/m", "").unwrap(), Some(2));
+    }
+
+    #[cfg(feature = "permissions")]
+    #[test]
+    fn an_authorization_keeps_the_inode_it_decodes_for_the_verification_that_follows_it() {
+        let db = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
+        let table = db.open_table("t").unwrap();
+        let n = APath::parse("d/n").unwrap();
+
+        {
+            let w = table.write().unwrap();
+            w.store::<i64>("d/n", &1).unwrap();
+            w.store::<i64>("d/m", &2).unwrap();
+            w.commit().unwrap();
+        }
+
+        let w = table.write().unwrap();
+        let state = w.own_state().unwrap();
+        let file = state.resolve(&n).unwrap().unwrap();
+        let other = state.resolve(&APath::parse("d/m").unwrap()).unwrap().unwrap();
+
+        // The authorization of a file still to verify keeps its ACL and MAC.
+        state.authorize(file, Rights::Access).unwrap();
+        assert!(matches!(*state.pending.borrow(), Some((pending, _, Some(_))) if pending == file));
+
+        // The file's verification takes them, and remembers the match.
+        state.verify(file, &state.entry_blob(file).unwrap().unwrap()).unwrap();
+        assert!(w.checks().verified(file));
+        assert!(state.pending.borrow().is_none());
+
+        // A file verified already keeps nothing: no verification follows its authorization.
+        state.authorize(file, Rights::Modify).unwrap();
+        assert!(state.pending.borrow().is_none());
+
+        // An authorization whose verification does not come has what it kept dropped by the next one,
+        // even one the transaction granted already, so that the verification after it finds the slot empty.
+        state.authorize(other, Rights::Access).unwrap();
+        assert!(state.pending.borrow().is_some());
+        state.authorize(file, Rights::Access).unwrap();
+        assert!(state.pending.borrow().is_none());
+
+        state.verify(other, &state.entry_blob(other).unwrap().unwrap()).unwrap();
+        assert!(w.checks().verified(other));
+    }
+
+    #[cfg(all(feature = "permissions", debug_assertions))]
+    #[test]
+    #[should_panic(expected = "an a-node was authorized between the authorization and the verification of another")]
+    fn a_verification_after_another_a_node_s_authorization_fails_a_debug_assertion() {
+        let db = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
+        let table = db.open_table("t").unwrap();
+
+        {
+            let w = table.write().unwrap();
+            w.store::<i64>("d/n", &1).unwrap();
+            w.store::<i64>("d/m", &2).unwrap();
+            w.commit().unwrap();
+        }
+
+        let w = table.write().unwrap();
+        let state = w.own_state().unwrap();
+        let file = state.resolve(&APath::parse("d/n").unwrap()).unwrap().unwrap();
+        let other = state.resolve(&APath::parse("d/m").unwrap()).unwrap().unwrap();
+
+        // Authorizing `file` and `other` before verifying `file` interleaves their checks.
+        state.authorize(file, Rights::Access).unwrap();
+        state.authorize(other, Rights::Access).unwrap();
+        let _ = state.verify(file, &state.entry_blob(file).unwrap().unwrap());
     }
 }
