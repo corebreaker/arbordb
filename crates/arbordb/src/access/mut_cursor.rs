@@ -118,16 +118,18 @@ impl Reader for MutCursor<'_> {
 
     fn len_at(&self, at: &VPath) -> AdbResult<usize> {
         self.read(at, |node| match node {
-            Some(node) if node.kind()? == NodeKind::List => node.len(),
-            Some(_) => Err(AdbError::CannotAccess(format!("'{at}' is not a list"))),
+            Some(node) => node
+                .len_if_list()?
+                .ok_or_else(|| AdbError::CannotAccess(format!("'{at}' is not a list"))),
             None => Err(AdbError::PathNotFound(at.clone())),
         })
     }
 
     fn keys_at(&self, at: &VPath) -> AdbResult<Vec<String>> {
         self.read(at, |node| match node {
-            Some(node) if node.kind()? == NodeKind::Object => node.object_keys(),
-            Some(_) => Err(AdbError::CannotAccess(format!("'{at}' is not an object"))),
+            Some(node) => node
+                .keys_if_object()?
+                .ok_or_else(|| AdbError::CannotAccess(format!("'{at}' is not an object"))),
             None => Err(AdbError::PathNotFound(at.clone())),
         })
     }

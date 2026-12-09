@@ -31,6 +31,7 @@ use redb::WriteTransaction;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
+    LazyLock,
 };
 
 #[cfg(feature = "entry-timestamps")]
@@ -440,10 +441,12 @@ impl WriteTxn {
 
     /// Hands `read` the root vnode of the empty default, a [`Null`](Scalar::Null) leaf:
     /// what a mutable accessor reads in a file that has vanished, and what its structural writes start again from.
+    /// Its blob is encoded once, by the first such read, and shared by every later one.
     fn read_vanished<R>(read: impl FnOnce(ArchivedNode<'_>) -> AdbResult<R>) -> AdbResult<R> {
-        let blob = encode(&Value::default());
+        /// The blob of the empty default.
+        static BLOB: LazyLock<Vec<u8>> = LazyLock::new(|| encode(&Value::default()));
 
-        read(ArchivedValue::new(&blob)?.root())
+        read(ArchivedValue::new(&BLOB)?.root())
     }
 
     /// Creates the directory at `path` (and any missing ancestors). Idempotent;
