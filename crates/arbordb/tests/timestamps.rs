@@ -319,6 +319,41 @@ fn a_write_through_a_mutable_accessor_does_not_bump_the_access_time() {
 }
 
 #[test]
+fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_modifies_nothing() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let t = db.open_table("t").unwrap();
+    let times = |path: &str| t.read().unwrap().times(path).unwrap().unwrap();
+
+    {
+        let map = BTreeMap::from([(String::from("old"), vec![1i64])]);
+        let w = t.write().unwrap();
+        w.store("map", &map).unwrap();
+        w.commit().unwrap();
+    }
+    let before = times("map");
+
+    sleep(Duration::from_millis(5));
+
+    // Removing an entry the map does not hold writes nothing, so the value keeps both its times.
+    {
+        let w = t.write().unwrap();
+        let map: MapMut<'_, Vec<i64>> = w.fetch_mut("map").unwrap().unwrap();
+        assert!(!map.remove("absent").unwrap());
+
+        drop(map);
+        w.commit().unwrap();
+    }
+
+    let after = times("map");
+    assert_eq!(
+        after.modified(),
+        before.modified(),
+        "a write that changes nothing modifies nothing"
+    );
+    assert_eq!(after.accessed(), before.accessed(), "nor is it an access");
+}
+
+#[test]
 fn flushing_access_times_is_a_noop_when_nothing_was_read() {
     let db = ArborDb::create_in_memory().unwrap();
 

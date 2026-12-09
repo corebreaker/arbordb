@@ -141,10 +141,12 @@ no alignment requirement (all reads are explicit `from_be_bytes` over unaligned 
 **Flows.** *Read:* APath → (walk dirs, cache-amortized) `AKey` →
 borrowed file blob (the redb page, or the cached copy of a small entry) → `ArchivedValue` →
 an `ArborXxx` accessor whose `get()` methods walk the bytes zero-copy → `Scalar`/typed field.
+An `ArborXxxMut` accessor from `fetch_mut` reads the same way, borrowing its transaction's own entry for each read.
 *Write:* `store(apath, &T)` drives `AData::store` into an in-memory `Value` builder, encodes it to one blob,
 writes the file node and links it into its parent directory.
 A partial write that overwrites a scalar with one of the same byte width patches the blob's bytes in place
-(no decode, no re-encode); any other partial write re-encodes and rewrites the file blob.
+(no decode, no re-encode); any other partial write re-encodes and rewrites the file blob,
+unless it would change nothing (a container already in place, a removal of nothing), and then writes nothing.
 The large zero-copy win remains on reads.
 
 **Typed model reused from StratoDb (rename `S→A`, `Strato→Arbor`).** `Scalar` (+ the bignum feature matrix), `Value`,
@@ -214,7 +216,7 @@ Deferred to the end: the benchmark-comparison tool.
   and every relink or ACL change bumps the resolution epoch a `fetch_mut` cursor's key hint is trusted against;
   a write that bypasses them leaves a stale verification, grant or hint, and so a check skipped.
 - **The zero-copy win is on reads; a same-width scalar overwrite skips re-encoding.**
-  A one-shot read, through a `ReadTxn` or a `WriteTxn` alike, borrows the redb page in place;
+  A one-shot read, through a `ReadTxn`, a `WriteTxn` or a mutable accessor alike, borrows the redb page in place;
   only `fetch` (whose accessor outlives the transaction)
   and the blob cache (entries within its size limit only) copy an entry.
   A borrowed page must never outlive its read transaction — redb recycles it once no snapshot can see it —
