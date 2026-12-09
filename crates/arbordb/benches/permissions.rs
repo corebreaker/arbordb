@@ -22,15 +22,25 @@
 //! A protected writer verifies that directory, and checks its principal's right on it, once in the transaction,
 //! not on every operation walking through it: the throughput of each arm stays flat as the directory grows.
 //!
+//! `perm_writer_get_list` reads one element of a list, over and over, through one write transaction,
+//! at two lengths of the list. A protected writer verifies the MAC of the value, a hash of the whole entry,
+//! on its first read in the transaction only: a later read costs the same however long the list.
+//!
 //! Run with: `cargo bench -p arbordb --features "derive permissions" --bench permissions`
 //! (and `--features "derive permissions parallel"` to seal across threads).
 
 mod common;
 use common::{ArborUserMut, User, RING};
 
-use arbordb::{data::LeafMut, ArborDb, Table};
+use arbordb::{
+    data::{LeafMut, Scalar},
+    ArborDb,
+    Table,
+    Value,
+};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use std::{
+    collections::BTreeMap,
     hint::black_box,
     time::{Duration, Instant},
 };
@@ -43,6 +53,9 @@ const BULK_DIRS: usize = 8;
 
 /// The sizes of the one directory whose every value a wide-directory transaction edits, overwrites or reads.
 const WIDE_SIZES: [usize; 2] = [1_024, 8_192];
+
+/// The lengths of the list one element of which a write transaction reads over and over.
+const LIST_SIZES: [usize; 2] = [16, 65_536];
 
 /// A wide-directory transaction: it does one operation on every value at the given paths, then commits.
 type WideTxn = fn(&Table, &[String], i64);
@@ -107,6 +120,15 @@ impl Fixture {
 
         w.commit().expect("commit");
     }
+}
+
+/// A value holding a list of `n` short strings under `items`.
+fn list_value(n: usize) -> Value {
+    let items = (0..n)
+        .map(|i| Value::Leaf(Scalar::Str(format!("item-{i:08}"))))
+        .collect();
+
+    Value::Node(BTreeMap::from([(String::from("items"), Value::List(items))]))
 }
 
 /// Edits in place, through `fetch_mut`, every value at `paths` in one transaction of `table`, then commits.
@@ -373,6 +395,37 @@ fn permissions(c: &mut Criterion) {
                 black_box(v)
             })
         });
+
+        group.finish();
+    }
+
+    // Read the middle element of a list through one write transaction, over and over, the list holding sixteen
+    // strings, then 65 536. The protected arm verifies the MAC of the whole value on the first read only:
+    // a read costs the same at either length, in either arm. The list is stored before each arm and removed after it.
+    {
+        let mut group = c.benchmark_group("perm_writer_get_list");
+        group.throughput(Throughput::Elements(1));
+
+        for size in LIST_SIZES {
+            let at = format!("items[{}]", size / 2);
+            for (arm, fixture) in [("unprotected", &plain), ("protected", &protected)] {
+                let w = fixture.table.write().expect("begin write");
+                w.store_value("list/0", &list_value(size)).expect("store list");
+                w.commit().expect("commit");
+
+                let w = fixture.table.write().expect("begin write");
+                group.bench_with_input(BenchmarkId::new(arm, size), &at, |b, at| {
+                    b.iter(|| {
+                        let v: Option<String> = w.get_as(black_box("list/0"), black_box(at.as_str())).expect("get");
+
+                        black_box(v)
+                    })
+                });
+                drop(w);
+
+                fixture.remove("list");
+            }
+        }
 
         group.finish();
     }
