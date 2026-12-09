@@ -142,11 +142,15 @@ no alignment requirement (all reads are explicit `from_be_bytes` over unaligned 
 borrowed file blob (the redb page, or the cached copy of a small entry) → `ArchivedValue` →
 an `ArborXxx` accessor whose `get()` methods walk the bytes zero-copy → `Scalar`/typed field.
 An `ArborXxxMut` accessor from `fetch_mut` reads the same way, borrowing its transaction's own entry for each read.
+It follows its `APath`, not the `AKey` it was opened on: once no file is there (removed, moved away),
+each of its reads and writes fails with `ValueNotFound`, and none recreates the file.
 *Write:* `store(apath, &T)` drives `AData::store` into an in-memory `Value` builder, encodes it to one blob,
 writes the file node and links it into its parent directory.
 A partial write that overwrites a scalar with one of the same byte width patches the blob's bytes in place
 (no decode, no re-encode); any other partial write re-encodes and rewrites the file blob,
 unless it would change nothing (a container already in place, a removal of nothing), and then writes nothing.
+A partial write the value has no room for (through a leaf or a container of the other kind, past the end of a list)
+fails with `UnexpectedNode` or `IndexOutOfRange` (`Value::try_set_value`), and writes nothing.
 The large zero-copy win remains on reads.
 
 **Typed model reused from StratoDb (rename `S→A`, `Strato→Arbor`).** `Scalar` (+ the bignum feature matrix), `Value`,
@@ -215,6 +219,11 @@ Deferred to the end: the benchmark-comparison tool.
   Every write of an entry or an ACL inside it must go through `Context`, which forgets the marks the write covers,
   and every relink or ACL change bumps the resolution epoch a `fetch_mut` cursor's key hint is trusted against;
   a write that bypasses them leaves a stale verification, grant or hint, and so a check skipped.
+- **A refused mutation leaves the index as it found it.**
+  `WriteTxn::reindex_around` takes the affected entities' entries out, applies the mutation,
+  then puts back the entries the data implies even when the mutation failed, since the transaction may still commit:
+  a write refused before it changed anything (a right its principal lacks, a value with no room for it)
+  so keeps every entity indexed. An early return between the removal and the re-insertion drops them for good.
 - **The zero-copy win is on reads; a same-width scalar overwrite skips re-encoding.**
   A one-shot read, through a `ReadTxn`, a `WriteTxn` or a mutable accessor alike, borrows the redb page in place;
   only `fetch` (whose accessor outlives the transaction)

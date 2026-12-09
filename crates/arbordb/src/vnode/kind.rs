@@ -11,3 +11,14 @@ pub enum NodeKind {
     /// A single scalar value.
     Leaf,
 }
+
+impl NodeKind {
+    /// The name of this kind, as an [`UnexpectedNode`](crate::AdbError::UnexpectedNode) error names it.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            NodeKind::Object => "object",
+            NodeKind::List => "list",
+            NodeKind::Leaf => "leaf",
+        }
+    }
+}

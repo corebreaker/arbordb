@@ -119,6 +119,13 @@ impl VPath {
             })
         }
     }
+
+    /// The path made of the first `len` segments of this one: the path of the vnode `len` steps down along it.
+    pub(crate) fn prefix(&self, len: usize) -> VPath {
+        VPath {
+            segments: self.segments[..len].iter().cloned().collect(),
+        }
+    }
 }
 
 /// `a / b` appends `b` to `a` — a path tail joins segment-wise (`a / b`), a string
@@ -308,6 +315,16 @@ mod tests {
         assert_eq!(p.parent().unwrap().to_string(), "a/b");
         assert!(VPath::root().last().is_none());
         assert!(VPath::root().parent().is_none());
+    }
+
+    #[test]
+    fn a_prefix_keeps_the_leading_segments() {
+        let p = VPath::parse("a/b[3]/c").unwrap();
+
+        assert!(p.prefix(0).is_root());
+        assert_eq!(p.prefix(2).to_string(), "a/b");
+        assert_eq!(p.prefix(3).to_string(), "a/b[3]");
+        assert_eq!(p.prefix(4), p);
     }
 
     #[test]

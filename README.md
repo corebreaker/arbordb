@@ -430,7 +430,15 @@ Nothing is on by default.
   so a partial read stays flat as the value grows, and only `fetch` copies the entry its accessor keeps.
   A mutable accessor from `fetch_mut` reads the same way, and a structural write through it that changes nothing —
   a container already in place, a removal of nothing — writes nothing.
+- A mutable accessor from `fetch_mut` works on the file that its path names when each of its operations runs,
+  whatever the transaction stores, removes or moves beside it.
+  Once no file is there — removed, or moved away —, each read and each write through it fails,
+  with `AdbError::ValueNotFound`, as `fetch_mut` answers `None` for a missing file: no write recreates the file.
+  A write that the value has no room for — through a leaf, or a container of the other kind, or past the end of a list —
+  writes nothing, and fails with `AdbError::UnexpectedNode` or `AdbError::IndexOutOfRange`.
 - Index maintenance is bracketed around every mutation, so a whole-value replace is safe even under unique indexes.
+  A mutation refused before it changes anything, for a right its principal lacks or a write its value has no room for,
+  leaves every entity indexed as it was.
 
 ---
 
