@@ -9,9 +9,11 @@
 //! and sees the entries the transaction holds in its write-back cache.
 
 use arbordb::{
-    data::{Leaf, LeafMut, Scalar, Seq},
+    data::{Leaf, LeafMut, MapMut, Scalar, Seq, SeqMut},
     entry::{Entry, EntryKind},
     export::JsonExporter,
+    path::VPath,
+    AdbError,
     ArborDb,
     Table,
     Value,
@@ -189,6 +191,52 @@ fn a_writer_reads_a_large_committed_value_as_a_reader_does() {
 
     assert_eq!(seq.len().unwrap(), 50_000);
     assert_eq!(seq.get(49_999).unwrap().unwrap().get().unwrap(), 49_999);
+}
+
+#[test]
+fn a_mutable_accessor_reads_a_large_value_in_place_as_its_transaction_does() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let large = |xs: Vec<i64>| BTreeMap::from([(String::from("xs"), xs)]);
+
+    {
+        let w = table.write().unwrap();
+        w.store("files/big", &large((0..100_000).collect())).unwrap();
+        w.commit().unwrap();
+    }
+
+    let w = table.write().unwrap();
+    let map: MapMut<'_, Vec<i64>> = w.fetch_mut("files/big").unwrap().unwrap();
+    assert_eq!(map.keys().unwrap(), ["xs"]);
+    assert!(map.get("ys").unwrap().is_none());
+
+    // The accessors read the value where it lies, and find what the transaction's own reads find.
+    let xs: SeqMut<'_, i64> = map.get("xs").unwrap().unwrap();
+    assert_eq!(xs.len().unwrap(), 100_000);
+    assert!(xs.get(100_000).unwrap().is_none());
+    assert_eq!(
+        Some(xs.get(99_999).unwrap().unwrap().get().unwrap()),
+        w.get_as::<i64>("files/big", "xs[99999]").unwrap()
+    );
+
+    // Each read finds the edits made before it, through an accessor or beside it.
+    let third: LeafMut<'_, i64> = xs.get(3).unwrap().unwrap();
+    third.set(&-3).unwrap();
+    xs.push(&100_000).unwrap();
+    assert_eq!(third.get().unwrap(), -3);
+    assert_eq!(xs.len().unwrap(), 100_001);
+    assert_eq!(w.get_as::<i64>("files/big", "xs[100000]").unwrap(), Some(100_000));
+
+    w.store("files/big", &large(vec![7])).unwrap();
+    assert_eq!(xs.len().unwrap(), 1);
+    assert_eq!(xs.get(0).unwrap().unwrap().get().unwrap(), 7);
+    assert!(matches!(third.get(), Err(AdbError::PathNotFound(at)) if at == VPath::parse("xs[3]").unwrap()));
+
+    drop((third, xs, map));
+    w.commit().unwrap();
+
+    let r = table.read().unwrap();
+    assert_eq!(r.load("files/big").unwrap(), Some(large(vec![7])));
 }
 
 #[test]

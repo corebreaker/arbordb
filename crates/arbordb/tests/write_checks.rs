@@ -347,6 +347,34 @@ fn a_read_through_a_mutable_accessor_is_refused_on_a_value_whose_own_acl_denies_
 }
 
 #[test]
+fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_needs_no_right_to_change_its_value() {
+    let (_dir, path) = tmp_db();
+    create_with_users(&path);
+
+    {
+        let alice = open_as(&path, "alice");
+        let w = alice.open_table("t").unwrap().write().unwrap();
+        w.store("shared/map", &BTreeMap::from([(String::from("key"), 1i64)]))
+            .unwrap();
+        w.commit().unwrap();
+    }
+
+    // Bob may read Alice's map, though not change it.
+    // Removing an entry it does not hold changes nothing, and writes nothing:
+    // it needs no more than reading the map, as removing a missing value does.
+    // Removing or replacing an entry it holds is refused.
+    let bob = open_as(&path, "bob");
+    let w = bob.open_table("t").unwrap().write().unwrap();
+    let map: MapMut<'_, i64> = w.fetch_mut("shared/map").unwrap().unwrap();
+    assert!(!map.remove("absent").unwrap());
+    assert!(!w.rm("shared/absent").unwrap());
+
+    assert_denied(map.remove("key"));
+    assert_denied(map.insert("key", &2));
+    assert_eq!(map.keys().unwrap(), ["key"]);
+}
+
+#[test]
 fn an_acl_change_on_a_value_is_enforced_on_the_reads_through_an_accessor_opened_before_it() {
     let (_dir, path) = tmp_db();
     create_with_users(&path);

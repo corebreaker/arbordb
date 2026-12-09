@@ -230,10 +230,10 @@ impl<'w> OwnState<'w> {
         !matches!(self.writer.principal(), Principal::Unrestricted)
     }
 
-    /// Verifies a-node `akey`'s integrity tag over `entry` and its current ACL, so a
-    /// writer's own read-back (through [`load_value_at`](WriteTxn::load_value_at) and the
-    /// mutable accessor) detects a blob altered outside the library rather than
-    /// silently returning — or re-sealing over — it. Its ACL and MAC come from a **single** decode of its inode,
+    /// Verifies a-node `akey`'s integrity tag over `entry` and its current ACL, so that a writer's own read-back —
+    /// a read of the transaction, or one through a mutable accessor ([`read_value_at`](WriteTxn::read_value_at)) —
+    /// detects a blob altered outside the library rather than silently returning, or re-sealing over, it.
+    /// Its ACL and MAC come from a **single** decode of its inode,
     /// the one that authorized the read when it did not hold `Access` on `akey` yet.
     /// A no-op unless this handle is an authenticated user holding the integrity key.
     #[cfg(feature = "permissions")]

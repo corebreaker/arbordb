@@ -92,7 +92,7 @@ pub(in crate::txn) struct WriteBuffer {
     /// A mutable cursor captures it when opened and its resolved-key hint is trusted only while the count is
     /// unchanged, so an interleaved `mv`/`rm`/`store` that could repoint the cursor's path, or `set_acl` that could
     /// close it, invalidates the hint rather than silently reading or patching a relinked a-node
-    /// (see `WriteTxn::load_value_at` and `resolve_target`).
+    /// (see `WriteTxn::read_value_at` and `resolve_target`).
     resolution:     AtomicU64,
 }
 
@@ -264,7 +264,7 @@ impl WriteBuffer {
 
     /// The current resolution epoch: the count of the changes that can change what a path resolves to.
     /// A mutable cursor captures it at `fetch_mut`, and its resolved-key hint is trusted only while the count is
-    /// unchanged (see `WriteTxn::load_value_at` and `resolve_target`).
+    /// unchanged (see `WriteTxn::read_value_at` and `resolve_target`).
     pub(in crate::txn) fn resolution_epoch(&self) -> u64 {
         self.resolution.load(Ordering::Relaxed)
     }

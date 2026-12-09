@@ -316,6 +316,17 @@ impl<'a> ArchivedNode<'a> {
         Ok(read_u32(self.blob, off + 1)? as usize)
     }
 
+    /// The number of elements if this is a list vnode, or `None` otherwise —
+    /// reading the discriminant byte **once**, unlike a `kind()` then `len()` pair.
+    pub(crate) fn len_if_list(&self) -> AdbResult<Option<usize>> {
+        let off = self.off as usize;
+        if read_u8(self.blob, off)? != LIST {
+            return Ok(None);
+        }
+
+        Ok(Some(read_u32(self.blob, off + 1)? as usize))
+    }
+
     /// The list element at `index`, or `None` if this is not a list or `index` is
     /// out of range.
     pub(crate) fn at(&self, index: usize) -> AdbResult<Option<ArchivedNode<'a>>> {
@@ -445,6 +456,25 @@ impl<'a> ArchivedNode<'a> {
         Ok(self.entries()?.into_iter().map(|(name, _)| name.to_string()).collect())
     }
 
+    /// The field names of this vnode, in name order, if it is an object, or `None` otherwise —
+    /// reading the discriminant byte **once**, unlike a `kind()` then `object_keys()` pair.
+    pub(crate) fn keys_if_object(&self) -> AdbResult<Option<Vec<String>>> {
+        let off = self.off as usize;
+        if read_u8(self.blob, off)? != NODE {
+            return Ok(None);
+        }
+
+        let count = read_u32(self.blob, off + 1)? as usize;
+        let table = off + 5;
+
+        let mut keys = Vec::with_capacity(count);
+        for i in 0..count {
+            keys.push(self.entry_name(table + i * 12)?.to_string());
+        }
+
+        Ok(Some(keys))
+    }
+
     /// Materialises this vnode's subtree into an owned [`Value`].
     pub(crate) fn to_value(self) -> AdbResult<Value> {
         let value = match self.kind()? {
@@ -565,6 +595,55 @@ mod tests {
         // Absent field and out-of-range element resolve to `None`.
         assert!(root.get("missing").unwrap().is_none());
         assert!(scores.at(9).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_reads_of_one_kind_answer_none_on_a_vnode_of_another() {
+        let value = node(&[
+            ("leaf", Value::Leaf(Scalar::I64(1))),
+            (
+                "list",
+                Value::new_list(vec![Value::Leaf(Scalar::I64(2)), Value::new_empty_node()]),
+            ),
+            (
+                "object",
+                node(&[("b", Value::new_empty_list()), ("a", Value::Leaf(Scalar::Null))]),
+            ),
+        ]);
+
+        let blob = encode(&value);
+        let view = ArchivedValue::new(&blob).unwrap();
+        let root = view.root();
+        let field = |name: &str| root.get(name).unwrap().unwrap();
+
+        // Each answers as the read of its own kind does, on a vnode of that kind.
+        let list = field("list");
+        let object = field("object");
+        assert_eq!(list.len_if_list().unwrap(), Some(list.len().unwrap()));
+        assert_eq!(list.len_if_list().unwrap(), Some(2));
+        assert_eq!(object.keys_if_object().unwrap(), Some(object.object_keys().unwrap()));
+        assert_eq!(
+            object.keys_if_object().unwrap(),
+            Some(vec![String::from("a"), String::from("b")])
+        );
+        assert_eq!(
+            root.keys_if_object().unwrap(),
+            Some(vec![String::from("leaf"), String::from("list"), String::from("object")])
+        );
+
+        // And `None` on a vnode of any other kind, empty containers included.
+        let empty_list = object.get("b").unwrap().unwrap();
+        let empty_object = list.at(1).unwrap().unwrap();
+        assert_eq!(empty_list.len_if_list().unwrap(), Some(0));
+        assert_eq!(empty_object.keys_if_object().unwrap(), Some(Vec::new()));
+
+        for other in [field("leaf"), object, empty_object] {
+            assert_eq!(other.len_if_list().unwrap(), None);
+        }
+
+        for other in [field("leaf"), list, empty_list] {
+            assert_eq!(other.keys_if_object().unwrap(), None);
+        }
     }
 
     #[test]

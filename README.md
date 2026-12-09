@@ -428,6 +428,8 @@ Nothing is on by default.
 - A write transaction reads with the same methods as a read transaction, over its own uncommitted state.
   It never uses the caches, yet copies no more than a reader: each read borrows the entries it walks in place,
   so a partial read stays flat as the value grows, and only `fetch` copies the entry its accessor keeps.
+  A mutable accessor from `fetch_mut` reads the same way, and a structural write through it that changes nothing —
+  a container already in place, a removal of nothing — writes nothing.
 - Index maintenance is bracketed around every mutation, so a whole-value replace is safe even under unique indexes.
 
 ---
@@ -495,20 +497,24 @@ On a protected database, `kind` and `exists` still read the whole entry, to chec
 
 A write transaction reads its own uncommitted state, which no cache holds:
 each of its reads walks the path again and borrows every entry in place from the engine's page, copying none of them.
+A mutable accessor from `fetch_mut` reads the same way, but takes its file by the key `fetch_mut` resolved:
+it walks the path again only once a relink or an ACL change in the transaction may have changed what it reaches.
 
-The in-repo benches time all three — warm on a long-lived snapshot, cold on a new snapshot right after a commit,
-and through a long-lived write transaction (in-memory, `cargo bench -p arbordb --bench scaling -- read_one`):
+The in-repo benches time all four — warm on a long-lived snapshot, cold on a new snapshot right after a commit,
+through a long-lived write transaction, and through a mutable accessor opened on it
+(in-memory, `cargo bench -p arbordb --bench scaling -- read_one`):
 
-| List length | Entry size | Warm   | Cold    | Write txn |
-|-------------|------------|--------|---------|-----------|
-| 16          | 0.2 KiB    | 125 ns | 1.26 µs | 788 ns    |
-| 256         | 3.5 KiB    | 127 ns | 1.29 µs | 795 ns    |
-| 4 096       | 56 KiB     | 128 ns | 2.39 µs | 878 ns    |
-| 8 192       | 112 KiB    | 185 ns | 1.30 µs | 877 ns    |
+| List length | Entry size | Warm   | Cold    | Write txn | Mutable accessor |
+|-------------|------------|--------|---------|-----------|------------------|
+| 16          | 0.2 KiB    | 126 ns | 1.26 µs | 789 ns    | 640 ns           |
+| 256         | 3.5 KiB    | 127 ns | 1.28 µs | 777 ns    | 630 ns           |
+| 4 096       | 56 KiB     | 126 ns | 2.38 µs | 874 ns    | 683 ns           |
+| 8 192       | 112 KiB    | 181 ns | 1.28 µs | 866 ns    | 672 ns           |
 
 Within the limit, a warm read stays flat and the cold one pays for the copy;
 past it, the cold read stays flat and every warm one pays for the engine lookup instead.
 A read through a write transaction stays flat at every size: it pays for the engine lookups, but never for a copy.
+So does a read through a mutable accessor, which spares the walk of the path as well.
 On the `User` record (`cargo bench -p arbordb --features derive --bench reads -- get_one_field`),
 one field reads in 155 ns warm, 339 ns on a new snapshot with warm caches, 2.93 µs cold —
 a cold read that also copies the `users` directory its path walks through (2 000 children, 54 KiB),

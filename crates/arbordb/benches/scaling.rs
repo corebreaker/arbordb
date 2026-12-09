@@ -12,6 +12,9 @@
 //!   value after any write. The warm reads above reuse one snapshot and hit the caches instead.
 //! - `*_read_one_field_write_txn` / `*_read_one_element_write_txn` — the same read through a write transaction,
 //!   bypassing the caches: it walks the path and borrows the entry in place from the engine's page, staying flat too.
+//! - `*_read_one_field_fetch_mut` / `*_read_one_element_fetch_mut` — the same read through a mutable accessor,
+//!   `LeafMut::get` on the leaf of a `MapMut` or a `SeqMut` from `fetch_mut`, which navigates the entry in place,
+//!   staying flat as the write transaction's own read does.
 //! - `*_load_all` — recompose the whole value. This is the linear-in-N baseline the partial read avoids; it is here
 //!   only to make the flat read line legible against something that grows.
 //! - `*_write_one_field` / `*_write_one_element` — change one leaf and persist it through `store_value`, which
@@ -24,7 +27,13 @@
 //!
 //! Run with: `cargo bench -p arbordb --bench scaling`.
 
-use arbordb::{data::Scalar, txn::ReadTxn, ArborDb, Table, Value};
+use arbordb::{
+    data::{LeafMut, MapMut, Scalar, SeqMut},
+    txn::ReadTxn,
+    ArborDb,
+    Table,
+    Value,
+};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use std::{
     collections::BTreeMap,
@@ -142,6 +151,16 @@ fn objects(c: &mut Criterion) {
             })
         });
 
+        // The same read through the leaf accessor that a mutable map accessor opens on the field.
+        group.bench_with_input(BenchmarkId::new("read_one_field_fetch_mut", n), &n, |b, &n| {
+            let (_db, table) = stored(&object_value(n));
+            let w = table.write().expect("write");
+            let map: MapMut<'_, u64> = w.fetch_mut("x").expect("fetch_mut").expect("x");
+            let leaf: LeafMut<'_, u64> = map.get(&mid_field(n)).expect("get").expect("field");
+
+            b.iter(|| black_box(leaf.get().expect("get")))
+        });
+
         // Recompose the whole object — the linear-in-N baseline the partial read avoids.
         group.bench_with_input(BenchmarkId::new("load_all", n), &n, |b, &n| {
             let (_db, table) = stored(&object_value(n));
@@ -214,6 +233,16 @@ fn lists(c: &mut Criterion) {
 
                 black_box(v);
             })
+        });
+
+        // The same read through the leaf accessor that a mutable list accessor opens on the element.
+        group.bench_with_input(BenchmarkId::new("read_one_element_fetch_mut", n), &n, |b, &n| {
+            let (_db, table) = stored(&list_value(n));
+            let w = table.write().expect("write");
+            let seq: SeqMut<'_, u64> = w.fetch_mut("x").expect("fetch_mut").expect("x");
+            let leaf: LeafMut<'_, u64> = seq.get(n / 2).expect("get").expect("element");
+
+            b.iter(|| black_box(leaf.get().expect("get")))
         });
 
         // Recompose the whole list — linear in N.

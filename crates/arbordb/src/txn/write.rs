@@ -11,7 +11,7 @@ use super::{
 
 use crate::{
     access::{MutCursor, Writer},
-    codec::decode,
+    codec::{encode, ArchivedNode, ArchivedValue},
     data::{AData, AMut, ARef, AValue, Scalar},
     db::DbInner,
     durability::Durability,
@@ -31,6 +31,7 @@ use redb::WriteTransaction;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
+    LazyLock,
 };
 
 #[cfg(feature = "entry-timestamps")]
@@ -185,7 +186,7 @@ impl WriteTxn {
     /// The walk is the one every read of the transaction takes: under `permissions`, it checks `Access` on each
     /// directory it traverses and the integrity of each one it reads out of the engine, so that the key it finds may
     /// stand for those checks as the hint of the reads and the writes through the cursor
-    /// (see [`load_value_at`](Self::load_value_at) and [`put_scalar_into`](super::context::table::put_scalar_into)).
+    /// (see [`read_value_at`](Self::read_value_at) and [`put_scalar_into`](super::context::table::put_scalar_into)).
     fn resolve_with_kind(&self, path: &APath) -> AdbResult<(Option<AKey>, Option<EntryKind>)> {
         let state = self.own_state()?;
 
@@ -287,10 +288,14 @@ impl WriteTxn {
         self.dirs.resolution_epoch()
     }
 
-    /// Opens a mutable accessor over the file at `path`, or `None` if absent. A scalar
-    /// overwrite through the accessor that keeps the leaf's byte width patches the blob
-    /// in place (no decode, no re-encode); a structural change still rewrites it. The
-    /// accessor borrows the transaction, so drop it before `commit`.
+    /// Opens a mutable accessor over the file at `path`, or `None` if absent.
+    /// The accessor borrows the transaction, so drop it before `commit`.
+    ///
+    /// Each read through the accessor navigates the value in place, as [`get`](Self::get) does,
+    /// so that it costs the same whatever the size of the value.
+    /// A scalar overwrite through it that keeps the leaf's byte width patches the blob in place,
+    /// with no decode nor re-encode; a structural change still rewrites it,
+    /// unless it would change nothing — a container already in place, a removal of nothing — and then writes nothing.
     ///
     /// Under `permissions`, it walks `path` as a read does: a directory on it the principal may not traverse fails
     /// with [`AdbError::PermissionDenied`], and one altered outside the library with [`AdbError::Tampered`].
@@ -332,9 +337,11 @@ impl WriteTxn {
         Ok(Some(A::open(cursor, VPath::root())))
     }
 
-    /// Loads the current (uncommitted) value of the file at `path` for a read through a mutable accessor,
-    /// or `None` if absent. Errors if `path` names a directory.
-    /// The value is decoded straight out of the entry, borrowed in place for the span of the load.
+    /// Reads the current (uncommitted) value of the file at `path` for a read through a mutable accessor:
+    /// hands `read` the root vnode of the value, navigated in place out of the file's entry, borrowed for the read,
+    /// so that `read` decodes no more of the value than what it returns.
+    /// A file that has vanished reads as the empty default, a [`Null`](Scalar::Null) leaf.
+    /// Errors if `path` names a directory.
     ///
     /// `hint` is the a-node key the accessor's [`fetch_mut`](Self::fetch_mut) resolved for `path`,
     /// paired with the transaction's resolution epoch at that moment, as for [`put_scalar_at`](Self::put_scalar_at).
@@ -343,34 +350,45 @@ impl WriteTxn {
     /// Otherwise it walks `path` afresh, as every read of the transaction does.
     /// Either way, under `permissions`, it checks `Access` on the file and verifies its integrity, as a `load` does,
     /// and under `entry-timestamps` it records the read as an access of the file, as a `load` does too.
-    pub(crate) fn load_value_at(&self, path: &APath, hint: Option<(AKey, u64)>) -> AdbResult<Option<Value>> {
+    pub(crate) fn read_value_at<R>(
+        &self,
+        path: &APath,
+        hint: Option<(AKey, u64)>,
+        read: impl FnOnce(ArchivedNode<'_>) -> AdbResult<R>,
+    ) -> AdbResult<R> {
         let state = self.own_state()?;
         let Some(akey) = self.accessor_target(&state, path, hint)? else {
-            return Ok(None);
+            return Self::read_vanished(read);
         };
 
         #[cfg(feature = "entry-timestamps")]
         state.record_access(akey);
 
-        Self::accessor_value(&state, path, akey)
+        Self::accessor_read(&state, path, akey, read)
     }
 
-    /// Loads the current (uncommitted) value of the file at `path` for a structural write through a mutable accessor,
-    /// which edits the value and writes it back whole, or `None` if absent. Errors if `path` names a directory.
+    /// Reads the current (uncommitted) value of the file at `path` for a structural write through a mutable accessor,
+    /// which may decode the value, edit it and write it back whole: hands `read` its root vnode, navigated in place,
+    /// for it to find first whether the write changes anything. Errors if `path` names a directory.
     ///
-    /// It finds the file and checks it as [`load_value_at`](Self::load_value_at) does, but records no access of it:
+    /// It finds the file and checks it as [`read_value_at`](Self::read_value_at) does, but records no access of it:
     /// a write is no access, even one that loads the value to rewrite it, as an overwrite through `store` is none.
-    pub(crate) fn load_value_to_rewrite_at(&self, path: &APath, hint: Option<(AKey, u64)>) -> AdbResult<Option<Value>> {
+    pub(crate) fn read_value_to_rewrite_at<R>(
+        &self,
+        path: &APath,
+        hint: Option<(AKey, u64)>,
+        read: impl FnOnce(ArchivedNode<'_>) -> AdbResult<R>,
+    ) -> AdbResult<R> {
         let state = self.own_state()?;
         let Some(akey) = self.accessor_target(&state, path, hint)? else {
-            return Ok(None);
+            return Self::read_vanished(read);
         };
 
-        Self::accessor_value(&state, path, akey)
+        Self::accessor_read(&state, path, akey, read)
     }
 
     /// The a-node that an operation of a mutable accessor on `path` reaches, given the accessor's `hint`
-    /// (see [`load_value_at`](Self::load_value_at)), or `None` if absent.
+    /// (see [`read_value_at`](Self::read_value_at)), or `None` if absent.
     /// Under `permissions`, its principal must be allowed to read it.
     fn accessor_target(
         &self,
@@ -397,11 +415,17 @@ impl WriteTxn {
         Ok(Some(akey))
     }
 
-    /// The value of the file `akey` that a mutable accessor reached at `path`,
-    /// decoded straight out of its entry, or `None` if it has none. Errors if `path` names a directory.
-    fn accessor_value(state: &OwnState<'_>, path: &APath, akey: AKey) -> AdbResult<Option<Value>> {
+    /// Hands `read` the root vnode of the value of the file `akey` that a mutable accessor reached at `path`,
+    /// navigated in place, out of its entry borrowed for the span of the read,
+    /// or that of the empty default if the file has no entry. Errors if `path` names a directory.
+    fn accessor_read<R>(
+        state: &OwnState<'_>,
+        path: &APath,
+        akey: AKey,
+        read: impl FnOnce(ArchivedNode<'_>) -> AdbResult<R>,
+    ) -> AdbResult<R> {
         let Some(entry) = state.entry_blob(akey)? else {
-            return Ok(None);
+            return Self::read_vanished(read);
         };
 
         // An entry this transaction buffered is trusted, sealed only at commit; any other is verified first.
@@ -410,9 +434,19 @@ impl WriteTxn {
 
         let (kind, payload) = entry_split(&entry)?;
         match kind {
-            EntryKind::File => Ok(Some(decode(payload)?)),
+            EntryKind::File => read(ArchivedValue::new(payload)?.root()),
             EntryKind::Dir => Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file"))),
         }
+    }
+
+    /// Hands `read` the root vnode of the empty default, a [`Null`](Scalar::Null) leaf:
+    /// what a mutable accessor reads in a file that has vanished, and what its structural writes start again from.
+    /// Its blob is encoded once, by the first such read, and shared by every later one.
+    fn read_vanished<R>(read: impl FnOnce(ArchivedNode<'_>) -> AdbResult<R>) -> AdbResult<R> {
+        /// The blob of the empty default.
+        static BLOB: LazyLock<Vec<u8>> = LazyLock::new(|| encode(&Value::default()));
+
+        read(ArchivedValue::new(&BLOB)?.root())
     }
 
     /// Creates the directory at `path` (and any missing ancestors). Idempotent;
@@ -904,7 +938,7 @@ impl WriteTxn {
 mod tests {
     use super::*;
     use crate::{
-        codec::encode,
+        codec::decode,
         engine::file_entry,
         index::{registry, IndexColumn, IndexDef},
         data::Scalar,
@@ -1130,6 +1164,51 @@ mod tests {
         assert_eq!(r.load::<i64>("c/d").unwrap(), Some(30));
         // ...and `a/b` was recreated with the new scalar.
         assert_eq!(r.load::<i64>("a/b").unwrap(), Some(99));
+    }
+
+    #[test]
+    fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_writes_nothing() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let path = APath::parse("d/v").unwrap();
+        let xs = || {
+            Value::Node(BTreeMap::from([(
+                String::from("xs"),
+                Value::List(vec![Value::Leaf(Scalar::I64(1))]),
+            )]))
+        };
+
+        {
+            let w = table.write().unwrap();
+            w.store_value("d/v", &xs()).unwrap();
+            w.commit().unwrap();
+        }
+
+        let w = table.write().unwrap();
+        let (akey, _) = w.resolve_with_kind(&path).unwrap();
+        let akey = akey.unwrap();
+        let cursor = MutCursor::open(&w, path, akey, w.resolution_epoch());
+
+        // An in-place edit buffers the file's entry, which any write of the whole value supersedes.
+        let first = VPath::parse("xs[0]").unwrap();
+        cursor.put_scalar(&first, Scalar::I64(2)).unwrap();
+        let buffered = w.dirs().file_get(akey).unwrap();
+
+        // A container already in place, or a removal of nothing, leaves the buffered entry as it is.
+        cursor.ensure_container(&VPath::parse("xs").unwrap(), true).unwrap();
+        cursor.ensure_container(&VPath::root(), false).unwrap();
+        assert!(!cursor.remove(&VPath::parse("missing").unwrap()).unwrap());
+        assert!(!cursor.remove(&VPath::parse("xs[1]").unwrap()).unwrap());
+        assert!(Arc::ptr_eq(&w.dirs().file_get(akey).unwrap(), &buffered));
+
+        // A change writes the value whole, straight through.
+        cursor.ensure_container(&VPath::parse("ys").unwrap(), false).unwrap();
+        assert!(w.dirs().file_get(akey).is_none());
+
+        let mut expected = xs();
+        expected.set_value("xs[0]", Value::Leaf(Scalar::I64(2)));
+        expected.set_value("ys", Value::new_empty_node());
+        assert_eq!(w.load_value("d/v").unwrap(), Some(expected));
     }
 
     #[test]
