@@ -55,8 +55,9 @@ pub(crate) fn authorize(principal: &Principal, akey: AKey, acl: Option<&Acl>, ne
                 Principal::Guest {
                     ..
                 } => (GUEST_UID, &[]),
-                // Unrestricted and the master user are handled above.
+                // no-coverage:start — the unrestricted principal and the master user are handled above
                 Principal::Unrestricted => return Ok(()),
+                // no-coverage:stop
             };
 
             if acl.effective_rights(uid, gids).includes(needed) {

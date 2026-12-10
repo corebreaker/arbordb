@@ -53,7 +53,9 @@ impl<B: Deref<Target = [u8]>> ArchivedReader<B> {
         let payload = self
             .entry
             .get(self.offset..)
+            // no-coverage:start — `new` sliced this entry at this offset already
             .ok_or_else(|| AdbError::Corrupt("truncated file entry".into()))?;
+        // no-coverage:stop
 
         Ok(ArchivedValue::with_root(payload, self.root))
     }

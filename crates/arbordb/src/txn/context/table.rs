@@ -466,7 +466,9 @@ pub(in crate::txn) fn deep_copy(ctx: &mut Context, akey: AKey) -> AdbResult<AKey
         EntryKind::File => {
             let entry = ctx
                 .read_verified(akey)?
+                // no-coverage:start — only a corrupted tree links a file with no entry
                 .ok_or_else(|| AdbError::Corrupt("copying a missing a-node".into()))?;
+            // no-coverage:stop
 
             ctx.put_entry(fresh, entry.as_slice())?;
         }

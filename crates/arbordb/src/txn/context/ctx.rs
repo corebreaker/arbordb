@@ -450,7 +450,9 @@ impl<'txn, 'a> Context<'txn, 'a> {
             }
 
             Ok(ArchivedDir::new(payload)?
+                // no-coverage:start — only a corrupted directory blob fails this
                 .entries()?
+                // no-coverage:stop
                 .into_iter()
                 .map(|(name, child)| (SmolStr::from(name), child))
                 .collect())
@@ -478,7 +480,9 @@ impl<'txn, 'a> Context<'txn, 'a> {
             match kind {
                 EntryKind::File => Ok(Vec::new()),
                 EntryKind::Dir => Ok(ArchivedDir::new(payload)?
+                    // no-coverage:start — only a corrupted directory blob fails this
                     .entries()?
+                    // no-coverage:stop
                     .into_iter()
                     .map(|(_, child)| child)
                     .collect()),

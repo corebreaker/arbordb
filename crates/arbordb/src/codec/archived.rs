@@ -170,7 +170,9 @@ impl<'a> ArchivedValue<'a> {
     pub(crate) fn new(blob: &'a [u8]) -> AdbResult<Self> {
         let version = *blob
             .first()
+            // no-coverage:start — only a corrupted entry holds an empty value blob
             .ok_or_else(|| AdbError::Corrupt("empty value blob".into()))?;
+        // no-coverage:stop
 
         if version != FORMAT_VERSION {
             return Err(AdbError::SchemaMismatch(format!(
@@ -261,7 +263,9 @@ impl<'a> ArchivedNode<'a> {
         let body = self
             .blob
             .get(off + 1..)
+            // no-coverage:start — only a corrupted blob is truncated
             .ok_or_else(|| AdbError::Corrupt("value blob is truncated".into()))?;
+        // no-coverage:stop
 
         Scalar::decode(&mut Reader::new(body))
     }
@@ -278,7 +282,9 @@ impl<'a> ArchivedNode<'a> {
         let body = self
             .blob
             .get(off + 1..)
+            // no-coverage:start — only a corrupted blob is truncated
             .ok_or_else(|| AdbError::Corrupt("value blob is truncated".into()))?;
+        // no-coverage:stop
 
         Ok(Some(Scalar::decode(&mut Reader::new(body))?))
     }
@@ -298,7 +304,9 @@ impl<'a> ArchivedNode<'a> {
         let body = self
             .blob
             .get(scalar_off..)
+            // no-coverage:start — only a corrupted blob is truncated
             .ok_or_else(|| AdbError::Corrupt("value blob is truncated".into()))?;
+        // no-coverage:stop
 
         let mut reader = Reader::new(body);
         Scalar::decode(&mut reader)?;
@@ -485,7 +493,9 @@ impl<'a> ArchivedNode<'a> {
                 for i in 0..count {
                     let child = self
                         .at(i)?
+                        // no-coverage:start — every index below the list's count holds an element
                         .ok_or_else(|| AdbError::Corrupt("list element missing".into()))?;
+                    // no-coverage:stop
 
                     items.push(child.to_value()?);
                 }

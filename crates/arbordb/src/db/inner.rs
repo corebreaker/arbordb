@@ -91,7 +91,9 @@ impl DbInner {
             let _guard = self
                 .version_lock
                 .write()
+                // no-coverage:start — only runs if the lock was poisoned by a panicking holder
                 .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))?;
+            // no-coverage:stop
 
             txn.commit()?;
 
@@ -157,7 +159,9 @@ impl DbInner {
         let mut caches = self
             .caches
             .lock()
+            // no-coverage:start — only runs if the lock was poisoned by a panicking holder
             .map_err(|_| AdbError::CannotAccess(String::from("the cache registry lock was poisoned")))?;
+        // no-coverage:stop
 
         let cache = caches
             .entry(name.to_string())

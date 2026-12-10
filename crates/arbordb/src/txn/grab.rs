@@ -380,7 +380,9 @@ pub(crate) fn ls(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<Vec<Entr
     for (name, child) in dir.entries()? {
         let kind = src
             .entry_kind(child)?
+            // no-coverage:start — only a corrupted directory links an a-node with no entry
             .ok_or_else(|| AdbError::Corrupt("a directory entry points at a missing a-node".into()))?;
+        // no-coverage:stop
 
         out.push(Entry::new(name.to_string(), kind));
     }
@@ -442,7 +444,9 @@ pub(crate) fn owner(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<Optio
 
     let name = src
         .user_name(acl.owner_uid())?
+        // no-coverage:start — removing a user removes what it owns, so every owner has a name
         .unwrap_or_else(|| acl.owner_uid().to_string());
+    // no-coverage:stop
 
     Ok(Some(name))
 }
@@ -541,11 +545,15 @@ fn load_entity<T: AData>(src: &dyn Grab, entity: AKey) -> AdbResult<Option<T>> {
     match src.authorize(entity, Rights::Access) {
         Ok(()) => {}
         Err(AdbError::PermissionDenied(_)) => return Ok(None),
+        // no-coverage:start — short of a corrupted inode, a check fails with a denial alone
         Err(err) => return Err(err),
+        // no-coverage:stop
     }
 
     let Some(blob) = src.entry_blob(entity)? else {
+        // no-coverage:start — index maintenance drops an entity's entries with its a-node
         return Ok(None);
+        // no-coverage:stop
     };
 
     #[cfg(feature = "permissions")]

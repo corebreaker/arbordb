@@ -312,7 +312,9 @@ impl Scalar {
             tag::DATE => {
                 let days = i32::from_be_bytes(r.array()?);
                 let date = NaiveDate::from_num_days_from_ce_opt(days)
+                    // no-coverage:start — an encoded date is in range: only a corrupted blob fails this
                     .ok_or_else(|| AdbError::Corrupt("out-of-range date scalar".into()))?;
+                // no-coverage:stop
 
                 Scalar::Date(date)
             }
@@ -320,7 +322,9 @@ impl Scalar {
             tag::DATETIME => {
                 let days = i32::from_be_bytes(r.array()?);
                 let date = NaiveDate::from_num_days_from_ce_opt(days)
+                    // no-coverage:start — an encoded date is in range: only a corrupted blob fails this
                     .ok_or_else(|| AdbError::Corrupt("out-of-range datetime scalar".into()))?;
+                // no-coverage:stop
                 let time = decode_time(r)?;
 
                 Scalar::DateTime(NaiveDateTime::new(date, time).and_utc())

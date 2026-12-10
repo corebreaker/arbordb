@@ -310,7 +310,9 @@ impl ReadTxn {
     #[cfg(feature = "permissions")]
     fn authorize_target(&self, akey: AKey, needed: Rights) -> AdbResult<()> {
         if !self.enforced() {
+            // no-coverage:start — `authorize` only gets here on a protected database
             return Ok(());
+            // no-coverage:stop
         }
 
         let (acl, ..) = self.meta(akey)?;
@@ -370,8 +372,9 @@ impl ReadTxn {
                 }
             }
 
-            // An unrestricted handle (a non-protected database) has nothing to verify.
+            // no-coverage:start — an unrestricted handle, which has nothing to verify, never gets here
             Principal::Unrestricted => Ok(()),
+            // no-coverage:stop
         }
     }
 
@@ -391,7 +394,9 @@ impl ReadTxn {
     #[cfg(feature = "permissions")]
     fn verify_integrity(&self, akey: AKey, blob: &[u8]) -> AdbResult<()> {
         if matches!(self.principal.as_ref(), Principal::Unrestricted) {
+            // no-coverage:start — `verify` skips an unrestricted handle before it gets here
             return Ok(());
+            // no-coverage:stop
         }
 
         let (acl, mac, sig) = self.meta(akey)?;

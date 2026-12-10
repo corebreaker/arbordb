@@ -62,7 +62,9 @@ impl Table {
             .inner
             .version_lock()
             .read()
+            // no-coverage:start — only runs if the lock was poisoned by a panicking holder
             .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))?;
+        // no-coverage:stop
 
         let txn = self.inner.db().begin_read()?;
         let generation = self.inner.generation();

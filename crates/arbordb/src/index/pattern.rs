@@ -147,7 +147,9 @@ impl Pattern {
         }
 
         Ok(ArchivedDir::new(payload)?
+            // no-coverage:start — only a corrupted directory blob fails this
             .entries()?
+            // no-coverage:stop
             .into_iter()
             .map(|(_, child)| child)
             .collect())
