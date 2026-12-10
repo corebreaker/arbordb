@@ -9,7 +9,7 @@ version: 2.1
 jobs:
   format:
     docker:
-      - image: corebreaker/rust-devtools-circleci:rust-1.97.0-v0.4.7
+      - image: corebreaker/rust-devtools-circleci:rust-1.100.1-v0.4.8
         auth:
           username: corebreaker
           password: $DOCKERHUB_ACCESS_TOKEN
@@ -24,7 +24,7 @@ jobs:
 
   lint:
     docker:
-      - image: cimg/rust:1.97.0
+      - image: cimg/rust:1.100.1
         auth:
           username: corebreaker
           password: $DOCKERHUB_ACCESS_TOKEN
@@ -63,7 +63,7 @@ jobs:
 
   test:
     docker:
-      - image: cimg/rust:1.97.0
+      - image: cimg/rust:1.100.1
         auth:
           username: corebreaker
           password: $DOCKERHUB_ACCESS_TOKEN
@@ -89,7 +89,7 @@ jobs:
 
   coverage:
     docker:
-      - image: corebreaker/rust-devtools-circleci:rust-1.97.0-v0.4.7
+      - image: corebreaker/rust-devtools-circleci:rust-1.100.1-v0.4.8
         auth:
           username: corebreaker
           password: $DOCKERHUB_ACCESS_TOKEN
