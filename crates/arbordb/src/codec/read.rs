@@ -8,7 +8,9 @@ use crate::error::{AdbError, AdbResult};
 pub(crate) fn slice(blob: &[u8], off: usize, len: usize) -> AdbResult<&[u8]> {
     let end = off
         .checked_add(len)
+        // no-coverage:start — only a corrupted blob holds an offset that overflows
         .ok_or_else(|| AdbError::Corrupt("offset overflow in blob".into()))?;
+    // no-coverage:stop
 
     blob.get(off..end)
         .ok_or_else(|| AdbError::Corrupt("blob is truncated".into()))

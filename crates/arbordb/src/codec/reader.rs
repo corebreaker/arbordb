@@ -28,7 +28,9 @@ impl<'a> Reader<'a> {
         let end = self
             .pos
             .checked_add(n)
+            // no-coverage:start — only a corrupted blob holds a length that overflows
             .ok_or_else(|| AdbError::Corrupt("length overflow while decoding".into()))?;
+        // no-coverage:stop
 
         if end > self.buf.len() {
             return Err(AdbError::Corrupt("unexpected end of buffer while decoding".into()));

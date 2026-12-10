@@ -594,7 +594,7 @@ impl WriteTxn {
 
     /// Moves the a-node at `src` to `dst`, keeping its identity: a relink, not a copy, so `mv` is O(1),
     /// and the a-node keeps its `AKey`. Creates `dst`'s parent directories and replaces an existing `dst`.
-    /// Errors if `dst` is `src` itself or a descendant of it.
+    /// Errors if `src` or `dst` is the root, or if `dst` is `src` itself or a descendant of it.
     ///
     /// A mutable accessor from [`fetch_mut`](Self::fetch_mut) follows its path, not the a-node it was opened on:
     /// once `src` is moved, each operation of one opened on it fails with [`AdbError::ValueNotFound`],
@@ -603,17 +603,19 @@ impl WriteTxn {
         let src = src.into_arbor_path()?;
         let dst = dst.into_arbor_path()?;
 
-        if dst.names().starts_with(src.names()) {
-            return Err(AdbError::CannotAccess(String::from(
-                "cannot move an a-node onto itself or into a descendant",
-            )));
-        }
-
+        // The root comes first: every path descends from it,
+        // so the check below would refuse to move it too, but less precisely.
         if src.is_root() {
             return Err(AdbError::CannotAccess(String::from("cannot move the root")));
         }
         if dst.is_root() {
             return Err(AdbError::CannotAccess(String::from("cannot move onto the root")));
+        }
+
+        if dst.names().starts_with(src.names()) {
+            return Err(AdbError::CannotAccess(String::from(
+                "cannot move an a-node onto itself or into a descendant",
+            )));
         }
 
         // The entity leaves `src` and appears at `dst`, so both scopes are re-indexed.
@@ -623,20 +625,25 @@ impl WriteTxn {
     }
 
     /// Copies the subtree at `src` to `dst` under fresh identities (a deep copy).
-    /// Creates `dst`'s parent directories and replaces an existing `dst`. Errors
-    /// if `dst` is `src` itself or a descendant of it.
+    /// Creates `dst`'s parent directories and replaces an existing `dst`. Errors if `src` or `dst` is the root,
+    /// or if `dst` is `src` itself or a descendant of it.
     pub fn cp(&self, src: impl IntoArborPath, dst: impl IntoArborPath) -> AdbResult<()> {
         let src = src.into_arbor_path()?;
         let dst = dst.into_arbor_path()?;
+
+        // The root comes first: every path descends from it,
+        // so the check below would refuse to copy it too, but less precisely.
+        if src.is_root() {
+            return Err(AdbError::CannotAccess(String::from("cannot copy the root")));
+        }
+        if dst.is_root() {
+            return Err(AdbError::CannotAccess(String::from("cannot copy onto the root")));
+        }
 
         if dst.names().starts_with(src.names()) {
             return Err(AdbError::CannotAccess(String::from(
                 "cannot copy an a-node onto itself or into a descendant",
             )));
-        }
-
-        if dst.is_root() {
-            return Err(AdbError::CannotAccess(String::from("cannot copy onto the root")));
         }
 
         // A copy creates fresh entities at `dst`; `src` is unchanged, so only `dst`
@@ -1012,6 +1019,41 @@ mod tests {
         assert_eq!(index_entries(&w), 1);
 
         w.commit().unwrap();
+    }
+
+    #[test]
+    fn an_indexed_mutation_first_flushes_what_the_transaction_buffered_before_the_index() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let w = table.write().unwrap();
+
+        // No index yet: the transaction buffers the directories this store creates.
+        w.store_value("users/alice", &user(30)).unwrap();
+
+        // An index registered raw within the transaction, as above, so the next mutation is the first to find one.
+        {
+            let mut meta = w.txn.open_table(META_TABLE).unwrap();
+            let def = IndexDef::new(
+                String::from("by_age"),
+                String::from("users/*"),
+                vec![IndexColumn::asc(VPath::root().child_name("age"))],
+                false,
+            );
+
+            registry::create(&mut meta, "t", &def).unwrap();
+        }
+        w.inner.mark_has_index();
+
+        // Its index maintenance reads the engine, so the buffered directories are written there first:
+        // the entity it indexes is found, and the value stored before stays reachable.
+        w.store_value("users/bob", &user(40)).unwrap();
+        assert_eq!(index_entries(&w), 1);
+
+        w.commit().unwrap();
+
+        let r = table.read().unwrap();
+        assert_eq!(r.load_value("users/alice").unwrap(), Some(user(30)));
+        assert_eq!(r.load_value("users/bob").unwrap(), Some(user(40)));
     }
 
     #[test]

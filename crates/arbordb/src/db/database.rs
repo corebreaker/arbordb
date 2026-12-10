@@ -72,13 +72,14 @@ impl ArborDb {
     /// build without that feature.
     pub fn is_protected(&self) -> AdbResult<bool> {
         #[cfg(feature = "permissions")]
-        if cfg!(feature = "permissions") {
-            return perm::store::is_protected(self.inner.db());
+        {
+            perm::store::is_protected(self.inner.db())
         }
 
-        // no-coverage:start — the non-permissions fallback, dead under this feature build
-        Ok(false)
-        // no-coverage:stop
+        #[cfg(not(feature = "permissions"))]
+        {
+            Ok(false)
+        }
     }
 
     /// Whether this handle is read-only: it holds no write key, so every write is
@@ -88,13 +89,14 @@ impl ArborDb {
     /// non-guest write is still subject to per-a-node ACLs.
     pub fn is_readonly(&self) -> bool {
         #[cfg(feature = "permissions")]
-        if cfg!(feature = "permissions") {
-            return matches!(self.principal.as_ref(), Principal::Guest { .. });
+        {
+            matches!(self.principal.as_ref(), Principal::Guest { .. })
         }
 
-        // no-coverage:start — the non-permissions fallback, dead under this feature build
-        false
-        // no-coverage:stop
+        #[cfg(not(feature = "permissions"))]
+        {
+            false
+        }
     }
 
     /// Bootstraps the metadata table then wraps the engine handle, each table's blob

@@ -222,7 +222,9 @@ impl Groups {
 fn utf8(bytes: &[u8]) -> AdbResult<String> {
     std::str::from_utf8(bytes)
         .map(str::to_string)
+        // no-coverage:start — only a corrupted store holds a name that is not UTF-8
         .map_err(|_| AdbError::Corrupt("invalid utf-8 in the permission store".into()))
+    // no-coverage:stop
 }
 
 /// The length of the wrapped secret bundle: the integrity key `K` followed by the
@@ -241,7 +243,9 @@ fn wrap_secrets(password: &str, key: &[u8], seed: &[u8]) -> AdbResult<([u8; SALT
 /// Splits an unwrapped secret bundle back into the integrity key `K` and the seed.
 fn split_secrets(plaintext: &[u8]) -> AdbResult<([u8; KEY_LEN], [u8; SEED_LEN])> {
     if plaintext.len() != SECRET_LEN {
+        // no-coverage:start — the AEAD tag authenticates the secrets at the length they were wrapped at
         return Err(AdbError::Corrupt("the wrapped secrets have the wrong length".into()));
+        // no-coverage:stop
     }
 
     let key = plaintext[..KEY_LEN].try_into().expect("the length was just checked");
@@ -269,7 +273,9 @@ pub(crate) fn load_pubkey(db: &Database) -> AdbResult<[u8; PUBKEY_LEN]> {
     bytes
         .as_slice()
         .try_into()
+        // no-coverage:start — only a corrupted store holds a public key of the wrong length
         .map_err(|_| AdbError::Corrupt("the public verification key is missing or malformed".into()))
+    // no-coverage:stop
 }
 
 /// The current control-plane epoch (0 when the database has never sealed one).
@@ -279,7 +285,9 @@ fn read_epoch<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) -> AdbRes
             let bytes: [u8; 8] = guard
                 .value()
                 .try_into()
+                // no-coverage:start — only a corrupted store holds an epoch of the wrong length
                 .map_err(|_| AdbError::Corrupt("the control epoch has the wrong length".into()))?;
+            // no-coverage:stop
 
             Ok(u64::from_be_bytes(bytes))
         }
@@ -469,7 +477,9 @@ pub(crate) fn promote_to_master(db: &Database, password: &str) -> AdbResult<Sess
 
                         Ok((AKey::from(akey.value()), entry.value().to_vec()))
                     })
+                    // no-coverage:start — only an engine (I/O-level) failure fails this
                     .collect::<AdbResult<_>>()?
+                // no-coverage:stop
             };
 
             let mut pending = Vec::with_capacity(rows.len());

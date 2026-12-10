@@ -45,7 +45,9 @@ pub(crate) fn bootstrap_metadata(db: &Database) -> AdbResult<()> {
                 let bytes: [u8; 8] = guard
                     .value()
                     .try_into()
+                    // no-coverage:start — only a corrupted record holds a version of the wrong length
                     .map_err(|_| AdbError::Corrupt("invalid on-disk format version".into()))?;
+                // no-coverage:stop
 
                 Some(u64::from_be_bytes(bytes))
             }

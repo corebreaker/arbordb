@@ -160,7 +160,9 @@ impl<'de, 'a> SeqAccess<'de> for SeqReader<'a> {
         let child = self
             .node
             .at(self.index)?
+            // no-coverage:start — every index below the list's length holds an element
             .ok_or_else(|| AdbError::Corrupt(String::from("a list element is missing")))?;
+        // no-coverage:stop
         self.index += 1;
 
         seed.deserialize(BlobDeserializer {

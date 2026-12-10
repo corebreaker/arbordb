@@ -42,25 +42,27 @@ jobs:
     steps:
       - name: Generate installation token
         id: app-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.BOT_APP_ID }}
+          client-id: ${{ secrets.BOT_CLIENT_ID }}
           private-key: ${{ secrets.BOT_APP_KEY }}
 
       - name: Checkout PR head
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: refs/pull/${{ github.event.issue.number }}/head
           fetch-depth: 0
 
       - name: Run Claude review
-        uses: anthropics/claude-code-action@beta
+        uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ steps.app-token.outputs.token }}
-          model: "claude-sonnet-5"
           trigger_phrase: "/claude review"
-          direct_prompt: |
+          # Given a `prompt`, the action would answer a comment in agent mode, which posts no progress comment:
+          # `track_progress` keeps the tag mode, which posts one and appends the prompt to its instructions.
+          track_progress: true
+          prompt: |
             You are a code-review expert. Before any analysis, read `CLAUDE.md` at the repository
             root and strictly apply the conventions it describes: English-only code, identifiers,
             comments, doc-strings and test names; hand-formatted airy style with field alignment
@@ -155,7 +157,9 @@ jobs:
 
             **Do NOT attempt to approve the PR.** This command is purely informative, whatever
             your analysis concludes.
-          allowed_tools: "Read,Glob,Grep,Write,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh issue view:*),Bash(gh api:*)"
+          claude_args: |
+            --model claude-sonnet-5
+            --allowedTools "Read,Glob,Grep,Write,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh issue view:*),Bash(gh api:*)"
 
   # =============================================================================================
   # Review + conditional approval. Approval is granted only in the absence of any Critical or
@@ -177,25 +181,26 @@ jobs:
     steps:
       - name: Generate installation token
         id: app-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.BOT_APP_ID }}
+          client-id: ${{ secrets.BOT_CLIENT_ID }}
           private-key: ${{ secrets.BOT_APP_KEY }}
 
       - name: Checkout PR head
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: refs/pull/${{ github.event.issue.number }}/head
           fetch-depth: 0
 
       - name: Run Claude review with conditional approval
-        uses: anthropics/claude-code-action@beta
+        uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ steps.app-token.outputs.token }}
-          model: "claude-sonnet-5"
           trigger_phrase: "/claude review and approve"
-          direct_prompt: |
+          # Keeps the tag mode and its progress comment, as in the `review` job.
+          track_progress: true
+          prompt: |
             You are a code-review expert. Before any analysis, read `CLAUDE.md` at the repository
             root and strictly apply the conventions it describes: English-only code, identifiers,
             comments, doc-strings and test names; hand-formatted airy style with field alignment
@@ -299,4 +304,6 @@ jobs:
 
             Never bypass the criteria: a single Critical or Important point is enough to force
             `"REQUEST_CHANGES"` and forbids `"APPROVE"`.
-          allowed_tools: "Read,Glob,Grep,Write,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh issue view:*),Bash(gh api:*)"
+          claude_args: |
+            --model claude-sonnet-5
+            --allowedTools "Read,Glob,Grep,Write,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh issue view:*),Bash(gh api:*)"

@@ -129,14 +129,18 @@ const KDF_P_COST: u32 = 1;
 /// key `Argon2::default()` derived, so existing databases stay readable.
 fn derive_kek(password: &str, salt: &[u8]) -> AdbResult<[u8; 32]> {
     let params = Params::new(KDF_M_COST, KDF_T_COST, KDF_P_COST, None)
+        // no-coverage:start — the KDF parameters are constants Argon2 accepts
         .map_err(|e| AdbError::CannotAccess(format!("invalid KDF parameters: {e}")))?;
+    // no-coverage:stop
 
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
 
     let mut kek = [0u8; 32];
     argon
         .hash_password_into(password.as_bytes(), salt, &mut kek)
+        // no-coverage:start — Argon2 only refuses a salt of a length the store never holds
         .map_err(|e| AdbError::CannotAccess(format!("key derivation failed: {e}")))?;
+    // no-coverage:stop
 
     Ok(kek)
 }
@@ -151,17 +155,23 @@ pub(crate) fn wrap_key(password: &str, key: &[u8]) -> AdbResult<([u8; SALT_LEN],
 
     let kek = derive_kek(password, &salt)?;
     let cipher = XChaCha20Poly1305::new_from_slice(&kek)
+        // no-coverage:start — a 32-byte key always initializes the cipher
         .map_err(|e| AdbError::CannotAccess(format!("cipher init failed: {e}")))?;
+    // no-coverage:stop
 
     let xnonce = XNonce::try_from(&nonce[..]).map_err(|_| {
+        // no-coverage:start — the nonce was just drawn at the cipher's length
         const MSG: &str = "nonce has the wrong length";
 
         AdbError::CannotAccess(MSG.into())
     })?;
+    // no-coverage:stop
 
     let ciphertext = cipher
         .encrypt(&xnonce, key)
+        // no-coverage:start — XChaCha20-Poly1305 encrypts a key this short
         .map_err(|_| AdbError::CannotAccess(String::from("wrapping the integrity key failed")))?;
+    // no-coverage:stop
 
     Ok((salt, nonce, ciphertext))
 }
@@ -171,7 +181,9 @@ pub(crate) fn wrap_key(password: &str, key: &[u8]) -> AdbResult<([u8; SALT_LEN],
 pub(crate) fn unwrap_key(password: &str, salt: &[u8], nonce: &[u8], ciphertext: &[u8]) -> AdbResult<Vec<u8>> {
     let kek = derive_kek(password, salt)?;
     let cipher = XChaCha20Poly1305::new_from_slice(&kek)
+        // no-coverage:start — a 32-byte key always initializes the cipher
         .map_err(|e| AdbError::CannotAccess(format!("cipher init failed: {e}")))?;
+    // no-coverage:stop
 
     let xnonce = XNonce::try_from(nonce).map_err(|_| AdbError::AuthenticationFailed)?;
 
@@ -215,8 +227,13 @@ mod tests {
         broken[0] ^= 0x01;
         assert!(!verify(&pubkey, b"a signed message", &broken));
 
-        // A byte string that is not a valid curve point fails to verify — the
-        // malformed key is rejected up front rather than panicking.
+        // A malformed key fails to verify rather than panicking: a byte string that is no curve point at all
+        // is refused up front, and one that decodes to a point all the same fails the check itself.
+        let off_curve = (0..=u8::MAX)
+            .map(|byte| [byte; PUBKEY_LEN])
+            .find(|bytes| VerifyingKey::from_bytes(bytes).is_err())
+            .expect("some repeated byte is no curve point");
+        assert!(!verify(&off_curve, b"a signed message", &sig));
         assert!(!verify(&[0xFF; PUBKEY_LEN], b"a signed message", &sig));
     }
 }

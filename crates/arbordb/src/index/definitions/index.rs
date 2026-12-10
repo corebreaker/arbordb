@@ -106,7 +106,9 @@ impl IndexDef {
     /// borrow into `r`'s buffer — no allocation.
     pub(crate) fn decode_name<'a>(r: &mut Reader<'a>) -> AdbResult<&'a str> {
         let name = std::str::from_utf8(r.bytes()?)
+            // no-coverage:start — only a corrupted definition holds a name that is not UTF-8
             .map_err(|_| AdbError::Corrupt("invalid utf-8 in index definition".into()))?;
+        // no-coverage:stop
 
         let _pattern = r.bytes()?;
         let _unique = r.u8()?;

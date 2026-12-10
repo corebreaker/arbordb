@@ -26,3 +26,18 @@ from_engine_error!(
     CommitError,
     SetDurabilityError
 );
+
+#[cfg(test)]
+mod tests {
+    use crate::{error::AdbError, ArborDb};
+
+    #[test]
+    fn an_engine_failure_surfaces_as_an_opaque_engine_error() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // No database file there: the engine's own error comes out wrapped.
+        let opened = ArborDb::open(dir.path().join("missing.redb"));
+
+        assert!(matches!(opened, Err(AdbError::Engine(_))));
+    }
+}

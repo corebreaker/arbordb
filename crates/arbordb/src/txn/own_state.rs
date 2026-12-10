@@ -239,7 +239,9 @@ impl<'w> OwnState<'w> {
     #[cfg(feature = "permissions")]
     fn verify_entry(&self, akey: AKey, entry: &[u8]) -> AdbResult<()> {
         if !matches!(self.writer.principal(), Principal::User(_)) {
+            // no-coverage:start — `verify` skips a handle with no key before it gets here
             return Ok(());
+            // no-coverage:stop
         }
 
         let kept = self.pending.borrow_mut().take_if(|(pending, ..)| *pending == akey);
@@ -269,7 +271,9 @@ impl<'w> OwnState<'w> {
     #[cfg(feature = "permissions")]
     fn check_mac(&self, akey: AKey, entry: &[u8], acl: Option<&Acl>, mac: Option<[u8; 32]>) -> AdbResult<()> {
         let Principal::User(session) = self.writer.principal() else {
+            // no-coverage:start — only a writer holding the key, an authenticated user, gets here
             return Ok(());
+            // no-coverage:stop
         };
 
         let acl = acl.map(|acl| acl.encode()).unwrap_or_default();

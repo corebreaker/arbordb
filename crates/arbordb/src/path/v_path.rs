@@ -386,4 +386,17 @@ mod tests {
         via_ref /= "b";
         assert_eq!(base.to_string(), "a/b");
     }
+
+    #[test]
+    fn parse_rejects_an_index_that_is_not_a_number() {
+        assert!(matches!(VPath::parse("t[x]"), Err(AdbError::InvalidPath(_))));
+    }
+
+    #[test]
+    fn push_name_skips_a_current_directory_dot() {
+        let mut path = VPath::parse("a").unwrap();
+        path.push_name(".");
+
+        assert_eq!(path.to_string(), "a");
+    }
 }

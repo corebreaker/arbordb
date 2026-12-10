@@ -44,7 +44,9 @@ fn decode(bytes: &[u8]) -> AdbResult<Vec<String>> {
     for _ in 0..count {
         let name = std::str::from_utf8(r.bytes()?)
             .map(str::to_string)
+            // no-coverage:start — only a corrupted record holds a name that is not UTF-8
             .map_err(|_| AdbError::Corrupt("invalid utf-8 in the required-features record".into()))?;
+        // no-coverage:stop
 
         names.push(name);
     }

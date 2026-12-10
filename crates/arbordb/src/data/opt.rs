@@ -138,3 +138,22 @@ impl<'t, T: AData> AMut<'t> for OptMut<'t, T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{access::ArchivedReader, codec, value::Value};
+
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn an_absent_optional_value_is_none() {
+        let entry = codec::encode(&Value::Node(BTreeMap::new()));
+        let reader = Arc::new(ArchivedReader::new(entry, 0).unwrap());
+
+        // No vnode at all where the value would sit, not even a null leaf.
+        let opt: Opt<'_, i64> = ARef::open(reader, VPath::root().child_name("n"));
+
+        assert!(!opt.is_some().unwrap());
+    }
+}

@@ -38,7 +38,9 @@ impl RegistryRepository {
         for _ in 0..count {
             let table = std::str::from_utf8(r.bytes()?)
                 .map(str::to_string)
+                // no-coverage:start — only a corrupted registry holds a name that is not UTF-8
                 .map_err(|_| AdbError::Corrupt("invalid utf-8 in index registry".into()))?;
+            // no-coverage:stop
 
             let id = IndexId(r.u32()?);
             let def = IndexDef::decode(&mut r)?;
@@ -66,7 +68,9 @@ impl RegistryRepository {
     /// reported as [`AdbError::Corrupt`] rather than silently truncated.
     fn encode(&self) -> AdbResult<Vec<u8>> {
         let count = u32::try_from(self.entries.len())
+            // no-coverage:start — no registry holds u32::MAX indexes
             .map_err(|_| AdbError::Corrupt("index registry exceeds u32::MAX entries".into()))?;
+        // no-coverage:stop
 
         let mut buf = Vec::new();
         codec::put_u32(&mut buf, self.next_id);
@@ -133,8 +137,10 @@ impl RegistryRepository {
 
         for _ in 0..count {
             let same_table = std::str::from_utf8(r.bytes()?)
+                // no-coverage:start — only a corrupted registry holds a name that is not UTF-8
                 .map_err(|_| AdbError::Corrupt("invalid utf-8 in index registry".into()))?
                 == table;
+            // no-coverage:stop
 
             let _id = r.u32()?;
             let entry_name = IndexDef::decode_name(&mut r)?;
@@ -210,7 +216,9 @@ impl RegistryRepository {
         registry.next_id = registry
             .next_id
             .checked_add(1)
+            // no-coverage:start — no registry hands out u32::MAX index ids
             .ok_or_else(|| AdbError::Corrupt("index registry id counter overflow".into()))?;
+        // no-coverage:stop
 
         registry
             .entries

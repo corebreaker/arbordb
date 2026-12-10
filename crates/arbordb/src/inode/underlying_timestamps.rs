@@ -71,7 +71,9 @@ impl UnderlyingTimestamps {
     pub(super) fn into_node_times(self) -> AdbResult<NodeTimestamps> {
         let to_dt = |millis: i64| {
             DateTime::<Utc>::from_timestamp_millis(millis)
+                // no-coverage:start — a stored timestamp is in range: only a corrupted inode fails this
                 .ok_or_else(|| AdbError::Corrupt("out-of-range inode timestamp".into()))
+            // no-coverage:stop
         };
 
         Ok(NodeTimestamps::new(

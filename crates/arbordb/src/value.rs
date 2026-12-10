@@ -904,4 +904,13 @@ mod tests {
         let back: i64 = value.to_serde_value().unwrap();
         assert_eq!(back, 7);
     }
+
+    #[test]
+    fn get_value_mut_finds_nothing_below_a_leaf() {
+        let mut value = Value::Node(BTreeMap::from([(String::from("n"), leaf(1))]));
+
+        // Neither an index nor a name leads anywhere below a leaf.
+        assert!(value.get_value_mut("n[0]").is_none());
+        assert!(value.get_value_mut("n/x").is_none());
+    }
 }

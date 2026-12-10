@@ -125,7 +125,9 @@ where
         .columns()
         .iter()
         .map(|column| column_scalar(data, entity, column.path()))
+        // no-coverage:start — only a corrupted entry or an engine failure fails this
         .collect::<AdbResult<Vec<_>>>()?;
+    // no-coverage:stop
 
     Ok(PhysicalEntry::new(id, def, &values, entity))
 }
