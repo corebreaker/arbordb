@@ -158,6 +158,8 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 - **Generics:** supported, with an optional `bound = "..."`.
 - **Flatten:** `flatten` merges the fields of a struct that the derive stores field by field into the parent's object.
   A field of any other type — a scalar, a list, an option, a map, an enum — fails to compile, as it is not `AFlatten`.
+- **Distinct names:** two fields stored at one name, a field of an internally tagged variant named like the tag,
+  or an adjacent `content` named like the `tag` fail to compile; a field that a flattened struct shadows fails `store`.
 
 ---
 

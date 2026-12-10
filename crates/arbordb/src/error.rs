@@ -44,6 +44,11 @@ pub enum AdbError {
         found:    &'static str,
     },
 
+    /// A store wrote twice at one vnode of the value it builds, so that it would keep only one of the two writes:
+    /// two fields stored at the same name, say, one of them by a struct flattened beside the other.
+    #[error("vnode '{0}' is written twice: a value stores one vnode at each path")]
+    NodeWrittenTwice(VPath),
+
     /// A byte slice or string could not be converted into a valid [`AKey`](crate::AKey).
     #[error("invalid key: {0}")]
     BadKey(String),

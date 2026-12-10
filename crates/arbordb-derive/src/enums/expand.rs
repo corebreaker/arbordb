@@ -16,7 +16,7 @@ use crate::{
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{DataEnum, DeriveInput, Error, Ident, Result as SynResult};
+use syn::{DataEnum, DeriveInput, Error, Fields, Ident, Result as SynResult};
 
 /// Expands `#[derive(AData)]` for an enum into its impl, accessors, and descriptor.
 pub(crate) fn expand_enum(
@@ -49,6 +49,7 @@ pub(crate) fn expand_enum(
         .collect::<SynResult<Vec<_>>>()?;
 
     let other_variant = other_variant(&variants, &repr)?;
+    payload_beside_tag(&variants, &repr)?;
 
     let store_arms = variants.iter().map(|info| store::store_arm(info, &repr));
     let store_prelude = repr.store_prelude();
@@ -135,6 +136,47 @@ fn other_variant<'a>(variants: &'a [VariantInfo<'a>], repr: &EnumRepr) -> SynRes
             Ok(Some(first.ident()))
         }
     }
+}
+
+/// Rejects, under internal tagging, a variant whose payload stores a field at the name of the tag:
+/// a named field called like it, or a tuple element keyed by its index (`"0"`, `"1"`, …) when the tag is one.
+/// The payload shares the object of the tag, which holds one vnode per name, so the field would replace the tag.
+fn payload_beside_tag(variants: &[VariantInfo], repr: &EnumRepr) -> SynResult<()> {
+    let EnumRepr::Internal {
+        tag,
+    } = repr
+    else {
+        return Ok(());
+    };
+
+    for info in variants {
+        let clash = match info.fields() {
+            Fields::Unit => None,
+            Fields::Named(fields) => fields
+                .named
+                .iter()
+                .filter_map(|field| field.ident.as_ref())
+                .find(|ident| ident.to_string() == *tag)
+                .map(|ident| (ident.span(), format!("field `{ident}`"))),
+            Fields::Unnamed(fields) => (0..fields.unnamed.len())
+                .find(|index| index.to_string() == *tag)
+                .map(|index| (info.ident().span(), format!("element {index}"))),
+        };
+
+        if let Some((span, what)) = clash {
+            // no-coverage:start — attribute-validation error (invalid input never compiles)
+            return Err(Error::new(
+                span,
+                format!(
+                    "{what} of variant `{}` is stored at the name of the tag \"{tag}\", which it would replace",
+                    info.ident()
+                ),
+            ));
+            // no-coverage:stop
+        }
+    }
+
+    Ok(())
 }
 
 /// The body of the `load` fn: try-each-in-order for untagged, else a tag match

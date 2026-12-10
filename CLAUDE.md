@@ -146,8 +146,11 @@ It follows its `APath`, not the `AKey` it was opened on: once no file is there (
 each of its reads and writes fails with `ValueNotFound`, and none recreates the file.
 *Write:* `store(apath, &T)` drives `AData::store` into an in-memory `Value` builder, encodes it to one blob,
 writes the file node and links it into its parent directory.
-The builder (`MemWriter`) refuses a write the value has no room for, and one that would replace a container
-an earlier write placed: the store then fails, and writes nothing, rather than drop what other fields wrote.
+The builder (`MemWriter`) refuses a write the value has no room for, and one that would replace a vnode
+an earlier write placed (a container, or a leaf: a second scalar there is `NodeWrittenTwice`):
+the store then fails, and writes nothing, rather than drop what other fields wrote.
+The derive refuses at compile time the clashes it sees: two fields stored at one name,
+a field of an internally tagged variant named like the tag, an adjacent `content` named like the `tag`.
 A partial write that overwrites a scalar with one of the same byte width patches the blob's bytes in place
 (no decode, no re-encode); any other partial write re-encodes and rewrites the file blob,
 unless it would change nothing (a container already in place, a removal of nothing), and then writes nothing.

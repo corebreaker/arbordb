@@ -1,0 +1,5 @@
+error: element 1 of variant `A` is stored at the name of the tag "1", which it would replace
+ --> tests/ui/names/internal_element.rs:9:5
+  |
+9 |     A(i64, i64),
+  |     ^

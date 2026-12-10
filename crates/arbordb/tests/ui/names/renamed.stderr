@@ -1,0 +1,5 @@
+error: field `b` is stored at the name "x", as field `a` is: a value holds one vnode per name
+  --> tests/ui/names/renamed.rs:11:5
+   |
+11 |     b: i64,
+   |     ^
