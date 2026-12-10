@@ -1,12 +1,17 @@
 //! Extra `#[derive(AData)]` coverage: the `rename_all` casings (on both struct
-//! fields and enum variants) and attribute combinations not exercised by `derive.rs`.
+//! fields and enum variants), and attribute combinations and generic parameters not exercised by `derive.rs`.
 
 #![cfg(feature = "derive")]
 // Some coverage structs use deliberately degenerate field names (`a__b`, `__`) to drive
 // the casing helpers' empty-segment path; the derived accessors inherit those names.
 #![allow(non_snake_case)]
 
-use arbordb::{AData, ArborDb};
+use arbordb::{
+    index::{AIndexed, IndexColumn},
+    path::VPath,
+    AData,
+    ArborDb,
+};
 
 /// Stores then loads `value`, asserting it survives — driving the derived `store` and
 /// `load`, which embed whatever field/variant names the attributes produced.
@@ -258,4 +263,39 @@ fn rename_all_variant_casings_round_trip() {
     roundtrip(KebabVariants::Payload(6));
     roundtrip(ScreamingKebabVariants::TrafficLight);
     roundtrip(ScreamingKebabVariants::Payload(7));
+}
+
+// ---- an explicit `asc` column, and a const generic parameter ----
+
+#[derive(AData)]
+#[arbor(index(name = "by_city_age", columns(city asc, age desc)))]
+struct Resident {
+    city: String,
+    age:  u32,
+}
+
+#[test]
+fn an_explicit_asc_column_sorts_as_the_default_does() {
+    let defs = Resident::index_defs("people/*");
+
+    assert_eq!(
+        defs[0].columns(),
+        &[
+            IndexColumn::asc(VPath::root().child_name("city")),
+            IndexColumn::desc(VPath::root().child_name("age")),
+        ]
+    );
+}
+
+// A const parameter takes no `AData` bound, unlike a type parameter.
+#[derive(AData, Debug, PartialEq)]
+struct Batch<T, const N: usize> {
+    items: Vec<T>,
+}
+
+#[test]
+fn a_const_generic_parameter_round_trips() {
+    roundtrip(Batch::<i64, 3> {
+        items: vec![1, 2, 3]
+    });
 }

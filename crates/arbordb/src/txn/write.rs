@@ -1017,6 +1017,41 @@ mod tests {
     }
 
     #[test]
+    fn an_indexed_mutation_first_flushes_what_the_transaction_buffered_before_the_index() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let w = table.write().unwrap();
+
+        // No index yet: the transaction buffers the directories this store creates.
+        w.store_value("users/alice", &user(30)).unwrap();
+
+        // An index registered raw within the transaction, as above, so the next mutation is the first to find one.
+        {
+            let mut meta = w.txn.open_table(META_TABLE).unwrap();
+            let def = IndexDef::new(
+                String::from("by_age"),
+                String::from("users/*"),
+                vec![IndexColumn::asc(VPath::root().child_name("age"))],
+                false,
+            );
+
+            registry::create(&mut meta, "t", &def).unwrap();
+        }
+        w.inner.mark_has_index();
+
+        // Its index maintenance reads the engine, so the buffered directories are written there first:
+        // the entity it indexes is found, and the value stored before stays reachable.
+        w.store_value("users/bob", &user(40)).unwrap();
+        assert_eq!(index_entries(&w), 1);
+
+        w.commit().unwrap();
+
+        let r = table.read().unwrap();
+        assert_eq!(r.load_value("users/alice").unwrap(), Some(user(30)));
+        assert_eq!(r.load_value("users/bob").unwrap(), Some(user(40)));
+    }
+
+    #[test]
     fn patch_scalar_replaces_a_same_width_leaf_in_place() {
         let mut entry = file_entry(&encode(&user(30)));
         let len_before = entry.len();

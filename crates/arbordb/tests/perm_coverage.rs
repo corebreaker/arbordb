@@ -1,18 +1,21 @@
-//! Coverage for the `permissions` admin surface: promotion back-fill of pre-existing
-//! data, the user/group lifecycle, and the guards that reject built-in and frozen
-//! principals or a non-administrator.
+//! Coverage for the `permissions` surface: promotion back-fill of pre-existing data, the user/group lifecycle,
+//! the guards that reject built-in and frozen principals, a non-administrator, or a name taken or unknown,
+//! the ACL changes the root and an unprotected database refuse, the reaping of a removed user's values,
+//! protected reads below a file or in a table never written, and the sources a public key refuses.
 
 #![cfg(feature = "permissions")]
 
 use arbordb::{
     acl::{AclClass, Rights},
-    data::Scalar,
+    data::{AValue, Scalar},
+    entry::EntryKind,
+    perm::PublicKey,
     AdbError,
     ArborDb,
     Value,
 };
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 fn leaf(n: i64) -> Value {
     Value::Leaf(Scalar::I64(n))
@@ -210,4 +213,190 @@ fn chown_is_allowed_for_the_owner_and_refused_for_a_non_owner() {
         let w = t.write().unwrap();
         assert!(matches!(w.chown("f", "alice"), Err(AdbError::PermissionDenied(_))));
     }
+}
+
+#[test]
+fn promoting_a_database_another_handle_protected_is_refused() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let stale = db.clone();
+    db.change_password("pw").unwrap();
+
+    // The clone still acts as the unrestricted principal, but the database it shares is protected now.
+    assert!(matches!(stale.change_password("other"), Err(AdbError::CannotAccess(_))));
+}
+
+#[test]
+fn an_unprotected_database_has_no_user_group_or_acl_to_change() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let w = table.write().unwrap();
+    w.store_value("file", &leaf(1)).unwrap();
+
+    // No user to hand a value to, no group to add it to, and no ACL on it to change.
+    assert!(matches!(w.chown("file", "bob"), Err(AdbError::CannotAccess(_))));
+    assert!(matches!(w.add_group("file", "staff"), Err(AdbError::CannotAccess(_))));
+    assert!(matches!(
+        w.set_acl("file", AclClass::Other, Rights::Access),
+        Err(AdbError::CannotAccess(_))
+    ));
+}
+
+#[test]
+fn administration_refuses_a_name_taken_or_unknown() {
+    let master = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
+    master.add_user("bob", "b", false).unwrap();
+    master.add_user("carol", "c", false).unwrap();
+    master.add_group("staff").unwrap();
+
+    // A name already taken: by a user, or by the group a new user would get.
+    assert!(matches!(
+        master.add_user("bob", "x", false),
+        Err(AdbError::CannotAccess(_))
+    ));
+    assert!(matches!(
+        master.add_user("staff", "x", true),
+        Err(AdbError::CannotAccess(_))
+    ));
+    assert!(matches!(master.add_group("staff"), Err(AdbError::CannotAccess(_))));
+    assert!(matches!(
+        master.rename_user("carol", "bob"),
+        Err(AdbError::CannotAccess(_))
+    ));
+
+    // A name nobody holds.
+    assert!(matches!(
+        master.remove_user_from_group("bob", "nogroup"),
+        Err(AdbError::CannotAccess(_))
+    ));
+    assert!(matches!(
+        master.remove_user_from_group("nobody", "staff"),
+        Err(AdbError::CannotAccess(_))
+    ));
+    assert!(matches!(master.user_groups("nobody"), Err(AdbError::CannotAccess(_))));
+    assert!(matches!(
+        master.group_members("nogroup"),
+        Err(AdbError::CannotAccess(_))
+    ));
+    assert!(matches!(master.remove_group("nogroup"), Err(AdbError::CannotAccess(_))));
+    assert!(matches!(master.remove_user("nobody"), Err(AdbError::CannotAccess(_))));
+}
+
+#[test]
+fn acl_changes_refuse_the_root_and_an_absent_path() {
+    let master = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
+    let table = master.open_table("t").unwrap();
+    let w = table.write().unwrap();
+    w.store_value("file", &leaf(1)).unwrap();
+
+    // The root's ACL is fixed.
+    assert!(matches!(w.chown("", "master"), Err(AdbError::PermissionDenied(_))));
+    assert!(matches!(
+        w.set_acl("", AclClass::Other, Rights::Access),
+        Err(AdbError::PermissionDenied(_))
+    ));
+
+    // An absent path has no ACL to change.
+    assert!(matches!(w.chown("missing", "master"), Err(AdbError::ValueNotFound(_))));
+    assert!(matches!(
+        w.set_acl("missing", AclClass::Other, Rights::Access),
+        Err(AdbError::ValueNotFound(_))
+    ));
+}
+
+#[test]
+fn removing_a_user_reaps_its_values_inside_a_directory_it_does_not_own() {
+    let master = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
+    master.add_user("bob", "b", false).unwrap();
+    let table = master.open_table("t").unwrap();
+
+    {
+        let w = table.write().unwrap();
+        w.mkdir("shared").unwrap();
+        w.set_acl("shared", AclClass::Other, Rights::Modify).unwrap();
+        w.store_value("kept", &leaf(1)).unwrap();
+        w.commit().unwrap();
+    }
+
+    // Bob stores a value of his own inside the master's directory.
+    {
+        let bob = master.clone().with_authentication("bob", "b").unwrap();
+        let w = bob.open_table("t").unwrap().write().unwrap();
+        w.store_value("shared/bobs", &leaf(2)).unwrap();
+        w.commit().unwrap();
+    }
+
+    master.remove_user("bob").unwrap();
+
+    // His value goes with him; the directory and the master's own value stay.
+    let r = table.read().unwrap();
+    assert!(!r.exists("shared/bobs").unwrap());
+    assert!(r.exists("shared").unwrap());
+    assert_eq!(r.load_value("kept").unwrap(), Some(leaf(1)));
+}
+
+#[test]
+fn protected_reads_find_nothing_through_a_file_or_in_a_table_never_written() {
+    let master = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
+
+    // A table never written: its root resolves, with no entry in it.
+    let fresh = master.open_table("fresh").unwrap();
+    {
+        let r = fresh.read().unwrap();
+        assert_eq!(r.kind("").unwrap(), None);
+        assert_eq!(r.load_value("a/b").unwrap(), None);
+
+        let w = fresh.write().unwrap();
+        assert_eq!(w.load_value("a/b").unwrap(), None);
+    }
+
+    let table = master.open_table("t").unwrap();
+    {
+        let w = table.write().unwrap();
+        w.store_value("file", &leaf(1)).unwrap();
+        w.commit().unwrap();
+    }
+
+    // The kind of a file is read off its verified entry; below a file, nothing resolves.
+    let r = table.read().unwrap();
+    assert_eq!(r.kind("file").unwrap(), Some(EntryKind::File));
+    assert_eq!(r.load_value("file/x").unwrap(), None);
+
+    // So for a writer reading back the committed tree: a missing name, or a path below a file.
+    let w = table.write().unwrap();
+    assert_eq!(w.load_value("missing").unwrap(), None);
+    assert_eq!(w.load_value("file/x").unwrap(), None);
+}
+
+#[test]
+fn a_public_key_refuses_a_missing_or_malformed_source() {
+    let (dir, path) = tmp_db();
+    let key_path = dir.path().join("key.pub");
+
+    // No file, a file of the wrong length, or a directory in the file's place.
+    assert!(matches!(PublicKey::read_key(&key_path), Err(AdbError::CannotAccess(_))));
+    std::fs::write(&key_path, [0u8; 3]).unwrap();
+    assert!(matches!(PublicKey::read_key(&key_path), Err(AdbError::Corrupt(_))));
+    assert!(matches!(
+        PublicKey::from_bytes([0; 32]).write_key(dir.path()),
+        Err(AdbError::CannotAccess(_))
+    ));
+
+    // A bytes scalar of the wrong length, or no leaf where the key should be.
+    assert!(matches!(
+        PublicKey::from_scalar(&Scalar::Bytes(vec![0; 3])),
+        Err(AdbError::Corrupt(_))
+    ));
+
+    let db = ArborDb::create(&path).unwrap();
+    let table = db.open_table("t").unwrap();
+    {
+        let w = table.write().unwrap();
+        w.store_value("key", &Value::Node(BTreeMap::new())).unwrap();
+        w.commit().unwrap();
+    }
+
+    assert!(matches!(
+        table.read().unwrap().load::<PublicKey>("key"),
+        Err(AdbError::PathNotFound(_))
+    ));
 }

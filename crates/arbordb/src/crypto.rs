@@ -227,8 +227,13 @@ mod tests {
         broken[0] ^= 0x01;
         assert!(!verify(&pubkey, b"a signed message", &broken));
 
-        // A byte string that is not a valid curve point fails to verify — the
-        // malformed key is rejected up front rather than panicking.
+        // A malformed key fails to verify rather than panicking: a byte string that is no curve point at all
+        // is refused up front, and one that decodes to a point all the same fails the check itself.
+        let off_curve = (0..=u8::MAX)
+            .map(|byte| [byte; PUBKEY_LEN])
+            .find(|bytes| VerifyingKey::from_bytes(bytes).is_err())
+            .expect("some repeated byte is no curve point");
+        assert!(!verify(&off_curve, b"a signed message", &sig));
         assert!(!verify(&[0xFF; PUBKEY_LEN], b"a signed message", &sig));
     }
 }

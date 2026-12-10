@@ -72,6 +72,9 @@ impl From<Bytes> for Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{access::ArchivedReader, codec, value::Value};
+
+    use std::collections::BTreeMap;
 
     #[test]
     fn from_scalar_rejects_a_non_bytes_scalar() {
@@ -91,5 +94,14 @@ mod tests {
 
         let raw: Vec<u8> = bytes.into();
         assert_eq!(raw, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn load_reports_an_absent_path() {
+        let entry = codec::encode(&Value::Node(BTreeMap::new()));
+        let reader = ArchivedReader::new(entry, 0).unwrap();
+        let missing = VPath::root().child_name("b");
+
+        assert!(matches!(Bytes::load(&reader, &missing), Err(AdbError::PathNotFound(path)) if path == missing));
     }
 }

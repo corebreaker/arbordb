@@ -610,4 +610,16 @@ mod tests {
         assert!(KeySerializer.serialize_struct("S", 1).is_err());
         assert!(KeySerializer.serialize_struct_variant("E", 0, "V", 1).is_err());
     }
+
+    #[test]
+    fn a_map_value_before_its_key_is_rejected() {
+        let mut buf = Vec::new();
+        let mut map = BlobSerializer {
+            buf: &mut buf
+        }
+        .serialize_map(None)
+        .unwrap();
+
+        assert!(map.serialize_value(&1i32).is_err());
+    }
 }
