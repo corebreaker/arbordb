@@ -1,8 +1,8 @@
 //! Top-level `#[derive(AData)]` expansion: dispatch on the input's shape and
-//! assemble a struct's `AData` impl, accessors, descriptor, and `AIndexed` impl.
+//! assemble a struct's `AData` impl, accessors, descriptor, `AFlatten` and `AIndexed` impls.
 //! Enums are handed off to [`enums`]; delegated conversions to [`convert`].
 
-use crate::{attr::ContainerAttrs, generics::Generics, accessors, convert, data, desc, enums, fields, index};
+use crate::{attr::ContainerAttrs, generics::Generics, accessors, convert, data, desc, enums, fields, flatten, index};
 use quote::format_ident;
 use syn::{Data, DeriveInput, Result as SynResult};
 
@@ -41,7 +41,7 @@ pub(super) fn expand(input: &DeriveInput) -> SynResult<proc_macro2::TokenStream>
     }
 }
 
-/// Expands `#[derive(AData)]` for a struct into its impl, accessors, and descriptor.
+/// Expands `#[derive(AData)]` for a struct into its impls, accessors, and descriptor.
 fn expand_struct(
     input: &DeriveInput,
     container: &ContainerAttrs,
@@ -63,12 +63,14 @@ fn expand_struct(
     let adata = data::a_data_impl(name, &ref_name, &mut_name, &fields, generics);
     let accessors = accessors::accessors(vis, &ref_name, &mut_name, &fields, generics);
     let desc = desc::desc_struct(vis, &desc_name, &name.to_string(), &field_names);
+    let flatten = flatten::flatten_impl(name, &fields, generics);
     let indexed = index::indexed_impl(name, &fields, container.indexes(), generics)?;
 
     Ok(quote::quote! {
         #adata
         #accessors
         #desc
+        #flatten
         #indexed
     })
 }

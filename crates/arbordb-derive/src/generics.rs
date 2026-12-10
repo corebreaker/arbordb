@@ -2,8 +2,8 @@
 //! and accessor types.
 
 use proc_macro2::TokenStream;
-use quote::quote;
-use syn::{GenericParam, Token, WherePredicate, punctuated::Punctuated};
+use quote::{quote, ToTokens};
+use syn::{spanned::Spanned, parse_quote_spanned, GenericParam, Token, Type, WherePredicate, punctuated::Punctuated};
 
 /// A parsed `bound = "..."` predicate list (e.g. `T: AData, U: Clone`).
 pub(crate) type Bounds = Punctuated<WherePredicate, Token![,]>;
@@ -28,6 +28,8 @@ pub(crate) struct Generics {
     phantom_field:  TokenStream,
     /// The matching `__marker: PhantomData,` initializer (empty without type params).
     phantom_init:   TokenStream,
+    /// The original type's generics with the `AData` bounds, kept to extend their where-clause.
+    a_data:         syn::Generics,
 }
 
 impl Generics {
@@ -84,7 +86,34 @@ impl Generics {
             accessor_where: quote! { #accessor_where },
             phantom_field,
             phantom_init,
+            a_data: adata,
         }
+    }
+
+    /// The where-clause for the `AData` impl of a struct whose `#[arbor(flatten)]` fields have the types `flattened`:
+    /// [`adata_where`](Self::adata_where)'s predicates, and `AFlatten` on each of those types.
+    /// A field whose type is not stored as an object thus fails to compile, with an error pointing at that type;
+    /// one whose type involves a type parameter makes the impl require it of that parameter.
+    pub(crate) fn adata_where_flattening<'a>(&self, flattened: impl IntoIterator<Item = &'a Type>) -> TokenStream {
+        let mut generics = self.a_data.clone();
+        let where_clause = generics.make_where_clause();
+
+        for ty in flattened {
+            // The bound takes the span of the type's last token, so that an error underlines the whole type.
+            let last = ty
+                .to_token_stream()
+                .into_iter()
+                .last()
+                .map_or_else(|| ty.span(), |token| token.span());
+
+            where_clause
+                .predicates
+                .push(parse_quote_spanned! { last => #ty: ::arbordb::data::AFlatten });
+        }
+
+        let (_, _, where_clause) = generics.split_for_impl();
+
+        quote! { #where_clause }
     }
 
     /// The impl generics for the `AData` impl on the original type (`<T>`).

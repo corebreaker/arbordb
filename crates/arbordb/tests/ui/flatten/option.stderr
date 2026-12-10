@@ -1,0 +1,35 @@
+error[E0277]: `Option<Meta>` cannot be flattened: it is not stored as an object that merges into its parent's
+  --> tests/ui/flatten/option.rs:19:11
+   |
+19 |     meta: Option<Meta>,
+   |           ^^^^^^^^^^^^ flattened here
+   |
+   = help: the trait `AFlatten` is not implemented for `Option<Meta>`
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+help: the following other types implement trait `AFlatten`
+  --> tests/ui/flatten/option.rs:7:10
+   |
+ 7 | #[derive(AData)]
+   |          ^^^^^ `Meta`
+...
+13 | #[derive(AData)]
+   |          ^^^^^ `FlatOption`
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<String>` cannot be flattened: it is not stored as an object that merges into its parent's
+  --> tests/ui/flatten/option.rs:17:11
+   |
+17 |     note: Option<String>,
+   |           ^^^^^^^^^^^^^^ flattened here
+   |
+   = help: the trait `AFlatten` is not implemented for `Option<String>`
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+help: the following other types implement trait `AFlatten`
+  --> tests/ui/flatten/option.rs:7:10
+   |
+ 7 | #[derive(AData)]
+   |          ^^^^^ `Meta`
+...
+13 | #[derive(AData)]
+   |          ^^^^^ `FlatOption`
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)

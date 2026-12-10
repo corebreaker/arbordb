@@ -156,7 +156,8 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 - **Enum representation:** external (default), `tag = "..."` (internal), `tag` + `content` (adjacent), `untagged`, 
   plus a variant `other` catch-all and `expecting = "..."`.
 - **Generics:** supported, with an optional `bound = "..."`.
-- **Flatten:** `flatten` merges a field's object into the parent node.
+- **Flatten:** `flatten` merges the fields of a struct that the derive stores field by field into the parent's object.
+  A field of any other type — a scalar, a list, an option, a map, an enum — fails to compile, as it is not `AFlatten`.
 
 ---
 

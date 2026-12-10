@@ -1,0 +1,14 @@
+error[E0277]: `BTreeMap<String, String>` cannot be flattened: it is not stored as an object that merges into its parent's
+  --> tests/ui/flatten/map.rs:12:12
+   |
+12 |     extra: BTreeMap<String, String>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^ flattened here
+   |
+   = help: the trait `AFlatten` is not implemented for `BTreeMap<String, String>`
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+help: the trait `AFlatten` is implemented for `FlatMap`
+  --> tests/ui/flatten/map.rs:8:10
+   |
+ 8 | #[derive(AData)]
+   |          ^^^^^
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)

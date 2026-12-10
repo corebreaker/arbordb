@@ -1,0 +1,14 @@
+error[E0277]: `i64` cannot be flattened: it is not stored as an object that merges into its parent's
+ --> tests/ui/flatten/scalar.rs:9:12
+  |
+9 |     inner: i64,
+  |            ^^^ flattened here
+  |
+  = help: the trait `AFlatten` is not implemented for `i64`
+  = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+help: the trait `AFlatten` is implemented for `FlatScalar`
+ --> tests/ui/flatten/scalar.rs:6:10
+  |
+6 | #[derive(AData)]
+  |          ^^^^^
+  = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)

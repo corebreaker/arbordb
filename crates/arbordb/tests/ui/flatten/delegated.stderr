@@ -1,0 +1,21 @@
+error[E0277]: `Created` cannot be flattened: it is not stored as an object that merges into its parent's
+  --> tests/ui/flatten/delegated.rs:36:14
+   |
+36 |     created: Created,
+   |              ^^^^^^^ flattened here
+   |
+help: the trait `AFlatten` is not implemented for `Created`
+  --> tests/ui/flatten/delegated.rs:15:1
+   |
+15 | struct Created(i64);
+   | ^^^^^^^^^^^^^^
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+help: the following other types implement trait `AFlatten`
+  --> tests/ui/flatten/delegated.rs:7:10
+   |
+ 7 | #[derive(AData, Clone)]
+   |          ^^^^^ `Meta`
+...
+32 | #[derive(AData)]
+   |          ^^^^^ `FlatDelegated`
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)

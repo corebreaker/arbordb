@@ -1,6 +1,6 @@
 //! Codegen for the struct's `AData` impl (store / load).
 
-use crate::{fields::Field, generics::Generics};
+use crate::{fields::Field, flatten::flattened_types, generics::Generics};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::Ident;
@@ -19,6 +19,7 @@ pub(crate) fn a_data_impl(
         let ident = field.ident();
 
         // Flattened: store the value at the parent's vnode, merging its fields in.
+        // The impl requires its type to be `AFlatten`, stored as an object that merges into the parent's.
         if field.attrs().is_flatten() {
             return quote! {
                 ::arbordb::data::AData::store(&self.#ident, writer, at)?;
@@ -170,7 +171,7 @@ pub(crate) fn a_data_impl(
 
     let impl_generics = generics.adata_impl();
     let ty_generics = generics.adata_ty();
-    let where_clause = generics.adata_where();
+    let where_clause = generics.adata_where_flattening(flattened_types(fields));
     let accessor_ty = generics.accessor_ty();
 
     quote! {
