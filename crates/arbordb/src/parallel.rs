@@ -68,9 +68,8 @@ where
             }
 
             // Hands this helper a copy of `work`: see why it must stay `Copy` where it is defined.
-            if let Ok(helper) = thread::Builder::new().spawn_scoped(scope, work) {
-                helpers.push(helper);
-            }
+            // One the system refuses to start leaves its share to the others.
+            helpers.extend(thread::Builder::new().spawn_scoped(scope, work).ok());
         }
 
         let mut parts = vec![work()];

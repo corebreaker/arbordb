@@ -467,9 +467,7 @@ pub(crate) fn groups(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<Vec<
 
     let mut names = Vec::new();
     for gid in acl.group_ids() {
-        if let Some(name) = src.group_name(gid)? {
-            names.push(name);
-        }
+        names.extend(src.group_name(gid)?);
     }
     names.sort();
 

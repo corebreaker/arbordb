@@ -85,11 +85,12 @@ fn resolve_and_read(ctx: &Context, path: &APath) -> AdbResult<Option<(AKey, Vec<
         return Ok(Some((akey, entry)));
     }
 
-    if ctx.kind(akey)? == Some(EntryKind::Dir) {
-        return Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file")));
+    match ctx.kind(akey)? {
+        Some(EntryKind::Dir) => Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file"))),
+        // no-coverage:start — a resolved a-node has an entry, unless the write-back cache holds it as a directory
+        _ => Ok(None),
+        // no-coverage:stop
     }
-
-    Ok(None)
 }
 
 /// Resolves the target file for a scalar write, honouring a caller's key `hint`
@@ -459,10 +460,13 @@ pub(in crate::txn) fn deep_copy(ctx: &mut Context, akey: AKey) -> AdbResult<AKey
     // so an a-node this transaction has already changed is copied in its current state, not the stale engine one:
     // a directory or a file edit it buffered, which it trusts as its own.
     // Each copy is a fresh a-node, whose seal waits for the commit.
-    match ctx
+    let kind = ctx
         .kind(akey)?
-        .ok_or_else(|| AdbError::Corrupt("copying a missing a-node".into()))?
-    {
+        // no-coverage:start — only a corrupted tree links an a-node with no entry
+        .ok_or_else(|| AdbError::Corrupt("copying a missing a-node".into()))?;
+    // no-coverage:stop
+
+    match kind {
         EntryKind::File => {
             let entry = ctx
                 .read_verified(akey)?

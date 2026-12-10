@@ -603,17 +603,19 @@ impl WriteTxn {
         let src = src.into_arbor_path()?;
         let dst = dst.into_arbor_path()?;
 
-        if dst.names().starts_with(src.names()) {
-            return Err(AdbError::CannotAccess(String::from(
-                "cannot move an a-node onto itself or into a descendant",
-            )));
-        }
-
+        // The root comes first: every path descends from it,
+        // so the check below would refuse to move it too, but less precisely.
         if src.is_root() {
             return Err(AdbError::CannotAccess(String::from("cannot move the root")));
         }
         if dst.is_root() {
             return Err(AdbError::CannotAccess(String::from("cannot move onto the root")));
+        }
+
+        if dst.names().starts_with(src.names()) {
+            return Err(AdbError::CannotAccess(String::from(
+                "cannot move an a-node onto itself or into a descendant",
+            )));
         }
 
         // The entity leaves `src` and appears at `dst`, so both scopes are re-indexed.

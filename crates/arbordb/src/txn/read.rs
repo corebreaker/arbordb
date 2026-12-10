@@ -696,18 +696,20 @@ impl Grab for ReadTxn {
 
         // Reads only ever need `Access`, so memoing that one grade covers them; any
         // stronger grade always re-checks (it never reaches here on a read).
-        if needed == Rights::Access {
-            if self.access_memoed(akey) {
-                return Ok(());
-            }
+        if needed != Rights::Access {
+            // no-coverage:start — a read only ever needs `Access`
+            return self.authorize_target(akey, needed);
+            // no-coverage:stop
+        }
 
-            self.authorize_target(akey, needed)?;
-            self.memo_access(akey);
-
+        if self.access_memoed(akey) {
             return Ok(());
         }
 
-        self.authorize_target(akey, needed)
+        self.authorize_target(akey, needed)?;
+        self.memo_access(akey);
+
+        Ok(())
     }
 
     #[cfg(feature = "permissions")]

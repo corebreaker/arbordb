@@ -754,10 +754,14 @@ impl<'txn, 'a> Context<'txn, 'a> {
         collect_owned(self, AKey::ROOT, uid, &mut victims)?;
 
         for (parent, name) in victims {
-            if let Some(child) = self.child(parent, &name)? {
-                cascade_delete(self, child)?;
-                unlink_child(self, parent, &name)?;
-            }
+            let Some(child) = self.child(parent, &name)? else {
+                // no-coverage:start — each victim is a top-most owned a-node, inside no other one
+                continue;
+                // no-coverage:stop
+            };
+
+            cascade_delete(self, child)?;
+            unlink_child(self, parent, &name)?;
         }
 
         Ok(())
