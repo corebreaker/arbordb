@@ -3,6 +3,13 @@
 //! `AData::store` drives this to assemble an owned [`Value`]; the transaction then
 //! encodes the finished value into one blob. Interior mutability (`RefCell`) lets
 //! the `Writer` methods take `&self`, matching the shared-cursor shape.
+//!
+//! A write adds to the value under construction, or fails and changes nothing.
+//! One that the value has no room for — through a leaf or a container of the other kind, or past the end of a list —
+//! fails with `UnexpectedNode` or `IndexOutOfRange`, as through a mutable accessor.
+//! So does one that would replace a container that an earlier write placed, with what other writes put in it:
+//! a scalar or a container of the other kind, stored at the object of a struct by a field flattened into it, say.
+//! A container of the wanted kind is kept instead, so that the fields of a flattened struct merge into its parent's.
 
 use super::{Reader, Writer};
 use crate::{
@@ -13,25 +20,52 @@ use crate::{
     value::Value,
 };
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// A value being assembled in memory.
 pub(crate) struct MemWriter {
     /// The value under construction; `RefCell` lets the `Writer` methods take `&self`.
-    value: RefCell<Value>,
+    value:   RefCell<Value>,
+    /// Whether a write has placed a vnode yet. Until one has, the root is a placeholder,
+    /// the empty object a fresh builder starts from, which a first write at the root replaces whatever its kind.
+    started: Cell<bool>,
 }
 
 impl MemWriter {
     /// A fresh builder rooted at an empty object.
     pub(crate) fn new() -> Self {
         Self {
-            value: RefCell::new(Value::new_empty_node()),
+            value:   RefCell::new(Value::new_empty_node()),
+            started: Cell::new(false),
         }
     }
 
     /// Consumes the builder, yielding the assembled value.
     pub(crate) fn into_value(self) -> Value {
         self.value.into_inner()
+    }
+
+    /// The kind of the container that an earlier write placed at `at` in `value`, if one did:
+    /// it holds what other writes put in it, which a write of another kind there would drop.
+    fn placed_container(&self, value: &Value, at: &VPath) -> Option<NodeKind> {
+        if !self.started.get() {
+            return None;
+        }
+
+        match value.subtree(at)? {
+            Value::Leaf(_) => None,
+            container => Some(container.node_kind()),
+        }
+    }
+}
+
+/// The refusal of a write of a vnode of the kind `expected` at `at`, where an earlier write placed a container
+/// of the kind `found`.
+fn refusal(at: &VPath, expected: NodeKind, found: NodeKind) -> AdbError {
+    AdbError::UnexpectedNode {
+        path:     at.clone(),
+        expected: expected.as_str(),
+        found:    found.as_str(),
     }
 }
 
@@ -67,28 +101,41 @@ impl Reader for MemWriter {
 
 impl Writer for MemWriter {
     fn put_scalar(&self, at: &VPath, scalar: Scalar) -> AdbResult<()> {
-        self.value.borrow_mut().set_value(at, Value::Leaf(scalar));
+        let mut value = self.value.borrow_mut();
+
+        // A container that an earlier write placed holds what other writes put in it: a scalar does not replace it.
+        if let Some(found) = self.placed_container(&value, at) {
+            return Err(refusal(at, NodeKind::Leaf, found));
+        }
+
+        value.try_set_value(at, Value::Leaf(scalar))?;
+        self.started.set(true);
 
         Ok(())
     }
 
     fn ensure_container(&self, at: &VPath, list: bool) -> AdbResult<()> {
+        let wanted = if list { NodeKind::List } else { NodeKind::Object };
         let mut value = self.value.borrow_mut();
-        let matches = match value.subtree(at) {
-            Some(Value::List(_)) => list,
-            Some(Value::Node(_)) => !list,
-            _ => false,
-        };
 
-        if !matches {
-            let empty = if list {
-                Value::new_empty_list()
-            } else {
-                Value::new_empty_node()
-            };
+        match self.placed_container(&value, at) {
+            // A container of the wanted kind is kept, with what earlier writes put in it.
+            Some(found) if found == wanted => {}
+            // One of the other kind holds what other writes put in it: it is not replaced.
+            Some(found) => return Err(refusal(at, wanted, found)),
+            // Nothing yet, a leaf, or the placeholder root: an empty container takes its place.
+            None => {
+                let empty = if list {
+                    Value::new_empty_list()
+                } else {
+                    Value::new_empty_node()
+                };
 
-            value.set_value(at, empty);
+                value.try_set_value(at, empty)?;
+            }
         }
+
+        self.started.set(true);
 
         Ok(())
     }
@@ -151,6 +198,96 @@ mod tests {
         assert!(!w.exists_at(&vp("n")).unwrap());
 
         assert_eq!(built().into_value().get_value("n"), Some(Value::Leaf(Scalar::I64(5))));
+    }
+
+    #[test]
+    fn the_first_write_replaces_the_root_a_fresh_builder_starts_from_whatever_its_kind() {
+        // A scalar or a list stored as the whole value takes the place of the empty object the builder starts from.
+        let scalar = MemWriter::new();
+        scalar.put_scalar(&VPath::root(), Scalar::I64(1)).unwrap();
+        assert_eq!(scalar.into_value(), Value::Leaf(Scalar::I64(1)));
+
+        let list = MemWriter::new();
+        list.ensure_container(&VPath::root(), true).unwrap();
+        list.put_scalar(&vp("[0]"), Scalar::I64(1)).unwrap();
+        assert_eq!(list.into_value(), Value::List(vec![Value::Leaf(Scalar::I64(1))]));
+
+        // An enum's store removes its vnode first: at the root, whatever the root held, the next write takes its place.
+        let variant = built();
+        assert!(variant.remove(&VPath::root()).unwrap());
+        variant.ensure_container(&VPath::root(), false).unwrap();
+        variant.put_scalar(&vp("Unit"), Scalar::Null).unwrap();
+        assert_eq!(variant.into_value().keys().collect::<Vec<_>>(), ["Unit"]);
+    }
+
+    #[test]
+    fn a_write_never_replaces_a_container_an_earlier_write_placed() {
+        let w = built();
+
+        // A scalar, or a container of the other kind, where a container stands — the root or one inside it —
+        // is refused, naming the container, rather than dropping what earlier writes put in it.
+        let refusals = [
+            (
+                w.put_scalar(&VPath::root(), Scalar::I64(0)),
+                "unexpected vnode at '': expected leaf, found object",
+            ),
+            (
+                w.put_scalar(&vp("xs"), Scalar::I64(0)),
+                "unexpected vnode at 'xs': expected leaf, found list",
+            ),
+            (
+                w.ensure_container(&VPath::root(), true),
+                "unexpected vnode at '': expected list, found object",
+            ),
+            (
+                w.ensure_container(&vp("xs"), false),
+                "unexpected vnode at 'xs': expected object, found list",
+            ),
+        ];
+
+        for (result, refusal) in refusals {
+            assert_eq!(result.unwrap_err().to_string(), refusal);
+        }
+
+        // A container of the wanted kind is kept, with what is in it.
+        w.ensure_container(&VPath::root(), false).unwrap();
+        w.ensure_container(&vp("xs"), true).unwrap();
+
+        assert_eq!(w.into_value(), built().into_value());
+    }
+
+    #[test]
+    fn a_write_the_value_has_no_room_for_is_refused_as_try_set_value_refuses_it() {
+        let w = built();
+
+        // Through a leaf or a container of the other kind, or past the end of a list: every write is refused,
+        // rather than dropped.
+        for path in ["n/x", "n[0]", "xs/k", "xs[0]/k", "xs[2]", "fresh[1]"] {
+            let at = vp(path);
+            let refusal = built()
+                .into_value()
+                .try_set_value(&at, Value::Leaf(Scalar::Null))
+                .unwrap_err()
+                .to_string();
+
+            assert_eq!(
+                w.put_scalar(&at, Scalar::I64(0)).unwrap_err().to_string(),
+                refusal,
+                "a scalar at '{path}'"
+            );
+            assert_eq!(
+                w.ensure_container(&at, true).unwrap_err().to_string(),
+                refusal,
+                "a list at '{path}'"
+            );
+            assert_eq!(
+                w.ensure_container(&at, false).unwrap_err().to_string(),
+                refusal,
+                "an object at '{path}'"
+            );
+        }
+
+        assert_eq!(w.into_value(), built().into_value());
     }
 
     // The production `Arc<dyn Writer>` wraps a `Send + Sync` cursor; here it wraps a
