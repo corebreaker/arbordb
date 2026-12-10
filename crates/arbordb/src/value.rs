@@ -369,19 +369,19 @@ fn set_in(target: &mut Value, at: &VPath, depth: usize, value: Value) -> AdbResu
             }
         },
         (Value::List(list), Segment::Index(index)) => {
-            let (index, len) = (*index, list.len() as u64);
+            let length = list.len() as u64;
 
-            if index < len {
-                set_in(&mut list[index as usize], at, depth + 1, value)
-            } else if index == len {
+            if *index < length {
+                set_in(&mut list[*index as usize], at, depth + 1, value)
+            } else if *index == length {
                 list.push(build_fresh(at, depth + 1, value)?);
 
                 Ok(())
             } else {
                 Err(AdbError::IndexOutOfRange {
-                    path: at.prefix(depth + 1),
-                    index,
-                    len,
+                    path:  at.prefix(depth + 1),
+                    index: *index,
+                    len:   length,
                 })
             }
         }

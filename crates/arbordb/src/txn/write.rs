@@ -743,6 +743,7 @@ impl WriteTxn {
             #[cfg(not(feature = "entry-timestamps"))]
             let mut ctx = Context::new(&mut data, &self.dirs);
 
+            // No `?` here: a failed mutation must still reach the re-insertion below.
             apply(&mut ctx)
         };
 
@@ -756,6 +757,7 @@ impl WriteTxn {
             Ok(())
         });
 
+        // The mutation's error returns only now, once the index has its entries back, and before the index's own.
         let result = applied?;
         reindexed?;
 
