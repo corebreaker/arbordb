@@ -1,0 +1,5 @@
+error: `tag` and `content` are both "t": the payload would replace the tag
+ --> tests/ui/names/adjacent.rs:8:6
+  |
+8 | enum AdjClash {
+  |      ^^^^^^^^

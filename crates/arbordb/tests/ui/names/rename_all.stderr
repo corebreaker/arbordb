@@ -1,0 +1,5 @@
+error: field `other` is stored at the name "fooBar", as field `foo_bar` is: a value holds one vnode per name
+  --> tests/ui/names/rename_all.rs:11:5
+   |
+11 |     other:   i64,
+   |     ^^^^^

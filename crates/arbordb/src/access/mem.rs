@@ -7,9 +7,11 @@
 //! A write adds to the value under construction, or fails and changes nothing.
 //! One that the value has no room for — through a leaf or a container of the other kind, or past the end of a list —
 //! fails with `UnexpectedNode` or `IndexOutOfRange`, as through a mutable accessor.
-//! So does one that would replace a container that an earlier write placed, with what other writes put in it:
-//! a scalar or a container of the other kind, stored at the object of a struct by a field flattened into it, say.
+//! So does one that would replace a vnode that an earlier write placed, which the value would then lose:
+//! a scalar or a container of the other kind, stored at the object of a struct by a field flattened into it, say,
+//! or a second scalar at a leaf, written by a field that a flattened struct shadows (`NodeWrittenTwice`).
 //! A container of the wanted kind is kept instead, so that the fields of a flattened struct merge into its parent's.
+//! Removing a vnode lets the next write place another one there, as an enum does before it stores its variant.
 
 use super::{Reader, Writer};
 use crate::{
@@ -45,23 +47,24 @@ impl MemWriter {
         self.value.into_inner()
     }
 
-    /// The kind of the container that an earlier write placed at `at` in `value`, if one did:
-    /// it holds what other writes put in it, which a write of another kind there would drop.
-    fn placed_container(&self, value: &Value, at: &VPath) -> Option<NodeKind> {
+    /// The kind of the vnode that an earlier write placed at `at` in `value`, if one did:
+    /// a leaf, or a container that holds what other writes put in it, which a write that replaced it would drop.
+    fn placed(&self, value: &Value, at: &VPath) -> Option<NodeKind> {
         if !self.started.get() {
             return None;
         }
 
-        match value.subtree(at)? {
-            Value::Leaf(_) => None,
-            container => Some(container.node_kind()),
-        }
+        value.subtree(at).map(Value::node_kind)
     }
 }
 
-/// The refusal of a write of a vnode of the kind `expected` at `at`, where an earlier write placed a container
-/// of the kind `found`.
+/// The refusal of a write of a vnode of the kind `expected` at `at`, where an earlier write placed a vnode
+/// of the kind `found`: a scalar at a leaf is written twice, any other write would replace the vnode.
 fn refusal(at: &VPath, expected: NodeKind, found: NodeKind) -> AdbError {
+    if expected == NodeKind::Leaf && found == NodeKind::Leaf {
+        return AdbError::NodeWrittenTwice(at.clone());
+    }
+
     AdbError::UnexpectedNode {
         path:     at.clone(),
         expected: expected.as_str(),
@@ -103,8 +106,9 @@ impl Writer for MemWriter {
     fn put_scalar(&self, at: &VPath, scalar: Scalar) -> AdbResult<()> {
         let mut value = self.value.borrow_mut();
 
-        // A container that an earlier write placed holds what other writes put in it: a scalar does not replace it.
-        if let Some(found) = self.placed_container(&value, at) {
+        // A vnode that an earlier write placed, a leaf or a container with what other writes put in it,
+        // is not replaced by a scalar.
+        if let Some(found) = self.placed(&value, at) {
             return Err(refusal(at, NodeKind::Leaf, found));
         }
 
@@ -118,12 +122,12 @@ impl Writer for MemWriter {
         let wanted = if list { NodeKind::List } else { NodeKind::Object };
         let mut value = self.value.borrow_mut();
 
-        match self.placed_container(&value, at) {
+        match self.placed(&value, at) {
             // A container of the wanted kind is kept, with what earlier writes put in it.
             Some(found) if found == wanted => {}
-            // One of the other kind holds what other writes put in it: it is not replaced.
+            // A leaf, or a container of the other kind with what other writes put in it, is not replaced.
             Some(found) => return Err(refusal(at, wanted, found)),
-            // Nothing yet, a leaf, or the placeholder root: an empty container takes its place.
+            // Nothing yet, or the placeholder root: an empty container takes its place.
             None => {
                 let empty = if list {
                     Value::new_empty_list()
@@ -141,6 +145,11 @@ impl Writer for MemWriter {
     }
 
     fn remove(&self, at: &VPath) -> AdbResult<bool> {
+        // Removing the root leaves a `Null` leaf in its place, a placeholder again that the next write replaces.
+        if at.is_root() {
+            self.started.set(false);
+        }
+
         Ok(self.value.borrow_mut().remove_value(at))
     }
 }
@@ -254,6 +263,72 @@ mod tests {
         w.ensure_container(&vp("xs"), true).unwrap();
 
         assert_eq!(w.into_value(), built().into_value());
+    }
+
+    #[test]
+    fn a_write_never_replaces_a_leaf_an_earlier_write_placed() {
+        let w = built();
+
+        // A second scalar at a leaf, at the root or inside it, is a write twice at one vnode;
+        // a container there would replace the leaf. Both are refused, naming the leaf, rather than dropping it.
+        let root = MemWriter::new();
+        root.put_scalar(&VPath::root(), Scalar::I64(1)).unwrap();
+
+        let refusals = [
+            (
+                w.put_scalar(&vp("n"), Scalar::I64(0)),
+                "vnode 'n' is written twice: a value stores one vnode at each path",
+            ),
+            (
+                w.put_scalar(&vp("xs[0]"), Scalar::I64(0)),
+                "vnode 'xs[0]' is written twice: a value stores one vnode at each path",
+            ),
+            (
+                w.ensure_container(&vp("n"), false),
+                "unexpected vnode at 'n': expected object, found leaf",
+            ),
+            (
+                w.ensure_container(&vp("xs[0]"), true),
+                "unexpected vnode at 'xs[0]': expected list, found leaf",
+            ),
+            (
+                root.put_scalar(&VPath::root(), Scalar::I64(2)),
+                "vnode '' is written twice: a value stores one vnode at each path",
+            ),
+            (
+                root.ensure_container(&VPath::root(), false),
+                "unexpected vnode at '': expected object, found leaf",
+            ),
+        ];
+
+        for (result, refusal) in refusals {
+            assert_eq!(result.unwrap_err().to_string(), refusal);
+        }
+
+        assert!(matches!(
+            w.put_scalar(&vp("n"), Scalar::I64(0)),
+            Err(AdbError::NodeWrittenTwice(at)) if at == vp("n")
+        ));
+        assert_eq!(w.into_value(), built().into_value());
+        assert_eq!(root.into_value(), Value::Leaf(Scalar::I64(1)));
+    }
+
+    #[test]
+    fn a_removed_vnode_leaves_room_for_another_write() {
+        // Removed, a leaf no longer stands in the way of the next write there, whatever its kind.
+        let w = built();
+        assert!(w.remove(&vp("n")).unwrap());
+        w.put_scalar(&vp("n"), Scalar::I64(6)).unwrap();
+        assert!(w.remove(&vp("n")).unwrap());
+        w.ensure_container(&vp("n"), true).unwrap();
+        assert_eq!(w.kind_at(&vp("n")).unwrap(), Some(NodeKind::List));
+
+        // Removing the root leaves a placeholder that the next write replaces, as an untagged unit variant does.
+        let root = MemWriter::new();
+        root.put_scalar(&VPath::root(), Scalar::I64(1)).unwrap();
+        assert!(root.remove(&VPath::root()).unwrap());
+        root.put_scalar(&VPath::root(), Scalar::Null).unwrap();
+        assert_eq!(root.into_value(), Value::Leaf(Scalar::Null));
     }
 
     #[test]

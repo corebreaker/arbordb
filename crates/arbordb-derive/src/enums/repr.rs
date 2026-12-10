@@ -33,10 +33,17 @@ pub(super) enum EnumRepr {
 
 impl EnumRepr {
     /// Derives the representation from the container attributes, rejecting the
-    /// combinations that cannot hold.
+    /// combinations that cannot hold: `content` without `tag`, `untagged` with either,
+    /// and a `content` named like the `tag`, which shares its object.
     pub(super) fn from_container(container: &ContainerAttrs, name: &Ident) -> SynResult<Self> {
         match (container.tag(), container.content(), container.untagged()) {
             (None, None, false) => Ok(Self::External),
+            // no-coverage:start — attribute-validation error (invalid input never compiles)
+            (Some(tag), Some(content), false) if tag == content => Err(Error::new(
+                name.span(),
+                format!("`tag` and `content` are both \"{tag}\": the payload would replace the tag"),
+            )),
+            // no-coverage:stop
             (Some(tag), Some(content), false) => Ok(Self::Adjacent {
                 tag:     tag.to_string(),
                 content: content.to_string(),

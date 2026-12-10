@@ -1,0 +1,5 @@
+error: field `kind` of variant `A` is stored at the name of the tag "kind", which it would replace
+ --> tests/ui/names/internal_field.rs:9:9
+  |
+9 |     A { kind: i64 },
+  |         ^^^^

@@ -9,8 +9,9 @@ use std::sync::Arc;
 /// A write that the value has no room for — through a leaf or a container of the other kind,
 /// or past the end of a list — fails with [`UnexpectedNode`](crate::AdbError::UnexpectedNode)
 /// or [`IndexOutOfRange`](crate::AdbError::IndexOutOfRange), and changes nothing.
-/// Building a value for `store`, so does a write that would replace a container an earlier write placed,
-/// with what the other writes put in it.
+/// Building a value for `store`, so does a write that would replace a vnode an earlier write placed:
+/// a container, with what the other writes put in it, or a leaf,
+/// which a second scalar there refuses with [`NodeWrittenTwice`](crate::AdbError::NodeWrittenTwice).
 pub trait Writer: Reader {
     /// Sets `scalar` at `at`, creating missing containers along the way.
     fn put_scalar(&self, at: &VPath, scalar: Scalar) -> AdbResult<()>;

@@ -23,6 +23,12 @@ use super::AData;
 /// if it keeps the contract above.
 /// Only a breach that would replace the object with a vnode of another kind is caught, and only by `store`:
 /// the in-memory writer that builds the value refuses a write that would replace a container an earlier write placed.
+///
+/// The fields of a flattened struct share the object of its parent, which holds one vnode per name.
+/// The derive of the parent cannot see their names,
+/// so a field of the parent that one of them shadows is caught by `store` alone:
+/// the in-memory writer refuses a second scalar at one leaf with
+/// [`NodeWrittenTwice`](crate::AdbError::NodeWrittenTwice), and a container where a leaf stands.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be flattened: it is not stored as an object that merges into its parent's",
     label = "flattened here",

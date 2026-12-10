@@ -41,6 +41,7 @@ impl<'a> Field<'a> {
 
 /// Extracts the named fields of a struct, rejecting the shapes not yet supported
 /// and resolving each field's stored name from its `#[arbor(...)]` attributes.
+/// Two fields that the struct stores may not share a name (see [`distinct_names`]).
 pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttrs) -> SynResult<Vec<Field<'a>>> {
     let Data::Struct(data) = &input.data else {
         // no-coverage:start — dispatch guarantees a struct here (invalid input never compiles)
@@ -60,7 +61,7 @@ pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttr
         // no-coverage:stop
     };
 
-    named
+    let fields = named
         .named
         .iter()
         .map(|field| {
@@ -79,5 +80,40 @@ pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttr
                 attrs,
             })
         })
-        .collect()
+        .collect::<SynResult<Vec<_>>>()?;
+
+    distinct_names(&fields)?;
+
+    Ok(fields)
+}
+
+/// Rejects a field that the struct stores at the name of another one it stores,
+/// whether both names are their identifiers, renamed, or renamed by `rename_all`:
+/// the value holds one vnode per name, so one of the two would be lost.
+/// A field that is not stored (out of shape), or that is flattened (stored at the struct's own vnode), has no name;
+/// the in-memory writer refuses a field that a flattened struct shadows, when a value is stored.
+fn distinct_names(fields: &[Field]) -> SynResult<()> {
+    let stored = || {
+        fields
+            .iter()
+            .filter(|field| field.attrs().in_shape() && !field.attrs().is_flatten())
+    };
+
+    for (position, field) in stored().enumerate() {
+        if let Some(first) = stored().take(position).find(|first| first.name() == field.name()) {
+            // no-coverage:start — attribute-validation error (invalid input never compiles)
+            return Err(syn::Error::new(
+                field.ident().span(),
+                format!(
+                    "field `{}` is stored at the name \"{}\", as field `{}` is: a value holds one vnode per name",
+                    field.ident(),
+                    field.name(),
+                    first.ident(),
+                ),
+            ));
+            // no-coverage:stop
+        }
+    }
+
+    Ok(())
 }
