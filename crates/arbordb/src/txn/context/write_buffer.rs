@@ -36,7 +36,7 @@
 //! actually buffered, so a transaction that neither grows a directory nor re-edits a
 //! file (a fresh bulk load, a single overwrite) pays nothing for the cache.
 
-use crate::AKey;
+use crate::{txn::lock::lock, AKey};
 use smol_str::SmolStr;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -119,17 +119,16 @@ impl WriteBuffer {
         self.dirs_dirty.load(Ordering::Relaxed)
     }
 
-    /// Locks the directory buffer (recovering it through a — single-threaded, so
-    /// unreachable — poison rather than wedging the write) and reads it through `f`.
+    /// Locks the directory buffer and reads it through `f`.
     /// Callers gate this on [`dirty`](Self::dirty), so it is not taken until a
     /// directory is buffered.
     pub(in crate::txn) fn read<R>(&self, f: impl FnOnce(&HashMap<AKey, Children>) -> R) -> R {
-        f(&self.dirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+        f(&lock(&self.dirs))
     }
 
     /// Locks the directory buffer, mutates it through `f`, and marks it dirty.
     pub(in crate::txn) fn write<R>(&self, f: impl FnOnce(&mut HashMap<AKey, Children>) -> R) -> R {
-        let result = f(&mut self.dirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        let result = f(&mut lock(&self.dirs));
         self.dirs_dirty.store(true, Ordering::Relaxed);
 
         result
@@ -152,32 +151,20 @@ impl WriteBuffer {
             return None;
         }
 
-        self.files
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&akey)
-            .cloned()
+        lock(&self.files).get(&akey).cloned()
     }
 
     /// Whether file `akey` is currently buffered — the cheap presence check the
     /// (permissions-only) verify skip needs, without cloning the bytes.
     #[cfg(feature = "permissions")]
     pub(in crate::txn) fn file_contains(&self, akey: AKey) -> bool {
-        self.files_dirty()
-            && self
-                .files
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .contains_key(&akey)
+        self.files_dirty() && lock(&self.files).contains_key(&akey)
     }
 
     /// Buffers `entry` as file `akey`'s current bytes, to be written (and sealed) once
     /// at commit.
     pub(in crate::txn) fn file_put(&self, akey: AKey, entry: Vec<u8>) {
-        self.files
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(akey, Arc::new(entry));
+        lock(&self.files).insert(akey, Arc::new(entry));
 
         self.files_dirty.store(true, Ordering::Relaxed);
     }
@@ -187,10 +174,7 @@ impl WriteBuffer {
     /// case: a fresh bulk load never buffers a file), so a write-through pays nothing.
     pub(in crate::txn) fn file_forget(&self, akey: AKey) {
         if self.files_dirty() {
-            self.files
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&akey);
+            lock(&self.files).remove(&akey);
         }
     }
 
@@ -214,22 +198,14 @@ impl WriteBuffer {
     /// the entry the engine holds for it is then the transaction's own, trusted without a check.
     #[cfg(feature = "permissions")]
     pub(in crate::txn) fn unsealed_contains(&self, akey: AKey) -> bool {
-        self.unsealed_dirty()
-            && self
-                .unsealed
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .contains(&akey)
+        self.unsealed_dirty() && lock(&self.unsealed).contains(&akey)
     }
 
     /// Records that a-node `akey` was just written straight to the engine, its inode stamped,
     /// so that the commit seals it.
     #[cfg(feature = "permissions")]
     pub(in crate::txn) fn unsealed_put(&self, akey: AKey) {
-        self.unsealed
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(akey);
+        lock(&self.unsealed).insert(akey);
 
         self.unsealed_dirty.store(true, Ordering::Relaxed);
     }
@@ -240,10 +216,7 @@ impl WriteBuffer {
     #[cfg(feature = "permissions")]
     pub(in crate::txn) fn unsealed_forget(&self, akey: AKey) {
         if self.unsealed_dirty() {
-            self.unsealed
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&akey);
+            lock(&self.unsealed).remove(&akey);
         }
     }
 
@@ -253,7 +226,7 @@ impl WriteBuffer {
     pub(in crate::txn) fn take_unsealed(&self) -> Vec<AKey> {
         self.unsealed_dirty.store(false, Ordering::Relaxed);
 
-        let unsealed = std::mem::take(&mut *self.unsealed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        let unsealed = std::mem::take(&mut *lock(&self.unsealed));
         let mut akeys: Vec<AKey> = unsealed.into_iter().collect();
         akeys.sort_unstable();
 
@@ -281,17 +254,11 @@ impl WriteBuffer {
     /// lock-free, and a no-op, when nothing of its kind is buffered.
     pub(in crate::txn) fn forget(&self, akey: AKey) {
         if self.dirty() {
-            self.dirs
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&akey);
+            lock(&self.dirs).remove(&akey);
         }
 
         if self.files_dirty() {
-            self.files
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&akey);
+            lock(&self.files).remove(&akey);
         }
 
         #[cfg(feature = "permissions")]
@@ -304,8 +271,8 @@ impl WriteBuffer {
         self.dirs_dirty.store(false, Ordering::Relaxed);
         self.files_dirty.store(false, Ordering::Relaxed);
 
-        let dirs = std::mem::take(&mut *self.dirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-        let files = std::mem::take(&mut *self.files.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        let dirs = std::mem::take(&mut *lock(&self.dirs));
+        let files = std::mem::take(&mut *lock(&self.files));
 
         (dirs, files)
     }

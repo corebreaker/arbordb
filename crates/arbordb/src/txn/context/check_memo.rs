@@ -16,11 +16,11 @@
 //! so stamping one forgets nothing. A fresh transaction starts with an empty memo,
 //! so a blob altered at rest is caught by the first read that reaches it.
 
-use crate::{acl::Rights, AKey};
+use crate::{acl::Rights, txn::lock::lock, AKey};
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::Mutex,
 };
 
 /// The checks one write transaction has passed so far, each remembered until a write of the a-node invalidates it.
@@ -71,12 +71,6 @@ impl CheckMemo {
         lock(&self.verified).remove(&akey);
         lock(&self.granted).remove(&akey);
     }
-}
-
-/// Locks `mutex`, recovering it through a poison rather than wedging the transaction:
-/// it is only ever locked single-threaded, so a poison is unreachable, and forgetting a mark must never be skipped.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

@@ -26,6 +26,9 @@ use crate::{
 use redb::{ReadOnlyTable, ReadTransaction, TableError};
 use std::sync::{Arc, OnceLock};
 
+#[cfg(any(feature = "permissions", feature = "entry-timestamps"))]
+use super::lock::lock;
+
 #[cfg(feature = "permissions")]
 use crate::{
     acl::{AclClass, Rights},
@@ -152,44 +155,36 @@ impl ReadTxn {
     }
 
     /// Whether a-node `akey` has already been `Access`-authorized for this principal
-    /// in this snapshot (see [`access_ok`](Self::access_ok)). A poisoned lock reads
-    /// as "not yet", so the check simply runs again.
+    /// in this snapshot (see [`access_ok`](Self::access_ok)).
     #[cfg(feature = "permissions")]
     fn access_memoed(&self, akey: AKey) -> bool {
-        self.access_ok.lock().map(|seen| seen.contains(&akey)).unwrap_or(false)
+        lock(&self.access_ok).contains(&akey)
     }
 
     /// Records that this principal holds `Access` on `akey` for this snapshot.
     #[cfg(feature = "permissions")]
     fn memo_access(&self, akey: AKey) {
-        if let Ok(mut seen) = self.access_ok.lock() {
-            seen.insert(akey);
-        }
+        lock(&self.access_ok).insert(akey);
     }
 
     /// Whether a-node `akey`'s blob has already been integrity-verified in this
     /// snapshot (see [`verified`](Self::verified)).
     #[cfg(feature = "permissions")]
     fn verify_memoed(&self, akey: AKey) -> bool {
-        self.verified.lock().map(|seen| seen.contains(&akey)).unwrap_or(false)
+        lock(&self.verified).contains(&akey)
     }
 
     /// Records that `akey`'s blob has been integrity-verified for this snapshot.
     #[cfg(feature = "permissions")]
     fn memo_verified(&self, akey: AKey) {
-        if let Ok(mut seen) = self.verified.lock() {
-            seen.insert(akey);
-        }
+        lock(&self.verified).insert(akey);
     }
 
     /// Buffers a content read of `akey` in this snapshot's access log (persisted
-    /// later by a committed write or an explicit flush). Best-effort: a poisoned
-    /// lock simply skips the record.
+    /// later by a committed write or an explicit flush).
     #[cfg(feature = "entry-timestamps")]
     fn buffer_access(&self, akey: AKey) {
-        if let Ok(mut log) = self.access_log.lock() {
-            log.insert(akey, timestamp_now());
-        }
+        lock(&self.access_log).insert(akey, timestamp_now());
     }
 
     /// The data table handle, opened lazily on the first cache-missing access and
@@ -785,10 +780,7 @@ impl Drop for ReadTxn {
     /// Deposits this snapshot's buffered access times into the database-wide log,
     /// to be persisted on the next committed write or explicit flush.
     fn drop(&mut self) {
-        let entries: Vec<(AKey, i64)> = match self.access_log.lock() {
-            Ok(mut log) => log.drain().collect(),
-            Err(_) => return,
-        };
+        let entries: Vec<(AKey, i64)> = lock(&self.access_log).drain().collect();
 
         self.inner.deposit_access(&self.table, entries);
     }
