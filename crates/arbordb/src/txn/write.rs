@@ -594,7 +594,7 @@ impl WriteTxn {
 
     /// Moves the a-node at `src` to `dst`, keeping its identity: a relink, not a copy, so `mv` is O(1),
     /// and the a-node keeps its `AKey`. Creates `dst`'s parent directories and replaces an existing `dst`.
-    /// Errors if `dst` is `src` itself or a descendant of it.
+    /// Errors if `src` or `dst` is the root, or if `dst` is `src` itself or a descendant of it.
     ///
     /// A mutable accessor from [`fetch_mut`](Self::fetch_mut) follows its path, not the a-node it was opened on:
     /// once `src` is moved, each operation of one opened on it fails with [`AdbError::ValueNotFound`],
@@ -625,20 +625,25 @@ impl WriteTxn {
     }
 
     /// Copies the subtree at `src` to `dst` under fresh identities (a deep copy).
-    /// Creates `dst`'s parent directories and replaces an existing `dst`. Errors
-    /// if `dst` is `src` itself or a descendant of it.
+    /// Creates `dst`'s parent directories and replaces an existing `dst`. Errors if `src` or `dst` is the root,
+    /// or if `dst` is `src` itself or a descendant of it.
     pub fn cp(&self, src: impl IntoArborPath, dst: impl IntoArborPath) -> AdbResult<()> {
         let src = src.into_arbor_path()?;
         let dst = dst.into_arbor_path()?;
+
+        // The root comes first: every path descends from it,
+        // so the check below would refuse to copy it too, but less precisely.
+        if src.is_root() {
+            return Err(AdbError::CannotAccess(String::from("cannot copy the root")));
+        }
+        if dst.is_root() {
+            return Err(AdbError::CannotAccess(String::from("cannot copy onto the root")));
+        }
 
         if dst.names().starts_with(src.names()) {
             return Err(AdbError::CannotAccess(String::from(
                 "cannot copy an a-node onto itself or into a descendant",
             )));
-        }
-
-        if dst.is_root() {
-            return Err(AdbError::CannotAccess(String::from("cannot copy onto the root")));
         }
 
         // A copy creates fresh entities at `dst`; `src` is unchanged, so only `dst`

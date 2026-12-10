@@ -104,22 +104,25 @@ fn a_rooted_query_below_the_index_pattern_depth_is_empty() {
 }
 
 #[test]
-fn the_root_is_never_stored_over_removed_or_relinked() {
+fn the_root_is_never_stored_over_removed_relinked_or_copied() {
     let db = ArborDb::create_in_memory().unwrap();
     let table = db.open_table("t").unwrap();
     let w = table.write().unwrap();
     w.store::<i64>("file", &1).unwrap();
 
-    // The root is the one directory every table has: no write replaces, removes or relinks it.
+    // The root is the one directory every table has: no write replaces, removes, relinks or copies it.
     assert!(matches!(
         w.store_value("", &Value::Leaf(Scalar::I64(1))),
         Err(AdbError::CannotAccess(_))
     ));
     assert!(matches!(w.store::<i64>("", &1), Err(AdbError::CannotAccess(_))));
     assert!(matches!(w.rm(""), Err(AdbError::CannotAccess(_))));
-    assert!(matches!(w.mv("", "elsewhere"), Err(AdbError::CannotAccess(_))));
-    assert!(matches!(w.mv("file", ""), Err(AdbError::CannotAccess(_))));
-    assert!(matches!(w.cp("file", ""), Err(AdbError::CannotAccess(_))));
+
+    // A relink or a copy refuses the root as such, though the root also holds every path as a descendant.
+    assert!(matches!(w.mv("", "elsewhere"), Err(AdbError::CannotAccess(message)) if message == "cannot move the root"));
+    assert!(matches!(w.mv("file", ""), Err(AdbError::CannotAccess(message)) if message == "cannot move onto the root"));
+    assert!(matches!(w.cp("", "elsewhere"), Err(AdbError::CannotAccess(message)) if message == "cannot copy the root"));
+    assert!(matches!(w.cp("file", ""), Err(AdbError::CannotAccess(message)) if message == "cannot copy onto the root"));
 
     // Nor is an a-node copied onto itself.
     assert!(matches!(w.cp("file", "file"), Err(AdbError::CannotAccess(_))));
