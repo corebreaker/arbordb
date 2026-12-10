@@ -11,6 +11,7 @@ mod desc;
 mod enums;
 mod expand;
 mod fields;
+mod flatten;
 mod generics;
 mod index;
 
@@ -19,7 +20,8 @@ use syn::{parse_macro_input, DeriveInput};
 
 /// Derives [`AData`](../arbordb/data/trait.AData.html) for a struct or enum,
 /// generating its `ArborXxx` / `ArborXxxMut` accessors and an `ArborXxxDesc`
-/// companion.
+/// companion. A struct also gets [`AFlatten`](../arbordb/data/trait.AFlatten.html),
+/// which `#[arbor(flatten)]` requires of the type of each field it flattens.
 #[proc_macro_derive(AData, attributes(arbor))]
 pub fn derive_adata(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

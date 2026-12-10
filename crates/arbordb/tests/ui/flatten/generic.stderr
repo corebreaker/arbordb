@@ -1,0 +1,27 @@
+error[E0277]: `i64` cannot be flattened: it is not stored as an object that merges into its parent's
+  --> tests/ui/flatten/generic.rs:18:14
+   |
+18 |     stored::<Wrap<i64>>();
+   |              ^^^^^^^^^ flattened here
+   |
+   = help: the trait `AFlatten` is not implemented for `i64`
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+help: the trait `AFlatten` is implemented for `Wrap<T>`
+  --> tests/ui/flatten/generic.rs:7:10
+   |
+ 7 | #[derive(AData)]
+   |          ^^^^^
+note: required for `Wrap<i64>` to implement `AData`
+  --> tests/ui/flatten/generic.rs:8:8
+   |
+ 8 | struct Wrap<T> {
+   |        ^^^^^^^
+...
+11 |     inner: T,
+   |            - unsatisfied trait bound
+note: required by a bound in `stored`
+  --> tests/ui/flatten/generic.rs:15:14
+   |
+15 | fn stored<T: AData>() {}
+   |              ^^^^^ required by this bound in `stored`
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)

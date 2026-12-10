@@ -42,6 +42,7 @@ num-bigint = { workspace = true }  # the bignum cross-feature test constructs `B
 redb = { workspace = true }        # the tamper tests edit the raw file the way an attacker with redb alone would
 serde_json = "1"                   # exercises the `serde` impls (e.g. `PublicKey`) under the `serde` feature
 tempfile = "3.27"
+trybuild = "1.0"                   # checks that the derive refuses what must not compile, such as a misused `flatten`
 
 # `basic` uses only the default API; the rest need a feature.
 [[example]]

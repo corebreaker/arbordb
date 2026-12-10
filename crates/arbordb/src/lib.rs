@@ -120,8 +120,9 @@ pub use self::{
     value::Value,
 };
 
-/// Derives [`AData`] for a struct, generating its `ArborXxx` / `ArborXxxMut`
-/// accessors and an `ArborXxxDesc` companion. Shares the `AData` name with the
+/// Derives [`AData`] for a struct or an enum, generating its `ArborXxx` / `ArborXxxMut`
+/// accessors and an `ArborXxxDesc` companion; a struct also gets [`AFlatten`](data::AFlatten),
+/// so that another struct may flatten it. Shares the `AData` name with the
 /// trait (distinct namespaces), so `use arbordb::AData;` brings both into scope.
 #[cfg(feature = "derive")]
 pub use arbordb_derive::AData;

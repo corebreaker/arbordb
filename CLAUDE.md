@@ -226,6 +226,13 @@ Deferred to the end: the benchmark-comparison tool.
   then puts back the entries the data implies even when the mutation failed, since the transaction may still commit:
   a write refused before it changed anything (a right its principal lacks, a value with no room for it)
   so keeps every entity indexed. An early return between the removal and the re-insertion drops them for good.
+- **A flattened field's type is `AFlatten`: an object whose fields merge into its parent's.**
+  `#[arbor(flatten)]` stores and loads the field at its parent's vnode, so its type must write its fields
+  into the object there, without clearing or replacing it, and read back only its own.
+  The derive implements `AFlatten` for its named-field structs alone, and its `AData` impl requires it
+  of each flattened type, so a misuse fails to compile. A scalar, a list, an `Option` (`None` is a `Null` leaf),
+  an enum (its store clears the vnode) or a map (its load takes every field) given `AFlatten`
+  would let `store` drop the parent's other fields again.
 - **The zero-copy win is on reads; a same-width scalar overwrite skips re-encoding.**
   A one-shot read, through a `ReadTxn`, a `WriteTxn` or a mutable accessor alike, borrows the redb page in place;
   only `fetch` (whose accessor outlives the transaction)

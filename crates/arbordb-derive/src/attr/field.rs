@@ -31,8 +31,8 @@ pub(crate) struct FieldAttrs {
     /// Module supplying both `store` and `load` (`with = "module"`); sugar for the
     /// two above.
     with:          Option<Path>,
-    /// Flatten the field's (object) value into the parent's vnode — stored and
-    /// loaded at the parent's path rather than a named child.
+    /// Flatten the field's value into the parent's vnode — stored and loaded at the parent's path
+    /// rather than a named child. Its type must be `AFlatten`, stored as an object that merges into the parent's.
     flatten:       Option<Span>,
 }
 
