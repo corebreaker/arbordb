@@ -12,13 +12,12 @@
 
 use crate::{
     data::Scalar,
+    error::{AdbError, AdbResult},
     path::{IntoValuePath, Segment, VPath},
+    vnode::NodeKind,
 };
 
 use std::{collections::BTreeMap, mem::replace};
-
-#[cfg(feature = "serde")]
-use crate::error::AdbResult;
 
 /// A dynamic document: a scalar leaf, an ordered list, or a named map of values —
 /// the faithful in-memory form of a stored value.
@@ -169,7 +168,7 @@ impl Value {
         }
     }
 
-    /// The [`NodeKind`](crate::NodeKind) of this value's root.
+    /// The [`NodeKind`] of this value's root.
     pub fn node_kind(&self) -> crate::NodeKind {
         match self {
             Value::Leaf(_) => crate::NodeKind::Leaf,
@@ -311,7 +310,15 @@ impl Value {
             return false;
         };
 
-        set_in(self, base.segments(), value)
+        self.try_set_value(&base, value).is_ok()
+    }
+
+    /// Sets `value` at `at` as [`set_value`](Self::set_value) does, but names the conflict that keeps it out,
+    /// leaving `self` untouched: [`AdbError::UnexpectedNode`] at a vnode along `at` that is a leaf,
+    /// or a container of the other kind than the segment after it steps into,
+    /// and [`AdbError::IndexOutOfRange`] at an element past the end of its list (a list `at` creates holds none yet).
+    pub(crate) fn try_set_value(&mut self, at: &VPath, value: Value) -> AdbResult<()> {
+        set_in(self, at, 0, value)
     }
 
     /// Removes the subtree at `path`, returning whether anything was removed. The
@@ -340,48 +347,57 @@ impl Value {
     }
 }
 
-/// Places `value` at `segments` within `target`: descends into existing
-/// containers, creates missing ones, and replaces the destination. Returns
-/// `false` without mutating `target` if a segment would traverse a leaf, hit the
-/// wrong container kind, or grow a list past its end.
-fn set_in(target: &mut Value, segments: &[Segment], value: Value) -> bool {
-    let Some((first, rest)) = segments.split_first() else {
+/// Places `value` at `at` within `target`, the vnode its first `depth` segments lead to:
+/// descends into existing containers, creates missing ones, and replaces the destination.
+/// Fails without mutating `target` if a segment would traverse a leaf, hit the wrong container kind,
+/// or grow a list past its end, naming the conflict (see [`Value::try_set_value`]).
+fn set_in(target: &mut Value, at: &VPath, depth: usize, value: Value) -> AdbResult<()> {
+    let Some(segment) = at.segments().get(depth) else {
         *target = value;
 
-        return true;
+        return Ok(());
     };
 
-    match (target, first) {
+    match (target, segment) {
         (Value::Node(map), Segment::Name(name)) => match map.get_mut(name.as_str()) {
-            Some(child) => set_in(child, rest, value),
-            None => match build_fresh(rest, value) {
-                Some(subtree) => {
-                    map.insert(name.to_string(), subtree);
+            Some(child) => set_in(child, at, depth + 1, value),
+            None => {
+                let subtree = build_fresh(at, depth + 1, value)?;
+                map.insert(name.to_string(), subtree);
 
-                    true
-                }
-                None => false,
-            },
+                Ok(())
+            }
         },
         (Value::List(list), Segment::Index(index)) => {
-            let index = *index as usize;
+            let length = list.len() as u64;
 
-            if index < list.len() {
-                set_in(&mut list[index], rest, value)
-            } else if index == list.len() {
-                match build_fresh(rest, value) {
-                    Some(subtree) => {
-                        list.push(subtree);
+            if *index < length {
+                set_in(&mut list[*index as usize], at, depth + 1, value)
+            } else if *index == length {
+                list.push(build_fresh(at, depth + 1, value)?);
 
-                        true
-                    }
-                    None => false,
-                }
+                Ok(())
             } else {
-                false
+                Err(AdbError::IndexOutOfRange {
+                    path:  at.prefix(depth + 1),
+                    index: *index,
+                    len:   length,
+                })
             }
         }
-        _ => false,
+        (target, segment) => Err(AdbError::UnexpectedNode {
+            path:     at.prefix(depth),
+            expected: container_for(segment).as_str(),
+            found:    target.node_kind().as_str(),
+        }),
+    }
+}
+
+/// The kind of container `segment` steps into: an object for a name, a list for an index.
+fn container_for(segment: &Segment) -> NodeKind {
+    match segment {
+        Segment::Name(_) => NodeKind::Object,
+        Segment::Index(_) => NodeKind::List,
     }
 }
 
@@ -392,23 +408,27 @@ impl Default for Value {
     }
 }
 
-/// Builds a brand-new subtree placing `value` at `segments`. `None` if it cannot
-/// be created — an `Index` in fresh territory can only be `0`, since a new list
-/// starts empty, so any higher index has no slot.
-fn build_fresh(segments: &[Segment], value: Value) -> Option<Value> {
-    let Some((first, rest)) = segments.split_first() else {
-        return Some(value);
+/// Builds a brand-new subtree placing `value` at `at`, from its segment `depth` on.
+/// Fails if it cannot be created: an `Index` in fresh territory can only be `0`,
+/// since a new list starts empty, so any higher index has no slot.
+fn build_fresh(at: &VPath, depth: usize, value: Value) -> AdbResult<Value> {
+    let Some(segment) = at.segments().get(depth) else {
+        return Ok(value);
     };
 
-    match first {
+    match segment {
         Segment::Name(name) => {
             let mut map = BTreeMap::new();
-            map.insert(name.to_string(), build_fresh(rest, value)?);
+            map.insert(name.to_string(), build_fresh(at, depth + 1, value)?);
 
-            Some(Value::Node(map))
+            Ok(Value::Node(map))
         }
-        Segment::Index(0) => Some(Value::List(vec![build_fresh(rest, value)?])),
-        Segment::Index(_) => None,
+        Segment::Index(0) => Ok(Value::List(vec![build_fresh(at, depth + 1, value)?])),
+        Segment::Index(index) => Err(AdbError::IndexOutOfRange {
+            path:  at.prefix(depth + 1),
+            index: *index,
+            len:   0,
+        }),
     }
 }
 
@@ -466,6 +486,10 @@ mod tests {
 
     fn leaf(n: i64) -> Value {
         Value::new_leaf(Scalar::I64(n))
+    }
+
+    fn vp(s: &str) -> VPath {
+        VPath::parse(s).unwrap()
     }
 
     #[test]
@@ -755,6 +779,74 @@ mod tests {
         // into a fresh list) fails without mutating.
         assert!(!root.set_value("xs[1][5]", leaf(3)));
         assert_eq!(root.get_value("xs[1]"), None);
+    }
+
+    #[test]
+    fn try_set_value_names_the_vnode_a_path_cannot_go_through() {
+        let mut root = Value::new_empty_node();
+        root.set_value("n", leaf(1));
+        root.set_value("obj/a", leaf(2));
+        root.set_value("xs[0]", leaf(3));
+        let before = root.clone();
+
+        // A leaf, or a container of the other kind, on the way: the error names it, and the kind the path needs there.
+        for (at, refusal) in [
+            ("n/x", "unexpected vnode at 'n': expected object, found leaf"),
+            ("n[0]", "unexpected vnode at 'n': expected list, found leaf"),
+            ("obj[0]", "unexpected vnode at 'obj': expected list, found object"),
+            ("xs/k", "unexpected vnode at 'xs': expected object, found list"),
+            ("obj/a/b/c", "unexpected vnode at 'obj/a': expected object, found leaf"),
+        ] {
+            let error = root.try_set_value(&vp(at), leaf(9)).unwrap_err();
+
+            assert!(
+                matches!(error, AdbError::UnexpectedNode { .. }),
+                "setting '{at}': {error:?}"
+            );
+            assert_eq!(error.to_string(), refusal);
+        }
+
+        assert_eq!(root, before);
+
+        // A scalar at the root holds no field.
+        let mut scalar = leaf(1);
+        let error = scalar.try_set_value(&vp("a"), leaf(2)).unwrap_err();
+        assert_eq!(error.to_string(), "unexpected vnode at '': expected object, found leaf");
+        assert_eq!(scalar, leaf(1));
+    }
+
+    #[test]
+    fn try_set_value_names_the_element_past_the_end_of_its_list() {
+        let mut root = Value::new_empty_node();
+        root.set_value("xs[0]", leaf(1));
+        let before = root.clone();
+
+        // A list reaches one element past its end at most, and a list the path creates starts empty.
+        for (at, refusal) in [
+            ("xs[2]", "list index out of range at 'xs[2]': 2 (length 1)"),
+            ("xs[1][1]", "list index out of range at 'xs[1][1]': 1 (length 0)"),
+            ("new[3]", "list index out of range at 'new[3]': 3 (length 0)"),
+            ("new/b[1]/c", "list index out of range at 'new/b[1]': 1 (length 0)"),
+        ] {
+            let error = root.try_set_value(&vp(at), leaf(9)).unwrap_err();
+
+            assert!(
+                matches!(error, AdbError::IndexOutOfRange { .. }),
+                "setting '{at}': {error:?}"
+            );
+            assert_eq!(error.to_string(), refusal);
+        }
+
+        assert_eq!(root, before);
+
+        // An element appended at the end of a list, or one starting a fresh list, lands; so does the root.
+        root.try_set_value(&vp("xs[1]"), leaf(2)).unwrap();
+        root.try_set_value(&vp("new[0]/b"), leaf(3)).unwrap();
+        assert_eq!(root.get_value("xs[1]"), Some(leaf(2)));
+        assert_eq!(root.get_value("new[0]/b"), Some(leaf(3)));
+
+        root.try_set_value(&VPath::root(), leaf(4)).unwrap();
+        assert_eq!(root, leaf(4));
     }
 
     #[test]

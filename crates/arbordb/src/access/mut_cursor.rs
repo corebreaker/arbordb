@@ -15,6 +15,11 @@
 //!
 //! Its reads take the file through the a-node key `fetch_mut` resolved, as its in-place patches do,
 //! until a relink or an ACL change in the transaction makes them walk the file's path again.
+//! It works on whatever file the path then names: once none, every operation fails with `ValueNotFound`,
+//! as `fetch_mut` answers `None` for a missing file, and no write recreates the file.
+//! A write the value has no room for — through a leaf or a container of the other kind, or past the end of a list —
+//! fails with `UnexpectedNode` or `IndexOutOfRange`, and writes nothing.
+//!
 //! Under `permissions`, each read checks `Access` on the file, as each write checks `Modify` on it:
 //! through a mutable accessor, a principal reads no more than a `load` would return it.
 //! Under `entry-timestamps`, each read is recorded as an access of the file, as a `load` is,
@@ -71,7 +76,7 @@ impl<'t> MutCursor<'t> {
     }
 
     /// Hands `read` the vnode at `at` in the file's current value, navigated in place, or `None` if nothing is there,
-    /// for a read through the accessor (a file that has vanished holds the empty default, a `Null` leaf).
+    /// for a read through the accessor. Fails with [`AdbError::ValueNotFound`] once no file is at the cursor's path.
     /// Under `permissions`, a principal that may not read the file is refused it;
     /// under `entry-timestamps`, the read is recorded as an access of the file.
     fn read<R>(&self, at: &VPath, read: impl FnOnce(Option<ArchivedNode<'_>>) -> AdbResult<R>) -> AdbResult<R> {
@@ -82,8 +87,8 @@ impl<'t> MutCursor<'t> {
     /// The file's current value, decoded for a structural write that edits it and writes it back whole,
     /// or `None` when `unchanged` finds, on the vnode at `at` navigated in place, that the write would change nothing:
     /// the value is then neither decoded nor written.
-    /// A file that has vanished holds the empty default, a `Null` leaf, which the write starts again from.
-    /// Checked as for a read, but recorded as no access of the file.
+    /// Fails with [`AdbError::ValueNotFound`] once no file is at the cursor's path:
+    /// the write has nothing to start from. Checked as for a read, but recorded as no access of the file.
     fn value_to_rewrite(
         &self,
         at: &VPath,
@@ -163,7 +168,8 @@ impl Writer for MutCursor<'_> {
             Value::new_empty_node()
         };
 
-        value.set_value(at, empty);
+        // A value with no room for a container at `at` refuses it, rather than be written back unchanged.
+        value.try_set_value(at, empty)?;
 
         self.write(&value)
     }
@@ -368,8 +374,34 @@ mod tests {
         assert_eq!(w.load_value("d/v").unwrap(), Some(expected));
     }
 
+    /// Asserts that every operation through `cursor` — each read and each write, at each of [`PATHS`] — fails
+    /// with an error `refused` accepts.
+    fn assert_refused(cursor: &impl Writer, refused: impl Fn(&AdbError) -> bool) {
+        for path in PATHS {
+            let at = vp(path);
+            let results = [
+                ("scalar_at", cursor.scalar_at(&at).map(drop)),
+                ("kind_at", cursor.kind_at(&at).map(drop)),
+                ("len_at", cursor.len_at(&at).map(drop)),
+                ("keys_at", cursor.keys_at(&at).map(drop)),
+                ("exists_at", cursor.exists_at(&at).map(drop)),
+                ("put_scalar", cursor.put_scalar(&at, Scalar::I64(1))),
+                ("ensure_container (list)", cursor.ensure_container(&at, true)),
+                ("ensure_container (object)", cursor.ensure_container(&at, false)),
+                ("remove", cursor.remove(&at).map(drop)),
+            ];
+
+            for (operation, result) in results {
+                match result {
+                    Err(error) if refused(&error) => {}
+                    other => panic!("{operation} at '{path}': {other:?}"),
+                }
+            }
+        }
+    }
+
     #[test]
-    fn a_cursor_reads_a_vanished_value_as_the_empty_default_and_refuses_a_directory() {
+    fn a_cursor_refuses_every_operation_once_no_file_is_at_its_path_and_on_a_directory() {
         let db = ArborDb::create_in_memory().unwrap();
         let table = db.open_table("t").unwrap();
         let w = table.write().unwrap();
@@ -378,25 +410,66 @@ mod tests {
         let raw: Raw<'_> = w.fetch_mut("d/v").unwrap().unwrap();
         let cursor = &raw.cursor;
 
-        // A removed value reads as the empty default, a `Null` leaf, and removing anything from it writes nothing.
+        // A removed value has nothing to read, nor to change, and no write recreates it.
         assert!(w.rm("d/v").unwrap());
-        assert_reads_as(cursor, &Value::default());
-        assert!(!cursor.remove(&vp("n")).unwrap());
+        assert_refused(
+            cursor,
+            |error| matches!(error, AdbError::ValueNotFound(path) if path.to_string() == "d/v"),
+        );
         assert!(!w.exists("d/v").unwrap());
 
-        // A directory in its place holds no value to read, nor to change.
-        w.mkdir("d/v").unwrap();
-        let refused = |result: AdbResult<()>| match result {
-            Err(AdbError::CannotAccess(message)) => message.contains("is a directory"),
-            _ => false,
-        };
+        // A directory in its place holds no value to read, nor to change: what it holds stays there.
+        w.store_value("d/v/inner", &leaf(1)).unwrap();
+        assert_refused(
+            cursor,
+            |error| matches!(error, AdbError::CannotAccess(message) if message.contains("is a directory")),
+        );
+        assert_eq!(w.load_value("d/v/inner").unwrap(), Some(leaf(1)));
+    }
 
-        assert!(refused(cursor.scalar_at(&vp("n")).map(drop)));
-        assert!(refused(cursor.kind_at(&vp("n")).map(drop)));
-        assert!(refused(cursor.len_at(&vp("xs")).map(drop)));
-        assert!(refused(cursor.keys_at(&VPath::root()).map(drop)));
-        assert!(refused(cursor.exists_at(&vp("n")).map(drop)));
-        assert!(refused(cursor.ensure_container(&vp("xs"), true)));
-        assert!(refused(cursor.remove(&vp("n")).map(drop)));
+    #[test]
+    fn a_cursor_refuses_a_write_its_value_has_no_room_for_and_changes_nothing() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let w = table.write().unwrap();
+        w.store_value("d/v", &sample()).unwrap();
+
+        let raw: Raw<'_> = w.fetch_mut("d/v").unwrap().unwrap();
+        let cursor = &raw.cursor;
+
+        // Through a leaf or a container of the other kind, or past the end of a list, a write is refused
+        // as setting the value decoded whole would be: a scalar as well as a container.
+        let unplaceable = [
+            "n/x", "s[0]", "obj[0]", "obj/a/b", "xs/k", "xs[1]/k", "xs[2][0]", "xs[4]", "xs[1][3]", "fresh[1]",
+        ];
+
+        for path in unplaceable {
+            let at = vp(path);
+            let refusal = sample().try_set_value(&at, leaf(0)).unwrap_err().to_string();
+
+            assert_eq!(cursor.put_scalar(&at, Scalar::I64(0)).unwrap_err().to_string(), refusal);
+            assert_eq!(cursor.ensure_container(&at, true).unwrap_err().to_string(), refusal);
+            assert_eq!(cursor.ensure_container(&at, false).unwrap_err().to_string(), refusal);
+        }
+
+        assert_eq!(w.load_value("d/v").unwrap(), Some(sample()));
+
+        // A scalar stored in the value's place holds no field: a write below its root is refused,
+        // while one at its root still replaces it.
+        w.store_value("d/v", &leaf(9)).unwrap();
+        for (path, refusal) in [
+            ("n", "unexpected vnode at '': expected object, found leaf"),
+            ("[0]", "unexpected vnode at '': expected list, found leaf"),
+        ] {
+            let at = vp(path);
+
+            assert_eq!(cursor.put_scalar(&at, Scalar::I64(0)).unwrap_err().to_string(), refusal);
+            assert_eq!(cursor.ensure_container(&at, false).unwrap_err().to_string(), refusal);
+        }
+
+        assert_eq!(w.load_value("d/v").unwrap(), Some(leaf(9)));
+
+        cursor.put_scalar(&VPath::root(), Scalar::I64(10)).unwrap();
+        assert_eq!(w.load_value("d/v").unwrap(), Some(leaf(10)));
     }
 }

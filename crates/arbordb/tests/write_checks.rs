@@ -412,9 +412,14 @@ fn a_write_through_a_mutable_accessor_follows_its_path_once_it_is_relinked() {
         value.set(&100).unwrap();
 
         // The accessor's key moves with the value; its path now names nothing, so a write through it re-resolves
-        // the path, and creates a value there, rather than patching the one moved away.
+        // the path, and fails, rather than patch the value moved away or create another in its place.
         w.mv(value_path(0), "moved").unwrap();
-        value.set(&200).unwrap();
+        assert!(matches!(value.set(&200), Err(AdbError::ValueNotFound(_))));
+        assert!(!w.exists(value_path(0)).unwrap());
+
+        // A value stored at the path again is the one the accessor writes to next.
+        w.store(value_path(0), &300i64).unwrap();
+        value.set(&400).unwrap();
 
         drop(value);
         w.commit().unwrap();
@@ -422,7 +427,7 @@ fn a_write_through_a_mutable_accessor_follows_its_path_once_it_is_relinked() {
 
     let r = table.read().unwrap();
     assert_eq!(r.load::<i64>("moved").unwrap(), Some(100));
-    assert_eq!(r.load::<i64>(value_path(0)).unwrap(), Some(200));
+    assert_eq!(r.load::<i64>(value_path(0)).unwrap(), Some(400));
 }
 
 /// A derived accessor reads through the same cursor as the containers do, and is refused the same reads.

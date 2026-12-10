@@ -11,7 +11,7 @@ use super::{
 
 use crate::{
     access::{MutCursor, Writer},
-    codec::{encode, ArchivedNode, ArchivedValue},
+    codec::{ArchivedNode, ArchivedValue},
     data::{AData, AMut, ARef, AValue, Scalar},
     db::DbInner,
     durability::Durability,
@@ -31,7 +31,6 @@ use redb::WriteTransaction;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
-    LazyLock,
 };
 
 #[cfg(feature = "entry-timestamps")]
@@ -262,6 +261,10 @@ impl WriteTxn {
     /// decode, no re-encode — otherwise the value is decoded, updated, and re-encoded.
     /// Registered indexes are maintained across either path.
     ///
+    /// It never creates the file: once none is at `path`, it fails with [`AdbError::ValueNotFound`].
+    /// A value with no room for the scalar at `at` refuses it, and nothing is written:
+    /// the write fails with [`AdbError::UnexpectedNode`] or [`AdbError::IndexOutOfRange`].
+    ///
     /// `hint` is an a-node key the caller already resolved for `path`, paired with the
     /// transaction's resolution epoch at that moment — a mutable accessor from
     /// [`fetch_mut`](Self::fetch_mut) supplies one so the common in-place patch skips
@@ -296,6 +299,14 @@ impl WriteTxn {
     /// A scalar overwrite through it that keeps the leaf's byte width patches the blob in place,
     /// with no decode nor re-encode; a structural change still rewrites it,
     /// unless it would change nothing — a container already in place, a removal of nothing — and then writes nothing.
+    ///
+    /// The accessor works on the file that `path` names when each of its operations runs,
+    /// whatever the transaction stores, removes or moves beside it.
+    /// Once no file is at `path` — removed, or moved away —, every operation through it fails,
+    /// with [`AdbError::ValueNotFound`], as `fetch_mut` answers `None` for a missing file: none recreates the file.
+    /// A write the value has no room for — through a leaf, or a container of the other kind,
+    /// or past the end of a list — fails with [`AdbError::UnexpectedNode`] or [`AdbError::IndexOutOfRange`],
+    /// and writes nothing.
     ///
     /// Under `permissions`, it walks `path` as a read does: a directory on it the principal may not traverse fails
     /// with [`AdbError::PermissionDenied`], and one altered outside the library with [`AdbError::Tampered`].
@@ -340,8 +351,7 @@ impl WriteTxn {
     /// Reads the current (uncommitted) value of the file at `path` for a read through a mutable accessor:
     /// hands `read` the root vnode of the value, navigated in place out of the file's entry, borrowed for the read,
     /// so that `read` decodes no more of the value than what it returns.
-    /// A file that has vanished reads as the empty default, a [`Null`](Scalar::Null) leaf.
-    /// Errors if `path` names a directory.
+    /// Fails with [`AdbError::ValueNotFound`] once no file is at `path`, and errors if `path` names a directory.
     ///
     /// `hint` is the a-node key the accessor's [`fetch_mut`](Self::fetch_mut) resolved for `path`,
     /// paired with the transaction's resolution epoch at that moment, as for [`put_scalar_at`](Self::put_scalar_at).
@@ -357,9 +367,7 @@ impl WriteTxn {
         read: impl FnOnce(ArchivedNode<'_>) -> AdbResult<R>,
     ) -> AdbResult<R> {
         let state = self.own_state()?;
-        let Some(akey) = self.accessor_target(&state, path, hint)? else {
-            return Self::read_vanished(read);
-        };
+        let akey = self.accessor_target(&state, path, hint)?;
 
         #[cfg(feature = "entry-timestamps")]
         state.record_access(akey);
@@ -369,7 +377,8 @@ impl WriteTxn {
 
     /// Reads the current (uncommitted) value of the file at `path` for a structural write through a mutable accessor,
     /// which may decode the value, edit it and write it back whole: hands `read` its root vnode, navigated in place,
-    /// for it to find first whether the write changes anything. Errors if `path` names a directory.
+    /// for it to find first whether the write changes anything.
+    /// Fails with [`AdbError::ValueNotFound`] once no file is at `path`, and errors if `path` names a directory.
     ///
     /// It finds the file and checks it as [`read_value_at`](Self::read_value_at) does, but records no access of it:
     /// a write is no access, even one that loads the value to rewrite it, as an overwrite through `store` is none.
@@ -380,22 +389,16 @@ impl WriteTxn {
         read: impl FnOnce(ArchivedNode<'_>) -> AdbResult<R>,
     ) -> AdbResult<R> {
         let state = self.own_state()?;
-        let Some(akey) = self.accessor_target(&state, path, hint)? else {
-            return Self::read_vanished(read);
-        };
+        let akey = self.accessor_target(&state, path, hint)?;
 
         Self::accessor_read(&state, path, akey, read)
     }
 
     /// The a-node that an operation of a mutable accessor on `path` reaches, given the accessor's `hint`
-    /// (see [`read_value_at`](Self::read_value_at)), or `None` if absent.
+    /// (see [`read_value_at`](Self::read_value_at)).
+    /// Fails with [`AdbError::ValueNotFound`] once no a-node is at `path`: the accessor never recreates its file.
     /// Under `permissions`, its principal must be allowed to read it.
-    fn accessor_target(
-        &self,
-        state: &OwnState<'_>,
-        path: &APath,
-        hint: Option<(AKey, u64)>,
-    ) -> AdbResult<Option<AKey>> {
+    fn accessor_target(&self, state: &OwnState<'_>, path: &APath, hint: Option<(AKey, u64)>) -> AdbResult<AKey> {
         // The hinted a-node while the epoch is unchanged; otherwise `path`, walked afresh as every read walks it:
         // through the write-back cache, so that a file under a directory created earlier in this transaction is found,
         // and under `permissions` checking `Access` on each directory it traverses.
@@ -403,7 +406,7 @@ impl WriteTxn {
             Some((akey, epoch)) if epoch == self.resolution_epoch() => akey,
             _ => match state.resolve(path)? {
                 Some(akey) => akey,
-                None => return Ok(None),
+                None => return Err(AdbError::ValueNotFound(path.clone())),
             },
         };
 
@@ -412,12 +415,12 @@ impl WriteTxn {
         #[cfg(feature = "permissions")]
         state.authorize(akey, Rights::Access)?;
 
-        Ok(Some(akey))
+        Ok(akey)
     }
 
     /// Hands `read` the root vnode of the value of the file `akey` that a mutable accessor reached at `path`,
-    /// navigated in place, out of its entry borrowed for the span of the read,
-    /// or that of the empty default if the file has no entry. Errors if `path` names a directory.
+    /// navigated in place, out of its entry borrowed for the span of the read.
+    /// Fails with [`AdbError::ValueNotFound`] if the a-node has no entry, and errors if `path` names a directory.
     fn accessor_read<R>(
         state: &OwnState<'_>,
         path: &APath,
@@ -425,7 +428,7 @@ impl WriteTxn {
         read: impl FnOnce(ArchivedNode<'_>) -> AdbResult<R>,
     ) -> AdbResult<R> {
         let Some(entry) = state.entry_blob(akey)? else {
-            return Self::read_vanished(read);
+            return Err(AdbError::ValueNotFound(path.clone()));
         };
 
         // An entry this transaction buffered is trusted, sealed only at commit; any other is verified first.
@@ -437,16 +440,6 @@ impl WriteTxn {
             EntryKind::File => read(ArchivedValue::new(payload)?.root()),
             EntryKind::Dir => Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file"))),
         }
-    }
-
-    /// Hands `read` the root vnode of the empty default, a [`Null`](Scalar::Null) leaf:
-    /// what a mutable accessor reads in a file that has vanished, and what its structural writes start again from.
-    /// Its blob is encoded once, by the first such read, and shared by every later one.
-    fn read_vanished<R>(read: impl FnOnce(ArchivedNode<'_>) -> AdbResult<R>) -> AdbResult<R> {
-        /// The blob of the empty default.
-        static BLOB: LazyLock<Vec<u8>> = LazyLock::new(|| encode(&Value::default()));
-
-        read(ArchivedValue::new(&BLOB)?.root())
     }
 
     /// Creates the directory at `path` (and any missing ancestors). Idempotent;
@@ -599,10 +592,13 @@ impl WriteTxn {
         self.reindex_around(std::slice::from_ref(&path), |ctx| table::rm_into(ctx, &path))
     }
 
-    /// Moves the a-node at `src` to `dst`, keeping its identity (a relink, not a
-    /// copy — so `mv` is O(1) and any accessor holding the a-node's `AKey` stays
-    /// valid). Creates `dst`'s parent directories and replaces an existing `dst`.
+    /// Moves the a-node at `src` to `dst`, keeping its identity: a relink, not a copy, so `mv` is O(1),
+    /// and the a-node keeps its `AKey`. Creates `dst`'s parent directories and replaces an existing `dst`.
     /// Errors if `dst` is `src` itself or a descendant of it.
+    ///
+    /// A mutable accessor from [`fetch_mut`](Self::fetch_mut) follows its path, not the a-node it was opened on:
+    /// once `src` is moved, each operation of one opened on it fails with [`AdbError::ValueNotFound`],
+    /// until a file is stored at `src` again.
     pub fn mv(&self, src: impl IntoArborPath, dst: impl IntoArborPath) -> AdbResult<()> {
         let src = src.into_arbor_path()?;
         let dst = dst.into_arbor_path()?;
@@ -658,6 +654,11 @@ impl WriteTxn {
     /// Brackets a mutation with index maintenance: remove the affected entities'
     /// current index entries, apply the mutation, then insert the entries the new
     /// state implies. An unindexed table takes the zero-overhead path.
+    ///
+    /// The entries go back in even when the mutation fails, since the transaction may still commit:
+    /// a mutation refused before it changed anything — for a right its principal lacks,
+    /// or a write its value has no room for — so leaves the index as it found it, every entity still indexed.
+    /// The mutation's own error, if any, is the one returned.
     fn reindex_around<T>(
         &self,
         scopes: &[APath],
@@ -727,7 +728,7 @@ impl WriteTxn {
 
         // Build the write context only around the mutation itself, so index
         // maintenance keeps its shared borrow of the data table before and after.
-        let result = {
+        let applied = {
             #[cfg(feature = "permissions")]
             let mut ctx = Context::new(
                 &mut data,
@@ -742,14 +743,23 @@ impl WriteTxn {
             #[cfg(not(feature = "entry-timestamps"))]
             let mut ctx = Context::new(&mut data, &self.dirs);
 
-            apply(&mut ctx)?
+            // No `?` here: a failed mutation must still reach the re-insertion below.
+            apply(&mut ctx)
         };
 
-        for scope in scopes {
+        // Whether the mutation applied or failed, the index takes the entries the data now implies:
+        // a mutation that failed before it changed anything gets back the very entries removed above.
+        let reindexed: AdbResult<()> = scopes.iter().try_for_each(|scope| {
             if maintenance::insert(&data, &mut index, &indexes, scope)? {
                 self.keeps_null_distinct.store(true, Ordering::Relaxed);
             }
-        }
+
+            Ok(())
+        });
+
+        // The mutation's error returns only now, once the index has its entries back, and before the index's own.
+        let result = applied?;
+        reindexed?;
 
         Ok(result)
     }
@@ -938,7 +948,7 @@ impl WriteTxn {
 mod tests {
     use super::*;
     use crate::{
-        codec::decode,
+        codec::{decode, encode},
         engine::file_entry,
         index::{registry, IndexColumn, IndexDef},
         data::Scalar,
@@ -1150,20 +1160,19 @@ mod tests {
             // `mv` relinks that key to `c/d`; since an `AKey` is stable across renames
             // the hinted key is still live, but `a/b` no longer resolves to it. The
             // bumped resolution epoch invalidates the hint, so the write
-            // re-resolves `a/b` afresh — recreating the file there — instead of silently
-            // patching the moved `c/d` entry the hint still names.
+            // re-resolves `a/b` afresh — and, finding nothing there, fails rather than recreate the file —
+            // instead of silently patching the moved `c/d` entry the hint still names.
             w.mv("a/b", "c/d").unwrap();
-            w.put_scalar_at(&src, Some((akey, epoch)), &root, Scalar::I64(99))
-                .unwrap();
+            let refused = w.put_scalar_at(&src, Some((akey, epoch)), &root, Scalar::I64(99));
+            assert!(matches!(refused, Err(AdbError::ValueNotFound(path)) if path == src));
 
             w.commit().unwrap();
         }
 
         let r = table.read().unwrap();
-        // The moved original is untouched...
+        // The moved original is untouched, and nothing took its place.
         assert_eq!(r.load::<i64>("c/d").unwrap(), Some(30));
-        // ...and `a/b` was recreated with the new scalar.
-        assert_eq!(r.load::<i64>("a/b").unwrap(), Some(99));
+        assert!(!r.exists("a/b").unwrap());
     }
 
     #[test]
@@ -1209,6 +1218,85 @@ mod tests {
         expected.set_value("xs[0]", Value::Leaf(Scalar::I64(2)));
         expected.set_value("ys", Value::new_empty_node());
         assert_eq!(w.load_value("d/v").unwrap(), Some(expected));
+    }
+
+    #[test]
+    fn a_write_through_a_mutable_accessor_that_its_value_has_no_room_for_writes_nothing() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let path = APath::parse("d/v").unwrap();
+        let vp = |s: &str| VPath::parse(s).unwrap();
+
+        {
+            let w = table.write().unwrap();
+            w.store_value("d/v", &user(30)).unwrap();
+            w.commit().unwrap();
+        }
+
+        let w = table.write().unwrap();
+        let (akey, _) = w.resolve_with_kind(&path).unwrap();
+        let akey = akey.unwrap();
+        let cursor = MutCursor::open(&w, path, akey, w.resolution_epoch());
+
+        // An in-place edit buffers the file's entry, which any write of the value replaces.
+        cursor.put_scalar(&vp("age"), Scalar::I64(31)).unwrap();
+        let buffered = w.dirs().file_get(akey).unwrap();
+
+        // Through the `age` leaf, or past the end of a list, a scalar or a container is refused,
+        // and the buffered entry is left as it is.
+        for (at, refusal) in [
+            ("age/years", "unexpected vnode at 'age': expected object, found leaf"),
+            ("xs[2]", "list index out of range at 'xs[2]': 2 (length 0)"),
+        ] {
+            let at = vp(at);
+
+            assert_eq!(cursor.put_scalar(&at, Scalar::I64(1)).unwrap_err().to_string(), refusal);
+            assert_eq!(cursor.ensure_container(&at, true).unwrap_err().to_string(), refusal);
+            assert_eq!(cursor.ensure_container(&at, false).unwrap_err().to_string(), refusal);
+        }
+
+        assert!(Arc::ptr_eq(&w.dirs().file_get(akey).unwrap(), &buffered));
+        assert_eq!(w.load_value("d/v").unwrap(), Some(user(31)));
+    }
+
+    #[test]
+    fn a_failed_mutation_keeps_its_entities_indexed() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let alice = APath::parse("users/alice").unwrap();
+        let bob = APath::parse("users/bob").unwrap();
+        let w = table.write().unwrap();
+
+        // See `store_and_rm_maintain_a_registered_index` for the raw registration.
+        {
+            let mut meta = w.txn.open_table(META_TABLE).unwrap();
+            let def = IndexDef::new(
+                String::from("by_age"),
+                String::from("users/*"),
+                vec![IndexColumn::asc(VPath::root().child_name("age"))],
+                false,
+            );
+
+            registry::create(&mut meta, "t", &def).unwrap();
+        }
+
+        w.inner.mark_has_index();
+        w.store_value("users/alice", &user(30)).unwrap();
+        assert_eq!(index_entries(&w), 1);
+
+        // A write refused once the index maintenance has removed the entity's entry puts it back:
+        // through a leaf, past the end of a list, or on a file gone from its path.
+        let refused = [
+            w.put_scalar_at(&alice, None, &VPath::parse("age/years").unwrap(), Scalar::I64(1)),
+            w.put_scalar_at(&alice, None, &VPath::parse("xs[1]").unwrap(), Scalar::I64(1)),
+            w.put_scalar_at(&bob, None, &VPath::root(), Scalar::I64(1)),
+        ];
+
+        assert!(refused.iter().all(Result::is_err));
+        assert_eq!(index_entries(&w), 1);
+
+        let found: Vec<BTreeMap<String, i64>> = w.find("by_age", &[Scalar::I64(30)]).unwrap();
+        assert_eq!(found, [BTreeMap::from([(String::from("age"), 30)])]);
     }
 
     #[test]

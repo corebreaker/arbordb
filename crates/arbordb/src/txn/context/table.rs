@@ -74,19 +74,27 @@ pub(in crate::txn) fn store_value_into(ctx: &mut Context, path: &APath, value: &
 
 /// Resolves `path` and reads its (verified) entry — the walk-the-tree path shared by
 /// [`resolve_target`] both as its default and as the fallback when a stale hint no
-/// longer names a live a-node.
-fn resolve_and_read(ctx: &Context, path: &APath) -> AdbResult<(Option<AKey>, Option<Vec<u8>>)> {
-    let akey = ctx.resolve(path)?;
-    let entry = match akey {
-        Some(akey) => ctx.read_verified(akey)?,
-        None => None,
+/// longer names a live a-node. `None` if no a-node with an entry is at `path`.
+/// Errors if `path` names a directory that the write-back cache holds, which has no entry to read yet.
+fn resolve_and_read(ctx: &Context, path: &APath) -> AdbResult<Option<(AKey, Vec<u8>)>> {
+    let Some(akey) = ctx.resolve(path)? else {
+        return Ok(None);
     };
 
-    Ok((akey, entry))
+    if let Some(entry) = ctx.read_verified(akey)? {
+        return Ok(Some((akey, entry)));
+    }
+
+    if ctx.kind(akey)? == Some(EntryKind::Dir) {
+        return Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file")));
+    }
+
+    Ok(None)
 }
 
 /// Resolves the target file for a scalar write, honouring a caller's key `hint`
-/// where that is sound.
+/// where that is sound: its key and its (verified) entry, or `None` if no a-node with an entry is at `path`.
+/// Errors if `path` names a directory the write-back cache holds (one in the engine is the caller's to refuse).
 ///
 /// The `hint` is an a-node key a mutable accessor resolved for `path`, paired with the
 /// transaction's resolution epoch at that moment. It is trusted only while that epoch is unchanged:
@@ -94,7 +102,7 @@ fn resolve_and_read(ctx: &Context, path: &APath) -> AdbResult<(Option<AKey>, Opt
 /// a-node and the directory tree need not be re-walked. An interleaved `mv`/`rm`/`store` bumps
 /// the epoch — since an `AKey` is stable across renames a moved a-node stays live, but
 /// `path` no longer resolves to it — so the hint is dropped and the path re-resolved
-/// afresh (recreating the file if `path` is now gone), never silently patching an
+/// afresh (finding nothing if `path` is now gone), never silently patching an
 /// a-node the hint's identity was relinked to elsewhere.
 ///
 /// Under `permissions`, the accessor resolved `path` as every read of the transaction does,
@@ -107,12 +115,12 @@ pub(super) fn resolve_target(
     ctx: &Context,
     path: &APath,
     hint: Option<(AKey, u64)>,
-) -> AdbResult<(Option<AKey>, Option<Vec<u8>>)> {
+) -> AdbResult<Option<(AKey, Vec<u8>)>> {
     if let Some((key, epoch)) = hint
         && epoch == ctx.resolution_epoch()
         && let Some(entry) = ctx.read_verified(key)?
     {
-        return Ok((Some(key), Some(entry)));
+        return Ok(Some((key, entry)));
     }
 
     resolve_and_read(ctx, path)
@@ -120,8 +128,13 @@ pub(super) fn resolve_target(
 
 /// Sets the scalar at `at` inside the file at `path`. When the new scalar keeps the
 /// current leaf's byte width the blob is patched in place — no decode, no
-/// re-encode; otherwise the value is decoded, updated, and re-encoded. Creates the
-/// file (and its parents) when it does not exist yet.
+/// re-encode; otherwise the value is decoded, updated, and re-encoded.
+///
+/// Only a mutable accessor writes this way, and it never creates its file:
+/// once none is at `path`, the write fails with [`AdbError::ValueNotFound`].
+/// A value with no room for the scalar at `at` — a leaf or a container of the other kind on the way to it,
+/// or a list too short to reach it — refuses it with [`AdbError::UnexpectedNode`] or [`AdbError::IndexOutOfRange`]
+/// (see [`Value::try_set_value`]), rather than be written back unchanged. Either way, nothing is written.
 ///
 /// `hint` is an a-node key the caller already resolved for `path` (a mutable accessor
 /// that just walked it), paired with the transaction's resolution epoch at that
@@ -134,40 +147,34 @@ pub(in crate::txn) fn put_scalar_into(
     at: &VPath,
     scalar: &Scalar,
 ) -> AdbResult<()> {
-    let (akey, entry) = resolve_target(ctx, path, hint)?;
+    let Some((akey, mut entry)) = resolve_target(ctx, path, hint)? else {
+        return Err(AdbError::ValueNotFound(path.clone()));
+    };
 
     // An existing file: edit its blob and buffer the result (written and sealed once at
     // commit through `put_file_edit`), so a burst of edits to one value coalesces into
     // a single re-encode and — under `permissions` — a single signature.
-    if let (Some(akey), Some(mut entry)) = (akey, entry) {
-        #[cfg(feature = "permissions")]
-        ctx.check(akey, Rights::Modify)?;
+    #[cfg(feature = "permissions")]
+    ctx.check(akey, Rights::Modify)?;
 
-        // Fast path: a leaf that keeps its width is patched in place — every other
-        // offset in the blob stays valid, so nothing is re-encoded.
-        if patch_scalar(&mut entry, at, scalar)? {
-            return ctx.put_file_edit(akey, entry);
-        }
-
-        // Slow path: decode the (untouched) blob, edit the value, re-encode.
-        let (kind, payload) = entry_split(&entry)?;
-        let mut value = match kind {
-            EntryKind::File => decode(payload)?,
-            EntryKind::Dir => {
-                return Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file")));
-            }
-        };
-
-        value.set_value(at, Value::Leaf(scalar.clone()));
-
-        return ctx.put_file_edit(akey, file_entry(&encode(&value)));
+    // Fast path: a leaf that keeps its width is patched in place — every other
+    // offset in the blob stays valid, so nothing is re-encoded.
+    if patch_scalar(&mut entry, at, scalar)? {
+        return ctx.put_file_edit(akey, entry);
     }
 
-    // Nothing there yet: create the file (writing through, so its ACL lands at once).
-    let mut value = Value::default();
-    value.set_value(at, Value::Leaf(scalar.clone()));
+    // Slow path: decode the (untouched) blob, edit the value, re-encode.
+    let (kind, payload) = entry_split(&entry)?;
+    let mut value = match kind {
+        EntryKind::File => decode(payload)?,
+        EntryKind::Dir => {
+            return Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file")));
+        }
+    };
 
-    store_value_into(ctx, path, &value)
+    value.try_set_value(at, Value::Leaf(scalar.clone()))?;
+
+    ctx.put_file_edit(akey, file_entry(&encode(&value)))
 }
 
 /// Patches `entry` in place when its file's leaf at `at` keeps its encoded width
