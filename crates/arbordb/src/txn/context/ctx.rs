@@ -221,6 +221,13 @@ impl<'txn, 'a> Context<'txn, 'a> {
     fn put_back(&mut self, akey: AKey, held: Held) -> AdbResult<()> {
         let key = u128::from(akey);
 
+        // Unlike `write_entry`, this forgets no buffered copy of the a-node, for there is none to forget:
+        // a journal opens only once the write-back cache is off, for the rest of the transaction (see `journaled`).
+        debug_assert!(
+            !self.buffering(),
+            "a journal takes back only the writes that reached the engine"
+        );
+
         match held.entry {
             Some(entry) => self.data.insert(key, entry.as_slice())?,
             None => self.data.remove(key)?,
