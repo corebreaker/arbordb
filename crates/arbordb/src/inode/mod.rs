@@ -28,7 +28,7 @@ mod unsealed;
 
 pub(crate) use self::{
     constants::INODES_TABLE,
-    functions::{bump_access, forget, touch, read_timestamps},
+    functions::{bump_access, forget, touch, read_timestamps, read_inode_bytes, restore_inode_bytes},
     table::InodeTable,
 };
 
@@ -38,7 +38,6 @@ pub(crate) use self::{
     functions::{
         decode_meta,
         read_acl,
-        read_inode_bytes,
         read_meta,
         seal_mac,
         seal_sig,

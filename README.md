@@ -204,6 +204,8 @@ so a prefix on a composite index returns every match ordered by the trailing col
 and reversing a query walks the index backward.
 Maintenance is bracketed around every mutation (delete affected entries → apply → re-insert),
 so a whole-value replace stays consistent even under a unique index.
+A mutation that a unique index refuses is taken back whole, the entries it took out included:
+it fails with `AdbError::UniqueViolation`, and its transaction reads as before it.
 
 A unique index treats `Null`s as distinct, as SQL does.
 A column that is missing, holds `None` or is not a scalar reads as `Null`,
@@ -442,6 +444,10 @@ Nothing is on by default.
 - Index maintenance is bracketed around every mutation, so a whole-value replace is safe even under unique indexes.
   A mutation refused before it changes anything, for a right its principal lacks or a write its value has no room for,
   leaves every entity indexed as it was.
+  One that a unique index refuses once applied — a `store`, a `cp`, a `mv` or a write through a mutable accessor —
+  is taken back whole, with the entries it took out: it writes nothing, and fails with `AdbError::UniqueViolation`.
+  An operation of a mutable accessor may make several writes, though, and keeps those that applied before a refusal:
+  a `MapMut::insert` whose new value is refused leaves the entry cleared.
 
 ---
 

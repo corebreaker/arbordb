@@ -224,11 +224,21 @@ Deferred to the end: the benchmark-comparison tool.
   Every write of an entry or an ACL inside it must go through `Context`, which forgets the marks the write covers,
   and every relink or ACL change bumps the resolution epoch a `fetch_mut` cursor's key hint is trusted against;
   a write that bypasses them leaves a stale verification, grant or hint, and so a check skipped.
-- **A refused mutation leaves the index as it found it.**
+- **A refused mutation leaves the index as it found it; one that a unique index refuses writes nothing.**
   `WriteTxn::reindex_around` takes the affected entities' entries out, applies the mutation,
   then puts back the entries the data implies even when the mutation failed, since the transaction may still commit:
   a write refused before it changed anything (a right its principal lacks, a value with no room for it)
   so keeps every entity indexed. An early return between the removal and the re-insertion drops them for good.
+  A unique index refuses only once the mutation applied:
+  when one may refuse what the mutation lands (`maintenance::may_refuse`), a `Journal` of the a-nodes it writes
+  and an `IndexJournal` of the index rows it changes record what each held first,
+  and a refusal or any failure takes them all back.
+  redb takes back no part of a transaction: a savepoint can be taken only before the transaction opens a table,
+  so restoring one would take back every write the transaction made.
+  Each mutation is taken back alone: an accessor operation that makes several (`MapMut::insert`, `OptMut::set`)
+  keeps those that applied before a refused one.
+  Under a journal, every a-node write must go through `Context::put_entry` or `Context::remove_entry`,
+  which record it: one that bypasses them escapes the undo.
 - **A flattened field's type is `AFlatten`: an object whose fields merge into its parent's.**
   `#[arbor(flatten)]` stores and loads the field at its parent's vnode, so its type must write its fields
   into the object there, without clearing or replacing it, and read back only its own.

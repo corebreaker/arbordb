@@ -260,6 +260,6 @@ impl Table {
         let data = txn.open_table(engine::data_def(&self.name))?;
         let mut index = txn.open_table(INDEX_TABLE)?;
 
-        maintenance::insert(&data, &mut index, std::slice::from_ref(&entry), &APath::root())
+        maintenance::insert(&data, &mut index, std::slice::from_ref(&entry), &APath::root(), None)
     }
 }

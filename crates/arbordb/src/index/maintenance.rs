@@ -8,6 +8,10 @@
 //! pure function of the entity's column values and key, this delete-then-insert
 //! cleanly covers creation, replacement, column edits, and removal without diffing.
 //!
+//! A unique index may refuse an entry the new state implies, once the change is applied:
+//! when one [may refuse](may_refuse) what a mutation lands, the caller records every row both steps change
+//! in an [`IndexJournal`], so that a refused mutation puts the index back as it found it.
+//!
 //! A missing or non-leaf column yields `Null`, so an entity always produces a
 //! well-formed key. Under a unique index such a tuple never collides unless the
 //! index treats `Null`s as not distinct (see [`PhysicalEntry`]); [`insert`] reports
@@ -16,6 +20,7 @@
 
 use super::{
     IndexId,
+    IndexJournal,
     definitions::IndexDef,
     key,
     pattern::Pattern,
@@ -34,24 +39,44 @@ use crate::{
 
 use redb::ReadableTable;
 
-/// Removes the index entries the affected entities currently have. Call before
-/// applying a mutation at `scope`, reading entity columns from `data`.
-pub(crate) fn delete<R>(data: &R, index: &mut IndexTable<'_>, indexes: &[IndexEntry], scope: &APath) -> AdbResult<()>
+/// Whether a unique index among `indexes` may refuse what a mutation lands at `path`:
+/// one whose pattern [reaches](Pattern::reaches) it, and so may select an entity there, above it or below it.
+/// No other index refuses an entry, nor does a unique index give an entry to an entity off the path's line.
+pub(crate) fn may_refuse(indexes: &[IndexEntry], path: &APath) -> AdbResult<bool> {
+    for entry in indexes {
+        if entry.def().unique() && Pattern::parse(entry.def().pattern())?.reaches(path) {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
+/// Removes the index entries the affected entities currently have, each recorded in `journal` when one is open.
+/// Call before applying a mutation at `scope`, reading entity columns from `data`.
+pub(crate) fn delete<R>(
+    data: &R,
+    index: &mut IndexTable<'_>,
+    indexes: &[IndexEntry],
+    scope: &APath,
+    mut journal: Option<&mut IndexJournal>,
+) -> AdbResult<()>
 where
     R: ReadableTable<u128, EntryBytes>, {
     for entry in indexes {
         for physical in entries_for(data, entry, scope)? {
-            physical.remove(index)?;
+            physical.remove(index, journal.as_deref_mut())?;
         }
     }
 
     Ok(())
 }
 
-/// Inserts the index entries the affected entities now imply. Call after applying
-/// a mutation at `scope`. A unique index rejects an entry whose columns already map
+/// Inserts the index entries the affected entities now imply, each recorded in `journal` when one is open.
+/// Call after applying a mutation at `scope`. A unique index rejects an entry whose columns already map
 /// to a different entity with [`UniqueViolation`](crate::AdbError::UniqueViolation),
-/// unless they hold a `Null` it treats as distinct.
+/// unless they hold a `Null` it treats as distinct. The entries inserted before a refusal stay,
+/// for `journal` to take back.
 ///
 /// Returns whether it wrote a unique-index entry keeping its `Null` distinct: the
 /// transaction must then record the requirement before it commits (see
@@ -61,6 +86,7 @@ pub(crate) fn insert<R>(
     index: &mut IndexTable<'_>,
     indexes: &[IndexEntry],
     scope: &APath,
+    mut journal: Option<&mut IndexJournal>,
 ) -> AdbResult<bool>
 where
     R: ReadableTable<u128, EntryBytes>, {
@@ -68,7 +94,7 @@ where
 
     for entry in indexes {
         for physical in entries_for(data, entry, scope)? {
-            physical.insert(index, entry.def().name())?;
+            physical.insert(index, entry.def().name(), journal.as_deref_mut())?;
             keeps_null_distinct |= physical.keeps_null_distinct();
         }
     }
@@ -195,6 +221,40 @@ mod tests {
     }
 
     #[test]
+    fn only_a_unique_index_whose_pattern_reaches_a_path_may_refuse_what_lands_there() {
+        let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
+        let txn = db.begin_write().unwrap();
+        let mut meta = txn.open_table(META_TABLE).unwrap();
+        let path = |path: &str| APath::parse(path).unwrap();
+        let def = |name: &str, pattern: &str, unique: bool| {
+            IndexDef::new(
+                String::from(name),
+                String::from(pattern),
+                vec![IndexColumn::asc(VPath::root().child_name("age"))],
+                unique,
+            )
+        };
+
+        // A non-unique index refuses nothing.
+        registry::create(&mut meta, "t", &def("by_rank", "*", false)).unwrap();
+        assert!(!may_refuse(&registry::for_table(&meta, "t").unwrap(), &path("bob")).unwrap());
+
+        // A unique one may refuse what lands on the line of its entities, `staff/*`: above them, at them or below them.
+        registry::create(&mut meta, "t", &def("by_age", "staff/*", true)).unwrap();
+
+        let indexes = registry::for_table(&meta, "t").unwrap();
+        assert!(may_refuse(&indexes, &APath::root()).unwrap());
+        for at in ["staff", "staff/carol", "staff/carol/badge"] {
+            assert!(may_refuse(&indexes, &path(at)).unwrap(), "'{at}'");
+        }
+
+        // Off their line, nothing it refuses lands.
+        for at in ["bob", "users/bob"] {
+            assert!(!may_refuse(&indexes, &path(at)).unwrap(), "'{at}'");
+        }
+    }
+
+    #[test]
     fn maintenance_tracks_store_edit_and_remove() {
         let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
         let txn = db.begin_write().unwrap();
@@ -220,18 +280,18 @@ mod tests {
 
             // Back-fill from the root: both entities get an entry, and a non-unique
             // index never reports keeping a `Null` distinct.
-            assert!(!insert(&data, &mut index, &indexes, &APath::root()).unwrap());
+            assert!(!insert(&data, &mut index, &indexes, &APath::root(), None).unwrap());
             assert_eq!(count(&index, id), 2);
 
             // Edit alice's age: delete the old entry, rewrite the blob, insert the new.
-            delete(&data, &mut index, &indexes, &APath::parse("alice").unwrap()).unwrap();
+            delete(&data, &mut index, &indexes, &APath::parse("alice").unwrap(), None).unwrap();
             data.insert(u128::from(alice), file_entry(&encode(&user(31))).as_slice())
                 .unwrap();
-            insert(&data, &mut index, &indexes, &APath::parse("alice").unwrap()).unwrap();
+            insert(&data, &mut index, &indexes, &APath::parse("alice").unwrap(), None).unwrap();
             assert_eq!(count(&index, id), 2);
 
             // Remove bob: delete its entry before unlinking.
-            delete(&data, &mut index, &indexes, &APath::parse("bob").unwrap()).unwrap();
+            delete(&data, &mut index, &indexes, &APath::parse("bob").unwrap(), None).unwrap();
             let mut root = root.clone();
             root.remove("bob");
             data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
@@ -266,7 +326,7 @@ mod tests {
 
             let mut index = txn.open_table(INDEX_TABLE).unwrap();
 
-            let err = insert(&data, &mut index, &indexes, &APath::root()).unwrap_err();
+            let err = insert(&data, &mut index, &indexes, &APath::root(), None).unwrap_err();
             assert!(matches!(err, AdbError::UniqueViolation { .. }));
         }
     }
@@ -314,7 +374,7 @@ mod tests {
 
             // None of the four collides with another: `Null`s are distinct, which
             // `insert` reports so the transaction records the requirement.
-            assert!(insert(&data, &mut index, &indexes, &APath::root()).unwrap());
+            assert!(insert(&data, &mut index, &indexes, &APath::root(), None).unwrap());
             assert_eq!(count(&index, id), 4);
 
             // All four are still indexed — under `Null`, which a scan can match.
@@ -322,7 +382,7 @@ mod tests {
             assert_eq!(scan::scan_prefix(&index, id, &null, true).unwrap().len(), 4);
 
             // Removing them all clears the index.
-            delete(&data, &mut index, &indexes, &APath::root()).unwrap();
+            delete(&data, &mut index, &indexes, &APath::root(), None).unwrap();
             assert_eq!(count(&index, id), 0);
         }
     }

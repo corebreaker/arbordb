@@ -1,7 +1,7 @@
 //! The opaque write transaction: serialized mutation of one table.
 
 use super::{
-    context::{table, Context},
+    context::{table, Context, Journal},
     grab::{self, Grab},
     own_state::OwnState,
     query::QueryTxn,
@@ -21,6 +21,7 @@ use crate::{
         maintenance,
         registry::{self, IndexEntry},
         requirement,
+        IndexJournal,
     },
     path::{APath, IntoArborPath, IntoValuePath, VPath},
     value::Value,
@@ -69,6 +70,13 @@ pub(crate) fn reap_owned_in(txn: &WriteTransaction, table: &str, uid: u32, princ
 /// It reads its own uncommitted state, and navigates it the way a read transaction does:
 /// each read borrows the entries it walks through in place, for its span alone, and copies none of them —
 /// only [`fetch`](Self::fetch), whose accessor outlives the read, takes a copy of the one it opens.
+///
+/// Every mutation keeps the table's indexes in sync.
+/// A unique index refuses one that would give an entity a key another entity holds:
+/// it fails with [`AdbError::UniqueViolation`], and writes nothing — the transaction reads as before it, and goes on.
+/// A `store`, a `cp` or a `mv` is one mutation;
+/// an operation of a mutable accessor may make several, and a refusal takes back only its own
+/// (see [`fetch_mut`](Self::fetch_mut)).
 pub struct WriteTxn {
     /// The underlying engine write transaction.
     txn:   WriteTransaction,
@@ -238,7 +246,7 @@ impl WriteTxn {
             return Err(AdbError::CannotAccess(String::from("cannot store a file at the root")));
         }
 
-        self.reindex_around(std::slice::from_ref(path), |ctx| {
+        self.reindex_around(std::slice::from_ref(path), Some(path), |ctx| {
             table::store_value_into(ctx, path, value)
         })
     }
@@ -251,7 +259,7 @@ impl WriteTxn {
             return Err(AdbError::CannotAccess(String::from("cannot store a file at the root")));
         }
 
-        self.reindex_around(std::slice::from_ref(path), |ctx| {
+        self.reindex_around(std::slice::from_ref(path), Some(path), |ctx| {
             table::store_blob_into(ctx, path, value_blob)
         })
     }
@@ -277,7 +285,7 @@ impl WriteTxn {
         at: &VPath,
         scalar: Scalar,
     ) -> AdbResult<()> {
-        self.reindex_around(std::slice::from_ref(path), |ctx| {
+        self.reindex_around(std::slice::from_ref(path), Some(path), |ctx| {
             table::put_scalar_into(ctx, path, hint, at, &scalar)
         })
     }
@@ -307,6 +315,11 @@ impl WriteTxn {
     /// A write the value has no room for — through a leaf, or a container of the other kind,
     /// or past the end of a list — fails with [`AdbError::UnexpectedNode`] or [`AdbError::IndexOutOfRange`],
     /// and writes nothing.
+    /// A write that a unique index refuses fails with [`AdbError::UniqueViolation`], and writes nothing either.
+    /// Some operations of the accessor make several writes, each one mutation of the transaction:
+    /// [`MapMut::insert`](crate::data::MapMut::insert) clears the entry before it stores the new value,
+    /// and a container is stored, then each value it holds.
+    /// A refusal takes back its own write alone, not those the operation made before it.
     ///
     /// Under `permissions`, it walks `path` as a read does: a directory on it the principal may not traverse fails
     /// with [`AdbError::PermissionDenied`], and one altered outside the library with [`AdbError::Tampered`].
@@ -589,7 +602,8 @@ impl WriteTxn {
             return Err(AdbError::CannotAccess(String::from("cannot remove the root")));
         }
 
-        self.reindex_around(std::slice::from_ref(&path), |ctx| table::rm_into(ctx, &path))
+        // A removal only takes entities out of the indexes, which no unique index refuses.
+        self.reindex_around(std::slice::from_ref(&path), None, |ctx| table::rm_into(ctx, &path))
     }
 
     /// Moves the a-node at `src` to `dst`, keeping its identity: a relink, not a copy, so `mv` is O(1),
@@ -618,10 +632,11 @@ impl WriteTxn {
             )));
         }
 
-        // The entity leaves `src` and appears at `dst`, so both scopes are re-indexed.
+        // The entity leaves `src` and appears at `dst`, so both scopes are re-indexed,
+        // and a unique index may refuse it at `dst`.
         let scopes = [src.clone(), dst.clone()];
 
-        self.reindex_around(&scopes, |ctx| table::mv_into(ctx, &src, &dst))
+        self.reindex_around(&scopes, Some(&dst), |ctx| table::mv_into(ctx, &src, &dst))
     }
 
     /// Copies the subtree at `src` to `dst` under fresh identities (a deep copy).
@@ -648,7 +663,9 @@ impl WriteTxn {
 
         // A copy creates fresh entities at `dst`; `src` is unchanged, so only `dst`
         // needs re-indexing.
-        self.reindex_around(std::slice::from_ref(&dst), |ctx| table::cp_into(ctx, &src, &dst))
+        self.reindex_around(std::slice::from_ref(&dst), Some(&dst), |ctx| {
+            table::cp_into(ctx, &src, &dst)
+        })
     }
 
     /// Loads the table's registered indexes (empty when it has none).
@@ -662,13 +679,21 @@ impl WriteTxn {
     /// current index entries, apply the mutation, then insert the entries the new
     /// state implies. An unindexed table takes the zero-overhead path.
     ///
-    /// The entries go back in even when the mutation fails, since the transaction may still commit:
+    /// `lands` is where the mutation lands a value — a store's path, a copy's or a move's destination —,
+    /// which may give an entity there, above it or below it, a column tuple a unique index refuses
+    /// with [`AdbError::UniqueViolation`]; a removal lands none, and no unique index refuses it.
+    /// When a unique index may refuse what the mutation lands, a journal records every write the mutation makes —
+    /// the index rows it takes out and puts in, what each a-node it writes or removes held —
+    /// and a refusal, or any failure, takes them all back: the call leaves the transaction as it found it.
+    ///
+    /// Otherwise the entries go back in even when the mutation fails, since the transaction may still commit:
     /// a mutation refused before it changed anything — for a right its principal lacks,
     /// or a write its value has no room for — so leaves the index as it found it, every entity still indexed.
     /// The mutation's own error, if any, is the one returned.
     fn reindex_around<T>(
         &self,
         scopes: &[APath],
+        lands: Option<&APath>,
         apply: impl FnOnce(&mut Context<'_, '_>) -> AdbResult<T>,
     ) -> AdbResult<T> {
         // An index-free database (the common case) skips the registry read entirely —
@@ -729,40 +754,68 @@ impl WriteTxn {
 
         let mut index = self.txn.open_table(INDEX_TABLE)?;
 
+        // A unique index may refuse what the mutation lands only once it is applied:
+        // the journals then record every write it makes, so that a refusal takes them all back.
+        let journaled = match lands {
+            Some(lands) => maintenance::may_refuse(&indexes, lands)?,
+            None => false,
+        };
+
+        let mut journal = journaled.then(Journal::default);
+        let mut rows = journaled.then(IndexJournal::default);
+        let kept_null_distinct = self.keeps_null_distinct.load(Ordering::Relaxed);
+
         for scope in scopes {
-            maintenance::delete(&data, &mut index, &indexes, scope)?;
+            maintenance::delete(&data, &mut index, &indexes, scope, rows.as_mut())?;
         }
 
-        // Build the write context only around the mutation itself, so index
-        // maintenance keeps its shared borrow of the data table before and after.
-        let applied = {
-            #[cfg(feature = "permissions")]
-            let mut ctx = Context::new(
-                &mut data,
-                &mut inodes,
-                &self.table,
-                self.principal.as_ref(),
-                &self.dirs,
-                &self.checks,
-            );
-            #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
-            let mut ctx = Context::new(&mut data, &mut inodes, &self.table, &self.dirs);
-            #[cfg(not(feature = "entry-timestamps"))]
-            let mut ctx = Context::new(&mut data, &self.dirs);
+        // Build the write context once the entries are out: the re-insertion reads the data table through it,
+        // and a journaled mutation is taken back through it.
+        #[cfg(feature = "permissions")]
+        let ctx = Context::new(
+            &mut data,
+            &mut inodes,
+            &self.table,
+            self.principal.as_ref(),
+            &self.dirs,
+            &self.checks,
+        );
+        #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
+        let ctx = Context::new(&mut data, &mut inodes, &self.table, &self.dirs);
+        #[cfg(not(feature = "entry-timestamps"))]
+        let ctx = Context::new(&mut data, &self.dirs);
 
-            // No `?` here: a failed mutation must still reach the re-insertion below.
-            apply(&mut ctx)
-        };
+        let mut ctx = ctx.journaled(journal.as_mut());
+
+        // No `?` here: a failed mutation must still reach the re-insertion below, or be taken back.
+        let applied = apply(&mut ctx);
 
         // Whether the mutation applied or failed, the index takes the entries the data now implies:
         // a mutation that failed before it changed anything gets back the very entries removed above.
-        let reindexed: AdbResult<()> = scopes.iter().try_for_each(|scope| {
-            if maintenance::insert(&data, &mut index, &indexes, scope)? {
-                self.keeps_null_distinct.store(true, Ordering::Relaxed);
-            }
-
+        // A journaled one that failed takes none: it is taken back whole below.
+        let reindexed: AdbResult<()> = if journaled && applied.is_err() {
             Ok(())
-        });
+        } else {
+            scopes.iter().try_for_each(|scope| {
+                if maintenance::insert(ctx.data(), &mut index, &indexes, scope, rows.as_mut())? {
+                    self.keeps_null_distinct.store(true, Ordering::Relaxed);
+                }
+
+                Ok(())
+            })
+        };
+
+        // A journaled mutation that a unique index refused, or that failed, is taken back whole:
+        // the index rows it changed, what each a-node it wrote or removed held, and whether the transaction kept a
+        // `Null` distinct. The transaction reads as before the call.
+        if (applied.is_err() || reindexed.is_err())
+            && let Some(rows) = rows
+        {
+            rows.undo(&mut index)?;
+            ctx.undo()?;
+
+            self.keeps_null_distinct.store(kept_null_distinct, Ordering::Relaxed);
+        }
 
         // The mutation's error returns only now, once the index has its entries back, and before the index's own.
         let result = applied?;
@@ -1339,6 +1392,42 @@ mod tests {
 
         let found: Vec<BTreeMap<String, i64>> = w.find("by_age", &[Scalar::I64(30)]).unwrap();
         assert_eq!(found, [BTreeMap::from([(String::from("age"), 30)])]);
+    }
+
+    #[test]
+    fn a_refused_move_takes_back_the_null_it_kept_distinct() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let def = IndexDef::new(
+            String::from("by_age"),
+            String::from("*/*"),
+            vec![IndexColumn::asc(VPath::root().child_name("age"))],
+            true,
+        );
+
+        table.create_index(&def).unwrap();
+        {
+            let w = table.write().unwrap();
+            w.store_value("teams/red/lead", &user(30)).unwrap();
+            w.store_value("staff/alice", &user(30)).unwrap();
+            w.commit().unwrap();
+        }
+
+        let w = table.write().unwrap();
+        let kept_null_distinct = || w.keeps_null_distinct.load(Ordering::Relaxed);
+
+        // The move re-indexes `teams/red`, a directory, so with no age, under a `Null` kept distinct,
+        // before the index refuses the age `lead` takes to `staff`: the transaction then keeps no `Null` distinct.
+        assert!(matches!(
+            w.mv("teams/red/lead", "staff/lead"),
+            Err(AdbError::UniqueViolation { .. })
+        ));
+        assert!(w.exists("teams/red/lead").unwrap());
+        assert!(!kept_null_distinct());
+
+        // Re-indexing it alone keeps one, so that the commit records that a reader must understand it.
+        assert!(w.rm("teams/red/lead").unwrap());
+        assert!(kept_null_distinct());
     }
 
     #[test]
