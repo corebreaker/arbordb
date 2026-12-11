@@ -8,6 +8,7 @@
 //! [`DataTable`]: ctx::DataTable
 
 mod ctx;
+mod journal;
 mod write_buffer;
 
 #[cfg(feature = "permissions")]
@@ -16,6 +17,7 @@ mod check_memo;
 pub(super) mod table;
 
 pub(super) use ctx::Context;
+pub(super) use journal::Journal;
 pub(super) use write_buffer::WriteBuffer;
 
 #[cfg(feature = "permissions")]

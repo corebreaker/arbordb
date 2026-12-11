@@ -1,0 +1,395 @@
+//! A write that a unique index refuses writes nothing.
+//!
+//! A mutation of an indexed table takes the entries of the entities it affects out of the indexes, applies its change,
+//! then puts in the entries the new state implies. A unique index refuses an entry whose columns already map to another
+//! entity, with [`UniqueViolation`](AdbError::UniqueViolation): the call then takes its change back, with the entries
+//! it took out, so that its transaction reads as before it, and goes on. Whatever the transaction commits,
+//! every entity it holds is indexed, and no two hold the same unique key.
+//!
+//! An operation of a mutable accessor may make several writes, each one mutation:
+//! a refusal takes back the refused one alone, and the writes the operation made before it stay, indexed.
+
+use arbordb::{
+    data::{LeafMut, MapMut, SeqMut},
+    entry::Entry,
+    index::{IndexColumn, IndexDef, Nulls},
+    path::VPath,
+    AdbError,
+    AdbResult,
+    ArborDb,
+    Table,
+};
+
+use std::{collections::BTreeMap, fmt::Debug};
+
+/// A user: an id, which tells users apart, and an age, which the index keys.
+type User = BTreeMap<String, i64>;
+
+/// A team: its members, in order. The index of the teams keys the age of the first, who leads it.
+type Team = BTreeMap<String, Vec<User>>;
+
+/// A user identified by `id`, aged `age`.
+fn user(id: i64, age: i64) -> User {
+    BTreeMap::from([(String::from("id"), id), (String::from("age"), age)])
+}
+
+/// A user identified by `id`, with no age.
+fn ageless(id: i64) -> User {
+    BTreeMap::from([(String::from("id"), id)])
+}
+
+/// A team whose members are `members`.
+fn team(members: Vec<User>) -> Team {
+    BTreeMap::from([(String::from("members"), members)])
+}
+
+/// The unique index `by_age` over the entities `pattern` selects.
+fn by_age(pattern: &str) -> IndexDef {
+    IndexDef::new(
+        String::from("by_age"),
+        String::from(pattern),
+        vec![IndexColumn::asc(VPath::root().child_name("age"))],
+        true,
+    )
+}
+
+/// The unique index `by_lead_age` over the teams under `teams`, keyed by the age of each team's first member.
+fn by_lead_age() -> IndexDef {
+    let lead_age = VPath::root().child_name("members").child_index(0).child_name("age");
+
+    IndexDef::new(
+        String::from("by_lead_age"),
+        String::from("teams/*"),
+        vec![IndexColumn::asc(lead_age)],
+        true,
+    )
+}
+
+/// Asserts that `result` failed because the unique index `name` refused it.
+#[track_caller]
+fn assert_refused_by<T: Debug>(name: &str, result: AdbResult<T>) {
+    match result {
+        Err(AdbError::UniqueViolation {
+            index,
+        }) if index == name => {}
+        other => panic!("expected a refusal of `{name}`, got {other:?}"),
+    }
+}
+
+/// Asserts that `result` failed because the unique index `by_age` refused it.
+#[track_caller]
+fn assert_refused<T: Debug>(result: AdbResult<T>) {
+    assert_refused_by("by_age", result);
+}
+
+/// The names of `entries`, the children of a directory as `ls` lists them.
+fn names(entries: Vec<Entry>) -> Vec<String> {
+    entries.into_iter().map(|entry| entry.name().to_string()).collect()
+}
+
+/// Commits `alice` and `bob` under `users`, indexed, and `dup` under `staging`, which no index covers,
+/// with the age of `alice`; and under `batch`, which no index covers either, `x` and `y`, of one age.
+fn seed(table: &Table) {
+    let w = table.write().unwrap();
+    w.store("users/alice", &user(1, 30)).unwrap();
+    w.store("users/bob", &user(2, 40)).unwrap();
+    w.store("staging/dup", &user(3, 30)).unwrap();
+    w.store("batch/x", &user(4, 50)).unwrap();
+    w.store("batch/y", &user(5, 50)).unwrap();
+    w.commit().unwrap();
+}
+
+/// Stores, overwrites, copies and moves values whose age another user holds, and writes it through an accessor:
+/// each call is refused and changes nothing, and the transaction commits what it wrote besides.
+fn write_duplicate_ages(table: &Table) {
+    seed(table);
+
+    let w = table.write().unwrap();
+
+    // A new entity, and an existing one overwritten.
+    assert_refused(w.store("users/carol", &user(3, 30)));
+    assert!(!w.exists("users/carol").unwrap());
+
+    assert_refused(w.store("users/bob", &user(2, 30)));
+    assert_eq!(w.load::<User>("users/bob").unwrap(), Some(user(2, 40)));
+
+    // A copy and a move into the index, the move onto an existing entity, which it would replace.
+    assert_refused(w.cp("staging/dup", "users/dup"));
+    assert_refused(w.mv("staging/dup", "users/dup"));
+    assert_refused(w.mv("staging/dup", "users/bob"));
+    assert!(!w.exists("users/dup").unwrap());
+    assert_eq!(w.load::<User>("staging/dup").unwrap(), Some(user(3, 30)));
+    assert_eq!(w.load::<User>("users/bob").unwrap(), Some(user(2, 40)));
+
+    // A copy replacing the whole directory with two entities of one age, which refuse each other.
+    assert_refused(w.cp("batch", "users"));
+    assert_eq!(names(w.ls("users").unwrap()), ["alice", "bob"]);
+
+    // A write through a mutable accessor, which goes on writing.
+    {
+        let bob: MapMut<'_, i64> = w.fetch_mut("users/bob").unwrap().unwrap();
+        let age: LeafMut<'_, i64> = bob.get("age").unwrap().unwrap();
+
+        assert_refused(age.set(&30));
+        assert_eq!(age.get().unwrap(), 40);
+
+        age.set(&41).unwrap();
+    }
+
+    // Every entity is still indexed, each under its own age.
+    assert_eq!(w.find::<User>("by_age", &[]).unwrap(), [user(1, 30), user(2, 41)]);
+
+    // The transaction goes on, and commits what it wrote besides.
+    w.store("users/carol", &user(3, 35)).unwrap();
+    w.commit().unwrap();
+
+    let r = table.read().unwrap();
+    assert_eq!(names(r.ls("users").unwrap()), ["alice", "bob", "carol"]);
+    assert_eq!(r.load::<User>("staging/dup").unwrap(), Some(user(3, 30)));
+    assert_eq!(
+        r.find::<User>("by_age", &[]).unwrap(),
+        [user(1, 30), user(3, 35), user(2, 41)]
+    );
+}
+
+/// Writes through mutable accessors, in operations that make several writes, ages that another user holds:
+/// each refusal takes back the refused write alone, the writes the operation made before it stay, indexed,
+/// and the transaction commits what it wrote besides.
+fn write_duplicate_ages_through_accessors(table: &Table) {
+    seed(table);
+
+    {
+        let w = table.write().unwrap();
+        w.store("teams/red", &team(vec![user(1, 30)])).unwrap();
+        w.store("teams/blue", &team(Vec::new())).unwrap();
+        w.commit().unwrap();
+    }
+
+    let w = table.write().unwrap();
+    {
+        // A map entry cleared, then stored again: the clearing stays, and `bob` is indexed with no age.
+        let bob: MapMut<'_, i64> = w.fetch_mut("users/bob").unwrap().unwrap();
+
+        assert_refused(bob.insert("age", &30));
+        assert_eq!(w.load::<User>("users/bob").unwrap(), Some(ageless(2)));
+        assert_eq!(w.find::<User>("by_age", &[]).unwrap(), [ageless(2), user(1, 30)]);
+
+        // A value appended to a list, stored field by field: its object stays, and `blue` is indexed with no lead age.
+        let blue: MapMut<'_, Vec<User>> = w.fetch_mut("teams/blue").unwrap().unwrap();
+        let members: SeqMut<'_, User> = blue.get("members").unwrap().unwrap();
+
+        assert_refused_by("by_lead_age", members.push(&user(2, 30)));
+        assert_eq!(w.load::<Team>("teams/blue").unwrap(), Some(team(vec![User::new()])));
+        assert_eq!(
+            w.find::<Team>("by_lead_age", &[]).unwrap(),
+            [team(vec![User::new()]), team(vec![user(1, 30)])]
+        );
+
+        // The accessors go on writing.
+        bob.insert("age", &41).unwrap();
+        blue.insert("members", &vec![user(2, 31)]).unwrap();
+    }
+
+    w.commit().unwrap();
+
+    let r = table.read().unwrap();
+    assert_eq!(r.load::<User>("users/bob").unwrap(), Some(user(2, 41)));
+    assert_eq!(r.load::<Team>("teams/blue").unwrap(), Some(team(vec![user(2, 31)])));
+    assert_eq!(r.find::<User>("by_age", &[]).unwrap(), [user(1, 30), user(2, 41)]);
+    assert_eq!(
+        r.find::<Team>("by_lead_age", &[]).unwrap(),
+        [team(vec![user(1, 30)]), team(vec![user(2, 31)])]
+    );
+}
+
+/// Stores an entity whose age another one holds, under directories that the store creates:
+/// the refusal takes them back too.
+fn store_under_new_directories(table: &Table) {
+    {
+        let w = table.write().unwrap();
+        w.store("teams/red/lead", &user(1, 30)).unwrap();
+        w.commit().unwrap();
+    }
+
+    let w = table.write().unwrap();
+    assert_refused(w.store("teams/blue/lead", &user(2, 30)));
+    assert_eq!(names(w.ls("teams").unwrap()), ["red"]);
+
+    w.store("teams/blue/lead", &user(2, 31)).unwrap();
+    w.commit().unwrap();
+
+    let r = table.read().unwrap();
+    assert_eq!(names(r.ls("teams").unwrap()), ["blue", "red"]);
+    assert_eq!(r.find::<User>("by_age", &[]).unwrap(), [user(1, 30), user(2, 31)]);
+}
+
+#[test]
+fn a_write_that_a_unique_index_refuses_changes_nothing() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table.create_index(&by_age("users/*")).unwrap();
+
+    write_duplicate_ages(&table);
+}
+
+#[test]
+fn an_operation_through_an_accessor_keeps_the_writes_it_made_before_a_refused_one() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table.create_index(&by_age("users/*")).unwrap();
+    table.create_index(&by_lead_age()).unwrap();
+
+    write_duplicate_ages_through_accessors(&table);
+}
+
+#[test]
+fn a_store_that_a_unique_index_refuses_takes_back_the_directories_it_created() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table.create_index(&by_age("teams/*/lead")).unwrap();
+
+    store_under_new_directories(&table);
+}
+
+#[test]
+fn a_value_left_with_no_age_is_refused_where_nulls_are_not_distinct() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table
+        .create_index(&by_age("users/*").with_nulls(Nulls::NotDistinct))
+        .unwrap();
+
+    {
+        let w = table.write().unwrap();
+        w.store("users/nobody", &ageless(1)).unwrap();
+        w.store("users/bob", &user(2, 40)).unwrap();
+        w.commit().unwrap();
+    }
+
+    // The directory `users/team` would be an entity of the index, with no age, as `nobody` has none.
+    let w = table.write().unwrap();
+    assert_refused(w.store("users/team/x", &user(3, 30)));
+    assert_eq!(names(w.ls("users").unwrap()), ["bob", "nobody"]);
+
+    // Through an accessor, `bob` would be left with no age either: removed, or cleared before an option is set.
+    {
+        let bob: MapMut<'_, Option<i64>> = w.fetch_mut("users/bob").unwrap().unwrap();
+
+        assert_refused(bob.remove("age"));
+        assert_refused(bob.get("age").unwrap().unwrap().clear());
+        assert_eq!(w.load::<User>("users/bob").unwrap(), Some(user(2, 40)));
+    }
+
+    w.commit().unwrap();
+
+    let r = table.read().unwrap();
+    assert_eq!(names(r.ls("users").unwrap()), ["bob", "nobody"]);
+    assert_eq!(r.find::<User>("by_age", &[]).unwrap(), [ageless(1), user(2, 40)]);
+}
+
+#[cfg(feature = "entry-timestamps")]
+#[test]
+fn a_refused_write_leaves_the_times_of_its_value() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table.create_index(&by_age("users/*")).unwrap();
+    seed(&table);
+
+    let w = table.write().unwrap();
+    let times = w.times("users/bob").unwrap();
+    assert!(times.is_some());
+
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    assert_refused(w.store("users/bob", &user(2, 30)));
+    assert_eq!(w.times("users/bob").unwrap(), times);
+
+    // Through an accessor too, once its reads are recorded.
+    let bob: MapMut<'_, i64> = w.fetch_mut("users/bob").unwrap().unwrap();
+    let age: LeafMut<'_, i64> = bob.get("age").unwrap().unwrap();
+    let times = w.times("users/bob").unwrap();
+
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    assert_refused(age.set(&30));
+    assert_eq!(w.times("users/bob").unwrap(), times);
+}
+
+/// The same writes on a protected database, by a user other than its master:
+/// each refused write leaves its values sealed as they were, so that her transaction commits,
+/// and a guest verifies every value it holds.
+#[cfg(feature = "permissions")]
+mod protected {
+    use super::{by_age, by_lead_age, names, team, user, Team, User};
+
+    use arbordb::{index::IndexDef, ArborDb, Table};
+
+    use std::path::Path;
+
+    /// Creates a protected database at `path`, whose master registers `indexes` on table `t`,
+    /// then runs `operate` on that table as `alice`, a user authenticated by the password `alice-pw`.
+    fn as_alice(path: &Path, indexes: &[IndexDef], operate: fn(&Table)) {
+        let master = ArborDb::create(path).unwrap().change_password("pw").unwrap();
+        master.add_user("alice", "alice-pw", false).unwrap();
+
+        let table = master.open_table("t").unwrap();
+        for index in indexes {
+            table.create_index(index).unwrap();
+        }
+
+        drop(table);
+        drop(master);
+
+        let alice = ArborDb::open_with_authentication(path, "alice", "alice-pw").unwrap();
+        operate(&alice.open_table("t").unwrap());
+    }
+
+    #[test]
+    fn a_write_that_a_unique_index_refuses_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.redb");
+        as_alice(&path, &[by_age("users/*")], super::write_duplicate_ages);
+
+        // A guest verifies the signature of every value, the ones the refused writes left included.
+        let guest = ArborDb::open(&path).unwrap();
+        let r = guest.open_table("t").unwrap().read().unwrap();
+        assert_eq!(names(r.ls("users").unwrap()), ["alice", "bob", "carol"]);
+        assert_eq!(r.load::<User>("users/bob").unwrap(), Some(user(2, 41)));
+        assert_eq!(r.load::<User>("staging/dup").unwrap(), Some(user(3, 30)));
+        assert_eq!(r.load::<User>("batch/x").unwrap(), Some(user(4, 50)));
+        assert_eq!(
+            r.find::<User>("by_age", &[]).unwrap(),
+            [user(1, 30), user(3, 35), user(2, 41)]
+        );
+    }
+
+    #[test]
+    fn an_operation_through_an_accessor_keeps_the_writes_it_made_before_a_refused_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.redb");
+        as_alice(
+            &path,
+            &[by_age("users/*"), by_lead_age()],
+            super::write_duplicate_ages_through_accessors,
+        );
+
+        let guest = ArborDb::open(&path).unwrap();
+        let r = guest.open_table("t").unwrap().read().unwrap();
+        assert_eq!(r.load::<User>("users/bob").unwrap(), Some(user(2, 41)));
+        assert_eq!(r.load::<Team>("teams/blue").unwrap(), Some(team(vec![user(2, 31)])));
+        assert_eq!(
+            r.find::<Team>("by_lead_age", &[]).unwrap(),
+            [team(vec![user(1, 30)]), team(vec![user(2, 31)])]
+        );
+    }
+
+    #[test]
+    fn a_store_that_a_unique_index_refuses_takes_back_the_directories_it_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.redb");
+        as_alice(&path, &[by_age("teams/*/lead")], super::store_under_new_directories);
+
+        let guest = ArborDb::open(&path).unwrap();
+        let r = guest.open_table("t").unwrap().read().unwrap();
+        assert_eq!(names(r.ls("teams").unwrap()), ["blue", "red"]);
+        assert_eq!(r.load::<User>("teams/blue/lead").unwrap(), Some(user(2, 31)));
+    }
+}

@@ -25,7 +25,10 @@ use crate::{
     perm::{self, seal::Sealable, Principal, Session},
 };
 
-use super::WriteBuffer;
+use super::{
+    journal::{Held, Journal},
+    WriteBuffer,
+};
 
 use redb::ReadableTable;
 use smol_str::SmolStr;
@@ -74,6 +77,11 @@ pub(in super::super) struct Context<'txn, 'a> {
     /// until a write of the a-node's entry or ACL forgets it.
     #[cfg(feature = "permissions")]
     checks: &'a CheckMemo,
+
+    /// The journal of the mutation, when one is open (see [`journaled`](Self::journaled)):
+    /// [`put_entry`](Self::put_entry) and [`remove_entry`](Self::remove_entry) record in it
+    /// what each a-node held before its first write, so that the mutation can be taken back.
+    journal: Option<&'a mut Journal>,
 }
 
 impl<'txn, 'a> Context<'txn, 'a> {
@@ -96,6 +104,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
             principal,
             dirs,
             checks,
+            journal: None,
         }
     }
 
@@ -119,6 +128,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
             table,
             now: timestamp_now(),
             dirs,
+            journal: None,
         }
     }
 
@@ -129,7 +139,108 @@ impl<'txn, 'a> Context<'txn, 'a> {
         Self {
             data,
             dirs,
+            journal: None,
         }
+    }
+
+    /// Records the writes of this context in `journal`, when one is open, so that they can be taken back.
+    ///
+    /// Only a context that writes straight to the engine takes a journal:
+    /// with its transaction's write-back cache off, as for a mutation of an indexed table,
+    /// every a-node it writes or removes goes through [`put_entry`](Self::put_entry)
+    /// or [`remove_entry`](Self::remove_entry), which record it.
+    pub(in super::super) fn journaled(mut self, journal: Option<&'a mut Journal>) -> Self {
+        debug_assert!(
+            journal.is_none() || !self.buffering(),
+            "a journal records only the writes that reach the engine"
+        );
+
+        self.journal = journal;
+
+        self
+    }
+
+    /// Records in the journal, when one is open, what a-node `akey` holds before this mutation's first write of it:
+    /// its entry, its inode, and whether it awaits its seal. A later write of the a-node records nothing more.
+    fn hold(&mut self, akey: AKey) -> AdbResult<()> {
+        let Some(journal) = self.journal.as_deref_mut() else {
+            return Ok(());
+        };
+
+        if journal.holds(akey) {
+            return Ok(());
+        }
+
+        let entry = read_entry(&*self.data, akey)?;
+
+        #[cfg(feature = "entry-timestamps")]
+        let inode = inode::read_inode_bytes(&*self.inodes, self.table, akey)?;
+
+        #[cfg(feature = "permissions")]
+        let unsealed = self.dirs.unsealed_contains(akey);
+
+        journal.hold(
+            akey,
+            Held {
+                entry,
+                #[cfg(feature = "entry-timestamps")]
+                inode,
+                #[cfg(feature = "permissions")]
+                unsealed,
+            },
+        );
+
+        Ok(())
+    }
+
+    /// The data table this context writes, for the index maintenance to read the state a mutation leaves.
+    pub(in super::super) fn data(&self) -> &DataTable<'txn> {
+        self.data
+    }
+
+    /// Takes back every write the journal recorded, when one is open, and closes it:
+    /// puts back what each a-node written or removed since it opened held before, straight to the engine.
+    /// A child linked into a directory, or unlinked from it,
+    /// goes back with the directory's entry, which holds the link.
+    pub(in super::super) fn undo(&mut self) -> AdbResult<()> {
+        let Some(journal) = self.journal.take() else {
+            return Ok(());
+        };
+
+        for (akey, held) in journal.take() {
+            self.put_back(akey, held)?;
+        }
+
+        Ok(())
+    }
+
+    /// Puts back what a-node `akey` held before the first write a journal recorded — its entry, its inode,
+    /// and whether it awaited its seal —, straight to the engine, recorded nowhere:
+    /// taking back the writes of the a-node since. Under `permissions`, it forgets every check the a-node passed,
+    /// as a change of its ACL does.
+    fn put_back(&mut self, akey: AKey, held: Held) -> AdbResult<()> {
+        let key = u128::from(akey);
+
+        match held.entry {
+            Some(entry) => self.data.insert(key, entry.as_slice())?,
+            None => self.data.remove(key)?,
+        };
+
+        #[cfg(feature = "entry-timestamps")]
+        inode::restore_inode_bytes(self.inodes, self.table, akey, held.inode.as_deref())?;
+
+        #[cfg(feature = "permissions")]
+        {
+            if held.unsealed {
+                self.dirs.unsealed_put(akey);
+            } else {
+                self.dirs.unsealed_forget(akey);
+            }
+
+            self.checks.forget(akey);
+        }
+
+        Ok(())
     }
 
     /// Writes an a-node's entry blob to the engine, leaving its inode to the caller.
@@ -156,6 +267,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
     /// for an access check later in the transaction to see, but leaves both its integrity tags to the commit,
     /// which seals every a-node written this way in batches (see `seal_unsealed`).
     pub(super) fn put_entry(&mut self, akey: AKey, entry: &[u8]) -> AdbResult<()> {
+        self.hold(akey)?;
         self.write_entry(akey, entry)?;
 
         // Timestamps-only build: record the write time in the inode.
@@ -320,6 +432,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
 
     /// Removes an a-node's entry blob together with its inode.
     pub(super) fn remove_entry(&mut self, akey: AKey) -> AdbResult<()> {
+        self.hold(akey)?;
         self.data.remove(u128::from(akey))?;
 
         // The a-node is gone, its inode and ACL with it: nothing it passed holds any longer.

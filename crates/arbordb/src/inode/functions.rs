@@ -145,14 +145,32 @@ where
 /// Reads a-node `akey`'s raw inode bytes (an owned copy), or `None` if it has no
 /// inode yet. Feeds the read-side inode cache, which stores the undecoded blob
 /// (principal-independent, so it is safe to share) and decodes it per read — a
-/// decode that allocates nothing for the common default ACL.
-#[cfg(feature = "permissions")]
+/// decode that allocates nothing for the common default ACL — and keeps what a write of the a-node replaces,
+/// for [`restore_inode_bytes`] to put it back when the write is taken back.
 pub(crate) fn read_inode_bytes<R>(inodes: &R, table: &str, akey: AKey) -> AdbResult<Option<Vec<u8>>>
 where
     R: ReadableTable<&'static [u8], &'static [u8]>, {
     Ok(inodes
         .get(inode_key(table, akey).as_slice())?
         .map(|guard| guard.value().to_vec()))
+}
+
+/// Puts back a-node `akey`'s raw inode bytes as [`read_inode_bytes`] read them, every section at once,
+/// or removes its inode when it had none: taking back the writes of the a-node made since.
+pub(crate) fn restore_inode_bytes(
+    inodes: &mut InodeTable,
+    table: &str,
+    akey: AKey,
+    bytes: Option<&[u8]>,
+) -> AdbResult<()> {
+    let key = inode_key(table, akey);
+
+    match bytes {
+        Some(bytes) => inodes.insert(key.as_slice(), bytes)?,
+        None => inodes.remove(key.as_slice())?,
+    };
+
+    Ok(())
 }
 
 /// Decodes a-node metadata (ACL + both integrity tags) from already-fetched inode

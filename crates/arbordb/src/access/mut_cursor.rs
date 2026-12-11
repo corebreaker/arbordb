@@ -19,6 +19,9 @@
 //! as `fetch_mut` answers `None` for a missing file, and no write recreates the file.
 //! A write the value has no room for — through a leaf or a container of the other kind, or past the end of a list —
 //! fails with `UnexpectedNode` or `IndexOutOfRange`, and writes nothing.
+//! A write that a unique index refuses fails with `UniqueViolation`, and writes nothing either:
+//! each operation is one mutation of the transaction, taken back alone,
+//! so a typed accessor method that makes several keeps those that applied before a refused one.
 //!
 //! Under `permissions`, each read checks `Access` on the file, as each write checks `Modify` on it:
 //! through a mutable accessor, a principal reads no more than a `load` would return it.

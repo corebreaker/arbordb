@@ -29,6 +29,7 @@
 mod definitions;
 mod id;
 mod indexed;
+mod journal;
 mod key;
 mod ordered;
 mod pattern;
@@ -39,7 +40,7 @@ pub(crate) mod registry;
 pub(crate) mod requirement;
 pub(crate) mod scan;
 
-pub(crate) use self::{id::IndexId, pattern::Pattern};
+pub(crate) use self::{id::IndexId, journal::IndexJournal, pattern::Pattern};
 
 pub use self::{
     definitions::{Direction, IndexColumn, IndexDef, Nulls},

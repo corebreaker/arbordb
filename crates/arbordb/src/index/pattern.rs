@@ -72,6 +72,17 @@ impl Pattern {
         self.segs.len()
     }
 
+    /// Whether an entity this pattern matches may lie on the root-to-a-node line of `scope`,
+    /// as [`affected_entities`](Self::affected_entities) finds them: each name the scope descends through,
+    /// as deep as the pattern goes, is the one its segment names, or one a wildcard matches.
+    /// When none may, a mutation at `scope` gives no entity of the pattern an entry, and takes none out.
+    pub(crate) fn reaches(&self, scope: &APath) -> bool {
+        self.segs.iter().zip(scope.names()).all(|(seg, name)| match seg {
+            PatternSeg::Lit(lit) => lit == name.as_str(),
+            PatternSeg::Star => true,
+        })
+    }
+
     /// The keys of the entities this pattern matches that lie on the same
     /// root-to-a-node line as `scope` (the path a mutation touched).
     pub(crate) fn affected_entities<R>(&self, data: &R, scope: &APath) -> AdbResult<Vec<AKey>>
@@ -159,9 +170,116 @@ impl Pattern {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        codec::{encode, encode_dir},
+        data::Scalar,
+        engine::{data_def, dir_entry, file_entry},
+        value::Value,
+    };
+
+    use redb::{Database, backends::InMemoryBackend};
+    use smol_str::SmolStr;
+    use std::collections::BTreeMap;
 
     fn lit(name: &str) -> PatternSeg {
         PatternSeg::Lit(name.to_string())
+    }
+
+    /// The access path `path` names, the root for the empty string.
+    fn path(path: &str) -> APath {
+        if path.is_empty() {
+            return APath::root();
+        }
+
+        APath::parse(path).unwrap()
+    }
+
+    #[test]
+    fn a_pattern_reaches_the_scopes_on_the_lines_of_its_entities() {
+        let pattern = Pattern::parse("users/*/profile").unwrap();
+
+        // Above its entities, at them and below them, through any name its wildcard matches.
+        for scope in [
+            "",
+            "users",
+            "users/bob",
+            "users/bob/profile",
+            "users/bob/profile/avatar",
+        ] {
+            assert!(pattern.reaches(&path(scope)), "'{scope}'");
+        }
+
+        // Off their lines, through a name other than one of its literal segments.
+        for scope in [
+            "staff",
+            "staff/bob/profile",
+            "users/bob/settings",
+            "users/bob/settings/theme",
+        ] {
+            assert!(!pattern.reaches(&path(scope)), "'{scope}'");
+        }
+
+        // The root pattern, whose one entity is the root, reaches every scope.
+        assert!(Pattern::parse("").unwrap().reaches(&path("staff/bob")));
+    }
+
+    #[test]
+    fn a_pattern_finds_entities_only_on_the_lines_of_the_scopes_it_reaches() {
+        let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
+        let txn = db.begin_write().unwrap();
+        let mut data = txn.open_table(data_def("t")).unwrap();
+
+        // `users/alice`, `users/bob` and `staff/carol`, three files.
+        let [alice, bob, carol, users, staff] = [(); 5].map(|()| AKey::generate());
+        let file = file_entry(&encode(&Value::Leaf(Scalar::Null)));
+        for akey in [alice, bob, carol] {
+            data.insert(u128::from(akey), file.as_slice()).unwrap();
+        }
+
+        let dirs = [
+            (users, vec![("alice", alice), ("bob", bob)]),
+            (staff, vec![("carol", carol)]),
+            (AKey::ROOT, vec![("staff", staff), ("users", users)]),
+        ];
+
+        for (akey, children) in dirs {
+            let children: BTreeMap<SmolStr, AKey> = children
+                .into_iter()
+                .map(|(name, child)| (SmolStr::from(name), child))
+                .collect();
+
+            data.insert(u128::from(akey), dir_entry(&encode_dir(&children)).as_slice())
+                .unwrap();
+        }
+
+        let scopes = [
+            "",
+            "users",
+            "users/bob",
+            "users/bob/x",
+            "users/dan",
+            "staff",
+            "staff/carol",
+            "teams",
+        ];
+        let mut found = 0;
+
+        for pattern in ["", "*", "users/*", "users/bob", "*/carol", "staff/*/x"] {
+            let parsed = Pattern::parse(pattern).unwrap();
+
+            for scope in scopes {
+                let entities = parsed.affected_entities(&data, &path(scope)).unwrap();
+                assert!(
+                    entities.is_empty() || parsed.reaches(&path(scope)),
+                    "'{pattern}' finds entities on the line of '{scope}', which it does not reach"
+                );
+
+                found += entities.len();
+            }
+        }
+
+        // Entities were found, on the lines of the scopes reached.
+        assert!(found > 0);
     }
 
     #[test]

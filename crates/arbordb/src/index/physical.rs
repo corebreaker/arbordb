@@ -15,7 +15,7 @@
 //! entity at a time, as each is next re-indexed. Until then a legacy entry still
 //! answers queries, since it carries its entity in the value like every unique entry.
 
-use super::{IndexDef, IndexId, Nulls, key};
+use super::{IndexDef, IndexId, IndexJournal, Nulls, key};
 use crate::{
     data::Scalar,
     error::{AdbError, AdbResult},
@@ -83,13 +83,19 @@ impl PhysicalEntry {
         self.form == Form::NullDistinct
     }
 
-    /// Writes the entry. A [`Form::Unique`] entry first fails with
-    /// [`AdbError::UniqueViolation`], naming index `name`, when its tuple already maps
-    /// to another entity. Re-inserting an entity's own entry is fine — [`remove`]
-    /// deleted it first — so this fires only on a genuine collision.
+    /// Writes the entry, recorded in `journal` when one is open.
+    /// A [`Form::Unique`] entry first fails with [`AdbError::UniqueViolation`], naming index `name`,
+    /// when its tuple already maps to another entity, and then writes nothing.
+    /// Re-inserting an entity's own entry is fine — [`remove`] deleted it first —,
+    /// so this fires only on a genuine collision.
     ///
     /// [`remove`]: Self::remove
-    pub(super) fn insert(&self, index: &mut IndexTable<'_>, name: &str) -> AdbResult<()> {
+    pub(super) fn insert(
+        &self,
+        index: &mut IndexTable<'_>,
+        name: &str,
+        journal: Option<&mut IndexJournal>,
+    ) -> AdbResult<()> {
         let entity = self.entity.into_bytes();
         let value: &[u8] = match self.form {
             Form::Plain => &[],
@@ -105,16 +111,19 @@ impl PhysicalEntry {
             });
         }
 
-        index.insert(self.key.as_slice(), value)?;
+        let before = index.insert(self.key.as_slice(), value)?;
+        IndexJournal::record(journal, &self.key, before);
 
         Ok(())
     }
 
-    /// Deletes the entry. A [`Form::NullDistinct`] entry also deletes its legacy form,
-    /// `id · cols` → entity, but only while that key maps to this entity: another
-    /// entity's legacy entry is left for that entity's own re-index to purge.
-    pub(super) fn remove(&self, index: &mut IndexTable<'_>) -> AdbResult<()> {
-        index.remove(self.key.as_slice())?;
+    /// Deletes the entry, recorded in `journal` when one is open.
+    /// A [`Form::NullDistinct`] entry also deletes its legacy form, `id · cols` → entity,
+    /// but only while that key maps to this entity:
+    /// another entity's legacy entry is left for that entity's own re-index to purge.
+    pub(super) fn remove(&self, index: &mut IndexTable<'_>, mut journal: Option<&mut IndexJournal>) -> AdbResult<()> {
+        let before = index.remove(self.key.as_slice())?;
+        IndexJournal::record(journal.as_deref_mut(), &self.key, before);
 
         if self.form == Form::NullDistinct {
             let legacy = &self.key[..self.key.len() - ENTITY_LEN];
@@ -124,7 +133,8 @@ impl PhysicalEntry {
                 .is_some_and(|existing| existing.value() == entity.as_slice());
 
             if owned {
-                index.remove(legacy)?;
+                let before = index.remove(legacy)?;
+                IndexJournal::record(journal, legacy, before);
             }
         }
 
@@ -209,10 +219,10 @@ mod tests {
             let entry = PhysicalEntry::new(ID, &by_age(unique), &[value], entity);
             assert_eq!(entry.form, form);
 
-            entry.insert(&mut index, "by_age").unwrap();
+            entry.insert(&mut index, "by_age", None).unwrap();
             assert_eq!(rows(&index), [(key, stored)]);
 
-            entry.remove(&mut index).unwrap();
+            entry.remove(&mut index, None).unwrap();
             assert!(rows(&index).is_empty());
         }
     }
@@ -228,24 +238,24 @@ mod tests {
 
         // Two `Null` tuples: distinct, so both are written.
         PhysicalEntry::new(ID, &unique, &[Scalar::Null], alice)
-            .insert(&mut index, "by_age")
+            .insert(&mut index, "by_age", None)
             .unwrap();
         PhysicalEntry::new(ID, &unique, &[Scalar::Null], bob)
-            .insert(&mut index, "by_age")
+            .insert(&mut index, "by_age", None)
             .unwrap();
         assert_eq!(rows(&index).len(), 2);
 
         // A present value: re-writing an entity's own entry is fine, a second entity is not.
         let age = [Scalar::I64(30)];
         PhysicalEntry::new(ID, &unique, &age, alice)
-            .insert(&mut index, "by_age")
+            .insert(&mut index, "by_age", None)
             .unwrap();
         PhysicalEntry::new(ID, &unique, &age, alice)
-            .insert(&mut index, "by_age")
+            .insert(&mut index, "by_age", None)
             .unwrap();
 
         let err = PhysicalEntry::new(ID, &unique, &age, bob)
-            .insert(&mut index, "by_age")
+            .insert(&mut index, "by_age", None)
             .unwrap_err();
         assert!(matches!(err, AdbError::UniqueViolation { index: name } if name == "by_age"));
     }
@@ -263,9 +273,9 @@ mod tests {
         let txn = db.begin_write().unwrap();
         let mut index = txn.open_table(INDEX_TABLE).unwrap();
 
-        entry.insert(&mut index, "by_age").unwrap();
+        entry.insert(&mut index, "by_age", None).unwrap();
         let err = PhysicalEntry::new(ID, &strict, &[Scalar::Null], bob)
-            .insert(&mut index, "by_age")
+            .insert(&mut index, "by_age", None)
             .unwrap_err();
         assert!(matches!(err, AdbError::UniqueViolation { index: name } if name == "by_age"));
 
@@ -288,18 +298,18 @@ mod tests {
         // alice's `Null` tuple as ArborDb 1.0.0 keyed it, and bob's in today's form.
         index.insert(legacy.as_slice(), alice.into_bytes().as_slice()).unwrap();
         PhysicalEntry::new(ID, &unique, &[Scalar::Null], bob)
-            .insert(&mut index, "by_age")
+            .insert(&mut index, "by_age", None)
             .unwrap();
 
         // Removing bob's entry leaves the legacy one, which is alice's.
         PhysicalEntry::new(ID, &unique, &[Scalar::Null], bob)
-            .remove(&mut index)
+            .remove(&mut index, None)
             .unwrap();
         assert_eq!(rows(&index), [(legacy.clone(), alice.into_bytes().to_vec())]);
 
         // Removing alice's purges it.
         PhysicalEntry::new(ID, &unique, &[Scalar::Null], alice)
-            .remove(&mut index)
+            .remove(&mut index, None)
             .unwrap();
         assert!(rows(&index).is_empty());
     }
