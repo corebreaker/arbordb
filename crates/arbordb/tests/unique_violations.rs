@@ -3,8 +3,9 @@
 //! A mutation of an indexed table takes the entries of the entities it affects out of the indexes, applies its change,
 //! then puts in the entries the new state implies. A unique index refuses an entry whose columns already map to another
 //! entity, with [`UniqueViolation`](AdbError::UniqueViolation): the call then takes its change back, with the entries
-//! it took out, so that its transaction reads as before it, and goes on. Whatever the transaction commits,
-//! every entity it holds is indexed, and no two hold the same unique key.
+//! it took out, so that its transaction reads as before it, and goes on.
+//! A mutation that fails on its own, where a unique index may refuse it, is taken back the same way.
+//! Whatever the transaction commits, every entity it holds is indexed, and no two hold the same unique key.
 //!
 //! An operation of a mutable accessor may make several writes, each one mutation:
 //! a refusal takes back the refused one alone, and the writes the operation made before it stay, indexed.
@@ -249,6 +250,39 @@ fn a_store_that_a_unique_index_refuses_takes_back_the_directories_it_created() {
     table.create_index(&by_age("teams/*/lead")).unwrap();
 
     store_under_new_directories(&table);
+}
+
+#[test]
+fn a_mutation_that_fails_on_its_own_under_a_unique_index_leaves_every_entity_indexed() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table.create_index(&by_age("users/*")).unwrap();
+    seed(&table);
+
+    // Each takes the entry of `bob` out of the index, then fails, though the index refuses nothing:
+    // a copy and a move of a missing value onto `bob`, and a store under `bob`, which is a file.
+    let w = table.write().unwrap();
+    assert!(matches!(
+        w.cp("staging/missing", "users/bob"),
+        Err(AdbError::ValueNotFound(_))
+    ));
+    assert!(matches!(
+        w.mv("staging/missing", "users/bob"),
+        Err(AdbError::ValueNotFound(_))
+    ));
+    assert!(matches!(
+        w.store("users/bob/badge", &1_i64),
+        Err(AdbError::CannotAccess(_))
+    ));
+
+    // `bob` is as it was, and still indexed.
+    assert_eq!(w.load::<User>("users/bob").unwrap(), Some(user(2, 40)));
+    assert_eq!(w.find::<User>("by_age", &[]).unwrap(), [user(1, 30), user(2, 40)]);
+
+    w.commit().unwrap();
+
+    let r = table.read().unwrap();
+    assert_eq!(r.find::<User>("by_age", &[]).unwrap(), [user(1, 30), user(2, 40)]);
 }
 
 #[test]

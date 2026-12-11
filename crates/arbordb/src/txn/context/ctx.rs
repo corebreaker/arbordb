@@ -203,11 +203,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
     /// A child linked into a directory, or unlinked from it,
     /// goes back with the directory's entry, which holds the link.
     pub(in super::super) fn undo(&mut self) -> AdbResult<()> {
-        let Some(journal) = self.journal.take() else {
-            return Ok(());
-        };
-
-        for (akey, held) in journal.take() {
+        for (akey, held) in self.journal.take().into_iter().flat_map(Journal::take) {
             self.put_back(akey, held)?;
         }
 
