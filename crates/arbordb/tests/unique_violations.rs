@@ -100,8 +100,9 @@ fn seed(table: &Table) {
     w.commit().unwrap();
 }
 
-/// Stores, overwrites, copies and moves values whose age another user holds, and writes it through an accessor:
-/// each call is refused and changes nothing, and the transaction commits what it wrote besides.
+/// Stores, overwrites, copies and moves values whose age another user holds, and writes it through an accessor,
+/// before and after a write that succeeds: each call is refused and changes nothing,
+/// and the transaction commits what it wrote besides.
 fn write_duplicate_ages(table: &Table) {
     seed(table);
 
@@ -135,6 +136,10 @@ fn write_duplicate_ages(table: &Table) {
         assert_eq!(age.get().unwrap(), 40);
 
         age.set(&41).unwrap();
+
+        // A write refused after one that succeeded takes back only its own: the value keeps what that one wrote.
+        assert_refused(age.set(&30));
+        assert_eq!(age.get().unwrap(), 41);
     }
 
     // Every entity is still indexed, each under its own age.
@@ -379,8 +384,8 @@ fn a_refused_write_leaves_the_times_of_its_value() {
 }
 
 /// The same writes on a protected database, by a user other than its master:
-/// each refused write leaves its values sealed as they were, so that her transaction commits,
-/// and a guest verifies every value it holds.
+/// each refused write leaves its values sealed, or awaiting their seal, as they were,
+/// so that her transaction commits, and a guest verifies every value it holds.
 #[cfg(feature = "permissions")]
 mod protected {
     use super::{by_age, by_lead_age, names, team, user, Team, User};
