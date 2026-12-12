@@ -87,7 +87,8 @@ impl PhysicalEntry {
     /// A [`Form::Unique`] entry first fails with [`AdbError::UniqueViolation`], naming index `name`,
     /// when its tuple already maps to another entity, and then writes nothing.
     /// Re-inserting an entity's own entry is fine — [`remove`] deleted it first —,
-    /// so this fires only on a genuine collision.
+    /// so this fires only on a genuine collision, including one with an entry
+    /// that [`remove`] left because it maps to another entity.
     ///
     /// [`remove`]: Self::remove
     pub(super) fn insert(
@@ -118,24 +119,52 @@ impl PhysicalEntry {
     }
 
     /// Deletes the entry, recorded in `journal` when one is open.
+    /// A [`Form::Unique`] entry is deleted only while its key maps to this entity:
+    /// an entity that holds another's unique tuple, with no entry of its own,
+    /// leaves the other's entry in place, for [`insert`] to refuse the duplicate.
     /// A [`Form::NullDistinct`] entry also deletes its legacy form, `id · cols` → entity,
-    /// but only while that key maps to this entity:
-    /// another entity's legacy entry is left for that entity's own re-index to purge.
+    /// under the same rule: another entity's legacy entry is left for that entity's own re-index to purge.
+    ///
+    /// [`insert`]: Self::insert
     pub(super) fn remove(&self, index: &mut IndexTable<'_>, mut journal: Option<&mut IndexJournal>) -> AdbResult<()> {
-        let before = index.remove(self.key.as_slice())?;
-        IndexJournal::record(journal.as_deref_mut(), &self.key, before);
-
-        if self.form == Form::NullDistinct {
-            let legacy = &self.key[..self.key.len() - ENTITY_LEN];
-            let entity = self.entity.into_bytes();
-            let owned = index
-                .get(legacy)?
-                .is_some_and(|existing| existing.value() == entity.as_slice());
-
-            if owned {
-                let before = index.remove(legacy)?;
-                IndexJournal::record(journal, legacy, before);
+        match self.form {
+            Form::Plain => {
+                let before = index.remove(self.key.as_slice())?;
+                IndexJournal::record(journal, &self.key, before);
             }
+            Form::Unique => self.remove_owned(index, &self.key, journal)?,
+            Form::NullDistinct => {
+                let before = index.remove(self.key.as_slice())?;
+                IndexJournal::record(journal.as_deref_mut(), &self.key, before);
+
+                self.remove_owned(index, &self.key[..self.key.len() - ENTITY_LEN], journal)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Deletes the unique entry at `key`, recorded in `journal` when one is open,
+    /// only while it maps to this entity.
+    /// It takes the row out first and puts back one that maps to another entity, which then changed nothing:
+    /// the entity's own entry, the common case, costs a single removal.
+    fn remove_owned(
+        &self,
+        index: &mut IndexTable<'_>,
+        key: &[u8],
+        journal: Option<&mut IndexJournal>,
+    ) -> AdbResult<()> {
+        let Some(before) = index.remove(key)? else {
+            return Ok(());
+        };
+
+        if before.value() == self.entity.into_bytes().as_slice() {
+            IndexJournal::record(journal, key, Some(before));
+        } else {
+            let other = before.value().to_vec();
+
+            drop(before);
+            index.insert(key, other.as_slice())?;
         }
 
         Ok(())
@@ -283,6 +312,43 @@ mod tests {
         assert!(PhysicalEntry::new(ID, &by_age(true), &[Scalar::Null], bob).keeps_null_distinct());
         assert!(!PhysicalEntry::new(ID, &by_age(true), &[Scalar::I64(30)], bob).keeps_null_distinct());
         assert!(!PhysicalEntry::new(ID, &by_age(false), &[Scalar::Null], bob).keeps_null_distinct());
+    }
+
+    #[test]
+    fn removing_a_unique_entry_leaves_another_entity_s() {
+        let (alice, bob) = (AKey::generate(), AKey::generate());
+        let unique = by_age(true);
+        let age = [Scalar::I64(30)];
+        let key = key::entry_key(ID, &unique.encode_columns(&age), None);
+
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut index = txn.open_table(INDEX_TABLE).unwrap();
+
+        // alice's entry holds the tuple bob holds too, with no entry of his own.
+        PhysicalEntry::new(ID, &unique, &age, alice)
+            .insert(&mut index, "by_age", None)
+            .unwrap();
+
+        // Removing bob's entry leaves alice's, which the insertion of bob's then refuses.
+        let mut journal = IndexJournal::default();
+        let entry = PhysicalEntry::new(ID, &unique, &age, bob);
+
+        entry.remove(&mut index, Some(&mut journal)).unwrap();
+        assert_eq!(rows(&index), [(key.clone(), alice.into_bytes().to_vec())]);
+
+        let err = entry.insert(&mut index, "by_age", Some(&mut journal)).unwrap_err();
+        assert!(matches!(err, AdbError::UniqueViolation { index: name } if name == "by_age"));
+
+        // Neither step changed a row, so the journal has nothing to take back.
+        journal.undo(&mut index).unwrap();
+        assert_eq!(rows(&index), [(key, alice.into_bytes().to_vec())]);
+
+        // Removing alice's deletes it.
+        PhysicalEntry::new(ID, &unique, &age, alice)
+            .remove(&mut index, None)
+            .unwrap();
+        assert!(rows(&index).is_empty());
     }
 
     #[test]

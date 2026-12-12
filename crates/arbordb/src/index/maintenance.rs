@@ -332,6 +332,54 @@ mod tests {
     }
 
     #[test]
+    fn re_indexing_an_entity_that_holds_another_s_unique_key_is_refused_and_keeps_the_other_s_entry() {
+        let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
+        let txn = db.begin_write().unwrap();
+
+        {
+            let mut meta = txn.open_table(META_TABLE).unwrap();
+            registry::create(&mut meta, "t", &by_age(true)).unwrap();
+            let indexes = registry::for_table(&meta, "t").unwrap();
+            let id = indexes[0].id();
+
+            let mut data = txn.open_table(data_def("t")).unwrap();
+            let (alice, bob) = (AKey::generate(), AKey::generate());
+            data.insert(u128::from(alice), file_entry(&encode(&user(30))).as_slice())
+                .unwrap();
+
+            let root = BTreeMap::from([(SmolStr::from("alice"), alice)]);
+            data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
+                .unwrap();
+
+            let mut index = txn.open_table(INDEX_TABLE).unwrap();
+            insert(&data, &mut index, &indexes, &APath::root(), None).unwrap();
+
+            // bob holds alice's age with no entry of his own, as a write #40 let through left him.
+            data.insert(u128::from(bob), file_entry(&encode(&user(30))).as_slice())
+                .unwrap();
+
+            let root = BTreeMap::from([(SmolStr::from("alice"), alice), (SmolStr::from("bob"), bob)]);
+            data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
+                .unwrap();
+
+            // Re-indexing bob leaves alice's entry, then refuses his duplicate.
+            let mut journal = IndexJournal::default();
+            let bob_path = APath::parse("bob").unwrap();
+            delete(&data, &mut index, &indexes, &bob_path, Some(&mut journal)).unwrap();
+
+            let err = insert(&data, &mut index, &indexes, &bob_path, Some(&mut journal)).unwrap_err();
+            assert!(matches!(err, AdbError::UniqueViolation { index } if index == "by_age"));
+
+            journal.undo(&mut index).unwrap();
+
+            let age = by_age(true).encode_columns(&[Scalar::I64(30)]);
+            let found = scan::scan_prefix(&index, id, &age, true).unwrap();
+            assert_eq!(found, [alice]);
+            assert_eq!(count(&index, id), 1);
+        }
+    }
+
+    #[test]
     fn a_unique_index_admits_every_entity_whose_column_reads_null() {
         let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
         let txn = db.begin_write().unwrap();
