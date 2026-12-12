@@ -272,8 +272,9 @@ fn mkdir_beside_an_ageless_user(table: &Table) {
     assert_refused(w.mkdir("users/team/sub"));
     assert_eq!(names(w.ls("users").unwrap()), ["bob", "nobody"]);
 
-    // A directory already there, and one the index does not select, are no refusal.
+    // A directory already there, `users` or the root, and one the index does not select, are no refusal.
     w.mkdir("users").unwrap();
+    w.mkdir("").unwrap();
     w.mkdir("staging/team").unwrap();
     assert_eq!(w.find::<User>("by_age", &[Scalar::Null]).unwrap(), [ageless(1)]);
 
