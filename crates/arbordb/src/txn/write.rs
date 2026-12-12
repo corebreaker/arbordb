@@ -630,7 +630,7 @@ impl WriteTxn {
 
     /// Moves the a-node at `src` to `dst`, keeping its identity: a relink, not a copy, so `mv` is O(1),
     /// and the a-node keeps its `AKey`. Creates `dst`'s parent directories and replaces an existing `dst`.
-    /// Errors if `src` or `dst` is the root, or if `dst` is `src` itself or a descendant of it.
+    /// Errors if `src` or `dst` is the root, or if `dst` is `src` itself, a descendant or an ancestor of it.
     ///
     /// A mutable accessor from [`fetch_mut`](Self::fetch_mut) follows its path, not the a-node it was opened on:
     /// once `src` is moved, each operation of one opened on it fails with [`AdbError::ValueNotFound`],
@@ -654,6 +654,13 @@ impl WriteTxn {
             )));
         }
 
+        // Replacing `dst` deletes its subtree, so an ancestor of `src` would take `src` with it.
+        if src.names().starts_with(dst.names()) {
+            return Err(AdbError::CannotAccess(String::from(
+                "cannot move an a-node onto one of its ancestors",
+            )));
+        }
+
         // The entity leaves `src` and appears at `dst`, so both scopes are re-indexed,
         // and a unique index may refuse it at `dst`.
         let scopes = [src.clone(), dst.clone()];
@@ -663,7 +670,7 @@ impl WriteTxn {
 
     /// Copies the subtree at `src` to `dst` under fresh identities (a deep copy).
     /// Creates `dst`'s parent directories and replaces an existing `dst`. Errors if `src` or `dst` is the root,
-    /// or if `dst` is `src` itself or a descendant of it.
+    /// or if `dst` is `src` itself, a descendant or an ancestor of it.
     pub fn cp(&self, src: impl IntoArborPath, dst: impl IntoArborPath) -> AdbResult<()> {
         let src = src.into_arbor_path()?;
         let dst = dst.into_arbor_path()?;
@@ -680,6 +687,13 @@ impl WriteTxn {
         if dst.names().starts_with(src.names()) {
             return Err(AdbError::CannotAccess(String::from(
                 "cannot copy an a-node onto itself or into a descendant",
+            )));
+        }
+
+        // Replacing `dst` deletes its subtree, so an ancestor of `src` would take `src` with it.
+        if src.names().starts_with(dst.names()) {
+            return Err(AdbError::CannotAccess(String::from(
+                "cannot copy an a-node onto one of its ancestors",
             )));
         }
 
