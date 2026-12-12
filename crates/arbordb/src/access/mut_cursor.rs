@@ -10,8 +10,9 @@
 //! A scalar overwrite that keeps the leaf's byte width is patched into the blob in place — no decode, no re-encode.
 //! A structural change — adding or removing a vnode, or a width-changing scalar —
 //! decodes the value, edits it, then re-encodes and rewrites the whole blob,
-//! but one that would change nothing, a container already in place or a removal of nothing, writes nothing:
-//! it reads, in place, what lies where it would write, and stops there.
+//! but one that would change nothing writes nothing:
+//! a container already in place, a vnode put in place of an equal one, a removal of nothing.
+//! It reads, in place, what lies where it would write, and stops there.
 //!
 //! Its reads take the file through the a-node key `fetch_mut` resolved, as its in-place patches do,
 //! until a relink or an ACL change in the transaction makes them walk the file's path again.
@@ -115,7 +116,7 @@ impl<'t> MutCursor<'t> {
 
     /// Puts `vnode` in place of the vnode at `at` in the file's value, or at `at` if none is there, in one write:
     /// a leaf as a scalar overwrite, patched in place when it keeps the byte width of the leaf it replaces,
-    /// and a container by rewriting the value.
+    /// and a container by rewriting the value, unless the vnode at `at` holds it already, and then writes nothing.
     /// The vnode it replaces goes whole, but stays in its place: an element of a list keeps its index,
     /// and the elements after it theirs. A value with no room for it at `at` refuses it, and nothing is written.
     fn replace(&self, at: &VPath, vnode: Value) -> AdbResult<()> {
@@ -124,9 +125,15 @@ impl<'t> MutCursor<'t> {
             container => container,
         };
 
-        let mut value = self
-            .txn
-            .read_value_to_rewrite_at(&self.apath, self.hint(), |root| root.to_value())?;
+        // A vnode that holds the container already is left as it is: rewriting the value would change nothing.
+        let value = self.value_to_rewrite(at, |node| match node {
+            Some(node) => node.holds(&container),
+            None => Ok(false),
+        })?;
+
+        let Some(mut value) = value else {
+            return Ok(());
+        };
 
         value.try_set_value(at, container)?;
 

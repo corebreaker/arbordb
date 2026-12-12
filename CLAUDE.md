@@ -153,7 +153,8 @@ The derive refuses at compile time the clashes it sees: two fields stored at one
 a field of an internally tagged variant named like the tag, an adjacent `content` named like the `tag`.
 A partial write that overwrites a scalar with one of the same byte width patches the blob's bytes in place
 (no decode, no re-encode); any other partial write re-encodes and rewrites the file blob,
-unless it would change nothing (a container already in place, a removal of nothing), and then writes nothing.
+unless it would change nothing (a container already in place, a vnode put in place of an equal one,
+a removal of nothing), and then writes nothing.
 A partial write the value has no room for (through a leaf or a container of the other kind, past the end of a list)
 fails with `UnexpectedNode` or `IndexOutOfRange` (`Value::try_set_value`), and writes nothing.
 The large zero-copy win remains on reads.

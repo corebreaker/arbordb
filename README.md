@@ -434,7 +434,7 @@ Nothing is on by default.
   It never uses the caches, yet copies no more than a reader: each read borrows the entries it walks in place,
   so a partial read stays flat as the value grows, and only `fetch` copies the entry its accessor keeps.
   A mutable accessor from `fetch_mut` reads the same way, and a structural write through it that changes nothing —
-  a container already in place, a removal of nothing — writes nothing.
+  a container already in place, a vnode put in place of an equal one, a removal of nothing — writes nothing.
 - A mutable accessor from `fetch_mut` works on the file that its path names when each of its operations runs,
   whatever the transaction stores, removes or moves beside it.
   Once no file is there — removed, or moved away —, each read and each write through it fails,

@@ -514,6 +514,72 @@ impl<'a> ArchivedNode<'a> {
 
         Ok(value)
     }
+
+    /// Whether this vnode's subtree holds `value`, as [`to_value`](Self::to_value) would return it:
+    /// a vnode of the same kind at each place, each list holding the same elements in the same order,
+    /// each object the same fields, and each leaf the same scalar, byte for byte —
+    /// so that `-0.0` is not `0.0`, and a NaN is itself.
+    /// It decodes nothing, and stops at the first difference.
+    pub(crate) fn holds(&self, value: &Value) -> AdbResult<bool> {
+        self.holds_with(value, &mut Vec::new())
+    }
+
+    /// [`holds`](Self::holds), encoding each scalar of `value` into `scratch`, a buffer reused from leaf to leaf.
+    fn holds_with(&self, value: &Value, scratch: &mut Vec<u8>) -> AdbResult<bool> {
+        let off = self.off as usize;
+
+        match (read_u8(self.blob, off)?, value) {
+            (LEAF, Value::Leaf(scalar)) => {
+                scratch.clear();
+                scalar.encode(scratch);
+
+                // A scalar's encoding delimits itself:
+                // the bytes after the tag start with the encoding of `scalar` only when they encode `scalar`.
+                let encoded: &[u8] = scratch;
+
+                Ok(self.blob.get(off + 1..).is_some_and(|body| body.starts_with(encoded)))
+            }
+            (LIST, Value::List(items)) => {
+                if read_u32(self.blob, off + 1)? as usize != items.len() {
+                    return Ok(false);
+                }
+
+                for (index, item) in items.iter().enumerate() {
+                    let element = ArchivedNode {
+                        blob: self.blob,
+                        off:  read_u32(self.blob, off + 5 + index * 4)?,
+                    };
+
+                    if !element.holds_with(item, scratch)? {
+                        return Ok(false);
+                    }
+                }
+
+                Ok(true)
+            }
+            (NODE, Value::Node(fields)) => {
+                if read_u32(self.blob, off + 1)? as usize != fields.len() {
+                    return Ok(false);
+                }
+
+                // The entry table is sorted by name bytes, as a `BTreeMap` of `String`s orders its keys.
+                for (index, (name, field)) in fields.iter().enumerate() {
+                    let entry = off + 5 + index * 12;
+                    let child = ArchivedNode {
+                        blob: self.blob,
+                        off:  read_u32(self.blob, entry + 8)?,
+                    };
+
+                    if self.entry_name_bytes(entry)? != name.as_bytes() || !child.holds_with(field, scratch)? {
+                        return Ok(false);
+                    }
+                }
+
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -654,6 +720,88 @@ mod tests {
         for other in [field("leaf"), list, empty_list] {
             assert_eq!(other.keys_if_object().unwrap(), None);
         }
+    }
+
+    #[test]
+    fn a_vnode_holds_a_value_only_when_each_vnode_and_each_scalar_matches_it() {
+        let value = node(&[
+            (
+                "list",
+                Value::new_list(vec![
+                    Value::Leaf(Scalar::I64(1)),
+                    Value::new_list(vec![Value::Leaf(Scalar::I64(2))]),
+                ]),
+            ),
+            (
+                "object",
+                node(&[
+                    ("a", Value::Leaf(Scalar::Str(String::from("x")))),
+                    ("b", Value::new_empty_node()),
+                ]),
+            ),
+            ("zero", Value::Leaf(Scalar::F64(-0.0))),
+            ("nan", Value::Leaf(Scalar::F64(f64::NAN))),
+        ]);
+
+        let blob = encode(&value);
+        let view = ArchivedValue::new(&blob).unwrap();
+        let root = view.root();
+
+        // The value it was encoded from, a NaN included, though a NaN is not equal to itself, and its parts as well.
+        let list = root.get("list").unwrap().unwrap();
+
+        assert!(root.holds(&value).unwrap());
+        assert!(list.holds(&value.get_value("list").unwrap()).unwrap());
+
+        // Any difference, however deep: a scalar of another value or another type, `0.0` for `-0.0`,
+        // an element or a field more or less, one in another place or under another name, a vnode of another kind.
+        let with = |path: &str, replacement: Value| {
+            let mut variant = value.clone();
+            assert!(variant.set_value(path, replacement), "{path}");
+
+            variant
+        };
+
+        let without = |path: &str| {
+            let mut variant = value.clone();
+            assert!(variant.remove_value(path), "{path}");
+
+            variant
+        };
+
+        let variants = [
+            with("list[1][0]", Value::Leaf(Scalar::I64(3))),
+            with("list[0]", Value::Leaf(Scalar::U8(1))),
+            with("zero", Value::Leaf(Scalar::F64(0.0))),
+            with("object/a", Value::Leaf(Scalar::Str(String::from("xy")))),
+            with("list[2]", Value::Leaf(Scalar::Null)),
+            without("list[0]"),
+            with("object/c", Value::Leaf(Scalar::Null)),
+            without("object/b"),
+            with(
+                "list",
+                Value::new_list(vec![
+                    Value::new_list(vec![Value::Leaf(Scalar::I64(2))]),
+                    Value::Leaf(Scalar::I64(1)),
+                ]),
+            ),
+            with(
+                "object",
+                node(&[
+                    ("a", Value::Leaf(Scalar::Str(String::from("x")))),
+                    ("c", Value::new_empty_node()),
+                ]),
+            ),
+            with("object/b", Value::new_empty_list()),
+            with("zero", Value::new_empty_list()),
+            with("list", Value::new_empty_node()),
+        ];
+
+        for variant in variants {
+            assert!(!root.holds(&variant).unwrap(), "{variant:?}");
+        }
+
+        assert!(!root.holds(&Value::Leaf(Scalar::Null)).unwrap());
     }
 
     #[test]

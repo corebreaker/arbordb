@@ -305,7 +305,8 @@ impl WriteTxn {
     /// so that it costs the same whatever the size of the value.
     /// A scalar overwrite through it that keeps the leaf's byte width patches the blob in place,
     /// with no decode nor re-encode; a structural change still rewrites it,
-    /// unless it would change nothing — a container already in place, a removal of nothing — and then writes nothing.
+    /// unless it would change nothing — a container already in place, a vnode put in place of an equal one,
+    /// a removal of nothing — and then writes nothing.
     ///
     /// The accessor works on the file that `path` names when each of its operations runs,
     /// whatever the transaction stores, removes or moves beside it.
