@@ -7,7 +7,7 @@ use super::{
 };
 
 use crate::{
-    access::{Reader, Writer},
+    access::{replace, Reader, Writer},
     error::AdbResult,
     path::VPath,
 };
@@ -131,10 +131,13 @@ impl<'t, T: AData> SeqMut<'t, T> {
     }
 
     /// Appends `value` to the end of the list.
+    ///
+    /// Through an accessor from `fetch_mut`, it is one write of the transaction, whatever the shape of `value`:
+    /// the list ends with `value`, or the write is refused — by a unique index, say — and the list is as it was.
     pub fn push(&self, value: &T) -> AdbResult<()> {
-        let index = self.len()? as u64;
+        let at = self.base.child_index(self.len()? as u64);
 
-        value.store(&self.writer, &self.base.child_index(index))
+        replace(&self.writer, &at, value)
     }
 }
 

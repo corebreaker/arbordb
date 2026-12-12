@@ -354,23 +354,24 @@ fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_needs_no_r
     {
         let alice = open_as(&path, "alice");
         let w = alice.open_table("t").unwrap().write().unwrap();
-        w.store("shared/map", &BTreeMap::from([(String::from("key"), 1i64)]))
+        w.store("shared/map", &BTreeMap::from([(String::from("key"), vec![1i64])]))
             .unwrap();
         w.commit().unwrap();
     }
 
     // Bob may read Alice's map, though not change it.
-    // Removing an entry it does not hold changes nothing, and writes nothing:
-    // it needs no more than reading the map, as removing a missing value does.
-    // Removing or replacing an entry it holds is refused.
+    // Removing an entry it does not hold, or putting an equal value in place of one it holds, changes nothing,
+    // and writes nothing: it needs no more than reading the map, as removing a missing value does.
+    // Removing an entry it holds, or replacing it with another value, is refused.
     let bob = open_as(&path, "bob");
     let w = bob.open_table("t").unwrap().write().unwrap();
-    let map: MapMut<'_, i64> = w.fetch_mut("shared/map").unwrap().unwrap();
+    let map: MapMut<'_, Vec<i64>> = w.fetch_mut("shared/map").unwrap().unwrap();
     assert!(!map.remove("absent").unwrap());
     assert!(!w.rm("shared/absent").unwrap());
+    map.insert("key", &vec![1]).unwrap();
 
     assert_denied(map.remove("key"));
-    assert_denied(map.insert("key", &2));
+    assert_denied(map.insert("key", &vec![2]));
     assert_eq!(map.keys().unwrap(), ["key"]);
 }
 

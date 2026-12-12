@@ -9,7 +9,8 @@ mod archived;
 mod mem;
 mod mut_cursor;
 mod reader;
+mod replacement;
 mod writer;
 
-pub(crate) use self::{archived::ArchivedReader, mem::MemWriter, mut_cursor::MutCursor};
+pub(crate) use self::{archived::ArchivedReader, mem::MemWriter, mut_cursor::MutCursor, replacement::replace};
 pub use self::{reader::Reader, writer::Writer};

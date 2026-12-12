@@ -74,8 +74,7 @@ pub(crate) fn reap_owned_in(txn: &WriteTransaction, table: &str, uid: u32, princ
 /// Every mutation keeps the table's indexes in sync.
 /// A unique index refuses one that would give an entity a key another entity holds:
 /// it fails with [`AdbError::UniqueViolation`], and writes nothing — the transaction reads as before it, and goes on.
-/// A `store`, a `cp` or a `mv` is one mutation;
-/// an operation of a mutable accessor may make several, and a refusal takes back only its own
+/// A `store`, a `cp` or a `mv` is one mutation, and so is each operation of a mutable accessor
 /// (see [`fetch_mut`](Self::fetch_mut)).
 pub struct WriteTxn {
     /// The underlying engine write transaction.
@@ -306,7 +305,8 @@ impl WriteTxn {
     /// so that it costs the same whatever the size of the value.
     /// A scalar overwrite through it that keeps the leaf's byte width patches the blob in place,
     /// with no decode nor re-encode; a structural change still rewrites it,
-    /// unless it would change nothing — a container already in place, a removal of nothing — and then writes nothing.
+    /// unless it would change nothing — a container already in place, a vnode put in place of an equal one,
+    /// a removal of nothing — and then writes nothing.
     ///
     /// The accessor works on the file that `path` names when each of its operations runs,
     /// whatever the transaction stores, removes or moves beside it.
@@ -316,10 +316,10 @@ impl WriteTxn {
     /// or past the end of a list — fails with [`AdbError::UnexpectedNode`] or [`AdbError::IndexOutOfRange`],
     /// and writes nothing.
     /// A write that a unique index refuses fails with [`AdbError::UniqueViolation`], and writes nothing either.
-    /// Some operations of the accessor make several writes, each one mutation of the transaction:
-    /// [`MapMut::insert`](crate::data::MapMut::insert) clears the entry before it stores the new value,
-    /// and a container is stored, then each value it holds.
-    /// A refusal takes back its own write alone, not those the operation made before it.
+    /// Each operation of the accessor is one mutation of the transaction, whatever the shape of the value it stores:
+    /// [`MapMut::insert`](crate::data::MapMut::insert), [`OptMut::set`](crate::data::OptMut::set)
+    /// and [`SeqMut::push`](crate::data::SeqMut::push) put the whole value in place in one write,
+    /// so that a refusal, or any failure, leaves the file as it was.
     ///
     /// Under `permissions`, it walks `path` as a read does: a directory on it the principal may not traverse fails
     /// with [`AdbError::PermissionDenied`], and one altered outside the library with [`AdbError::Tampered`].

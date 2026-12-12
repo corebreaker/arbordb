@@ -7,7 +7,7 @@ use super::{
 };
 
 use crate::{
-    access::{Reader, Writer},
+    access::{replace, Reader, Writer},
     error::AdbResult,
     path::VPath,
 };
@@ -136,12 +136,13 @@ impl<'t, T: AData> MapMut<'t, T> {
         Ok(Some(value))
     }
 
-    /// Inserts (or replaces) the `name` entry, clearing any prior value first.
+    /// Inserts (or replaces) the `name` entry: `value` takes the place of any prior value whole,
+    /// so that no field of it survives a change of shape.
+    ///
+    /// Through an accessor from `fetch_mut`, it is one write of the transaction, whatever the shape of `value`:
+    /// the entry holds `value`, or the write is refused — by a unique index, say — and the entry is as it was.
     pub fn insert(&self, name: &str, value: &T) -> AdbResult<()> {
-        let at = self.base.child_name(name);
-        self.writer.remove(&at)?;
-
-        value.store(&self.writer, &at)
+        replace(&self.writer, &self.base.child_name(name), value)
     }
 
     /// Removes the `name` entry, returning whether it was present.

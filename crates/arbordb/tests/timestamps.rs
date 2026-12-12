@@ -334,11 +334,13 @@ fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_modifies_n
 
     sleep(Duration::from_millis(5));
 
-    // Removing an entry the map does not hold writes nothing, so the value keeps both its times.
+    // Removing an entry the map does not hold, or putting an equal value in place of one it holds, writes nothing,
+    // so the value keeps both its times.
     {
         let w = t.write().unwrap();
         let map: MapMut<'_, Vec<i64>> = w.fetch_mut("map").unwrap().unwrap();
         assert!(!map.remove("absent").unwrap());
+        map.insert("old", &vec![1]).unwrap();
 
         drop(map);
         w.commit().unwrap();

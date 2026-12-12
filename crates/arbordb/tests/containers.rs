@@ -331,6 +331,50 @@ fn option_accessor_reads_and_writes() {
 }
 
 #[test]
+fn an_option_set_at_an_element_of_a_list_replaces_it_in_its_place() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let object = |name: &str, n: i64| BTreeMap::from([(name.to_string(), n)]);
+
+    {
+        let w = table.write().unwrap();
+        w.store("scalars", &vec![Some(1_i64), Some(2), Some(3)]).unwrap();
+        w.store(
+            "objects",
+            &vec![Some(object("a", 1)), Some(object("a", 2)), Some(object("a", 3))],
+        )
+        .unwrap();
+
+        {
+            // A scalar, or `None`, takes the place of the element, and the elements after it keep theirs.
+            let scalars: SeqMut<'_, Option<i64>> = w.fetch_mut("scalars").unwrap().unwrap();
+            let second: OptMut<'_, i64> = scalars.get(1).unwrap().unwrap();
+
+            second.set(Some(&20)).unwrap();
+            scalars.get(0).unwrap().unwrap().clear().unwrap();
+
+            // So does an object, whole: no field of the element it replaces stays.
+            let objects: SeqMut<'_, Option<BTreeMap<String, i64>>> = w.fetch_mut("objects").unwrap().unwrap();
+
+            objects.get(1).unwrap().unwrap().set(Some(&object("b", 20))).unwrap();
+            objects.get(0).unwrap().unwrap().clear().unwrap();
+        }
+
+        w.commit().unwrap();
+    }
+
+    let r = table.read().unwrap();
+    assert_eq!(
+        r.load::<Vec<Option<i64>>>("scalars").unwrap(),
+        Some(vec![None, Some(20), Some(3)])
+    );
+    assert_eq!(
+        r.load::<Vec<Option<BTreeMap<String, i64>>>>("objects").unwrap(),
+        Some(vec![None, Some(object("b", 20)), Some(object("a", 3))])
+    );
+}
+
+#[test]
 fn map_accessor_reads_and_writes() {
     let db = ArborDb::create_in_memory().unwrap();
     let table = db.open_table("t").unwrap();

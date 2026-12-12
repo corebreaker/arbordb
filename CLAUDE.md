@@ -153,7 +153,8 @@ The derive refuses at compile time the clashes it sees: two fields stored at one
 a field of an internally tagged variant named like the tag, an adjacent `content` named like the `tag`.
 A partial write that overwrites a scalar with one of the same byte width patches the blob's bytes in place
 (no decode, no re-encode); any other partial write re-encodes and rewrites the file blob,
-unless it would change nothing (a container already in place, a removal of nothing), and then writes nothing.
+unless it would change nothing (a container already in place, a vnode put in place of an equal one,
+a removal of nothing), and then writes nothing.
 A partial write the value has no room for (through a leaf or a container of the other kind, past the end of a list)
 fails with `UnexpectedNode` or `IndexOutOfRange` (`Value::try_set_value`), and writes nothing.
 The large zero-copy win remains on reads.
@@ -235,10 +236,17 @@ Deferred to the end: the benchmark-comparison tool.
   and a refusal or any failure takes them all back.
   redb takes back no part of a transaction: a savepoint can be taken only before the transaction opens a table,
   so restoring one would take back every write the transaction made.
-  Each mutation is taken back alone: an accessor operation that makes several (`MapMut::insert`, `OptMut::set`)
-  keeps those that applied before a refused one.
+  Each mutation is taken back alone, so an accessor operation must be one mutation (see the next invariant).
   Under a journal, every a-node write must go through `Context::put_entry` or `Context::remove_entry`,
   which record it: one that bypasses them escapes the undo.
+- **An accessor operation that stores a value is one write.** `MapMut::insert`, `OptMut::set` and `SeqMut::push`
+  replace a vnode, which takes several calls of the public `Writer` trait: a removal, the container, each value in it.
+  Through `access::replace`, the operation builds the vnode in a `MemWriter`, as `store` builds a value,
+  and offers it, in a thread-local slot that names the writer by its address, with the removal it asks for:
+  a `MutCursor` takes it there and puts it in place in one write, refused or failed whole;
+  any other writer leaves it, removes, and has the value stored through it as before.
+  A new accessor operation that makes several writes must go through `replace`, or a refusal keeps the earlier ones;
+  `Writer` stays as it is: a crate-only channel is no change of the public API.
 - **A flattened field's type is `AFlatten`: an object whose fields merge into its parent's.**
   `#[arbor(flatten)]` stores and loads the field at its parent's vnode, so its type must write its fields
   into the object there, without clearing or replacing it, and read back only its own.
