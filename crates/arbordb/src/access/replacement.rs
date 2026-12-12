@@ -1,24 +1,32 @@
-//! The vnode an operation of a typed accessor hands its writer with a removal, to put in place of the one it removes:
-//! the operation is then one write.
+//! The vnode an operation of a typed accessor hands its writer with the write that vacates its place,
+//! to put there instead: the operation is then one write.
 //!
 //! An operation that stores a value — [`MapMut::insert`](crate::data::MapMut::insert),
 //! [`OptMut::set`](crate::data::OptMut::set), [`SeqMut::push`](crate::data::SeqMut::push) — puts it in place
-//! of the vnode at a path. Through the public [`Writer`] trait, that takes several writes:
-//! a removal of what is there, then a write of the value's container, then one of each value it holds.
+//! of the vnode at a path, or past the end of a list. Through the public [`Writer`] trait, that takes several writes:
+//! one that vacates the place of what is there, then a write of the value's container, then one of each value it holds.
 //! Through the cursor of `WriteTxn::fetch_mut`, each is one mutation of the transaction, which a unique index may
 //! refuse, and which is taken back alone: those before a refused one would stay, and a commit would persist them.
 //! Nothing in the trait marks where an operation begins and ends, and the trait, public, stays as it is.
 //!
 //! So [`replace`] builds the vnode the value stores in memory, as `WriteTxn::store` builds a value,
-//! then asks its writer to remove the vnode at the path, and offers it, with the removal, the new one to put there,
-//! through a slot of the running thread that names the writer it is for, by its address.
-//! A [`MutCursor`](super::MutCursor) [takes](take) the vnode with the removal, and puts it in place in one write:
+//! then asks its writer to vacate the place of the vnode at the path, and offers it, with that write,
+//! the new one to put there, through a slot of the running thread that names the writer it is for, by its address.
+//! The write that vacates the place of an element of a list puts a `Null` leaf in it,
+//! so that the elements after it keep their index; that of any other vnode removes it.
+//! [`append`] offers its vnode with a removal past the end of a list, which removes nothing.
+//! A [`MutCursor`](super::MutCursor) [takes](take) the vnode with that write, and puts it in place in one write:
 //! the value lands whole, or a refusal or a failure takes the write back whole.
 //! Any other writer, one of the caller's own or one that wraps a cursor, leaves the offer:
-//! it removes the vnode, and the value is then stored through it, one write at a time.
+//! it makes the write it is asked for, and the value is then stored at the path through it, one write at a time.
 
 use super::{MemWriter, Writer};
-use crate::{data::AData, error::AdbResult, path::VPath, value::Value};
+use crate::{
+    data::{AData, Scalar},
+    error::AdbResult,
+    path::{Segment, VPath},
+    value::Value,
+};
 
 use std::{cell::RefCell, ptr, sync::Arc};
 
@@ -27,7 +35,7 @@ thread_local! {
     static OFFER: RefCell<Option<Offer>> = const { RefCell::new(None) };
 }
 
-/// A vnode offered to one writer, to put in place of the next vnode it removes.
+/// A vnode offered to one writer, to put in place of the next vnode whose place it vacates.
 struct Offer {
     /// The address of the writer the vnode is offered to, the only one that may take it.
     to:    *const (),
@@ -37,7 +45,7 @@ struct Offer {
 
 /// The offer of a vnode to a writer, pending until it is dropped, whether the writer took the vnode or not.
 ///
-/// The offer it replaced, if any, is then pending again: an operation that a writer's removal runs,
+/// The offer it replaced, if any, is then pending again: an operation that a writer's write runs,
 /// and that offers a vnode of its own, leaves the offer it found as it found it.
 struct Offered {
     /// The offer that was pending when this one was made.
@@ -73,30 +81,67 @@ impl Drop for Offered {
 ///
 /// The vnode is built in memory first, as `WriteTxn::store` builds a value:
 /// a write it cannot place, or one at a vnode another write placed, refuses it, and nothing is written.
-/// A cursor of this crate puts it in place in one write, with the removal it is asked for:
-/// an element of a list keeps its index, and the elements after it theirs.
-/// Through any other writer, the vnode at `at` is removed, then `data` stored, one write at a time.
+/// A cursor of this crate puts it in place in one write, with the write it is asked for to [vacate] its place.
+/// Through any other writer, the place of the vnode at `at` is vacated, then `data` stored there, one write at a time.
+/// Either way, an element of a list keeps its index, and the elements after it theirs.
 pub(crate) fn replace<D: AData>(writer: &Arc<dyn Writer + '_>, at: &VPath, data: &D) -> AdbResult<()> {
+    offer(writer, at, data, vacate)
+}
+
+/// Appends the vnode that `data` stores to a list, at `at`, the index just past its end, through `writer`.
+///
+/// As [`replace`] does, but no vnode at `at` has a place to vacate:
+/// the vnode is offered with a removal that removes nothing.
+/// A cursor of this crate takes it there, and appends it in one write;
+/// any other writer removes nothing, and `data` is then stored at `at` through it, one write at a time.
+pub(crate) fn append<D: AData>(writer: &Arc<dyn Writer + '_>, at: &VPath, data: &D) -> AdbResult<()> {
+    offer(writer, at, data, |writer, at| writer.remove(at).map(drop))
+}
+
+/// Builds the vnode that `data` stores, then offers it to `writer` with the write `make_way` asks it for at `at`,
+/// which a cursor of this crate turns into the write of the vnode at `at`.
+/// Any other writer makes that write, and `data` is then stored at `at` through it.
+fn offer<D: AData>(
+    writer: &Arc<dyn Writer + '_>,
+    at: &VPath,
+    data: &D,
+    make_way: impl FnOnce(&dyn Writer, &VPath) -> AdbResult<()>,
+) -> AdbResult<()> {
     let built = MemWriter::new();
     data.store(&built, &VPath::root())?;
 
     let offered = Offered::new(Arc::as_ptr(writer).cast(), built.into_value());
-    let removed = writer.remove(at);
+    let made_way = make_way(&**writer, at);
 
-    // The writer took the vnode, and put it in place with the removal: their one write is the operation.
+    // The writer took the vnode, and put it at `at` with the write it was asked for: their one write is the operation.
     if offered.taken() {
-        return removed.map(drop);
+        return made_way;
     }
 
-    // Any other writer only removed: the offer is withdrawn, and the value stored after the removal, as before.
+    // Any other writer only made that write: the offer is withdrawn, and the value is stored at `at` after it.
     drop(offered);
-    removed?;
+    made_way?;
 
     data.store(writer, at)
 }
 
+/// Asks `writer` to vacate the place of the vnode at `at`, for another to take it:
+/// an element of a list is replaced by a `Null` leaf, so that the elements after it keep their index,
+/// and any other vnode removed. An element past the end of its list gets the `Null` leaf all the same,
+/// which the vnode stored there next replaces.
+///
+/// It is not the `vacate` that the derive puts at the top of an enum's `store` (`arbordb-derive`, `enums/store.rs`):
+/// where no element is yet, that one writes nothing, so that a builder accepts the variant written there next;
+/// this one writes the leaf all the same, since its write carries the vnode on offer, which a cursor takes there.
+fn vacate(writer: &dyn Writer, at: &VPath) -> AdbResult<()> {
+    match at.last() {
+        Some(Segment::Index(_)) => writer.put_scalar(at, Scalar::Null),
+        _ => writer.remove(at).map(drop),
+    }
+}
+
 /// Takes the vnode offered to `writer`, if the accessor operation running on this thread offered it one:
-/// the writer puts it in place of the vnode it is asked to remove, in the same write.
+/// the writer puts it at the path of the write it is asked for, in place of what is there, in that same write.
 pub(crate) fn take<W: ?Sized>(writer: &W) -> Option<Value> {
     let address = ptr::from_ref(writer).cast::<()>();
 
@@ -111,7 +156,8 @@ mod tests {
     use super::*;
     use crate::{
         access::Reader,
-        data::{AMut, LeafMut, MapMut, OptMut, Scalar, SeqMut},
+        data::{AMut, LeafMut, MapMut, OptMut, SeqMut},
+        error::AdbError,
         vnode::NodeKind,
     };
 
@@ -223,6 +269,29 @@ mod tests {
         ]));
 
         assert_eq!(value, expected);
+    }
+
+    // A test writer, single-threaded, behind the `Arc<dyn Writer>` an accessor holds.
+    #[allow(clippy::arc_with_non_send_sync)]
+    #[test]
+    fn a_builder_refuses_an_option_set_at_an_element_of_a_list_it_placed_rather_than_shift_the_list() {
+        let writer = Arc::new(MemWriter::new());
+        let shared: Arc<dyn Writer + '_> = Arc::clone(&writer) as Arc<dyn Writer + '_>;
+        vec![1_i64, 2, 3].store(&shared, &VPath::root()).unwrap();
+
+        // The `Null` leaf that would vacate the place of the element is a second write at it,
+        // which the builder refuses as it refuses any: the option is refused, and no element moves.
+        let seq: SeqMut<'_, Option<i64>> = AMut::open(Arc::clone(&shared), VPath::root());
+        let refused = seq.get(1).unwrap().unwrap().set(Some(&20));
+
+        assert!(matches!(refused, Err(AdbError::NodeWrittenTwice(at)) if at == VPath::root().child_index(1)));
+        assert!(OFFER.with_borrow(Option::is_none));
+
+        drop((seq, shared));
+        assert_eq!(
+            Arc::into_inner(writer).unwrap().into_value(),
+            Value::List(vec![leaf(1), leaf(2), leaf(3)])
+        );
     }
 
     #[test]

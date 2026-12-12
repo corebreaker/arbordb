@@ -12,5 +12,10 @@ mod reader;
 mod replacement;
 mod writer;
 
-pub(crate) use self::{archived::ArchivedReader, mem::MemWriter, mut_cursor::MutCursor, replacement::replace};
+pub(crate) use self::{
+    archived::ArchivedReader,
+    mem::MemWriter,
+    mut_cursor::MutCursor,
+    replacement::{append, replace},
+};
 pub use self::{reader::Reader, writer::Writer};

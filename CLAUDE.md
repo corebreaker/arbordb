@@ -241,12 +241,18 @@ Deferred to the end: the benchmark-comparison tool.
   which record it: one that bypasses them escapes the undo.
 - **An accessor operation that stores a value is one write.** `MapMut::insert`, `OptMut::set` and `SeqMut::push`
   replace a vnode, which takes several calls of the public `Writer` trait: a removal, the container, each value in it.
-  Through `access::replace`, the operation builds the vnode in a `MemWriter`, as `store` builds a value,
-  and offers it, in a thread-local slot that names the writer by its address, with the removal it asks for:
-  a `MutCursor` takes it there and puts it in place in one write, refused or failed whole;
-  any other writer leaves it, removes, and has the value stored through it as before.
+  Through `access::replace` (`access::append` for a push), the operation builds the vnode in a `MemWriter`,
+  as `store` builds a value, and offers it, in a thread-local slot that names the writer by its address,
+  with the write it asks for to vacate its place: a removal, or a `Null` leaf in place of an element of a list.
+  A `MutCursor` takes it there and puts it in place in one write, refused or failed whole;
+  any other writer leaves it, makes that write, and has the value stored through it.
   A new accessor operation that makes several writes must go through `replace`, or a refusal keeps the earlier ones;
   `Writer` stays as it is: a crate-only channel is no change of the public API.
+- **A vnode put in place of an element of a list keeps its index.**
+  `Writer::remove` at an element of a list removes it from the list: the elements after it shift,
+  and a value stored at its index lands on the next one.
+  So whatever clears a vnode before it writes another there — `access::replace`, the `store` of a derived enum —
+  puts a `Null` leaf in place of an element of a list, and removes only a field or the root.
 - **A flattened field's type is `AFlatten`: an object whose fields merge into its parent's.**
   `#[arbor(flatten)]` stores and loads the field at its parent's vnode, so its type must write its fields
   into the object there, without clearing or replacing it, and read back only its own.

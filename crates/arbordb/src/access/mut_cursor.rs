@@ -23,8 +23,10 @@
 //! A write that a unique index refuses fails with `UniqueViolation`, and writes nothing either:
 //! each operation is one mutation of the transaction, taken back whole.
 //! So is an operation of a typed accessor that stores a value — `MapMut::insert`, `OptMut::set`, `SeqMut::push` —,
-//! whatever the shape of the value: it hands the cursor, with the removal it asks for, the vnode the value stores,
-//! and the cursor puts it in place of the one removed, in the same write (see [`replacement`]).
+//! whatever the shape of the value: it hands the cursor the vnode the value stores,
+//! with the write it asks for to vacate its place — the removal of a vnode,
+//! or a `Null` leaf in place of an element of a list —, and the cursor puts the vnode there instead,
+//! in the same write (see [`replacement`]).
 //!
 //! Under `permissions`, each read checks `Access` on the file, as each write checks `Modify` on it:
 //! through a mutable accessor, a principal reads no more than a `load` would return it.
@@ -114,6 +116,11 @@ impl<'t> MutCursor<'t> {
         self.txn.store_value_at(&self.apath, value)
     }
 
+    /// Sets `scalar` at `at` in the file's value, patched in place when it keeps the byte width of the leaf there.
+    fn write_scalar(&self, at: &VPath, scalar: Scalar) -> AdbResult<()> {
+        self.txn.put_scalar_at(&self.apath, self.hint(), at, scalar)
+    }
+
     /// Puts `vnode` in place of the vnode at `at` in the file's value, or at `at` if none is there, in one write:
     /// a leaf as a scalar overwrite, patched in place when it keeps the byte width of the leaf it replaces,
     /// and a container by rewriting the value, unless the vnode at `at` holds it already, and then writes nothing.
@@ -121,7 +128,7 @@ impl<'t> MutCursor<'t> {
     /// and the elements after it theirs. A value with no room for it at `at` refuses it, and nothing is written.
     fn replace(&self, at: &VPath, vnode: Value) -> AdbResult<()> {
         let container = match vnode {
-            Value::Leaf(scalar) => return self.put_scalar(at, scalar),
+            Value::Leaf(scalar) => return self.write_scalar(at, scalar),
             container => container,
         };
 
@@ -178,7 +185,13 @@ impl Reader for MutCursor<'_> {
 
 impl Writer for MutCursor<'_> {
     fn put_scalar(&self, at: &VPath, scalar: Scalar) -> AdbResult<()> {
-        self.txn.put_scalar_at(&self.apath, self.hint(), at, scalar)
+        // An accessor operation that stores a value at an element of a list hands the vnode it stores,
+        // with the `Null` leaf it asks for in the element's place: the vnode takes its place, in the same write.
+        if let Some(vnode) = replacement::take(self) {
+            return self.replace(at, vnode);
+        }
+
+        self.write_scalar(at, scalar)
     }
 
     fn ensure_container(&self, at: &VPath, list: bool) -> AdbResult<()> {
@@ -207,8 +220,8 @@ impl Writer for MutCursor<'_> {
     }
 
     fn remove(&self, at: &VPath) -> AdbResult<bool> {
-        // An accessor operation that stores a value hands, with the removal it asks for, the vnode the value stores:
-        // it takes the place of the one removed, in the same write.
+        // An accessor operation that stores a value anywhere but at an element of a list hands the vnode it stores,
+        // with the removal it asks for: the vnode takes the place of the one removed, in the same write.
         if let Some(vnode) = replacement::take(self) {
             self.replace(at, vnode)?;
 
