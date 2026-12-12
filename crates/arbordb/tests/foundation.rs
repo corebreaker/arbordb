@@ -3,6 +3,7 @@
 use arbordb::{
     data::Scalar,
     entry::{Entry, EntryKind},
+    AdbError,
     ArborDb,
     Value,
 };
@@ -220,6 +221,46 @@ fn moves_a_node_and_rejects_bad_targets() {
     assert_eq!(r.load_value("b/y").unwrap(), Some(user("X", 7)));
     assert_eq!(r.load_value("a/x").unwrap(), None);
     assert!(r.exists("d/f").unwrap());
+}
+
+#[test]
+fn moves_and_copies_onto_an_ancestor_are_refused_and_change_nothing() {
+    let names = |entries: Vec<Entry>| entries.iter().map(|entry| entry.name().to_string()).collect::<Vec<_>>();
+
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    let w = table.write().unwrap();
+    w.store_value("a/b/c/d", &user("D", 4)).unwrap();
+    w.store_value("a/x", &user("X", 7)).unwrap();
+    w.commit().unwrap();
+
+    // Replacing an ancestor of the source would delete the source with it: the parent and a further ancestor
+    // are both refused, by a move and by a copy alike.
+    let w = table.write().unwrap();
+    for (src, dst) in [("a/b", "a"), ("a/b/c", "a"), ("a/b/c/d", "a/b")] {
+        assert!(matches!(
+            w.mv(src, dst),
+            Err(AdbError::CannotAccess(message)) if message == "cannot move an a-node onto one of its ancestors"
+        ));
+        assert!(matches!(
+            w.cp(src, dst),
+            Err(AdbError::CannotAccess(message)) if message == "cannot copy an a-node onto one of its ancestors"
+        ));
+    }
+
+    // Each refusal left the tree as it was, before and after a commit.
+    assert_eq!(names(w.ls("").unwrap()), ["a"]);
+    assert_eq!(names(w.ls("a").unwrap()), ["b", "x"]);
+    assert_eq!(w.load_value("a/b/c/d").unwrap(), Some(user("D", 4)));
+    assert_eq!(w.load_value("a/x").unwrap(), Some(user("X", 7)));
+    w.commit().unwrap();
+
+    let r = table.read().unwrap();
+    assert_eq!(names(r.ls("").unwrap()), ["a"]);
+    assert_eq!(names(r.ls("a").unwrap()), ["b", "x"]);
+    assert_eq!(r.load_value("a/b/c/d").unwrap(), Some(user("D", 4)));
+    assert_eq!(r.load_value("a/x").unwrap(), Some(user("X", 7)));
 }
 
 #[test]
