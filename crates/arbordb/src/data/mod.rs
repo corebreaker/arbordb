@@ -3,6 +3,7 @@
 //! the container adapters, and the accessor types.
 
 mod bytes;
+mod clear;
 mod definition;
 mod encode;
 mod flatten;

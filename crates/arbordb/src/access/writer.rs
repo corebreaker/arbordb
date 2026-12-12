@@ -18,6 +18,7 @@ pub trait Writer: Reader {
 
     /// Ensures an (initially empty) container exists at `at` — a list when `list`,
     /// otherwise an object — so empty containers still materialize.
+    /// A container of that kind already there is kept, with what it holds.
     fn ensure_container(&self, at: &VPath, list: bool) -> AdbResult<()>;
 
     /// Removes the subtree at `at`, returning whether anything was removed.

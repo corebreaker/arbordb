@@ -14,6 +14,8 @@
 //! Removing a vnode lets the next write place another one there, as an enum does before it stores its variant.
 //! An enum at an element of a list puts a `Null` leaf there instead, which shifts no element after it:
 //! where an earlier write placed the element, that leaf is refused, as any second write at a vnode is.
+//! So is the `Null` leaf with which a list or a map clears a container of its kind that holds more than it stores,
+//! where an earlier write placed that container: the store fails, rather than drop what that write put in it.
 
 use super::{Reader, Writer};
 use crate::{

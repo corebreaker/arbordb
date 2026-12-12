@@ -264,6 +264,19 @@ fn a_flattened_type_that_stores_no_object_is_refused_when_stored_and_writes_noth
         Some(String::from("y")),
         "unexpected vnode at '': expected leaf, found object",
     );
+
+    // After the parent's other field, a map finds the parent's object holding a field it does not, and would clear it:
+    // the store fails too. Before that field, the map finds the object empty, and has nothing to clear.
+    let last = BreaksLast {
+        name:  String::from("x"),
+        inner: Breaks(BTreeMap::from([(String::from("k"), 1_i64)])),
+    };
+
+    assert_eq!(
+        w.store("v", &last).unwrap_err().to_string(),
+        "unexpected vnode at '': expected leaf, found object"
+    );
+    assert_eq!(w.load_value("v").unwrap(), Some(Value::Leaf(Scalar::I64(0))));
 }
 
 #[test]

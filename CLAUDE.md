@@ -260,6 +260,14 @@ Deferred to the end: the benchmark-comparison tool.
   of each flattened type, so a misuse fails to compile. A scalar, a list, an `Option` (`None` is a `Null` leaf),
   an enum (its store clears the vnode) or a map (its load takes every field) given `AFlatten`
   would let `store` drop the parent's other fields again.
+- **`AData::store` takes the place of what it finds, but a struct writes into it.**
+  A scalar, `None` and an enum replace the vnode at their path, and so do a list and a map:
+  `ensure_container` keeps a container of their kind, with what it holds,
+  so one that holds more than they store — elements past their length, fields they do not hold — is cleared first
+  (`data/clear.rs`: a `Null` leaf, then an empty container), which the builder refuses where an earlier write placed it.
+  A derived struct writes its fields into the object there, and leaves the others,
+  since the fields of a flattened struct merge into its parent's object.
+  A new container type's `store` must clear what it would not write over; only an `AFlatten` type may merge.
 - **The zero-copy win is on reads; a same-width scalar overwrite skips re-encoding.**
   A one-shot read, through a `ReadTxn`, a `WriteTxn` or a mutable accessor alike, borrows the redb page in place;
   only `fetch` (whose accessor outlives the transaction)
