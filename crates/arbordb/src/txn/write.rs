@@ -74,7 +74,7 @@ pub(crate) fn reap_owned_in(txn: &WriteTransaction, table: &str, uid: u32, princ
 /// Every mutation keeps the table's indexes in sync.
 /// A unique index refuses one that would give an entity a key another entity holds:
 /// it fails with [`AdbError::UniqueViolation`], and writes nothing — the transaction reads as before it, and goes on.
-/// A `store`, a `cp` or a `mv` is one mutation, and so is each operation of a mutable accessor
+/// A `store`, a `mkdir`, a `cp` or a `mv` is one mutation, and so is each operation of a mutable accessor
 /// (see [`fetch_mut`](Self::fetch_mut)).
 pub struct WriteTxn {
     /// The underlying engine write transaction.
@@ -457,30 +457,52 @@ impl WriteTxn {
 
     /// Creates the directory at `path` (and any missing ancestors). Idempotent;
     /// errors if a path component is an existing file.
+    ///
+    /// It is one mutation, which keeps the table's indexes in sync as a `store` does:
+    /// a directory it creates that an index's pattern selects is an entity of that index, with no value,
+    /// so that each of its columns reads as `Null`. A unique index whose `Null`s are not distinct
+    /// refuses it while another entity holds that key: `mkdir` then fails with [`AdbError::UniqueViolation`],
+    /// and creates nothing.
     pub fn mkdir(&self, path: impl IntoArborPath) -> AdbResult<()> {
         let path = path.into_arbor_path()?;
-        let mut data = self.txn.open_table(data_def(&self.table))?;
 
-        #[cfg(feature = "entry-timestamps")]
-        let mut inodes = self.txn.open_table(INODES_TABLE)?;
+        // A directory already at `path` leaves `mkdir` nothing to create, and nothing to re-index:
+        // skipping the maintenance spares taking out and putting back every entity an index's pattern selects below it.
+        // Otherwise nothing is below `path` yet, and the maintenance walks no more than the directories on its line.
+        if self.inner.has_any_index() && self.holds_dir(&path)? {
+            return Ok(());
+        }
 
+        // The directories it creates are entities of an index whose pattern selects them,
+        // which a unique index may refuse: `path` is both the scope and where the mutation lands.
+        self.reindex_around(std::slice::from_ref(&path), Some(&path), |ctx| {
+            table::ensure_dir(ctx, &path).map(drop)
+        })
+    }
+
+    /// Whether a directory is already at `path`, found through the checks that [`table::ensure_dir`] makes on its way:
+    /// under `permissions`, `Access` on each directory it traverses, and the integrity of each one it reads,
+    /// the directory at `path` included, the root excepted.
+    /// A check that fails returns its error, as `ensure_dir` would.
+    fn holds_dir(&self, path: &APath) -> AdbResult<bool> {
+        let state = self.own_state()?;
+        let Some(akey) = state.resolve(path)? else {
+            return Ok(false);
+        };
+
+        if state.entry_kind(akey)? != Some(EntryKind::Dir) {
+            return Ok(false);
+        }
+
+        // The walk verified each directory it traversed, not the one it reached, which `ensure_dir` verifies too.
         #[cfg(feature = "permissions")]
-        let mut ctx = Context::new(
-            &mut data,
-            &mut inodes,
-            &self.table,
-            self.principal.as_ref(),
-            &self.dirs,
-            &self.checks,
-        );
-        #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
-        let mut ctx = Context::new(&mut data, &mut inodes, &self.table, &self.dirs);
-        #[cfg(not(feature = "entry-timestamps"))]
-        let mut ctx = Context::new(&mut data, &self.dirs);
+        if !path.is_root()
+            && let Some(entry) = state.entry_blob(akey)?
+        {
+            state.verify(akey, &entry)?;
+        }
 
-        table::ensure_dir(&mut ctx, &path)?;
-
-        Ok(())
+        Ok(true)
     }
 
     /// Changes the owner of the file or directory at `path` to the user named

@@ -8,6 +8,8 @@
 use arbordb::{
     data::{Leaf, Scalar},
     export::JsonExporter,
+    index::{IndexColumn, IndexDef},
+    path::VPath,
     AdbError,
     ArborDb,
     Value,
@@ -141,4 +143,38 @@ fn a_write_descending_through_a_tampered_directory_is_rejected() {
         w.store_value("dir_alpha/new_file", &Value::Leaf(Scalar::I32(1))),
         Err(AdbError::Tampered(_))
     ));
+}
+
+#[test]
+fn a_mkdir_of_a_tampered_directory_is_rejected_whether_or_not_an_index_covers_it() {
+    for indexed in [false, true] {
+        let (_dir, path) = tmp();
+        seed(&path);
+
+        // An index over the directory's children makes `mkdir` find the directory before it would create it.
+        if indexed {
+            let db = ArborDb::open_with_authentication(&path, "master", "pw").unwrap();
+            let by_value = IndexDef::new(
+                String::from("by_value"),
+                String::from("dir_alpha/*"),
+                vec![IndexColumn::asc(VPath::root())],
+                false,
+            );
+
+            db.open_table("t").unwrap().create_index(&by_value).unwrap();
+        }
+
+        // Alter the directory blob (it holds the child name "file_beta").
+        tamper_entry_containing(&path, b"file_beta");
+
+        let db = ArborDb::open_with_authentication(&path, "master", "pw").unwrap();
+        let table = db.open_table("t").unwrap();
+        let w = table.write().unwrap();
+
+        // The directory is already there, so `mkdir` creates nothing, but it verifies the directory it reaches first.
+        assert!(
+            matches!(w.mkdir("dir_alpha"), Err(AdbError::Tampered(_))),
+            "indexed: {indexed}"
+        );
+    }
 }
