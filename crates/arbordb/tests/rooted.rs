@@ -129,6 +129,65 @@ fn rooted_write_forwards_every_operation() {
     assert!(root.export_to_yaml("v").unwrap().contains("age"));
 }
 
+/// The names a write view lists at its own root.
+fn names_at_root(view: &arbordb::txn::RootedWrite) -> Vec<String> {
+    view.ls("")
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.name().to_string())
+        .collect()
+}
+
+/// Asserts that `result` is a `CannotAccess` refusal carrying `message`.
+fn assert_refused<T: std::fmt::Debug>(result: arbordb::AdbResult<T>, message: &str) {
+    match result {
+        Err(arbordb::AdbError::CannotAccess(refusal)) => assert_eq!(refusal, message),
+        other => panic!("expected the refusal {message:?}, got {other:?}"),
+    }
+}
+
+#[test]
+fn rooted_write_refuses_its_own_root() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let w = table.write().unwrap();
+
+    w.store_value("v/x", &user(1)).unwrap();
+    w.store_value("v/d/y", &user(2)).unwrap();
+
+    let view = w.rooted("v").unwrap();
+    let nested = view.rooted("d").unwrap();
+
+    for root in [&view, &nested] {
+        assert_refused(root.store("", &1i64), "cannot store a file at the root");
+        assert_refused(root.store_value("", &user(3)), "cannot store a file at the root");
+        assert_refused(root.rm(""), "cannot remove the root");
+        assert_refused(root.mv("", "z"), "cannot move the root");
+        assert_refused(root.mv("", ""), "cannot move the root");
+        assert_refused(root.cp("", "z"), "cannot copy the root");
+        assert_refused(root.cp("", ""), "cannot copy the root");
+    }
+
+    assert_refused(view.mv("x", ""), "cannot move onto the root");
+    assert_refused(view.cp("x", ""), "cannot copy onto the root");
+    assert_refused(nested.mv("y", ""), "cannot move onto the root");
+    assert_refused(nested.cp("y", ""), "cannot copy onto the root");
+
+    // Both views, and the subtree under them, are left as they were.
+    assert_eq!(names_at_root(&view), ["d", "x"]);
+    assert_eq!(names_at_root(&nested), ["y"]);
+    assert_eq!(view.get_as::<i64>("x", "age").unwrap(), Some(1));
+    assert_eq!(nested.get_as::<i64>("y", "age").unwrap(), Some(2));
+    assert!(!view.exists("z").unwrap());
+    assert!(!nested.exists("z").unwrap());
+
+    // Below its root, a view still writes, removes and relinks.
+    view.mv("x", "d/x").unwrap();
+    nested.cp("x", "w").unwrap();
+    assert!(nested.rm("y").unwrap());
+    assert_eq!(names_at_root(&nested), ["w", "x"]);
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn rooted_views_forward_serde_values() {
@@ -139,6 +198,13 @@ fn rooted_views_forward_serde_values() {
         let w = table.write().unwrap();
         let root = w.rooted("data").unwrap();
         root.store_serde_value("s", &7i64).unwrap();
+        assert_eq!(root.load_serde_value::<i64>("s").unwrap(), Some(7));
+
+        match root.store_serde_value("", &8i64) {
+            Err(arbordb::AdbError::CannotAccess(refusal)) => assert_eq!(refusal, "cannot store a file at the root"),
+            other => panic!("expected the view's root refused, got {other:?}"),
+        }
+
         assert_eq!(root.load_serde_value::<i64>("s").unwrap(), Some(7));
         w.commit().unwrap();
     }
