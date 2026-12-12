@@ -309,8 +309,10 @@ pub(in crate::txn) fn cp_into(ctx: &mut Context, src: &APath, dst: &APath) -> Ad
     let copy = match deep_copy(ctx, src_akey, &mut written) {
         Ok(copy) => copy,
         Err(error) => {
+            // The copy's error says why the call failed: a removal that fails in turn (an engine failure)
+            // neither replaces it nor stops the removal of the other a-nodes.
             for akey in written {
-                ctx.remove_entry(akey)?;
+                let _ = ctx.remove_entry(akey);
             }
 
             return Err(error);
