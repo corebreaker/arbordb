@@ -11,7 +11,7 @@
 //! a value pushed onto a list — is one mutation, whatever the shape of the value: a refusal takes it back whole.
 
 use arbordb::{
-    data::{LeafMut, MapMut, OptMut, SeqMut},
+    data::{LeafMut, MapMut, OptMut, Scalar, SeqMut},
     entry::Entry,
     index::{IndexColumn, IndexDef, Nulls},
     path::VPath,
@@ -254,6 +254,44 @@ fn store_under_new_directories(table: &Table) {
     assert_eq!(r.find::<User>("by_age", &[]).unwrap(), [user(1, 30), user(2, 31)]);
 }
 
+/// Creates directories where `by_age`, over `users/*` with its `Null`s not distinct, selects them:
+/// a directory has no age, so the index refuses one while `nobody`, a user with no age, holds the `Null` key,
+/// and indexes one otherwise, which then refuses a user with no age in turn.
+fn mkdir_beside_an_ageless_user(table: &Table) {
+    {
+        let w = table.write().unwrap();
+        w.store("users/nobody", &ageless(1)).unwrap();
+        w.store("users/bob", &user(2, 40)).unwrap();
+        w.commit().unwrap();
+    }
+
+    let w = table.write().unwrap();
+
+    // `users/team` would hold the key of `nobody`, whether it is the directory asked for or one above it.
+    assert_refused(w.mkdir("users/team"));
+    assert_refused(w.mkdir("users/team/sub"));
+    assert_eq!(names(w.ls("users").unwrap()), ["bob", "nobody"]);
+
+    // A directory already there, and one the index does not select, are no refusal.
+    w.mkdir("users").unwrap();
+    w.mkdir("staging/team").unwrap();
+    assert_eq!(w.find::<User>("by_age", &[Scalar::Null]).unwrap(), [ageless(1)]);
+
+    // Once `nobody` is gone, `users/team` takes the `Null` key: a user with no age is refused in turn.
+    assert!(w.rm("users/nobody").unwrap());
+    w.mkdir("users/team/sub").unwrap();
+    assert_refused(w.store("users/nobody", &ageless(1)));
+    assert_eq!(names(w.ls("users").unwrap()), ["bob", "team"]);
+
+    w.commit().unwrap();
+
+    let r = table.read().unwrap();
+    assert_eq!(names(r.ls("users").unwrap()), ["bob", "team"]);
+    assert_eq!(names(r.ls("users/team").unwrap()), ["sub"]);
+    assert_eq!(names(r.ls("staging").unwrap()), ["team"]);
+    assert_eq!(r.find::<User>("by_age", &[]).unwrap(), [user(2, 40)]);
+}
+
 #[test]
 fn a_write_that_a_unique_index_refuses_changes_nothing() {
     let db = ArborDb::create_in_memory().unwrap();
@@ -283,6 +321,17 @@ fn a_store_that_a_unique_index_refuses_takes_back_the_directories_it_created() {
 }
 
 #[test]
+fn a_mkdir_that_a_unique_index_refuses_creates_nothing() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table
+        .create_index(&by_age("users/*").with_nulls(Nulls::NotDistinct))
+        .unwrap();
+
+    mkdir_beside_an_ageless_user(&table);
+}
+
+#[test]
 fn a_mutation_that_fails_on_its_own_under_a_unique_index_leaves_every_entity_indexed() {
     let db = ArborDb::create_in_memory().unwrap();
     let table = db.open_table("t").unwrap();
@@ -290,7 +339,8 @@ fn a_mutation_that_fails_on_its_own_under_a_unique_index_leaves_every_entity_ind
     seed(&table);
 
     // Each takes the entry of `bob` out of the index, then fails, though the index refuses nothing:
-    // a copy and a move of a missing value onto `bob`, and a store under `bob`, which is a file.
+    // a copy and a move of a missing value onto `bob`, a store under `bob`, which is a file,
+    // and a directory made at `bob`, or under him.
     let w = table.write().unwrap();
     assert!(matches!(
         w.cp("staging/missing", "users/bob"),
@@ -304,6 +354,8 @@ fn a_mutation_that_fails_on_its_own_under_a_unique_index_leaves_every_entity_ind
         w.store("users/bob/badge", &1_i64),
         Err(AdbError::CannotAccess(_))
     ));
+    assert!(matches!(w.mkdir("users/bob"), Err(AdbError::CannotAccess(_))));
+    assert!(matches!(w.mkdir("users/bob/badges"), Err(AdbError::CannotAccess(_))));
 
     // `bob` is as it was, and still indexed.
     assert_eq!(w.load::<User>("users/bob").unwrap(), Some(user(2, 40)));
@@ -383,6 +435,38 @@ fn a_refused_write_leaves_the_times_of_its_value() {
     assert_eq!(w.times("users/bob").unwrap(), times);
 }
 
+#[cfg(feature = "entry-timestamps")]
+#[test]
+fn a_refused_mkdir_leaves_the_times_of_the_directory_it_would_create_in() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table
+        .create_index(&by_age("users/*").with_nulls(Nulls::NotDistinct))
+        .unwrap();
+
+    {
+        let w = table.write().unwrap();
+        w.store("users/nobody", &ageless(1)).unwrap();
+        w.commit().unwrap();
+    }
+
+    let w = table.write().unwrap();
+    let times = w.times("users").unwrap();
+    assert!(times.is_some());
+
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    assert_refused(w.mkdir("users/team"));
+    assert_eq!(w.times("users").unwrap(), times);
+
+    // Once `nobody` has an age, the index admits the directory, and creating it changes them.
+    w.store("users/nobody", &user(1, 30)).unwrap();
+    let times = w.times("users").unwrap();
+
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    w.mkdir("users/team").unwrap();
+    assert_ne!(w.times("users").unwrap(), times);
+}
+
 /// The same writes on a protected database, by a user other than its master:
 /// each refused write leaves its values sealed, or awaiting their seal, as they were,
 /// so that her transaction commits, and a guest verifies every value it holds.
@@ -390,7 +474,11 @@ fn a_refused_write_leaves_the_times_of_its_value() {
 mod protected {
     use super::{by_age, by_lead_age, names, team, user, Team, User};
 
-    use arbordb::{index::IndexDef, ArborDb, Table};
+    use arbordb::{
+        index::{IndexDef, Nulls},
+        ArborDb,
+        Table,
+    };
 
     use std::path::Path;
 
@@ -465,5 +553,20 @@ mod protected {
         let r = guest.open_table("t").unwrap().read().unwrap();
         assert_eq!(names(r.ls("teams").unwrap()), ["blue", "red"]);
         assert_eq!(r.load::<User>("teams/blue/lead").unwrap(), Some(user(2, 31)));
+    }
+
+    #[test]
+    fn a_mkdir_that_a_unique_index_refuses_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.redb");
+        let index = by_age("users/*").with_nulls(Nulls::NotDistinct);
+        as_alice(&path, &[index], super::mkdir_beside_an_ageless_user);
+
+        let guest = ArborDb::open(&path).unwrap();
+        let r = guest.open_table("t").unwrap().read().unwrap();
+        assert_eq!(names(r.ls("users").unwrap()), ["bob", "team"]);
+        assert_eq!(names(r.ls("users/team").unwrap()), ["sub"]);
+        assert_eq!(r.load::<User>("users/bob").unwrap(), Some(user(2, 40)));
+        assert_eq!(r.load::<User>("users/nobody").unwrap(), None::<User>);
     }
 }
