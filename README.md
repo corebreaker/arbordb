@@ -446,8 +446,9 @@ Nothing is on by default.
   leaves every entity indexed as it was.
   One that a unique index refuses once applied — a `store`, a `cp`, a `mv` or a write through a mutable accessor —
   is taken back whole, with the entries it took out: it writes nothing, and fails with `AdbError::UniqueViolation`.
-  An operation of a mutable accessor may make several writes, though, and keeps those that applied before a refusal:
-  a `MapMut::insert` whose new value is refused leaves the entry cleared.
+  Each operation of a mutable accessor is one mutation, whatever the shape of the value it stores:
+  a `MapMut::insert`, an `OptMut::set` or a `SeqMut::push` puts the whole value in place in one write,
+  so that a refused one leaves the value as it was, and the index sees no state halfway through it.
 
 ---
 

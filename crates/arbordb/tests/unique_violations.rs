@@ -7,11 +7,11 @@
 //! A mutation that fails on its own, where a unique index may refuse it, is taken back the same way.
 //! Whatever the transaction commits, every entity it holds is indexed, and no two hold the same unique key.
 //!
-//! An operation of a mutable accessor may make several writes, each one mutation:
-//! a refusal takes back the refused one alone, and the writes the operation made before it stay, indexed.
+//! An operation of a mutable accessor that stores a whole value — a map entry inserted, an option set,
+//! a value pushed onto a list — is one mutation, whatever the shape of the value: a refusal takes it back whole.
 
 use arbordb::{
-    data::{LeafMut, MapMut, SeqMut},
+    data::{LeafMut, MapMut, OptMut, SeqMut},
     entry::Entry,
     index::{IndexColumn, IndexDef, Nulls},
     path::VPath,
@@ -153,42 +153,59 @@ fn write_duplicate_ages(table: &Table) {
     );
 }
 
-/// Writes through mutable accessors, in operations that make several writes, ages that another user holds:
-/// each refusal takes back the refused write alone, the writes the operation made before it stay, indexed,
-/// and the transaction commits what it wrote besides.
+/// Writes through mutable accessors, each in an operation that stores a whole value, ages that another entity holds:
+/// a map entry inserted and an option set where an age was, a user pushed onto an empty list of members,
+/// and a user set into the option that leads one. A user is a map, so storing one takes several writes of a cursor,
+/// which the operation makes one: the refusal takes it back whole, and the transaction commits what it wrote besides.
 fn write_duplicate_ages_through_accessors(table: &Table) {
     seed(table);
 
     {
         let w = table.write().unwrap();
         w.store("teams/red", &team(vec![user(1, 30)])).unwrap();
+        w.store("teams/green", &team(vec![user(6, 35), user(7, 36)])).unwrap();
         w.store("teams/blue", &team(Vec::new())).unwrap();
         w.commit().unwrap();
     }
 
     let w = table.write().unwrap();
     {
-        // A map entry cleared, then stored again: the clearing stays, and `bob` is indexed with no age.
+        // `bob` keeps his age, and his entry.
         let bob: MapMut<'_, i64> = w.fetch_mut("users/bob").unwrap().unwrap();
+        let optional: MapMut<'_, Option<i64>> = w.fetch_mut("users/bob").unwrap().unwrap();
+        let age: OptMut<'_, i64> = optional.get("age").unwrap().unwrap();
 
         assert_refused(bob.insert("age", &30));
-        assert_eq!(w.load::<User>("users/bob").unwrap(), Some(ageless(2)));
-        assert_eq!(w.find::<User>("by_age", &[]).unwrap(), [ageless(2), user(1, 30)]);
+        assert_refused(age.set(Some(&30)));
+        assert_eq!(w.load::<User>("users/bob").unwrap(), Some(user(2, 40)));
+        assert_eq!(w.find::<User>("by_age", &[]).unwrap(), [user(1, 30), user(2, 40)]);
 
-        // A value appended to a list, stored field by field: its object stays, and `blue` is indexed with no lead age.
+        // Each team keeps its members, its lead in the lead's place, and its entry: `blue`, with no lead, first.
         let blue: MapMut<'_, Vec<User>> = w.fetch_mut("teams/blue").unwrap().unwrap();
         let members: SeqMut<'_, User> = blue.get("members").unwrap().unwrap();
+        let green: MapMut<'_, Vec<Option<User>>> = w.fetch_mut("teams/green").unwrap().unwrap();
+        let lead: OptMut<'_, User> = green.get("members").unwrap().unwrap().get(0).unwrap().unwrap();
 
         assert_refused_by("by_lead_age", members.push(&user(2, 30)));
-        assert_eq!(w.load::<Team>("teams/blue").unwrap(), Some(team(vec![User::new()])));
+        assert_refused_by("by_lead_age", lead.set(Some(&user(2, 30))));
+        assert_eq!(w.load::<Team>("teams/blue").unwrap(), Some(team(Vec::new())));
+        assert_eq!(
+            w.load::<Team>("teams/green").unwrap(),
+            Some(team(vec![user(6, 35), user(7, 36)]))
+        );
         assert_eq!(
             w.find::<Team>("by_lead_age", &[]).unwrap(),
-            [team(vec![User::new()]), team(vec![user(1, 30)])]
+            [
+                team(Vec::new()),
+                team(vec![user(1, 30)]),
+                team(vec![user(6, 35), user(7, 36)])
+            ]
         );
 
-        // The accessors go on writing.
+        // The accessors go on writing: a lead set in place keeps the members after it.
         bob.insert("age", &41).unwrap();
         blue.insert("members", &vec![user(2, 31)]).unwrap();
+        lead.set(Some(&user(8, 37))).unwrap();
     }
 
     w.commit().unwrap();
@@ -196,10 +213,18 @@ fn write_duplicate_ages_through_accessors(table: &Table) {
     let r = table.read().unwrap();
     assert_eq!(r.load::<User>("users/bob").unwrap(), Some(user(2, 41)));
     assert_eq!(r.load::<Team>("teams/blue").unwrap(), Some(team(vec![user(2, 31)])));
+    assert_eq!(
+        r.load::<Team>("teams/green").unwrap(),
+        Some(team(vec![user(8, 37), user(7, 36)]))
+    );
     assert_eq!(r.find::<User>("by_age", &[]).unwrap(), [user(1, 30), user(2, 41)]);
     assert_eq!(
         r.find::<Team>("by_lead_age", &[]).unwrap(),
-        [team(vec![user(1, 30)]), team(vec![user(2, 31)])]
+        [
+            team(vec![user(1, 30)]),
+            team(vec![user(2, 31)]),
+            team(vec![user(8, 37), user(7, 36)])
+        ]
     );
 }
 
@@ -234,7 +259,7 @@ fn a_write_that_a_unique_index_refuses_changes_nothing() {
 }
 
 #[test]
-fn an_operation_through_an_accessor_keeps_the_writes_it_made_before_a_refused_one() {
+fn an_operation_through_an_accessor_that_a_unique_index_refuses_changes_nothing() {
     let db = ArborDb::create_in_memory().unwrap();
     let table = db.open_table("t").unwrap();
     table.create_index(&by_age("users/*")).unwrap();
@@ -305,20 +330,25 @@ fn a_value_left_with_no_age_is_refused_where_nulls_are_not_distinct() {
     assert_refused(w.store("users/team/x", &user(3, 30)));
     assert_eq!(names(w.ls("users").unwrap()), ["bob", "nobody"]);
 
-    // Through an accessor, `bob` would be left with no age either: removed, or cleared before an option is set.
+    // Through an accessor, `bob` would be left with no age either: removed, or cleared to `None`.
     {
         let bob: MapMut<'_, Option<i64>> = w.fetch_mut("users/bob").unwrap().unwrap();
 
         assert_refused(bob.remove("age"));
         assert_refused(bob.get("age").unwrap().unwrap().clear());
         assert_eq!(w.load::<User>("users/bob").unwrap(), Some(user(2, 40)));
+
+        // A new age replaces his in one write: the index sees no value without an age in between.
+        bob.insert("age", &Some(41)).unwrap();
+        bob.get("age").unwrap().unwrap().set(Some(&42)).unwrap();
+        assert_eq!(w.load::<User>("users/bob").unwrap(), Some(user(2, 42)));
     }
 
     w.commit().unwrap();
 
     let r = table.read().unwrap();
     assert_eq!(names(r.ls("users").unwrap()), ["bob", "nobody"]);
-    assert_eq!(r.find::<User>("by_age", &[]).unwrap(), [ageless(1), user(2, 40)]);
+    assert_eq!(r.find::<User>("by_age", &[]).unwrap(), [ageless(1), user(2, 42)]);
 }
 
 #[cfg(feature = "entry-timestamps")]
@@ -337,13 +367,14 @@ fn a_refused_write_leaves_the_times_of_its_value() {
     assert_refused(w.store("users/bob", &user(2, 30)));
     assert_eq!(w.times("users/bob").unwrap(), times);
 
-    // Through an accessor too, once its reads are recorded.
+    // Through an accessor too, once its reads are recorded: a scalar set, and an entry inserted.
     let bob: MapMut<'_, i64> = w.fetch_mut("users/bob").unwrap().unwrap();
     let age: LeafMut<'_, i64> = bob.get("age").unwrap().unwrap();
     let times = w.times("users/bob").unwrap();
 
     std::thread::sleep(std::time::Duration::from_millis(2));
     assert_refused(age.set(&30));
+    assert_refused(bob.insert("age", &30));
     assert_eq!(w.times("users/bob").unwrap(), times);
 }
 
@@ -396,7 +427,7 @@ mod protected {
     }
 
     #[test]
-    fn an_operation_through_an_accessor_keeps_the_writes_it_made_before_a_refused_one() {
+    fn an_operation_through_an_accessor_that_a_unique_index_refuses_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db.redb");
         as_alice(
@@ -411,7 +442,11 @@ mod protected {
         assert_eq!(r.load::<Team>("teams/blue").unwrap(), Some(team(vec![user(2, 31)])));
         assert_eq!(
             r.find::<Team>("by_lead_age", &[]).unwrap(),
-            [team(vec![user(1, 30)]), team(vec![user(2, 31)])]
+            [
+                team(vec![user(1, 30)]),
+                team(vec![user(2, 31)]),
+                team(vec![user(8, 37), user(7, 36)])
+            ]
         );
     }
 

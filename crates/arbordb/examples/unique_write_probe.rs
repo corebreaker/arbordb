@@ -5,7 +5,7 @@
 //! overwrites and stores of new users through `store`, ages set through the `LeafMut` of a mutable accessor
 //! and through its `OptMut`, and stores of an age that another user holds.
 //! A write that a unique index may refuse records what it overwrites, to take it back when the index refuses it;
-//! a write through an `OptMut` makes two such writes, since it clears the option before it sets it.
+//! a write through an `OptMut` replaces the option in one such write, as a `LeafMut` sets its scalar.
 //! The same writes on a table whose index is not unique, which refuses nothing and records nothing,
 //! set the baseline: the ratio of the two, taken within one run, holds from run to run.
 //!
