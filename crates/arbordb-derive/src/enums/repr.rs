@@ -74,8 +74,8 @@ impl EnumRepr {
         matches!(self, Self::Internal { .. })
     }
 
-    /// The top-of-`store` statements after `remove`: object-shape the vnode for the
-    /// tag-based reprs; leave it to each arm for `Untagged`.
+    /// The top-of-`store` statements after the vnode's place is vacated:
+    /// object-shape the vnode for the tag-based reprs; leave it to each arm for `Untagged`.
     pub(super) fn store_prelude(&self) -> TokenStream {
         match self {
             Self::Untagged => quote! {},

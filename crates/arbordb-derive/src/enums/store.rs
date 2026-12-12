@@ -6,6 +6,28 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Fields, Ident};
 
+/// The first statement of `store`: it vacates the place of the vnode at `at`,
+/// so that no field of another variant survives a change.
+///
+/// The vnode is removed, but an element of a list is replaced by a `Null` leaf instead,
+/// since removing it would shift the elements after it, and the variant would then land on the next one.
+/// Nothing is written where no element is yet, as in a list that `store` builds:
+/// the variant's first write there adds it.
+pub(super) fn vacate() -> TokenStream {
+    quote! {
+        if ::core::matches!(
+            ::arbordb::path::VPath::last(at),
+            ::core::option::Option::Some(::arbordb::path::Segment::Index(_))
+        ) {
+            if ::arbordb::access::Reader::exists_at(writer, at)? {
+                ::arbordb::access::Writer::put_scalar(writer, at, ::arbordb::data::Scalar::Null)?;
+            }
+        } else {
+            ::arbordb::access::Writer::remove(writer, at)?;
+        }
+    }
+}
+
 /// The `match self` store arm for one variant (External / Adjacent / Untagged;
 /// Internal is dispatched to [`internal_store_arm`]).
 pub(super) fn store_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {

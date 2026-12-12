@@ -7,7 +7,7 @@ use super::{
 };
 
 use crate::{
-    access::{replace, Reader, Writer},
+    access::{append, Reader, Writer},
     error::AdbResult,
     path::VPath,
 };
@@ -137,7 +137,7 @@ impl<'t, T: AData> SeqMut<'t, T> {
     pub fn push(&self, value: &T) -> AdbResult<()> {
         let at = self.base.child_index(self.len()? as u64);
 
-        replace(&self.writer, &at, value)
+        append(&self.writer, &at, value)
     }
 }
 

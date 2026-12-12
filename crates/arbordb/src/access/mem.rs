@@ -12,6 +12,8 @@
 //! or a second scalar at a leaf, written by a field that a flattened struct shadows (`NodeWrittenTwice`).
 //! A container of the wanted kind is kept instead, so that the fields of a flattened struct merge into its parent's.
 //! Removing a vnode lets the next write place another one there, as an enum does before it stores its variant.
+//! An enum at an element of a list puts a `Null` leaf there instead, which shifts no element after it:
+//! where an earlier write placed the element, that leaf is refused, as any second write at a vnode is.
 
 use super::{Reader, Writer};
 use crate::{

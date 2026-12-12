@@ -52,6 +52,7 @@ pub(crate) fn expand_enum(
     payload_beside_tag(&variants, &repr)?;
 
     let store_arms = variants.iter().map(|info| store::store_arm(info, &repr));
+    let vacate = store::vacate();
     let store_prelude = repr.store_prelude();
     let load_body = load_body(&variants, &repr, container, other_variant);
     let variant_names: Vec<String> = variants.iter().map(|info| info.tag().to_string()).collect();
@@ -72,7 +73,7 @@ pub(crate) fn expand_enum(
                 writer: &__W,
                 at: &::arbordb::path::VPath,
             ) -> ::arbordb::AdbResult<()> {
-                ::arbordb::access::Writer::remove(writer, at)?;
+                #vacate
                 #store_prelude
 
                 match self {
