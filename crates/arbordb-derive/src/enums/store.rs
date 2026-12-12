@@ -13,6 +13,10 @@ use syn::{Fields, Ident};
 /// since removing it would shift the elements after it, and the variant would then land on the next one.
 /// Nothing is written where no element is yet, as in a list that `store` builds:
 /// the variant's first write there adds it.
+///
+/// It is not the `access::replacement::vacate` of `arbordb`, which an accessor operation runs to offer its vnode:
+/// that one writes the `Null` leaf even where no element is yet, since its write carries the vnode on offer,
+/// which a cursor takes there.
 pub(super) fn vacate() -> TokenStream {
     quote! {
         if ::core::matches!(

@@ -129,6 +129,10 @@ fn offer<D: AData>(
 /// an element of a list is replaced by a `Null` leaf, so that the elements after it keep their index,
 /// and any other vnode removed. An element past the end of its list gets the `Null` leaf all the same,
 /// which the vnode stored there next replaces.
+///
+/// It is not the `vacate` that the derive puts at the top of an enum's `store` (`arbordb-derive`, `enums/store.rs`):
+/// where no element is yet, that one writes nothing, so that a builder accepts the variant written there next;
+/// this one writes the leaf all the same, since its write carries the vnode on offer, which a cursor takes there.
 fn vacate(writer: &dyn Writer, at: &VPath) -> AdbResult<()> {
     match at.last() {
         Some(Segment::Index(_)) => writer.put_scalar(at, Scalar::Null),
