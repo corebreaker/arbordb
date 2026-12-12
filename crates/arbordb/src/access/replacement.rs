@@ -111,7 +111,7 @@ mod tests {
     use super::*;
     use crate::{
         access::Reader,
-        data::{AMut, MapMut, OptMut, Scalar, SeqMut},
+        data::{AMut, LeafMut, MapMut, OptMut, Scalar, SeqMut},
         vnode::NodeKind,
     };
 
@@ -206,7 +206,15 @@ mod tests {
         // No offer is left pending once an operation is done.
         assert!(OFFER.with_borrow(Option::is_none));
 
-        drop((map, list, opt, shared));
+        // The writer reads back what the operations stored: through the accessors, and on its own.
+        let last: LeafMut<'_, i64> = list.get(2).unwrap().unwrap();
+        let xs = VPath::root().child_name("xs");
+
+        assert_eq!(last.get().unwrap(), 3);
+        assert_eq!(map.keys().unwrap(), ["n", "xs"]);
+        assert_eq!(shared.kind_at(&xs).unwrap(), Some(NodeKind::List));
+
+        drop((map, list, last, opt, shared));
 
         let value = Arc::into_inner(writer).unwrap().inner.into_value();
         let expected = Value::Node(BTreeMap::from([
