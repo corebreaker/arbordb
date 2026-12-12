@@ -671,6 +671,10 @@ impl WriteTxn {
     /// Copies the subtree at `src` to `dst` under fresh identities (a deep copy).
     /// Creates `dst`'s parent directories and replaces an existing `dst`. Errors if `src` or `dst` is the root,
     /// or if `dst` is `src` itself, a descendant or an ancestor of it.
+    ///
+    /// The copy checks `Access` on, and verifies, each a-node of `src` as it reaches it.
+    /// When one fails (a [`PermissionDenied`](AdbError::PermissionDenied) or [`Tampered`](AdbError::Tampered) error),
+    /// `dst` is left as it was, and no a-node copied before the failure is left behind.
     pub fn cp(&self, src: impl IntoArborPath, dst: impl IntoArborPath) -> AdbResult<()> {
         let src = src.into_arbor_path()?;
         let dst = dst.into_arbor_path()?;

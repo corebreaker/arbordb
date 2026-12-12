@@ -295,14 +295,34 @@ pub(in crate::txn) fn cp_into(ctx: &mut Context, src: &APath, dst: &APath) -> Ad
     #[cfg(feature = "permissions")]
     ctx.check(dst_parent, Rights::Modify)?;
 
-    if let Some(existing) = ctx.child(dst_parent, dst_name)? {
-        #[cfg(feature = "permissions")]
-        ctx.check_deletable(existing)?;
+    let existing = ctx.child(dst_parent, dst_name)?;
 
+    #[cfg(feature = "permissions")]
+    if let Some(existing) = existing {
+        ctx.check_deletable(existing)?;
+    }
+
+    // The copy checks `Access` on, and verifies, each a-node as it reaches it, so it may fail midway:
+    // it runs before the destination is deleted, which a failed copy then leaves as it was,
+    // and takes back the a-nodes it wrote, which nothing links yet.
+    let mut written = Vec::new();
+    let copy = match deep_copy(ctx, src_akey, &mut written) {
+        Ok(copy) => copy,
+        Err(error) => {
+            // The copy's error says why the call failed: a removal that fails in turn (an engine failure)
+            // neither replaces it nor stops the removal of the other a-nodes.
+            for akey in written {
+                let _ = ctx.remove_entry(akey);
+            }
+
+            return Err(error);
+        }
+    };
+
+    if let Some(existing) = existing {
         cascade_delete(ctx, existing)?;
     }
 
-    let copy = deep_copy(ctx, src_akey)?;
     link_child(ctx, dst_parent, dst_name, copy)?;
 
     Ok(())
@@ -450,7 +470,10 @@ pub(in crate::txn) fn cascade_delete(ctx: &mut Context, akey: AKey) -> AdbResult
 
 /// Deep-copies a-node `akey` (a file's blob verbatim, a directory recursively) under
 /// a freshly generated key, returning that key.
-pub(in crate::txn) fn deep_copy(ctx: &mut Context, akey: AKey) -> AdbResult<AKey> {
+///
+/// Pushes each fresh key onto `written` once its a-node is written, the children of a directory before it,
+/// so that a caller can take back a copy that fails midway.
+pub(in crate::txn) fn deep_copy(ctx: &mut Context, akey: AKey, written: &mut Vec<AKey>) -> AdbResult<AKey> {
     #[cfg(feature = "permissions")]
     ctx.check(akey, Rights::Access)?;
 
@@ -479,12 +502,14 @@ pub(in crate::txn) fn deep_copy(ctx: &mut Context, akey: AKey) -> AdbResult<AKey
         EntryKind::Dir => {
             let mut copied = BTreeMap::new();
             for (name, child) in ctx.dir_children(akey)? {
-                copied.insert(name, deep_copy(ctx, child)?);
+                copied.insert(name, deep_copy(ctx, child, written)?);
             }
 
             put_dir(ctx, fresh, &copied)?;
         }
     }
+
+    written.push(fresh);
 
     Ok(fresh)
 }
