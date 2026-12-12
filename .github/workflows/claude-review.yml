@@ -76,6 +76,14 @@ jobs:
             from its first update to its last.
             The French that `CLAUDE.md` asks for is for the conversation with the user only, never for GitHub.
 
+            Work in the foreground until the review is posted:
+            never start a command, a task or an agent in the background, and never end your turn to wait for one.
+            This session ends as soon as you stop answering, and nothing that runs in the background can resume it:
+            the review would never be posted.
+            Do not run the tests or a build either, since CircleCI runs them on every push:
+            `gh pr view ${{ github.event.issue.number }} --json statusCheckRollup` tells their state as it stands,
+            and a check still running is no reason to wait.
+
             Review PR #${{ github.event.issue.number }}:
 
             1. Fetch the full diff via `gh pr diff ${{ github.event.issue.number }}` and the
@@ -213,6 +221,14 @@ jobs:
             the review, its inline comments, and the progress comment you keep updated while you work,
             from its first update to its last.
             The French that `CLAUDE.md` asks for is for the conversation with the user only, never for GitHub.
+
+            Work in the foreground until the review is posted:
+            never start a command, a task or an agent in the background, and never end your turn to wait for one.
+            This session ends as soon as you stop answering, and nothing that runs in the background can resume it:
+            the review would never be posted.
+            Do not run the tests or a build either, since CircleCI runs them on every push:
+            `gh pr view ${{ github.event.issue.number }} --json statusCheckRollup` tells their state as it stands,
+            and a check still running is no reason to wait.
 
             Review PR #${{ github.event.issue.number }}:
 
