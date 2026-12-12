@@ -5,7 +5,7 @@ use super::super::{IndexQuery, WriteTxn};
 use crate::{
     data::{AData, AMut, ARef, AValue, Scalar},
     entry::{Entry, EntryKind},
-    error::AdbResult,
+    error::{AdbError, AdbResult},
     export::{JsonExporter, YamlExporter},
     path::{APath, IntoArborPath, IntoValuePath},
     Value,
@@ -17,7 +17,16 @@ use crate::acl::{AclClass, Rights};
 #[cfg(feature = "entry-timestamps")]
 use crate::inode::NodeTimestamps;
 
+/// The refusal of a file stored at the view's root, as [`WriteTxn`] refuses one at the table's.
+const STORE_AT_ROOT: &str = "cannot store a file at the root";
+
 /// A [`WriteTxn`] whose access paths are relative to a fixed root.
+///
+/// The view's root is to it what the table's root is to its transaction:
+/// the empty path addresses it, and a write that would replace, remove or relink it is refused,
+/// with the error the transaction gives for the table's root.
+/// Through a view, its whole subtree could otherwise be destroyed by one call,
+/// and the view left with no root to resolve its paths under.
 pub struct RootedWrite<'a> {
     /// The transaction every path is forwarded to.
     txn:  &'a WriteTxn,
@@ -46,24 +55,25 @@ impl<'a> RootedWrite<'a> {
         })
     }
 
-    /// Stores a typed value as a file at `path` (relative to the root).
+    /// Stores a typed value as a file at `path` (relative to the root). Errors if `path` is the view's root.
     pub fn store<T: AData>(&self, path: impl IntoArborPath, value: &T) -> AdbResult<()> {
-        self.txn.store(self.absolute(path)?, value)
+        self.txn.store(self.below_root(path, STORE_AT_ROOT)?, value)
     }
 
-    /// Stores a dynamic [`Value`] at `path` (relative to the root).
+    /// Stores a dynamic [`Value`] at `path` (relative to the root). Errors if `path` is the view's root.
     pub fn store_value(&self, path: impl IntoArborPath, value: &Value) -> AdbResult<()> {
-        self.txn.store_value(self.absolute(path)?, value)
+        self.txn.store_value(self.below_root(path, STORE_AT_ROOT)?, value)
     }
 
     /// Stores any [`serde::Serialize`] value at `path` (relative to the root).
+    /// Errors if `path` is the view's root.
     #[cfg(feature = "serde")]
     pub fn store_serde_value<T: serde::Serialize + ?Sized>(
         &self,
         path: impl IntoArborPath,
         value: &T,
     ) -> AdbResult<()> {
-        self.txn.store_serde_value(self.absolute(path)?, value)
+        self.txn.store_serde_value(self.below_root(path, STORE_AT_ROOT)?, value)
     }
 
     /// Creates the directory at `path` (relative to the root) and any ancestors.
@@ -72,18 +82,27 @@ impl<'a> RootedWrite<'a> {
     }
 
     /// Removes the a-node at `path` (relative to the root). Reports if it existed.
+    /// Errors if `path` is the view's root.
     pub fn rm(&self, path: impl IntoArborPath) -> AdbResult<bool> {
-        self.txn.rm(self.absolute(path)?)
+        self.txn.rm(self.below_root(path, "cannot remove the root")?)
     }
 
     /// Moves `src` to `dst` (both relative to the root), keeping its identity.
+    /// Errors if `src` or `dst` is the view's root, or as [`WriteTxn::mv`] does.
     pub fn mv(&self, src: impl IntoArborPath, dst: impl IntoArborPath) -> AdbResult<()> {
-        self.txn.mv(self.absolute(src)?, self.absolute(dst)?)
+        let src = self.below_root(src, "cannot move the root")?;
+        let dst = self.below_root(dst, "cannot move onto the root")?;
+
+        self.txn.mv(src, dst)
     }
 
     /// Deep-copies the subtree at `src` to `dst` (both relative to the root).
+    /// Errors if `src` or `dst` is the view's root, or as [`WriteTxn::cp`] does.
     pub fn cp(&self, src: impl IntoArborPath, dst: impl IntoArborPath) -> AdbResult<()> {
-        self.txn.cp(self.absolute(src)?, self.absolute(dst)?)
+        let src = self.below_root(src, "cannot copy the root")?;
+        let dst = self.below_root(dst, "cannot copy onto the root")?;
+
+        self.txn.cp(src, dst)
     }
 
     /// Opens a write accessor over the file at `path` (relative to the root).
@@ -181,6 +200,17 @@ impl<'a> RootedWrite<'a> {
     /// Resolves `path` against this view's root into an absolute access path.
     fn absolute(&self, path: impl IntoArborPath) -> AdbResult<APath> {
         Ok(self.root.join(&path.into_arbor_path()?))
+    }
+
+    /// Resolves `path` as [`absolute`](Self::absolute) does,
+    /// but refuses the view's own root with `refusal`, as the transaction refuses the table's.
+    fn below_root(&self, path: impl IntoArborPath, refusal: &str) -> AdbResult<APath> {
+        let path = path.into_arbor_path()?;
+        if path.is_root() {
+            return Err(AdbError::CannotAccess(String::from(refusal)));
+        }
+
+        Ok(self.root.join(&path))
     }
 }
 

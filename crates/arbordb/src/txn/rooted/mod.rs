@@ -9,6 +9,9 @@
 //! (the root is a path prefix, not a cached key), so a view stays correct even as
 //! the tree under `root` is created or replaced.
 //!
+//! A write view refuses to store a file at its own root, to remove it, and to move or copy onto or from it,
+//! as its transaction refuses the table's root: the view would otherwise be left with no root to work under.
+//!
 //! A view borrows its transaction, so it must be dropped before the transaction
 //! is committed. Views nest: `rooted` again to descend further.
 
