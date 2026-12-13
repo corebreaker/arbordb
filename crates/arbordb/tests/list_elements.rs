@@ -241,7 +241,8 @@ fn shapes() -> [Shape; 4] {
     [
         Shape::Line(1),
         Shape::Rect {
-            w: 2, h: 3
+            w: 2,
+            h: 3,
         },
         Shape::Dot,
         Shape::Line(4),
@@ -257,7 +258,8 @@ fn an_option_set_or_cleared_at_an_element_of_a_list_through_fetch_mut_replaces_t
     // A scalar, a derived struct and a derived enum: each takes the place of the element, whose fields go with it,
     // and `None` then takes its place in turn, at the first, a middle and the last element alike.
     let rect = Shape::Rect {
-        w: 9, h: 9
+        w: 9,
+        h: 9,
     };
 
     assert_options_replaced_in_place_through_a_cursor(&w, &[1_i64, 2, 3, 4], &20);
@@ -265,7 +267,8 @@ fn an_option_set_or_cleared_at_an_element_of_a_list_through_fetch_mut_replaces_t
         &w,
         &points(),
         &Point {
-            x: 0, y: 0
+            x: 0,
+            y: 0,
         },
     );
     assert_options_replaced_in_place_through_a_cursor(&w, &shapes(), &Shape::Dot);
@@ -290,14 +293,16 @@ fn an_option_set_or_cleared_at_an_element_of_a_list_through_a_writer_of_ones_own
     // The writer is asked to put a `Null` leaf in place of the element, then to store the value over it,
     // so that no element moves.
     let rect = Shape::Rect {
-        w: 9, h: 9
+        w: 9,
+        h: 9,
     };
 
     assert_options_replaced_in_place_through_a_writer_of_ones_own(&[1_i64, 2, 3, 4], &20);
     assert_options_replaced_in_place_through_a_writer_of_ones_own(
         &points(),
         &Point {
-            x: 0, y: 0
+            x: 0,
+            y: 0,
         },
     );
     assert_options_replaced_in_place_through_a_writer_of_ones_own(&shapes(), &Shape::Dot);
@@ -316,7 +321,8 @@ fn a_derived_enum_stored_at_an_element_of_a_list_replaces_it_whole_in_its_place(
         (
             0,
             Shape::Rect {
-                w: 5, h: 6
+                w: 5,
+                h: 6,
             },
         ),
         (1, Shape::Line(7)),

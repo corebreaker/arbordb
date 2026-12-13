@@ -93,12 +93,12 @@ fn a_field_that_a_flattened_struct_shadows_is_refused_when_stored_and_writes_not
     let after = ShadowAfter {
         a:     1,
         inner: Inner {
-            a: 2
+            a: 2,
         },
     };
     let before_own = ShadowBefore {
         inner: Inner {
-            a: 2
+            a: 2,
         },
         a:     1,
     };
@@ -115,7 +115,7 @@ fn a_field_that_a_flattened_struct_shadows_is_refused_when_stored_and_writes_not
         a:     1,
         inner: Outer {
             a: Inner {
-                a: 2
+                a: 2,
             },
         },
     };
@@ -133,7 +133,7 @@ fn a_field_may_share_its_name_with_a_field_of_a_nested_struct_or_a_tag_with_noth
     let nested = Nested {
         a:     1,
         inner: Inner {
-            a: 2
+            a: 2,
         },
     };
 
@@ -142,7 +142,7 @@ fn a_field_may_share_its_name_with_a_field_of_a_nested_struct_or_a_tag_with_noth
 
     // A tag beside fields named apart from it keeps both, whatever the variant.
     let named = Internal::Named {
-        a: 3
+        a: 3,
     };
 
     for (name, value) in [("named", named), ("tuple", Internal::Tuple(4, 5))] {

@@ -1,6 +1,9 @@
 //! `BTreeMap<String, T>` as `AData`: an object vnode with one `T` vnode per entry.
+//!
+//! Stored over an object that holds a field it does not, it clears that object first, so that no such field survives.
 
 use super::{
+    clear::clear_container,
     refs::{AIdentifiable, AMut, ARef},
     AData,
     NodeEncoder,
@@ -20,6 +23,13 @@ impl<T: AData> AData for BTreeMap<String, T> {
 
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
         writer.ensure_container(at, false)?;
+
+        // An object already there is kept, with its fields: one that holds a field `self` does not is cleared,
+        // so that no such field survives.
+        if writer.keys_at(at)?.iter().any(|name| !self.contains_key(name)) {
+            clear_container(writer, at, false)?;
+        }
+
         for (name, value) in self {
             value.store(writer, &at.child_name(name))?;
         }

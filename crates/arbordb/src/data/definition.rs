@@ -24,7 +24,20 @@ pub trait AData: Sized {
     /// Read accessor produced by `ReadTxn::fetch` (an `ArborXxx` or [`Leaf`](super::Leaf)).
     type Ref<'t>: ARef<'t>;
 
-    /// Writes `self` into the subtree rooted at `at`.
+    /// Writes `self` at `at`, through `writer`, in place of the vnode there, if any.
+    ///
+    /// A scalar, `None` and a derived enum take the place of that vnode whole, and so do a list and a map:
+    /// one that finds a container of its kind there, holding more than it stores, clears it first,
+    /// so that none of the elements past its length, nor of the fields it does not hold, survives.
+    /// A derived struct writes its fields into the object there, and leaves the others,
+    /// as the fields of a flattened struct merge into the object of its parent ([`AFlatten`](super::AFlatten)):
+    /// a field of another name keeps its vnode, and so does a field that the struct skips (`skip_store_if`).
+    /// To put a struct in place of a vnode whole, vacate the place first: remove the vnode,
+    /// or put a `Null` leaf in place of an element of a list, which keeps its index,
+    /// as [`OptMut::set`](super::OptMut::set) and [`MapMut::insert`](super::MapMut::insert) do.
+    ///
+    /// Building a value for `WriteTxn::store`, a list or a map that would clear a container another field stored
+    /// is refused, as any write that would replace a vnode an earlier write placed, and nothing is written.
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()>;
 
     /// Reconstructs a value from the subtree rooted at `at`.

@@ -35,7 +35,7 @@ fn alice() -> Member {
         team:      String::from("eng"),
         email:     String::from("alice@example.io"),
         role:      Role::Lead {
-            reports: 3
+            reports: 3,
         },
     }
 }

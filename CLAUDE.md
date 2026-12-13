@@ -72,14 +72,15 @@ Convenience scripts (`cargo do <name>`, needs `cargo-run-script`; `gc` needs `ca
 ## Code style
 
 The style is **hand-formatted and airy**; `cargo +nightly fmt` is the only formatter (never stable `cargo fmt` —
-it would silently undo alignment and struct-literal expansion). Rules rustfmt alone does not enforce:
+it would silently undo alignment and struct-literal expansion). The nightly formatter expands every struct literal,
+one field per line, even a short one (`struct_lit_single_line = false`, `struct_lit_width = 0`).
+Rules rustfmt alone does not enforce:
 
 - **Field alignment:** in struct/enum definitions, struct-variant literals, and constructor calls with ≥ 2 named fields,
   pad names so types/values form a column (`path:     VPath`, `expected: &'static str`).
 - **Statement groups:** separate logical groups with a blank line — after a guard/early-return,
   before a trailing `Ok(…)` or a final expression inside a long match arm,
   between a "header" block and a following loop.
-- **Struct literals always expanded** (one field per line), even when short.
 - **Import order:** `use crate::…` block first, then a blank line, then third-party/std.
   Order within a block is semantic, not alphabetical.
 - **One concept per file.** Large modules become a directory + `mod.rs` that only declares sub-mods and re-exports.
@@ -260,6 +261,14 @@ Deferred to the end: the benchmark-comparison tool.
   of each flattened type, so a misuse fails to compile. A scalar, a list, an `Option` (`None` is a `Null` leaf),
   an enum (its store clears the vnode) or a map (its load takes every field) given `AFlatten`
   would let `store` drop the parent's other fields again.
+- **`AData::store` takes the place of what it finds, but a struct writes into it.**
+  A scalar, `None` and an enum replace the vnode at their path, and so do a list and a map:
+  `ensure_container` keeps a container of their kind, with what it holds,
+  so one that holds more than they store — elements past their length, fields they do not hold — is cleared first
+  (`data/clear.rs`: a `Null` leaf, then an empty container), which the builder refuses where an earlier write placed it.
+  A derived struct writes its fields into the object there, and leaves the others,
+  since the fields of a flattened struct merge into its parent's object.
+  A new container type's `store` must clear what it would not write over; only an `AFlatten` type may merge.
 - **The zero-copy win is on reads; a same-width scalar overwrite skips re-encoding.**
   A one-shot read, through a `ReadTxn`, a `WriteTxn` or a mutable accessor alike, borrows the redb page in place;
   only `fetch` (whose accessor outlives the transaction)

@@ -72,22 +72,22 @@ struct ScreamingKebabFields {
 #[test]
 fn rename_all_struct_casings_round_trip() {
     roundtrip(LowerFields {
-        full_name: 1
+        full_name: 1,
     });
     roundtrip(UpperFields {
-        full_name: 2
+        full_name: 2,
     });
     roundtrip(PascalFields {
-        full_name: 3
+        full_name: 3,
     });
     roundtrip(ScreamingSnakeFields {
-        full_name: 4
+        full_name: 4,
     });
     roundtrip(KebabFields {
-        full_name: 5
+        full_name: 5,
     });
     roundtrip(ScreamingKebabFields {
-        full_name: 6
+        full_name: 6,
     });
 }
 
@@ -216,7 +216,7 @@ enum DocumentedVariant {
 #[test]
 fn non_arbor_attributes_are_ignored() {
     roundtrip(DocumentedField {
-        value: 3
+        value: 3,
     });
     roundtrip(DocumentedVariant::Unit);
     roundtrip(DocumentedVariant::Payload(4));
@@ -240,10 +240,10 @@ struct CamelUnderscoreEdges {
 #[test]
 fn rename_all_handles_empty_underscore_segments() {
     roundtrip(PascalUnderscoreEdges {
-        a__b: 1
+        a__b: 1,
     });
     roundtrip(CamelUnderscoreEdges {
-        __: 2
+        __: 2,
     });
 }
 
@@ -296,6 +296,6 @@ struct Batch<T, const N: usize> {
 #[test]
 fn a_const_generic_parameter_round_trips() {
     roundtrip(Batch::<i64, 3> {
-        items: vec![1, 2, 3]
+        items: vec![1, 2, 3],
     });
 }

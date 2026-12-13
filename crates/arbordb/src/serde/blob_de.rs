@@ -24,7 +24,7 @@ pub(super) fn from_blob<T: DeserializeOwned>(blob: &[u8]) -> AdbResult<T> {
     let archived = ArchivedValue::new(blob)?;
 
     T::deserialize(BlobDeserializer {
-        node: archived.root()
+        node: archived.root(),
     })
 }
 
@@ -166,7 +166,7 @@ impl<'de, 'a> SeqAccess<'de> for SeqReader<'a> {
         self.index += 1;
 
         seed.deserialize(BlobDeserializer {
-            node: child
+            node: child,
         })
         .map(Some)
     }
@@ -199,7 +199,7 @@ impl<'de, 'a> MapAccess<'de> for MapReader<'a> {
         self.index += 1;
 
         seed.deserialize(MapKeyDeserializer {
-            key: name
+            key: name,
         })
         .map(Some)
     }
@@ -208,7 +208,7 @@ impl<'de, 'a> MapAccess<'de> for MapReader<'a> {
         let child = self.value.take().expect("next_value_seed follows next_key_seed");
 
         seed.deserialize(BlobDeserializer {
-            node: child
+            node: child,
         })
     }
 
@@ -338,7 +338,7 @@ impl<'de, 'a> EnumAccess<'de> for EnumReader<'a> {
         Ok((
             variant,
             VariantReader {
-                payload: self.payload
+                payload: self.payload,
             },
         ))
     }
@@ -455,14 +455,14 @@ mod tests {
     fn a_float_map_key_is_parsed() {
         assert_eq!(
             f32::deserialize(MapKeyDeserializer {
-                key: "1.5"
+                key: "1.5",
             })
             .unwrap(),
             1.5
         );
         assert_eq!(
             f64::deserialize(MapKeyDeserializer {
-                key: "2.5"
+                key: "2.5",
             })
             .unwrap(),
             2.5
@@ -473,7 +473,7 @@ mod tests {
     fn a_malformed_map_key_is_rejected() {
         assert!(
             u32::deserialize(MapKeyDeserializer {
-                key: "not-a-number"
+                key: "not-a-number",
             })
             .is_err()
         );

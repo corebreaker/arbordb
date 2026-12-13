@@ -16,12 +16,12 @@ use super::AData;
 /// - a scalar or a list would replace the object, and the parent's other fields with it;
 /// - an `Option` stores its `None` as a `Null` leaf, which would replace the object too;
 /// - an enum clears its vnode before it stores a variant, so that a single variant survives a change;
-/// - a map loads every field of the object as one of its entries, the parent's included.
+/// - a map clears the object that holds the parent's fields, and loads every field of the object as one of its entries.
 ///
 /// The derive leaves out a type that `from` / `into` / `try_from` store as another one,
 /// whatever that other type: such a type may implement it by hand, as may a hand-written [`AData`] type,
 /// if it keeps the contract above.
-/// Only a breach that would replace the object with a vnode of another kind is caught, and only by `store`:
+/// Only a breach that would replace the object, or clear it, is caught, and only by `store`:
 /// the in-memory writer that builds the value refuses a write that would replace a container an earlier write placed.
 ///
 /// The fields of a flattened struct share the object of its parent, which holds one vnode per name.

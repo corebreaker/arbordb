@@ -80,7 +80,7 @@ where
             }
 
             return Err(AdbError::FeatureRequired {
-                feature: name
+                feature: name,
             });
             // no-coverage:stop
         }

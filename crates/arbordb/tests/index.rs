@@ -277,7 +277,7 @@ fn subscriber(name: &str, email: Option<&str>) -> Subscriber {
 
 fn early_subscriber(name: &str) -> EarlySubscriber {
     EarlySubscriber {
-        name: name.into()
+        name: name.into(),
     }
 }
 

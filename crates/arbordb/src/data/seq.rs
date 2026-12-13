@@ -1,6 +1,9 @@
 //! `Vec<T>` as `AData`: a list vnode with one `T` vnode per element.
+//!
+//! Stored over a list that holds more elements, it clears that list first, so that none past its length survives.
 
 use super::{
+    clear::clear_container,
     refs::{AIdentifiable, AMut, ARef},
     AData,
     NodeEncoder,
@@ -20,6 +23,13 @@ impl<T: AData> AData for Vec<T> {
 
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
         writer.ensure_container(at, true)?;
+
+        // A list already there is kept, with its elements: one that holds more than `self` is cleared,
+        // so that none of the elements past its length survives.
+        if writer.len_at(at)? > self.len() {
+            clear_container(writer, at, true)?;
+        }
+
         for (index, item) in self.iter().enumerate() {
             item.store(writer, &at.child_index(index as u64))?;
         }

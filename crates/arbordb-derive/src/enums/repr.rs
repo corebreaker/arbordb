@@ -49,7 +49,7 @@ impl EnumRepr {
                 content: content.to_string(),
             }),
             (Some(tag), None, false) => Ok(Self::Internal {
-                tag: tag.to_string()
+                tag: tag.to_string(),
             }),
             // no-coverage:start — attribute-validation error (invalid input never compiles)
             (None, Some(_), false) => Err(Error::new(name.span(), "`content` requires `tag`")),
@@ -91,7 +91,8 @@ impl EnumRepr {
         match self {
             Self::External | Self::Untagged => quote! {},
             Self::Adjacent {
-                tag, ..
+                tag,
+                ..
             }
             | Self::Internal {
                 tag,
@@ -136,7 +137,8 @@ impl EnumRepr {
         match self {
             Self::External => quote! { at.child_name(#variant_tag) },
             Self::Adjacent {
-                content, ..
+                content,
+                ..
             } => quote! { at.child_name(#content) },
             Self::Untagged => quote! { at.clone() },
             Self::Internal {
@@ -157,7 +159,8 @@ impl EnumRepr {
                     })?;
             },
             Self::Adjacent {
-                tag, ..
+                tag,
+                ..
             }
             | Self::Internal {
                 tag,
@@ -173,7 +176,8 @@ impl EnumRepr {
         match self {
             Self::External => quote! { at.child_name(tag.as_str()) },
             Self::Adjacent {
-                content, ..
+                content,
+                ..
             } => quote! { at.child_name(#content) },
             Self::Internal {
                 ..
@@ -194,7 +198,8 @@ impl EnumRepr {
                     })
             },
             Self::Adjacent {
-                tag, ..
+                tag,
+                ..
             }
             | Self::Internal {
                 tag,
