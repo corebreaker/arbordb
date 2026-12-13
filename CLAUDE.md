@@ -157,6 +157,8 @@ whether the variant holds it or flattens a struct that does, an adjacent `conten
 A field of a struct variant takes the attributes of a field of a struct; an element of a tuple variant,
 stored at its position among those the variant stores, takes all but `rename`, `alias` and `flatten`,
 and `skip_store_if` only as the last element the variant stores.
+A type stored as another one (`from` / `into` / `try_from`) takes no other attribute but `bound`,
+and its variants and fields take none: the other type is stored and loaded in its place.
 A partial write that overwrites a scalar with one of the same byte width patches the blob's bytes in place
 (no decode, no re-encode); any other partial write re-encodes and rewrites the file blob,
 unless it would change nothing (a container already in place, a vnode put in place of an equal one,

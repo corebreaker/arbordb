@@ -6,8 +6,8 @@ use crate::{attr::ContainerAttrs, generics::Generics, accessors, convert, data, 
 use quote::format_ident;
 use syn::{ext::IdentExt, Data, DeriveInput, Result as SynResult};
 
-/// Dispatches on the input's shape (delegated conversion, struct, or enum; unions
-/// rejected). Generics are supported via [`Generics`].
+/// Dispatches on the input's shape (delegated conversion, whatever the shape, struct, or enum;
+/// other unions rejected). Generics are supported via [`Generics`].
 pub(super) fn expand(input: &DeriveInput) -> SynResult<proc_macro2::TokenStream> {
     let container = ContainerAttrs::parse(&input.attrs)?;
     let generics = Generics::analyze(&input.generics, container.bound());

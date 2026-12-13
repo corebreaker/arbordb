@@ -155,6 +155,9 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 - **Presence:** `skip`, `skip_store`, `skip_load`, `skip_store_if = "path"`, `default` / `default = "path"`.
 - **Custom (de)serialization:** `with = "module"`, `store_with = "path"`, `load_with = "path"`.
 - **Whole-type conversion:** `from = "T"`, `into = "T"`, `try_from = "T"`.
+  A `T` is stored and loaded in place of the type, which takes no other attribute but `bound`:
+  `rename_all`, `tag`, `content`, `untagged`, `expecting` and `index` fail to compile on it,
+  as any attribute does on one of its variants or fields, a misspelled one included.
 - **Enum representation:** external (default), `tag = "..."` (internal), `tag` + `content` (adjacent), `untagged`, 
   plus a variant `other` catch-all and `expecting = "..."`.
 - **Generics:** supported, with an optional `bound = "..."`.
