@@ -6,13 +6,16 @@
 //! opened before the change.
 //!
 //! A mutable accessor checks what a `load` checks: each read through it needs `Access` on its value,
-//! as each write through it needs `Modify`, whatever accessor it is.
+//! as each write through it needs `Modify`, whatever accessor it is,
+//! and a value stored through it with `access::store` needs `Modify` before any of it is stored.
 
 #![cfg(feature = "permissions")]
 
 use arbordb::{
+    access::{self, Reader, Writer},
     acl::{AclClass, Rights},
-    data::{LeafMut, MapMut, SeqMut},
+    data::{AData, AIdentifiable, AMut, LeafMut, Map, MapMut, SeqMut},
+    path::VPath,
     AdbError,
     AdbResult,
     ArborDb,
@@ -22,6 +25,7 @@ use redb::{Database, ReadableTable, TableDefinition};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// The data table backing the `"t"` table — an `AKey` (`u128`) to an entry blob.
@@ -344,6 +348,77 @@ fn a_read_through_a_mutable_accessor_is_refused_on_a_value_whose_own_acl_denies_
     let open: LeafMut<'_, i64> = w.fetch_mut("shared/open").unwrap().unwrap();
     assert_eq!(open.get().unwrap(), 9);
     assert_denied(open.set(&0));
+}
+
+/// A mutable accessor of the test's own, which keeps the writer `fetch_mut` opens it on.
+struct Raw<'t> {
+    /// The writer of the accessor, the cursor of `fetch_mut`.
+    writer: Arc<dyn Writer + 't>,
+    /// The path the accessor was opened at, the root of the value.
+    base:   VPath,
+}
+
+impl AIdentifiable for Raw<'_> {
+    fn path(&self) -> &VPath {
+        &self.base
+    }
+}
+
+impl<'t> AMut<'t> for Raw<'t> {
+    fn open(writer: Arc<dyn Writer + 't>, base: VPath) -> Self {
+        Self {
+            writer,
+            base,
+        }
+    }
+}
+
+/// A value that a refusal keeps from being stored: its `store` is never reached.
+struct Unreached;
+
+impl AData for Unreached {
+    type Mut<'t> = MapMut<'t, i64>;
+    type Ref<'t> = Map<'t, i64>;
+
+    fn store<W: Writer>(&self, _: &W, _: &VPath) -> AdbResult<()> {
+        unreachable!("a value its principal may not change is refused before it is stored")
+    }
+
+    fn load<R: Reader>(_: &R, _: &VPath) -> AdbResult<Self> {
+        unreachable!("only stored")
+    }
+}
+
+#[test]
+fn a_value_stored_with_access_store_is_refused_before_it_is_stored_without_the_right_to_change_its_file() {
+    let (_dir, path) = tmp_db();
+    create_with_users(&path);
+
+    // Alice's map, which Bob may read though not change, and her hidden one, which he may not even read.
+    {
+        let alice = open_as(&path, "alice");
+        let w = alice.open_table("t").unwrap().write().unwrap();
+        for name in ["shared/map", "shared/hidden"] {
+            w.store(name, &BTreeMap::from([(String::from("key"), 1i64)])).unwrap();
+        }
+
+        w.set_acl("shared/hidden", AclClass::Other, Rights::None).unwrap();
+        w.commit().unwrap();
+    }
+
+    // `access::store` takes a copy of the file's entry for a write: Bob is refused the right to change either file
+    // before the value is stored, whatever right short of it he holds.
+    let bob = open_as(&path, "bob");
+    let w = bob.open_table("t").unwrap().write().unwrap();
+    for name in ["shared/map", "shared/hidden"] {
+        let raw: Raw<'_> = w.fetch_mut(name).unwrap().unwrap();
+        let refused = access::store(&raw.writer, &VPath::root(), &Unreached);
+
+        assert!(
+            matches!(&refused, Err(AdbError::PermissionDenied(message)) if message.starts_with("Modify")),
+            "expected `Modify` refused on '{name}', got {refused:?}"
+        );
+    }
 }
 
 #[test]

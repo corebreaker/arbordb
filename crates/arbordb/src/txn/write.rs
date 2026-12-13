@@ -297,11 +297,13 @@ impl WriteTxn {
     ///
     /// It finds the file as a read through the accessor does, given the accessor's `hint`
     /// (see [`read_value_at`](Self::read_value_at)), but records no access of it: the copy is taken for a write.
-    /// Under `permissions`, the principal must be allowed to change the file, as the write that follows must.
+    /// Under `permissions`, the principal must be allowed to change the file, as the write that follows must,
+    /// which allows it to read the file as well.
     pub(crate) fn open_draft_at(&self, path: &APath, hint: Option<(AKey, u64)>) -> AdbResult<Draft> {
         let state = self.own_state()?;
-        let akey = self.accessor_target(&state, path, hint)?;
+        let akey = self.locate_accessor_target(&state, path, hint)?;
 
+        // `Modify` alone, which holds `Access`: one decode of the inode, kept for the verification of the entry.
         #[cfg(feature = "permissions")]
         state.authorize(akey, Rights::Modify)?;
 
@@ -452,16 +454,7 @@ impl WriteTxn {
     /// Fails with [`AdbError::ValueNotFound`] once no a-node is at `path`: the accessor never recreates its file.
     /// Under `permissions`, its principal must be allowed to read it.
     fn accessor_target(&self, state: &OwnState<'_>, path: &APath, hint: Option<(AKey, u64)>) -> AdbResult<AKey> {
-        // The hinted a-node while the epoch is unchanged; otherwise `path`, walked afresh as every read walks it:
-        // through the write-back cache, so that a file under a directory created earlier in this transaction is found,
-        // and under `permissions` checking `Access` on each directory it traverses.
-        let akey = match hint {
-            Some((akey, epoch)) if epoch == self.resolution_epoch() => akey,
-            _ => match state.resolve(path)? {
-                Some(akey) => akey,
-                None => return Err(AdbError::ValueNotFound(path.clone())),
-            },
-        };
+        let akey = self.locate_accessor_target(state, path, hint)?;
 
         // The hint covers the directories of `path` alone: whichever way the file was found,
         // its principal must be allowed to read it, as a write through the accessor must be allowed to change it.
@@ -469,6 +462,22 @@ impl WriteTxn {
         state.authorize(akey, Rights::Access)?;
 
         Ok(akey)
+    }
+
+    /// The a-node that an operation of a mutable accessor on `path` reaches,
+    /// found as for [`accessor_target`](Self::accessor_target) but with no right checked on it:
+    /// the caller authorizes the one its operation needs.
+    fn locate_accessor_target(&self, state: &OwnState<'_>, path: &APath, hint: Option<(AKey, u64)>) -> AdbResult<AKey> {
+        // The hinted a-node while the epoch is unchanged; otherwise `path`, walked afresh as every read walks it:
+        // through the write-back cache, so that a file under a directory created earlier in this transaction is found,
+        // and under `permissions` checking `Access` on each directory it traverses.
+        match hint {
+            Some((akey, epoch)) if epoch == self.resolution_epoch() => Ok(akey),
+            _ => match state.resolve(path)? {
+                Some(akey) => Ok(akey),
+                None => Err(AdbError::ValueNotFound(path.clone())),
+            },
+        }
     }
 
     /// Hands `read` the root vnode of the value of the file `akey` that a mutable accessor reached at `path`,
