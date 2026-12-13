@@ -60,7 +60,7 @@ fn expand_struct(
         .map(|field| field.name().to_string())
         .collect();
 
-    // Built once, for the `AFlatten` impl and for the `store` and `load` of the `AData` impl.
+    // Built once, for the constants that hold them and for the `store` and `load` that evaluate them.
     let checks = flatten::shadowing_checks(&fields);
 
     let adata = data::a_data_impl(name, &ref_name, &mut_name, &fields, generics, &checks);

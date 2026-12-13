@@ -271,9 +271,10 @@ Deferred to the end: the benchmark-comparison tool.
   an enum (its store clears the vnode) or a map (its load takes every field) given `AFlatten`
   would let `store` drop the parent's other fields again.
   The derived impl declares the names at which the struct stores its fields, those of its flattened fields included
-  (`AFlatten::NAMES`, hidden, a tree of `FieldNames`), and the derive checks in a constant that no two clash:
-  one beside the impl, evaluated at once, or, for a generic struct, the constant of its names,
-  which its `store` and `load` evaluate once its parameters are known (`cargo build`, not `cargo check`).
+  (`AFlatten::NAMES`, hidden, a tree of `FieldNames`), and the derive checks that no two clash,
+  each check in a constant of its own, so that every clash is reported: beside the impl, evaluated at once,
+  or, for a generic struct, hidden in an impl of its own,
+  whose constants its `store` and `load` evaluate once its parameters are known (`cargo build`, not `cargo check`).
   A hand-written impl declares no name: only the builder's refusals catch a field it shadows,
   and two containers of one kind merge there.
 - **`AData::store` takes the place of what it finds, but a struct writes into it.**

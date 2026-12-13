@@ -159,4 +159,15 @@ struct Renamed {
     stamp:   Stamped,
 }
 
+/// Two fields, each at the name of a field of another flattened struct: each clash is reported, not the first alone.
+#[derive(AData)]
+struct Twice {
+    a:      i64,
+    tags:   Vec<i64>,
+    #[arbor(flatten)]
+    holds:  HoldsA,
+    #[arbor(flatten)]
+    tagged: Tagged,
+}
+
 fn main() {}

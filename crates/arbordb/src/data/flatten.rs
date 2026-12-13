@@ -43,7 +43,7 @@ use super::{AData, FieldNames};
 )]
 pub trait AFlatten: AData {
     /// The names at which the type stores its fields, in the object of the struct that flattens it,
-    /// which the derive of that struct checks its own against, in a constant: none, unless the impl declares them.
+    /// which the derive of that struct checks its own against, in constants: none, unless the impl declares them.
     /// `#[derive(AData)]` declares those of the struct's fields, and of the structs it flattens in turn.
     /// Public only so that the code the derive generates can declare and check them from the user's crate;
     /// it is **not** part of the stable API.

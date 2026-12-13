@@ -63,3 +63,15 @@ error[E0080]: evaluation panicked: field `created` is stored at the name "create
     |
 157 |     created: i64,
     |     ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `a` is stored at the name "a", as a field of the flattened field `holds` is: a value holds one vnode per name
+   --> tests/ui/names/flattened.rs:165:5
+    |
+165 |     a:      i64,
+    |     ^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `tags` is stored at the name "tags", as a field of the flattened field `tagged` is: a value holds one vnode per name
+   --> tests/ui/names/flattened.rs:166:5
+    |
+166 |     tags:   Vec<i64>,
+    |     ^^^^ evaluation of `_` failed here

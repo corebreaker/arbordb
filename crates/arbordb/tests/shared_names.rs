@@ -313,9 +313,10 @@ fn fields_that_a_derived_type_writes_at_the_same_name_fail_to_compile() {
 }
 
 #[test]
-fn a_generic_struct_whose_flattened_type_shadows_one_of_its_fields_fails_to_build_where_it_is_stored() {
+fn a_generic_struct_whose_flattened_type_shadows_its_fields_fails_to_build_where_it_is_stored_once_per_clash() {
     // A case that must pass has trybuild build the cases, as `cargo build` does, rather than check them:
     // the clash of a generic struct is refused once its type parameter is known, which `cargo check` never evaluates.
+    // Each clash has a constant of its own, evaluated once, though the struct is both stored and loaded.
     let cases = trybuild::TestCases::new();
 
     cases.pass("tests/ui/names/generic/distinct.rs");

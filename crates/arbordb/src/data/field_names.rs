@@ -4,7 +4,8 @@
 /// those of its own fields, and those of the structs it flattens in turn, at any depth.
 ///
 /// `#[derive(AData)]` declares them in the `AFlatten` impl of each struct it stores field by field,
-/// and checks, in a constant, that the struct stores no field at a name that a struct it flattens holds too,
+/// and checks, in a constant per pair of fields,
+/// that the struct stores no field at a name that a struct it flattens holds too,
 /// nor two structs it flattens a field at one name: a value holds one vnode per name,
 /// so the two fields would share it, and `store` keep one of them, or merge them.
 /// Public only so that the code the derive generates can build and check them from the user's crate;
