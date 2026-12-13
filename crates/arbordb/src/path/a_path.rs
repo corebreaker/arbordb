@@ -35,7 +35,7 @@ impl APath {
     /// The root path (empty).
     pub fn root() -> Self {
         Self {
-            names: Names::new()
+            names: Names::new(),
         }
     }
 

@@ -27,6 +27,7 @@ space_before_colon = false
 spaces_around_ranges = false
 struct_field_align_threshold = 40
 struct_lit_single_line = false
+struct_lit_width = 0
 tab_spaces = 4
 trailing_comma = "Vertical"
 trailing_semicolon = true

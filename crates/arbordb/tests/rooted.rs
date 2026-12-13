@@ -237,14 +237,14 @@ mod scoped {
             w.store::<Profile>(
                 "alice/profile",
                 &Profile {
-                    age: 30
+                    age: 30,
                 },
             )
             .unwrap();
             w.store::<Profile>(
                 "bob/profile",
                 &Profile {
-                    age: 40
+                    age: 40,
                 },
             )
             .unwrap();
@@ -261,7 +261,7 @@ mod scoped {
         assert_eq!(
             alice.find::<Profile>("by_age", &[]).unwrap(),
             vec![Profile {
-                age: 30
+                age: 30,
             }]
         );
     }
@@ -278,14 +278,14 @@ mod scoped {
             w.store::<Profile>(
                 "alice/profile",
                 &Profile {
-                    age: 30
+                    age: 30,
                 },
             )
             .unwrap();
             w.store::<Profile>(
                 "bob/profile",
                 &Profile {
-                    age: 40
+                    age: 40,
                 },
             )
             .unwrap();
@@ -296,7 +296,7 @@ mod scoped {
             assert_eq!(
                 alice.find::<Profile>("by_age", &[]).unwrap(),
                 vec![Profile {
-                    age: 30
+                    age: 30,
                 }]
             );
             assert_eq!(alice.query("by_age").run::<Profile>().unwrap().len(), 1);

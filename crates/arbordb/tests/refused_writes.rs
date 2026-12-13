@@ -333,7 +333,7 @@ mod derived {
             assert_no_room(accounts.insert("b", &account()), NOT_AN_OBJECT);
 
             let circle = Shape::Circle {
-                radius: 1
+                radius: 1,
             };
 
             for shape in [Shape::Dot, circle, Shape::Pair(1, 2)] {

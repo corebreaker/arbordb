@@ -26,7 +26,8 @@ fn main() -> AdbResult<()> {
         name: String::from("Alice"),
         age:  30,
         home: Point {
-            x: 1, y: 2
+            x: 1,
+            y: 2,
         },
     };
 

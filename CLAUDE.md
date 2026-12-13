@@ -72,14 +72,15 @@ Convenience scripts (`cargo do <name>`, needs `cargo-run-script`; `gc` needs `ca
 ## Code style
 
 The style is **hand-formatted and airy**; `cargo +nightly fmt` is the only formatter (never stable `cargo fmt` —
-it would silently undo alignment and struct-literal expansion). Rules rustfmt alone does not enforce:
+it would silently undo alignment and struct-literal expansion). The nightly formatter expands every struct literal,
+one field per line, even a short one (`struct_lit_single_line = false`, `struct_lit_width = 0`).
+Rules rustfmt alone does not enforce:
 
 - **Field alignment:** in struct/enum definitions, struct-variant literals, and constructor calls with ≥ 2 named fields,
   pad names so types/values form a column (`path:     VPath`, `expected: &'static str`).
 - **Statement groups:** separate logical groups with a blank line — after a guard/early-return,
   before a trailing `Ok(…)` or a final expression inside a long match arm,
   between a "header" block and a following loop.
-- **Struct literals always expanded** (one field per line), even when short.
 - **Import order:** `use crate::…` block first, then a blank line, then third-party/std.
   Order within a block is semantic, not alphabetical.
 - **One concept per file.** Large modules become a directory + `mod.rs` that only declares sub-mods and re-exports.

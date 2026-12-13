@@ -88,7 +88,7 @@ fn a_rooted_query_below_the_index_pattern_depth_is_empty() {
         w.store::<Profile>(
             "members/alice",
             &Profile {
-                age: 30
+                age: 30,
             },
         )
         .unwrap();

@@ -429,7 +429,8 @@ fn a_derived_struct_stored_over_an_object_writes_its_fields_into_it_and_leaves_t
     // Its fields take the place of those of their names, and a field of another name keeps its vnode,
     // as the fields of a flattened struct merge into the object of its parent.
     let point = Point {
-        x: 10, y: 20
+        x: 10,
+        y: 20,
     };
 
     assert_stored_over(
@@ -445,7 +446,8 @@ fn a_derived_struct_stored_over_an_object_writes_its_fields_into_it_and_leaves_t
         count: 1,
     };
     let skipped = Sparse {
-        note: None, count: 2
+        note:  None,
+        count: 2,
     };
     let left = Sparse {
         note:  Some(1),
@@ -485,7 +487,8 @@ fn a_derived_enum_a_scalar_or_none_stored_over_a_vnode_takes_its_place_whole() {
 
     // A variant takes the place of another, none of whose fields survives.
     let rect = Shape::Rect {
-        w: 2, h: 3
+        w: 2,
+        h: 3,
     };
 
     assert_replaced(&w, &rect, &Shape::Line(4));
@@ -510,24 +513,24 @@ fn a_list_or_a_map_stored_where_store_placed_one_that_holds_more_is_refused_and_
     let lists = TagsThenTagged {
         tags:  vec![1, 2],
         inner: Tagged {
-            tags: vec![]
+            tags: vec![],
         },
     };
     let lists_flattened_first = TaggedThenTags {
         inner: Tagged {
-            tags: vec![1, 2]
+            tags: vec![1, 2],
         },
         tags:  vec![],
     };
     let maps = AttrsThenAttributed {
         attrs: map([("a", 1)]),
         inner: Attributed {
-            attrs: map([("b", 2)])
+            attrs: map([("b", 2)]),
         },
     };
     let maps_flattened_first = AttributedThenAttrs {
         inner: Attributed {
-            attrs: map([("b", 2)])
+            attrs: map([("b", 2)]),
         },
         attrs: map([("a", 1)]),
     };

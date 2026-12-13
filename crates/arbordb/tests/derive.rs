@@ -27,7 +27,8 @@ fn derived_struct_round_trips() {
         name: String::from("Alice"),
         age:  30,
         home: Point {
-            x: 1, y: 2
+            x: 1,
+            y: 2,
         },
     };
 
@@ -116,7 +117,8 @@ fn derived_accessors_read_and_edit() {
                 name: String::from("Bob"),
                 age:  40,
                 home: Point {
-                    x: 5, y: 6
+                    x: 5,
+                    y: 6,
                 },
             },
         )
@@ -169,7 +171,8 @@ fn multiple_edits_through_one_accessor_accumulate_and_persist() {
                 name: String::from("Bob"),
                 age:  40,
                 home: Point {
-                    x: 5, y: 6
+                    x: 5,
+                    y: 6,
                 },
             },
         )
@@ -202,7 +205,8 @@ fn multiple_edits_through_one_accessor_accumulate_and_persist() {
                 name: String::from("Roberta"),
                 age:  41,
                 home: Point {
-                    x: 50, y: 6
+                    x: 50,
+                    y: 6,
                 },
             })
         );
@@ -217,7 +221,8 @@ fn multiple_edits_through_one_accessor_accumulate_and_persist() {
             name: String::from("Roberta"),
             age:  41,
             home: Point {
-                x: 50, y: 6
+                x: 50,
+                y: 6,
             },
         })
     );
@@ -228,7 +233,8 @@ fn bob() -> Person {
         name: String::from("Bob"),
         age:  40,
         home: Point {
-            x: 5, y: 6
+            x: 5,
+            y: 6,
         },
     }
 }
@@ -261,7 +267,8 @@ fn a_full_restore_supersedes_a_buffered_edit() {
             name: String::from("Zed"),
             age:  7,
             home: Point {
-                x: 1, y: 2
+                x: 1,
+                y: 2,
             },
         };
         w.store::<Person>("p", &zed).unwrap();
@@ -319,7 +326,8 @@ fn multiple_protected_edits_seal_once_over_the_final_value() {
                 name: String::from("Bob"),
                 age:  40,
                 home: Point {
-                    x: 5, y: 6
+                    x: 5,
+                    y: 6,
                 },
             },
         )
@@ -343,7 +351,8 @@ fn multiple_protected_edits_seal_once_over_the_final_value() {
                 name: String::from("Roberta"),
                 age:  41,
                 home: Point {
-                    x: 5, y: 6
+                    x: 5,
+                    y: 6,
                 },
             })
         );
@@ -360,7 +369,8 @@ fn multiple_protected_edits_seal_once_over_the_final_value() {
             name: String::from("Roberta"),
             age:  41,
             home: Point {
-                x: 5, y: 6
+                x: 5,
+                y: 6,
             },
         })
     );
@@ -386,7 +396,8 @@ fn derived_enum_round_trips_all_variant_shapes() {
         (
             "named",
             Shape::Named {
-                w: 10, h: 20
+                w: 10,
+                h: 20,
             },
         ),
     ];
@@ -633,7 +644,7 @@ fn skip_excludes_a_field_from_storage_and_loads_the_default() {
             &HasSkipped {
                 id:      3,
                 scratch: Scratch {
-                    blob: vec![1, 2, 3]
+                    blob: vec![1, 2, 3],
                 },
             },
         )
@@ -714,7 +725,8 @@ fn skip_load_stores_the_field_but_reads_the_default() {
         w.store::<Timestamped>(
             "x",
             &Timestamped {
-                value: 7, cached: 99
+                value:  7,
+                cached: 99,
             },
         )
         .unwrap();
@@ -728,7 +740,8 @@ fn skip_load_stores_the_field_but_reads_the_default() {
     assert_eq!(
         r.load::<Timestamped>("x").unwrap(),
         Some(Timestamped {
-            value: 7, cached: 0
+            value:  7,
+            cached: 0,
         }),
     );
 }
@@ -813,14 +826,16 @@ fn skip_store_if_conditionally_omits_a_field() {
         w.store::<Sparse>(
             "zero",
             &Sparse {
-                id: 1, count: 0
+                id:    1,
+                count: 0,
             },
         )
         .unwrap();
         w.store::<Sparse>(
             "some",
             &Sparse {
-                id: 2, count: 7
+                id:    2,
+                count: 7,
             },
         )
         .unwrap();
@@ -834,7 +849,8 @@ fn skip_store_if_conditionally_omits_a_field() {
     assert_eq!(
         r.load::<Sparse>("zero").unwrap(),
         Some(Sparse {
-            id: 1, count: 0
+            id:    1,
+            count: 0,
         }),
     );
 
@@ -843,7 +859,8 @@ fn skip_store_if_conditionally_omits_a_field() {
     assert_eq!(
         r.load::<Sparse>("some").unwrap(),
         Some(Sparse {
-            id: 2, count: 7
+            id:    2,
+            count: 7,
         }),
     );
 }
@@ -880,7 +897,7 @@ fn with_module_replaces_both_store_and_load() {
         w.store::<Reading>(
             "x",
             &Reading {
-                temp: 21.7
+                temp: 21.7,
             },
         )
         .unwrap();
@@ -896,7 +913,7 @@ fn with_module_replaces_both_store_and_load() {
     assert_eq!(
         r.load::<Reading>("x").unwrap(),
         Some(Reading {
-            temp: 21.0
+            temp: 21.0,
         })
     );
 }
@@ -930,7 +947,7 @@ fn store_with_and_load_with_replace_each_side() {
         w.store::<Doubled>(
             "x",
             &Doubled {
-                n: 5
+                n: 5,
             },
         )
         .unwrap();
@@ -946,7 +963,7 @@ fn store_with_and_load_with_replace_each_side() {
     assert_eq!(
         r.load::<Doubled>("x").unwrap(),
         Some(Doubled {
-            n: 5
+            n: 5,
         })
     );
 }
@@ -1053,7 +1070,8 @@ fn internal_tagging_flattens_the_payload() {
         w.store::<Msg>(
             "move",
             &Msg::Move {
-                x: 1, y: 2
+                x: 1,
+                y: 2,
             },
         )
         .unwrap();
@@ -1068,7 +1086,8 @@ fn internal_tagging_flattens_the_payload() {
     assert_eq!(
         r.load::<Msg>("move").unwrap(),
         Some(Msg::Move {
-            x: 1, y: 2
+            x: 1,
+            y: 2,
         })
     );
     assert_eq!(r.load::<Msg>("ids").unwrap(), Some(Msg::Ids(7, 8)));
@@ -1106,7 +1125,8 @@ fn adjacent_tagging_splits_tag_and_content() {
         w.store::<Payload>(
             "pair",
             &Payload::Pair {
-                a: 1, b: 2
+                a: 1,
+                b: 2,
             },
         )
         .unwrap();
@@ -1121,7 +1141,8 @@ fn adjacent_tagging_splits_tag_and_content() {
     assert_eq!(
         r.load::<Payload>("pair").unwrap(),
         Some(Payload::Pair {
-            a: 1, b: 2
+            a: 1,
+            b: 2,
         })
     );
 

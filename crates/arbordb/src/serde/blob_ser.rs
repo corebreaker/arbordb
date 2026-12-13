@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 pub(super) fn to_blob<T: Serialize + ?Sized>(value: &T) -> AdbResult<Vec<u8>> {
     let mut buf = codec::begin_blob();
     let root = value.serialize(BlobSerializer {
-        buf: &mut buf
+        buf: &mut buf,
     })?;
     codec::patch_root(&mut buf, root);
 
@@ -166,7 +166,7 @@ impl<'b> Serializer for BlobSerializer<'b> {
         value: &T,
     ) -> Result<u32, AdbError> {
         let payload = value.serialize(BlobSerializer {
-            buf: &mut *self.buf
+            buf: &mut *self.buf,
         })?;
 
         Ok(wrap_variant(self.buf, variant, payload))
@@ -243,7 +243,7 @@ impl SeqBuilder<'_> {
     /// Writes one element into the blob and records its offset.
     fn element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), AdbError> {
         let off = value.serialize(BlobSerializer {
-            buf: &mut *self.buf
+            buf: &mut *self.buf,
         })?;
         self.offsets.push(off);
 
@@ -306,7 +306,7 @@ impl SerializeTupleVariant for TupleVariantBuilder<'_> {
 
     fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), AdbError> {
         let off = value.serialize(BlobSerializer {
-            buf: &mut *self.buf
+            buf: &mut *self.buf,
         })?;
         self.offsets.push(off);
 
@@ -347,7 +347,7 @@ impl SerializeMap for MapBuilder<'_> {
             .ok_or_else(|| AdbError::custom("a map value was serialized before its key"))?;
 
         let off = value.serialize(BlobSerializer {
-            buf: &mut *self.buf
+            buf: &mut *self.buf,
         })?;
         self.entries.insert(key, off);
 
@@ -373,7 +373,7 @@ impl SerializeStruct for StructBuilder<'_> {
 
     fn serialize_field<T: Serialize + ?Sized>(&mut self, key: &'static str, value: &T) -> Result<(), AdbError> {
         let off = value.serialize(BlobSerializer {
-            buf: &mut *self.buf
+            buf: &mut *self.buf,
         })?;
         self.entries.insert(key.to_owned(), off);
 
@@ -401,7 +401,7 @@ impl SerializeStructVariant for StructVariantBuilder<'_> {
 
     fn serialize_field<T: Serialize + ?Sized>(&mut self, key: &'static str, value: &T) -> Result<(), AdbError> {
         let off = value.serialize(BlobSerializer {
-            buf: &mut *self.buf
+            buf: &mut *self.buf,
         })?;
         self.entries.insert(key.to_owned(), off);
 
@@ -615,7 +615,7 @@ mod tests {
     fn a_map_value_before_its_key_is_rejected() {
         let mut buf = Vec::new();
         let mut map = BlobSerializer {
-            buf: &mut buf
+            buf: &mut buf,
         }
         .serialize_map(None)
         .unwrap();
