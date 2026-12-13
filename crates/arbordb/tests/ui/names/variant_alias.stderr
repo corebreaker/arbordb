@@ -1,0 +1,23 @@
+error: field `total` has the alias "count", at which field `count` is stored: where `total` is missing, it would load the value of `count`
+  --> tests/ui/names/variant_alias.rs:11:25
+   |
+11 |         #[arbor(alias = "count", skip_store_if = "Option::is_none", default)]
+   |                         ^^^^^^^
+
+error: field `total` has the alias "n", at which field `count` is stored: where `total` is missing, it would load the value of `count`
+  --> tests/ui/names/variant_alias.rs:22:25
+   |
+22 |         #[arbor(alias = "n")]
+   |                         ^^^
+
+error: field `total` has the alias "count", at which field `count` is stored: where `total` is missing, it would load the value of `count`
+  --> tests/ui/names/variant_alias.rs:34:25
+   |
+34 |         #[arbor(alias = "count")]
+   |                         ^^^^^^^
+
+error: field `label` of variant `V` has the alias "kind", the name of the tag: where `label` is missing, it would load the tag
+  --> tests/ui/names/variant_alias.rs:45:25
+   |
+45 |         #[arbor(alias = "kind", skip_store_if = "String::is_empty", default)]
+   |                         ^^^^^^

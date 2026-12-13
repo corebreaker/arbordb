@@ -163,6 +163,8 @@ fn other_variant<'a>(variants: &'a [VariantInfo<'a>], repr: &EnumRepr) -> SynRes
 /// a field of a struct variant stored there, by its identifier or its `rename`,
 /// or an element of a tuple variant keyed by its position (`"0"`, `"1"`, …) when the tag is one.
 /// The payload shares the object of the tag, which holds one vnode per name, so the field would replace the tag.
+/// It rejects as well a field of a struct variant with an alias at the name of the tag, pointing at the alias:
+/// where the field is missing, it would load the tag.
 /// A field of a struct that a flattened field holds is checked in a constant (`flatten::tag_checks`).
 fn payload_beside_tag(variants: &[VariantInfo], repr: &EnumRepr) -> SynResult<()> {
     let EnumRepr::Internal {
@@ -190,6 +192,26 @@ fn payload_beside_tag(variants: &[VariantInfo], repr: &EnumRepr) -> SynResult<()
                              which it would replace",
                             field.ident(),
                             info.ident(),
+                        ),
+                    ));
+                    // no-coverage:stop
+                }
+
+                let aliased = fields
+                    .iter()
+                    .flat_map(|field| field.load_aliases().iter().map(move |alias| (field, alias)))
+                    .find(|(_, alias)| alias.value() == *tag);
+
+                if let Some((field, alias)) = aliased {
+                    // no-coverage:start — attribute-validation error (invalid input never compiles)
+                    return Err(Error::new(
+                        alias.span(),
+                        format!(
+                            "field `{}` of variant `{}` has the alias \"{tag}\", the name of the tag: \
+                             where `{}` is missing, it would load the tag",
+                            field.ident(),
+                            info.ident(),
+                            field.ident(),
                         ),
                     ));
                     // no-coverage:stop

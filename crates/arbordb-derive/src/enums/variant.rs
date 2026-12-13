@@ -5,7 +5,7 @@
 use super::{repr::EnumRepr, shape::Shape};
 use crate::{
     fields::Field,
-    flatten::{flattened_types, shadowing_checks, tag_checks},
+    flatten::{alias_checks, flattened_types, shadowing_checks, tag_checks},
 };
 use proc_macro2::TokenStream;
 use quote::format_ident;
@@ -81,8 +81,10 @@ impl<'a> VariantInfo<'a> {
 
     /// The assertions that refuse two fields of a struct variant stored at one name in the object of its payload,
     /// one of them held by a struct that a flattened field holds (`flatten::shadowing_checks`),
-    /// and, under internal tagging, a field of such a struct stored at the name of the tag (`flatten::tag_checks`).
-    /// None for a variant with no flattened field: the names of its own fields are checked at once.
+    /// under internal tagging, a field of such a struct stored at the name of the tag, or with that alias
+    /// (`flatten::tag_checks`), and a field with an alias at the name of another, one of them held by such a struct
+    /// (`flatten::alias_checks`).
+    /// None for a variant with no flattened field: the names and aliases of its own fields are checked at once.
     pub(super) fn checks(&self, repr: &EnumRepr) -> Vec<TokenStream> {
         let Shape::Named(fields) = &self.shape else {
             return Vec::new();
@@ -96,6 +98,8 @@ impl<'a> VariantInfo<'a> {
         {
             checks.extend(tag_checks(fields, self.ident(), tag));
         }
+
+        checks.extend(alias_checks(fields));
 
         checks
     }

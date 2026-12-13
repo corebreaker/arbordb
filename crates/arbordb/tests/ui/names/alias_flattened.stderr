@@ -1,0 +1,41 @@
+error[E0080]: evaluation panicked: field `total` has the alias "count", at which a field of the flattened field `inner` is stored: where `total` is missing, it would load that field's value
+  --> tests/ui/names/alias_flattened.rs:23:21
+   |
+23 |     #[arbor(alias = "count", skip_store_if = "Option::is_none", default)]
+   |                     ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: a field of the flattened field `inner` has the alias "count", at which field `count` is stored: where it is missing, it would load the value of `count`
+  --> tests/ui/names/alias_flattened.rs:34:5
+   |
+34 |     inner: Totaled,
+   |     ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: a field of the flattened field `totaled` has an alias at which a field of the flattened field `counted` is stored: where it is missing, it would load that field's value
+  --> tests/ui/names/alias_flattened.rs:41:5
+   |
+41 |     totaled: Totaled,
+   |     ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: a field of the flattened field `totaled` has an alias at which a field of the flattened field `counted` is stored: where it is missing, it would load that field's value
+  --> tests/ui/names/alias_flattened.rs:52:5
+   |
+52 |     totaled: Totaled,
+   |     ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `total` has the alias "count", at which a field of the flattened field `ledger` is stored: where `total` is missing, it would load that field's value
+  --> tests/ui/names/alias_flattened.rs:74:21
+   |
+74 |     #[arbor(alias = "count")]
+   |                     ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: a field of the flattened field `summary` has the alias "count", at which field `count` is stored: where it is missing, it would load the value of `count`
+  --> tests/ui/names/alias_flattened.rs:85:5
+   |
+85 |     summary: Summary,
+   |     ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: a field of the flattened field `summary` has an alias at which a field of the flattened field `ledger` is stored: where it is missing, it would load that field's value
+  --> tests/ui/names/alias_flattened.rs:92:5
+   |
+92 |     summary: Summary,
+   |     ^^^^^^^ evaluation of `_` failed here

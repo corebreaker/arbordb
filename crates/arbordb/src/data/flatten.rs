@@ -29,15 +29,18 @@ use super::{AData, FieldNames};
 /// The fields of a flattened struct share the object of its parent, which holds one vnode per name:
 /// two fields stored at one name would share a vnode, and `store` keep one of them, or merge them.
 /// So the derive implements this trait with the names at which the struct stores its fields,
-/// those of the structs it flattens in turn included,
+/// and the aliases from which they load where they are missing, those of the structs it flattens in turn included,
 /// and the derive of a struct, or of an enum whose struct variant flattens it, refuses to compile
 /// a field stored at one of those names, or two flattened fields that hold one, whatever their kinds:
 /// a scalar, a list, a map, a struct, an option or an enum.
-/// It refuses as well, in a variant of an internally tagged enum, a flattened struct that holds the name of the tag,
-/// which shares the object of the variant's fields.
+/// It refuses as well an alias at the name of another field of the object, whether a flattened struct holds the one,
+/// the other or both: where the field with the alias is missing, it would load the other's value.
+/// It refuses as well, in a variant of an internally tagged enum, whose tag shares the object of the variant's fields,
+/// a flattened struct that holds the name of the tag, or a field with that alias.
 /// A generic type is checked once its type parameters are known, where it is stored or loaded:
 /// `cargo build` reports a clash there, but `cargo check` does not.
-/// A hand-written impl declares no name: a field it shadows is caught by `store` alone, if at all:
+/// A hand-written impl declares no name, nor alias: no alias is checked against its fields,
+/// and a field it shadows is caught by `store` alone, if at all:
 /// the in-memory writer refuses a second scalar at one leaf with
 /// [`NodeWrittenTwice`](crate::AdbError::NodeWrittenTwice), and a vnode where one of another kind stands,
 /// but keeps a container of the wanted kind, into which the second field then writes.
@@ -48,8 +51,8 @@ use super::{AData, FieldNames};
 )]
 pub trait AFlatten: AData {
     /// The names at which the type stores its fields, in the object of the struct or variant that flattens it,
-    /// which the derive of that struct or enum checks its own against, in constants:
-    /// none, unless the impl declares them.
+    /// and the aliases from which they load, which the derive of that struct or enum checks its own against,
+    /// in constants: none, unless the impl declares them.
     /// `#[derive(AData)]` declares those of the struct's fields, and of the structs it flattens in turn.
     /// Public only so that the code the derive generates can declare and check them from the user's crate;
     /// it is **not** part of the stable API.

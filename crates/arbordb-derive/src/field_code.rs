@@ -51,6 +51,8 @@ pub(crate) fn store_field(field: &Field, value: &TokenStream, object: &TokenStre
 /// which returns on an error with `?`: the default of a field that is never loaded (`skip`, `skip_store`,
 /// `skip_load`), the object itself for a flattened one, else the field at its name, or at its first alias present,
 /// falling back to its default, if it has one, when none is.
+/// No other field of the object, nor the tag, is stored at an alias: the derive refuses such an alias,
+/// at once or in a constant (`fields::aliases_apart`, `enums::expand`, `flatten::alias_checks`, `flatten::tag_checks`).
 pub(crate) fn load_field(field: &Field, object: &TokenStream) -> TokenStream {
     let ty = field.ty();
     let stored = field.name();

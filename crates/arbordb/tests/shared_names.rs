@@ -12,6 +12,12 @@
 //! the in-memory writer that builds the value refuses a second write at a leaf,
 //! or a vnode where one of another kind stands, and the store then fails and writes nothing;
 //! but it keeps a container of the wanted kind, which then merges.
+//!
+//! A field that loads from an alias, where it is missing at its name, would read another field there,
+//! or the tag of an internally tagged variant, as its own: the derive refuses that alias too,
+//! whether the alias or the other field belongs to a struct flattened beside the other, at any depth.
+//! An alias at which no other field of the object is stored still loads the value found there,
+//! as does one that reads nothing else: the field's own name, or an alias of a field that is never loaded.
 
 #![cfg(feature = "derive")]
 
@@ -147,6 +153,55 @@ enum Internal {
 #[arbor(tag = "t", content = "c")]
 enum Adjacent {
     A(i64),
+}
+
+/// Whether `n` is zero: the predicate of `skip_store_if`.
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+/// A tally whose `total` is left out of the value when zero, and loads from its old name `sum` where it is missing,
+/// at which no field beside it is stored. Its alias at its own name, and that of `audit`, which is never loaded,
+/// read nothing else.
+#[derive(AData, Debug, PartialEq)]
+struct Tally {
+    #[arbor(alias = "sum", alias = "total", skip_store_if = "is_zero", default)]
+    total: i64,
+    count: i64,
+    #[arbor(skip_load, alias = "count")]
+    audit: i64,
+}
+
+/// A struct with a field that loads from the alias `title`, which another flattens beside a `Tally`.
+#[derive(AData, Debug, PartialEq)]
+struct Titled {
+    #[arbor(alias = "title")]
+    label: String,
+}
+
+/// A struct that flattens a `Tally` and a `Titled` beside a field that loads from the alias `name`:
+/// none of the three has an alias at which a field of another is stored.
+#[derive(AData, Debug, PartialEq)]
+struct Account {
+    #[arbor(alias = "name")]
+    owner:  String,
+    #[arbor(flatten)]
+    tally:  Tally,
+    #[arbor(flatten)]
+    titled: Titled,
+}
+
+/// An internally tagged enum whose variant holds a field that loads from the alias `sort`, apart from the tag,
+/// and flattens a `Titled`, whose alias is apart from the tag too.
+#[derive(AData, Debug, PartialEq)]
+#[arbor(tag = "kind")]
+enum Entry {
+    Note {
+        #[arbor(alias = "sort", skip_store_if = "String::is_empty", default)]
+        category: String,
+        #[arbor(flatten)]
+        titled:   Titled,
+    },
 }
 
 /// The value stored at `v` before each refused store, which none may change.
@@ -309,7 +364,112 @@ fn a_field_may_share_its_name_with_a_field_of_a_nested_struct_or_a_tag_with_noth
 }
 
 #[test]
-fn fields_that_a_derived_type_writes_at_the_same_name_fail_to_compile() {
+fn a_field_missing_at_its_name_loads_from_an_alias_at_which_no_other_field_is_stored_or_takes_its_default() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let w = table.write().unwrap();
+    let int = |n: i64| Value::Leaf(Scalar::I64(n));
+    let text = |text: &str| Value::Leaf(Scalar::Str(text.to_string()));
+
+    // A total of zero is left out of the value, and loads back as its default, whatever `count` holds;
+    // `audit` is stored, but never loaded.
+    let tally = Tally {
+        total: 0,
+        count: 3,
+        audit: 5,
+    };
+    let loaded = Tally {
+        audit: 0,
+        ..tally
+    };
+
+    w.store("tally", &tally).unwrap();
+    assert_eq!(
+        w.load_value("tally").unwrap(),
+        Some(object([("audit", int(5)), ("count", int(3))]))
+    );
+    assert_eq!(w.load::<Tally>("tally").unwrap(), Some(loaded));
+
+    // A value stored under the old name of `total` loads it from there.
+    w.store_value("old_tally", &object([("count", int(3)), ("sum", int(7))]))
+        .unwrap();
+    assert_eq!(
+        w.load::<Tally>("old_tally").unwrap(),
+        Some(Tally {
+            total: 7,
+            count: 3,
+            audit: 0,
+        })
+    );
+
+    // The same, through the structs that an account flattens, beside a field of its own.
+    let account = Account {
+        owner:  String::from("Ann"),
+        tally:  Tally {
+            total: 0,
+            count: 3,
+            audit: 0,
+        },
+        titled: Titled {
+            label: String::from("T"),
+        },
+    };
+    let old_account = object([
+        ("count", int(3)),
+        ("name", text("Bob")),
+        ("sum", int(7)),
+        ("title", text("U")),
+    ]);
+
+    w.store("account", &account).unwrap();
+    assert_eq!(w.load::<Account>("account").unwrap(), Some(account));
+
+    w.store_value("old_account", &old_account).unwrap();
+    assert_eq!(
+        w.load::<Account>("old_account").unwrap(),
+        Some(Account {
+            owner:  String::from("Bob"),
+            tally:  Tally {
+                total: 7,
+                count: 3,
+                audit: 0,
+            },
+            titled: Titled {
+                label: String::from("U"),
+            },
+        })
+    );
+
+    // An empty category is left out of the value, and loads back empty, rather than as the tag beside it.
+    let note = Entry::Note {
+        category: String::new(),
+        titled:   Titled {
+            label: String::from("T"),
+        },
+    };
+    let old_note = object([("kind", text("Note")), ("sort", text("misc")), ("title", text("U"))]);
+
+    w.store("note", &note).unwrap();
+    assert_eq!(
+        w.load_value("note").unwrap(),
+        Some(object([("kind", text("Note")), ("label", text("T"))]))
+    );
+    assert_eq!(w.load::<Entry>("note").unwrap(), Some(note));
+
+    w.store_value("old_note", &old_note).unwrap();
+    assert_eq!(
+        w.load::<Entry>("old_note").unwrap(),
+        Some(Entry::Note {
+            category: String::from("misc"),
+            titled:   Titled {
+                label: String::from("U"),
+            },
+        })
+    );
+}
+
+#[test]
+fn fields_that_a_derived_type_writes_at_one_name_or_reads_at_the_name_of_another_fail_to_compile() {
     trybuild::TestCases::new().compile_fail("tests/ui/names/*.rs");
 }
 
@@ -317,10 +477,12 @@ fn fields_that_a_derived_type_writes_at_the_same_name_fail_to_compile() {
 fn a_generic_type_whose_flattened_type_shadows_a_field_or_the_tag_fails_to_build_where_it_is_stored_once_per_clash() {
     // A case that must pass has trybuild build the cases, as `cargo build` does, rather than check them:
     // the clash of a generic type is refused once its type parameter is known, which `cargo check` never evaluates.
-    // Each clash has a constant of its own, evaluated once, though the struct is both stored and loaded.
+    // Each clash, of two names or of an alias and a name, has a constant of its own, evaluated once,
+    // though the struct is both stored and loaded.
     let cases = trybuild::TestCases::new();
 
     cases.pass("tests/ui/names/generic/distinct.rs");
     cases.compile_fail("tests/ui/names/generic/shadowed.rs");
     cases.compile_fail("tests/ui/names/generic/variant_shadowed.rs");
+    cases.compile_fail("tests/ui/names/generic/aliased.rs");
 }

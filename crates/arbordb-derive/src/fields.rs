@@ -1,9 +1,13 @@
 //! Extraction of the named fields of a struct, or of a struct variant of an enum,
 //! with their `#[arbor(...)]` naming applied.
 
-use crate::attr::{ContainerAttrs, FieldAttrs, RenameRule};
+use crate::{
+    attr::{ContainerAttrs, FieldAttrs, RenameRule},
+    refusal,
+};
+
 use proc_macro2::Span;
-use syn::{ext::IdentExt, Data, DeriveInput, Fields, FieldsNamed, Ident, Type, Result as SynResult};
+use syn::{ext::IdentExt, Data, DeriveInput, Fields, FieldsNamed, Ident, LitStr, Type, Result as SynResult};
 
 /// One named field of the derived struct, or of a struct variant of the derived enum.
 pub(crate) struct Field<'a> {
@@ -44,11 +48,22 @@ impl<'a> Field<'a> {
     pub(crate) fn is_stored_at_name(&self) -> bool {
         self.attrs.in_shape() && !self.attrs.is_flatten()
     }
+
+    /// The aliases from which the field loads where it is missing at its name, in declaration order:
+    /// none for a field that never loads from its vnode (`skip`, `skip_store`, `skip_load`), which never reads them.
+    pub(crate) fn load_aliases(&self) -> &[LitStr] {
+        if !self.attrs.loads_from_node() {
+            return &[];
+        }
+
+        self.attrs.aliases()
+    }
 }
 
 /// Extracts the named fields of a struct, rejecting the shapes not yet supported
 /// and resolving each field's stored name from its `#[arbor(...)]` attributes and the container's `rename_all`.
-/// Two fields that the struct stores may not share a name (see [`distinct_names`]).
+/// Two fields that the struct stores may not share a name (see [`distinct_names`]),
+/// nor may a field load from an alias at the name of another (see [`aliases_apart`]).
 pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttrs) -> SynResult<Vec<Field<'a>>> {
     let Data::Struct(data) = &input.data else {
         // no-coverage:start — dispatch guarantees a struct here (invalid input never compiles)
@@ -73,7 +88,8 @@ pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttr
 
 /// Extracts the fields of a struct variant, resolving each field's stored name from its `#[arbor(...)]` attributes:
 /// the container's `rename_all` renames the tags of the variants, and leaves their fields at their identifiers.
-/// Two fields that the variant stores may not share a name (see [`distinct_names`]).
+/// Two fields that the variant stores may not share a name (see [`distinct_names`]),
+/// nor may a field load from an alias at the name of another (see [`aliases_apart`]).
 pub(crate) fn variant_fields(named: &FieldsNamed) -> SynResult<Vec<Field<'_>>> {
     resolve(named, RenameRule::None)
 }
@@ -102,6 +118,7 @@ fn resolve(named: &FieldsNamed, rename_all: RenameRule) -> SynResult<Vec<Field<'
         .collect::<SynResult<Vec<_>>>()?;
 
     distinct_names(&fields)?;
+    aliases_apart(&fields)?;
 
     Ok(fields)
 }
@@ -132,4 +149,40 @@ fn distinct_names(fields: &[Field]) -> SynResult<()> {
     }
 
     Ok(())
+}
+
+/// Rejects an alias from which a field loads at the name of another field that the struct or the variant stores,
+/// all of them at once, each pointing at the alias:
+/// where the field is missing, it would load the other's value, from the object that holds both.
+/// An alias at the field's own name reads nothing else,
+/// and one of a field that never loads from its vnode (`skip`, `skip_store`, `skip_load`) is never read.
+/// The names and aliases of a flattened field's type are known in a constant only,
+/// where the derive checks the other fields against them (`flatten::alias_checks`).
+fn aliases_apart(fields: &[Field]) -> SynResult<()> {
+    let mut refusals = Vec::new();
+
+    for field in fields {
+        for alias in field.load_aliases() {
+            let name = alias.value();
+            let taken = fields
+                .iter()
+                .find(|other| other.ident() != field.ident() && other.is_stored_at_name() && other.name() == name);
+
+            if let Some(other) = taken {
+                // no-coverage:start — attribute-validation error (invalid input never compiles)
+                let (ident, other) = (field.ident(), other.ident());
+
+                refusals.push(syn::Error::new(
+                    alias.span(),
+                    format!(
+                        "field `{ident}` has the alias \"{name}\", at which field `{other}` is stored: \
+                         where `{ident}` is missing, it would load the value of `{other}`"
+                    ),
+                ));
+                // no-coverage:stop
+            }
+        }
+    }
+
+    refusal::all(refusals)
 }
