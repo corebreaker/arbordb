@@ -9,7 +9,8 @@
 //! fails with `UnexpectedNode` or `IndexOutOfRange`, as through a mutable accessor.
 //! So does one that would replace a vnode that an earlier write placed, which the value would then lose:
 //! a scalar or a container of the other kind, stored at the object of a struct by a field flattened into it, say,
-//! or a second scalar at a leaf, written by a field that a flattened struct shadows (`NodeWrittenTwice`).
+//! or a second scalar at a leaf (`NodeWrittenTwice`), written by a field that a flattened type shadows,
+//! one written by hand: the derive refuses to compile a field that a derived struct flattened beside it shadows.
 //! A container of the wanted kind is kept instead, so that the fields of a flattened struct merge into its parent's.
 //! Removing a vnode lets the next write place another one there, as an enum does before it stores its variant.
 //! An enum at an element of a list puts a `Null` leaf there instead, which shifts no element after it:

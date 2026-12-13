@@ -56,14 +56,17 @@ fn expand_struct(
     let desc_name = format_ident!("Arbor{}Desc", name);
     let field_names: Vec<String> = fields
         .iter()
-        .filter(|field| field.attrs().in_shape() && !field.attrs().is_flatten())
+        .filter(|field| field.is_stored_at_name())
         .map(|field| field.name().to_string())
         .collect();
 
-    let adata = data::a_data_impl(name, &ref_name, &mut_name, &fields, generics);
+    // Built once, for the constants that hold them and for the `store` and `load` that evaluate them.
+    let checks = flatten::shadowing_checks(&fields);
+
+    let adata = data::a_data_impl(name, &ref_name, &mut_name, &fields, generics, &checks);
     let accessors = accessors::accessors(vis, &ref_name, &mut_name, &fields, generics);
     let desc = desc::desc_struct(vis, &desc_name, &name.to_string(), &field_names);
-    let flatten = flatten::flatten_impl(name, &fields, generics);
+    let flatten = flatten::flatten_impl(name, &fields, generics, &checks);
     let indexed = index::indexed_impl(name, &fields, container.indexes(), generics)?;
 
     Ok(quote::quote! {

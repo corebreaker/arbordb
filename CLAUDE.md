@@ -150,8 +150,9 @@ writes the file node and links it into its parent directory.
 The builder (`MemWriter`) refuses a write the value has no room for, and one that would replace a vnode
 an earlier write placed (a container, or a leaf: a second scalar there is `NodeWrittenTwice`):
 the store then fails, and writes nothing, rather than drop what other fields wrote.
-The derive refuses at compile time the clashes it sees: two fields stored at one name,
-a field of an internally tagged variant named like the tag, an adjacent `content` named like the `tag`.
+The derive refuses at compile time two fields stored at one name — a field of a flattened struct included,
+at any depth, through the names its `AFlatten` impl declares —, a field of an internally tagged variant
+named like the tag, an adjacent `content` named like the `tag`.
 A partial write that overwrites a scalar with one of the same byte width patches the blob's bytes in place
 (no decode, no re-encode); any other partial write re-encodes and rewrites the file blob,
 unless it would change nothing (a container already in place, a vnode put in place of an equal one,
@@ -269,6 +270,13 @@ Deferred to the end: the benchmark-comparison tool.
   of each flattened type, so a misuse fails to compile. A scalar, a list, an `Option` (`None` is a `Null` leaf),
   an enum (its store clears the vnode) or a map (its load takes every field) given `AFlatten`
   would let `store` drop the parent's other fields again.
+  The derived impl declares the names at which the struct stores its fields, those of its flattened fields included
+  (`AFlatten::NAMES`, hidden, a tree of `FieldNames`), and the derive checks that no two clash,
+  each check in a constant of its own, so that every clash is reported: beside the impl, evaluated at once,
+  or, for a generic struct, hidden in an impl of its own,
+  whose constants its `store` and `load` evaluate once its parameters are known (`cargo build`, not `cargo check`).
+  A hand-written impl declares no name: only the builder's refusals catch a field it shadows,
+  and two containers of one kind merge there.
 - **`AData::store` takes the place of what it finds, but a struct writes into it.**
   A scalar, `None` and an enum replace the vnode at their path, and so do a list and a map:
   `ensure_container` keeps a container of their kind, with what it holds,

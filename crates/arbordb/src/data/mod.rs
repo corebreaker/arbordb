@@ -6,6 +6,7 @@ mod bytes;
 mod clear;
 mod definition;
 mod encode;
+mod field_names;
 mod flatten;
 mod leaf;
 mod map;
@@ -32,6 +33,7 @@ pub use self::{
     bytes::Bytes,
     definition::AData,
     encode::NodeEncoder,
+    field_names::FieldNames,
     flatten::AFlatten,
     leaf::{Leaf, LeafMut},
     map::{Map, MapMut},

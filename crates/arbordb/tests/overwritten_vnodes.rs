@@ -9,13 +9,14 @@
 //! as the fields of a flattened struct merge into the object of its parent.
 //! The in-memory writer that builds a value for `store` refuses to clear a container that an earlier write placed,
 //! as it refuses any second write at a vnode: a list or a map stored over one that another field stored,
-//! and that holds more, is refused.
+//! and that holds more, is refused. The derive refuses to compile two fields stored at one name,
+//! so that the second can only be a field of a flattened type written by hand, which declares no names.
 
 #![cfg(feature = "derive")]
 
 use arbordb::{
     access::{Reader, Writer},
-    data::{AIdentifiable, AMut, Scalar},
+    data::{AFlatten, AIdentifiable, AMut, Scalar},
     path::VPath,
     txn::WriteTxn,
     AData,
@@ -66,7 +67,27 @@ enum Shape {
     Rect { w: i64, h: i64 },
 }
 
-/// A struct with a list field, which others flatten.
+/// A flattened type written by hand, which stores the derived struct it holds as that struct does,
+/// but declares none of its names: the derive of a struct that flattens it checks none at compile time.
+#[derive(Clone, Debug, PartialEq)]
+struct Unchecked<T>(T);
+
+impl<T: AData> AData for Unchecked<T> {
+    type Mut<'t> = T::Mut<'t>;
+    type Ref<'t> = T::Ref<'t>;
+
+    fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+        self.0.store(writer, at)
+    }
+
+    fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
+        Ok(Self(T::load(reader, at)?))
+    }
+}
+
+impl<T: AData> AFlatten for Unchecked<T> {}
+
+/// A struct with a list field, which others flatten by hand.
 #[derive(AData, Clone, Debug, PartialEq)]
 struct Tagged {
     /// The list, at the name of a list of the struct that flattens this one.
@@ -80,7 +101,7 @@ struct TagsThenTagged {
     tags:  Vec<i64>,
     /// Written next, its list at the same name.
     #[arbor(flatten)]
-    inner: Tagged,
+    inner: Unchecked<Tagged>,
 }
 
 /// A flattened struct with a list field, then a list field of the same name.
@@ -88,12 +109,12 @@ struct TagsThenTagged {
 struct TaggedThenTags {
     /// Written first.
     #[arbor(flatten)]
-    inner: Tagged,
+    inner: Unchecked<Tagged>,
     /// Written next, at the name of the list of the flattened struct.
     tags:  Vec<i64>,
 }
 
-/// A struct with a map field, which others flatten.
+/// A struct with a map field, which others flatten by hand.
 #[derive(AData, Clone, Debug, PartialEq)]
 struct Attributed {
     /// The map, at the name of a map of the struct that flattens this one.
@@ -107,7 +128,7 @@ struct AttrsThenAttributed {
     attrs: BTreeMap<String, i64>,
     /// Written next, its map at the same name.
     #[arbor(flatten)]
-    inner: Attributed,
+    inner: Unchecked<Attributed>,
 }
 
 /// A flattened struct with a map field, then a map field of the same name.
@@ -115,7 +136,7 @@ struct AttrsThenAttributed {
 struct AttributedThenAttrs {
     /// Written first.
     #[arbor(flatten)]
-    inner: Attributed,
+    inner: Unchecked<Attributed>,
     /// Written next, at the name of the map of the flattened struct.
     attrs: BTreeMap<String, i64>,
 }
@@ -506,32 +527,32 @@ fn a_list_or_a_map_stored_where_store_placed_one_that_holds_more_is_refused_and_
     let w = table.write().unwrap();
     w.store("v", &0_i64).unwrap();
 
-    // A struct and the struct it flattens each store a list, or a map, at one name, the second over the first.
+    // A struct and the struct it flattens by hand each store a list, or a map, at one name, the second over the first.
     // Where the first holds more than the second stores, the second would clear it:
     // the in-memory writer that builds the value refuses the `Null` leaf that would take its place,
     // as it refuses any second write at a vnode, rather than drop what the first stored.
     let lists = TagsThenTagged {
         tags:  vec![1, 2],
-        inner: Tagged {
+        inner: Unchecked(Tagged {
             tags: vec![],
-        },
+        }),
     };
     let lists_flattened_first = TaggedThenTags {
-        inner: Tagged {
+        inner: Unchecked(Tagged {
             tags: vec![1, 2],
-        },
+        }),
         tags:  vec![],
     };
     let maps = AttrsThenAttributed {
         attrs: map([("a", 1)]),
-        inner: Attributed {
+        inner: Unchecked(Attributed {
             attrs: map([("b", 2)]),
-        },
+        }),
     };
     let maps_flattened_first = AttributedThenAttrs {
-        inner: Attributed {
+        inner: Unchecked(Attributed {
             attrs: map([("b", 2)]),
-        },
+        }),
         attrs: map([("a", 1)]),
     };
 

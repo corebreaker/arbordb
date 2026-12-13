@@ -1,7 +1,7 @@
 //! Propagation of a type's generics and bounds onto the generated `AData` impl
 //! and accessor types.
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::{quote, ToTokens};
 use syn::{spanned::Spanned, parse_quote_spanned, GenericParam, Token, Type, WherePredicate, punctuated::Punctuated};
 
@@ -99,12 +99,7 @@ impl Generics {
         let where_clause = generics.make_where_clause();
 
         for ty in flattened {
-            // The bound takes the span of the type's last token, so that an error underlines the whole type.
-            let last = ty
-                .to_token_stream()
-                .into_iter()
-                .last()
-                .map_or_else(|| ty.span(), |token| token.span());
+            let last = end_span(ty);
 
             where_clause
                 .predicates
@@ -114,6 +109,13 @@ impl Generics {
         let (_, _, where_clause) = generics.split_for_impl();
 
         quote! { #where_clause }
+    }
+
+    /// Whether the type declares generic parameters: a lifetime, a type or a constant.
+    /// A constant that names the type cannot be written outside its impls then, so that it is evaluated there,
+    /// once the parameters are known.
+    pub(crate) fn is_generic(&self) -> bool {
+        !self.a_data.params.is_empty()
     }
 
     /// The impl generics for the `AData` impl on the original type (`<T>`).
@@ -155,4 +157,13 @@ impl Generics {
     pub(crate) fn phantom_init(&self) -> &TokenStream {
         &self.phantom_init
     }
+}
+
+/// The span of the last token of `ty`, which a bound or a path that names `ty` takes,
+/// so that an error about the type underlines the whole type, as the same error from either does.
+pub(crate) fn end_span(ty: &Type) -> Span {
+    ty.to_token_stream()
+        .into_iter()
+        .last()
+        .map_or_else(|| ty.span(), |token| token.span())
 }
