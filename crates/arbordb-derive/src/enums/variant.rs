@@ -15,7 +15,8 @@ use syn::{Ident, Type, Variant};
 pub(super) struct VariantInfo<'a> {
     /// The variant AST vnode (identifier + fields).
     variant: &'a Variant,
-    /// The stored tag (primary name written on store).
+    /// The stored tag (primary name written on store):
+    /// the variant's `rename`, else `rename_all` applied to its identifier, a raw one without its `r#`.
     tag:     String,
     /// Extra tags accepted on load, in declaration order.
     aliases: Vec<String>,
@@ -37,7 +38,8 @@ impl<'a> VariantInfo<'a> {
         }
     }
 
-    /// The stored tag (primary name written on store).
+    /// The stored tag (primary name written on store):
+    /// the variant's `rename`, else `rename_all` applied to its identifier, a raw one without its `r#`.
     pub(super) fn tag(&self) -> &str {
         &self.tag
     }

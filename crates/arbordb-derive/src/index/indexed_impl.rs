@@ -3,7 +3,7 @@
 use crate::{fields::Field, generics::Generics, index::IndexAttr};
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, Ident, Result as SynResult};
+use syn::{ext::IdentExt, Error, Ident, Result as SynResult};
 
 /// Generates `impl AIndexed for #name`, turning each `index(...)` declaration into
 /// an `IndexDef` scoped to the caller-supplied `pattern`. A struct with no index
@@ -17,7 +17,10 @@ pub(crate) fn indexed_impl(
     // Every column must name a field of the struct.
     for index in indexes {
         for column in index.columns() {
-            if !fields.iter().any(|field| field.ident() == column.field()) {
+            if !fields
+                .iter()
+                .any(|field| field.ident().unraw() == column.field().unraw())
+            {
                 // no-coverage:start — attribute-validation error (invalid input never compiles)
                 return Err(Error::new(
                     column.field().span(),
@@ -38,7 +41,7 @@ pub(crate) fn indexed_impl(
             // The column path uses the field's STORED vnode name (rename-aware).
             let stored = fields
                 .iter()
-                .find(|field| field.ident() == column.field())
+                .find(|field| field.ident().unraw() == column.field().unraw())
                 .expect("column validated above")
                 .name()
                 .to_string();

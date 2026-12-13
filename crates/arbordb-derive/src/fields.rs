@@ -3,7 +3,7 @@
 
 use crate::attr::{ContainerAttrs, FieldAttrs, RenameRule};
 use proc_macro2::Span;
-use syn::{Data, DeriveInput, Fields, FieldsNamed, Ident, Type, Result as SynResult};
+use syn::{ext::IdentExt, Data, DeriveInput, Fields, FieldsNamed, Ident, Type, Result as SynResult};
 
 /// One named field of the derived struct, or of a struct variant of the derived enum.
 pub(crate) struct Field<'a> {
@@ -12,7 +12,7 @@ pub(crate) struct Field<'a> {
     /// The field type.
     ty:    &'a Type,
     /// The stored vnode name: an explicit `rename`, else the container's
-    /// `rename_all` applied to the identifier, else the identifier verbatim.
+    /// `rename_all` applied to the identifier, else the identifier verbatim — a raw one without its `r#`.
     name:  String,
     /// The field's parsed `#[arbor(...)]` attributes (aliases, skip family, default).
     attrs: FieldAttrs,
@@ -79,7 +79,8 @@ pub(crate) fn variant_fields(named: &FieldsNamed) -> SynResult<Vec<Field<'_>>> {
 }
 
 /// Pairs each of the `named` fields with its parsed `#[arbor(...)]` attributes and the name at which it is stored:
-/// its `rename`, else `rename_all` applied to its identifier.
+/// its `rename`, else `rename_all` applied to its identifier,
+/// a raw one without its `r#` (a field `r#type` is stored at `type`).
 fn resolve(named: &FieldsNamed, rename_all: RenameRule) -> SynResult<Vec<Field<'_>>> {
     let fields = named
         .named
@@ -89,7 +90,7 @@ fn resolve(named: &FieldsNamed, rename_all: RenameRule) -> SynResult<Vec<Field<'
             let attrs = FieldAttrs::parse(&field.attrs)?;
             let name = attrs
                 .rename()
-                .unwrap_or_else(|| rename_all.apply_to_field(&ident.to_string()));
+                .unwrap_or_else(|| rename_all.apply_to_field(&ident.unraw().to_string()));
 
             Ok(Field {
                 ident,

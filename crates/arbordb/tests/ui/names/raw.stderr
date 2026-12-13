@@ -1,0 +1,5 @@
+error: field `r#type` is stored at the name "type", as field `kind` is: a value holds one vnode per name
+  --> tests/ui/names/raw.rs:10:5
+   |
+10 |     r#type: i64,
+   |     ^^^^^^
