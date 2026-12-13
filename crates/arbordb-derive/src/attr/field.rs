@@ -148,10 +148,19 @@ impl FieldAttrs {
         self.field_default.as_ref()
     }
 
+    /// The attribute that leaves the field out of the value, never stored — `skip`, else `skip_store` —, if any.
+    pub(crate) fn left_out_by(&self) -> Option<&'static str> {
+        if self.skip {
+            return Some("skip");
+        }
+
+        self.skip_store.then_some("skip_store")
+    }
+
     /// Whether the field has a stored vnode — written on store, navigable by an
     /// accessor, listed in `Desc`. False for `skip` / `skip_store`.
     pub(crate) fn in_shape(&self) -> bool {
-        !self.skip && !self.skip_store
+        self.left_out_by().is_none()
     }
 
     /// Whether the field's value is read from its vnode on load. False for

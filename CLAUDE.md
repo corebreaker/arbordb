@@ -179,6 +179,9 @@ The accessor still exposes the value's `AKey` and its `VPath` base for identity.
 order-preserving key encoding, pattern scope, query builder, back-fill — as in StratoDb,
 but a scope is a pattern over APaths, a column is a `VPath` into each value,
 and an index entry's entity identity is the value's `AKey`.
+A column of a derived index names a field that the struct stores at its name:
+the derive refuses one that `skip` or `skip_store` never stores, or a flattened one,
+since the index would hold every entity under `Null`.
 
 **Export (JSON/YAML).** A read-only, hand-written renderer (the `export` module — no external JSON/YAML crate,
 mirroring the hand-rolled codec) turns a stored value into text.
