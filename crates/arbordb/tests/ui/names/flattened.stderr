@@ -1,0 +1,65 @@
+error[E0080]: evaluation panicked: field `a` is stored at the name "a", as a field of the flattened field `inner` is: a value holds one vnode per name
+  --> tests/ui/names/flattened.rs:17:5
+   |
+17 |     a:     i64,
+   |     ^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `a` is stored at the name "a", as a field of the flattened field `inner` is: a value holds one vnode per name
+  --> tests/ui/names/flattened.rs:27:5
+   |
+27 |     a:     i64,
+   |     ^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `a` is stored at the name "a", as a field of the flattened field `inner` is: a value holds one vnode per name
+  --> tests/ui/names/flattened.rs:39:5
+   |
+39 |     a:     i64,
+   |     ^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `tags` is stored at the name "tags", as a field of the flattened field `inner` is: a value holds one vnode per name
+  --> tests/ui/names/flattened.rs:53:5
+   |
+53 |     tags:  Vec<i64>,
+   |     ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `tags` is stored at the name "tags", as a field of the flattened field `inner` is: a value holds one vnode per name
+  --> tests/ui/names/flattened.rs:63:5
+   |
+63 |     tags:  Vec<i64>,
+   |     ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `attrs` is stored at the name "attrs", as a field of the flattened field `inner` is: a value holds one vnode per name
+  --> tests/ui/names/flattened.rs:75:5
+   |
+75 |     attrs: BTreeMap<String, i64>,
+   |     ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `shape` is stored at the name "shape", as a field of the flattened field `inner` is: a value holds one vnode per name
+   --> tests/ui/names/flattened.rs:103:5
+    |
+103 |     shape: Point,
+    |     ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `kind` is stored at the name "kind", as a field of the flattened field `meta` is: a value holds one vnode per name
+   --> tests/ui/names/flattened.rs:126:5
+    |
+126 |     kind: Kind,
+    |     ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `kind` is stored at the name "kind", as a field of the flattened field `meta` is: a value holds one vnode per name
+   --> tests/ui/names/flattened.rs:132:5
+    |
+132 |     kind: Kind,
+    |     ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `a` is stored at the name "a", as a field of the flattened field `inner` is: a value holds one vnode per name
+   --> tests/ui/names/flattened.rs:141:5
+    |
+141 |     a:     Option<i64>,
+    |     ^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `created` is stored at the name "createdAt", as a field of the flattened field `stamp` is: a value holds one vnode per name
+   --> tests/ui/names/flattened.rs:157:5
+    |
+157 |     created: i64,
+    |     ^^^^^^^ evaluation of `_` failed here

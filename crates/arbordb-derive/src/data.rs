@@ -1,6 +1,10 @@
 //! Codegen for the struct's `AData` impl (store / load).
 
-use crate::{fields::Field, flatten::flattened_types, generics::Generics};
+use crate::{
+    fields::Field,
+    flatten::{flattened_types, names_checked},
+    generics::Generics,
+};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::Ident;
@@ -173,6 +177,7 @@ pub(crate) fn a_data_impl(
     let ty_generics = generics.adata_ty();
     let where_clause = generics.adata_where_flattening(flattened_types(fields));
     let accessor_ty = generics.accessor_ty();
+    let checked = names_checked(fields, generics);
 
     quote! {
         #[automatically_derived]
@@ -185,6 +190,7 @@ pub(crate) fn a_data_impl(
                 writer: &__W,
                 at: &::arbordb::path::VPath,
             ) -> ::arbordb::AdbResult<()> {
+                #checked
                 ::arbordb::access::Writer::ensure_container(writer, at, false)?;
                 #(#stores)*
 
@@ -195,6 +201,7 @@ pub(crate) fn a_data_impl(
                 reader: &__R,
                 at: &::arbordb::path::VPath,
             ) -> ::arbordb::AdbResult<Self> {
+                #checked
                 ::core::result::Result::Ok(Self {
                     #(#loads)*
                 })

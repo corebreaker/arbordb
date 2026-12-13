@@ -45,7 +45,8 @@ pub enum AdbError {
     },
 
     /// A store wrote twice at one vnode of the value it builds, so that it would keep only one of the two writes:
-    /// two fields stored at the same name, say, one of them by a struct flattened beside the other.
+    /// two fields stored at the same name, say, one of them by a type written by hand flattened beside the other,
+    /// whose names the derive does not know, as it knows those of a derived struct.
     #[error("vnode '{0}' is written twice: a value stores one vnode at each path")]
     NodeWrittenTwice(VPath),
 

@@ -6,6 +6,7 @@
 //! or a type stored as another one (the cases under `tests/ui/flatten`).
 //! A hand-written type that implements it, but stores a vnode of another kind, is caught when a value is stored:
 //! the in-memory writer that builds the value refuses to replace the object of the parent, and nothing is written.
+//! A field stored at the name of a field of a flattened struct fails to compile (`tests/shared_names.rs`).
 
 #![cfg(feature = "derive")]
 

@@ -56,7 +56,7 @@ fn expand_struct(
     let desc_name = format_ident!("Arbor{}Desc", name);
     let field_names: Vec<String> = fields
         .iter()
-        .filter(|field| field.attrs().in_shape() && !field.attrs().is_flatten())
+        .filter(|field| field.is_stored_at_name())
         .map(|field| field.name().to_string())
         .collect();
 

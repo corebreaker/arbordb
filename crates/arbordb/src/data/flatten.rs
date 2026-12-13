@@ -1,6 +1,6 @@
 //! The [`AFlatten`] marker: the types that an `#[arbor(flatten)]` field may hold.
 
-use super::AData;
+use super::{AData, FieldNames};
 
 /// A type that an `#[arbor(flatten)]` field may hold:
 /// one stored as an object, whose fields merge into the object of the struct that holds the field.
@@ -24,14 +24,29 @@ use super::AData;
 /// Only a breach that would replace the object, or clear it, is caught, and only by `store`:
 /// the in-memory writer that builds the value refuses a write that would replace a container an earlier write placed.
 ///
-/// The fields of a flattened struct share the object of its parent, which holds one vnode per name.
-/// The derive of the parent cannot see their names,
-/// so a field of the parent that one of them shadows is caught by `store` alone:
+/// The fields of a flattened struct share the object of its parent, which holds one vnode per name:
+/// two fields stored at one name would share a vnode, and `store` keep one of them, or merge them.
+/// So the derive implements this trait with the names at which the struct stores its fields,
+/// those of the structs it flattens in turn included, and the derive of a struct that flattens it refuses to compile
+/// a field stored at one of those names, or two flattened fields that hold one, whatever their kinds:
+/// a scalar, a list, a map, a struct, an option or an enum.
+/// A generic struct is checked once its type parameters are known, where it is stored or loaded:
+/// `cargo build` reports a clash there, but `cargo check` does not.
+/// A hand-written impl declares no name: a field it shadows is caught by `store` alone, if at all:
 /// the in-memory writer refuses a second scalar at one leaf with
-/// [`NodeWrittenTwice`](crate::AdbError::NodeWrittenTwice), and a container where a leaf stands.
+/// [`NodeWrittenTwice`](crate::AdbError::NodeWrittenTwice), and a vnode where one of another kind stands,
+/// but keeps a container of the wanted kind, into which the second field then writes.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be flattened: it is not stored as an object that merges into its parent's",
     label = "flattened here",
     note = "`#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field"
 )]
-pub trait AFlatten: AData {}
+pub trait AFlatten: AData {
+    /// The names at which the type stores its fields, in the object of the struct that flattens it,
+    /// which the derive of that struct checks its own against, in a constant: none, unless the impl declares them.
+    /// `#[derive(AData)]` declares those of the struct's fields, and of the structs it flattens in turn.
+    /// Public only so that the code the derive generates can declare and check them from the user's crate;
+    /// it is **not** part of the stable API.
+    #[doc(hidden)]
+    const NAMES: &'static FieldNames = &FieldNames::NONE;
+}

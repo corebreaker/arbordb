@@ -1,0 +1,23 @@
+error[E0080]: evaluation panicked: field `tags` is stored at the name "tags", as a field of the flattened field `titled` is: a value holds one vnode per name
+  --> tests/ui/names/flattened_nested.rs:23:5
+   |
+23 |     tags:   Vec<i64>,
+   |     ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: flattened fields `meta` and `audit` both hold a field stored at one name: a value holds one vnode per name
+  --> tests/ui/names/flattened_nested.rs:47:5
+   |
+47 |     audit: Audit,
+   |     ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: flattened fields `doc` and `audit` both hold a field stored at one name: a value holds one vnode per name
+  --> tests/ui/names/flattened_nested.rs:64:5
+   |
+64 |     audit: Audit,
+   |     ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `created` is stored at the name "created", as a field of the flattened field `meta` is: a value holds one vnode per name
+  --> tests/ui/names/flattened_nested.rs:70:5
+   |
+70 |     created: i64,
+   |     ^^^^^^^ evaluation of `_` failed here

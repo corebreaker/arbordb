@@ -37,6 +37,12 @@ impl<'a> Field<'a> {
     pub(crate) fn attrs(&self) -> &FieldAttrs {
         &self.attrs
     }
+
+    /// Whether the struct stores the field at its name, a child of the struct's object:
+    /// a field in shape, which `skip_store_if` may yet skip, and not flattened.
+    pub(crate) fn is_stored_at_name(&self) -> bool {
+        self.attrs.in_shape() && !self.attrs.is_flatten()
+    }
 }
 
 /// Extracts the named fields of a struct, rejecting the shapes not yet supported
@@ -90,14 +96,11 @@ pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttr
 /// Rejects a field that the struct stores at the name of another one it stores,
 /// whether both names are their identifiers, renamed, or renamed by `rename_all`:
 /// the value holds one vnode per name, so one of the two would be lost.
-/// A field that is not stored (out of shape), or that is flattened (stored at the struct's own vnode), has no name;
-/// the in-memory writer refuses a field that a flattened struct shadows, when a value is stored.
+/// A field that is not stored (out of shape), or that is flattened (stored at the struct's own vnode), has no name.
+/// The names of a flattened field's type are known in a constant only,
+/// where the derive checks the struct's fields against them (`flatten::shadowing_checks`).
 fn distinct_names(fields: &[Field]) -> SynResult<()> {
-    let stored = || {
-        fields
-            .iter()
-            .filter(|field| field.attrs().in_shape() && !field.attrs().is_flatten())
-    };
+    let stored = || fields.iter().filter(|field| field.is_stored_at_name());
 
     for (position, field) in stored().enumerate() {
         if let Some(first) = stored().take(position).find(|first| first.name() == field.name()) {
