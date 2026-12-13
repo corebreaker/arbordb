@@ -60,10 +60,13 @@ fn expand_struct(
         .map(|field| field.name().to_string())
         .collect();
 
-    let adata = data::a_data_impl(name, &ref_name, &mut_name, &fields, generics);
+    // Built once, for the `AFlatten` impl and for the `store` and `load` of the `AData` impl.
+    let checks = flatten::shadowing_checks(&fields);
+
+    let adata = data::a_data_impl(name, &ref_name, &mut_name, &fields, generics, &checks);
     let accessors = accessors::accessors(vis, &ref_name, &mut_name, &fields, generics);
     let desc = desc::desc_struct(vis, &desc_name, &name.to_string(), &field_names);
-    let flatten = flatten::flatten_impl(name, &fields, generics);
+    let flatten = flatten::flatten_impl(name, &fields, generics, &checks);
     let indexed = index::indexed_impl(name, &fields, container.indexes(), generics)?;
 
     Ok(quote::quote! {

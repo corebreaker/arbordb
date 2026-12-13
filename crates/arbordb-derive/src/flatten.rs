@@ -23,18 +23,17 @@ pub(crate) fn flattened_types<'f>(fields: &'f [Field]) -> impl Iterator<Item = &
 /// It is bounded as the `AData` impl is, which requires `AFlatten` of the struct's own flattened fields.
 ///
 /// It declares the names at which the struct stores its fields, those of its flattened fields' types included,
-/// once the checks of [`shadowing_checks`] have found no two of them that share a name.
+/// once `checks`, the assertions of [`shadowing_checks`], have found no two of them that share a name.
 /// The checks of a struct that is not generic run in a constant beside the impl, at once, `cargo check` included.
 /// Those of a generic struct run in the constant of its names, which its `store` and its `load` evaluate
 /// once its type parameters are known ([`names_checked`]), as does the constant of a struct that flattens it.
-pub(crate) fn flatten_impl(name: &Ident, fields: &[Field], generics: &Generics) -> TokenStream {
+pub(crate) fn flatten_impl(name: &Ident, fields: &[Field], generics: &Generics, checks: &[TokenStream]) -> TokenStream {
     let impl_generics = generics.adata_impl();
     let ty_generics = generics.adata_ty();
     let where_clause = generics.adata_where_flattening(flattened_types(fields));
 
     let own = fields.iter().filter(|field| field.is_stored_at_name()).map(Field::name);
     let flattened = flattened_types(fields).map(names_of);
-    let checks = shadowing_checks(fields);
 
     // A constant outside the impls can name the types of the fields of a struct with no generic parameters only.
     let (checked_in_names, checked_beside) = if checks.is_empty() || generics.is_generic() {
@@ -46,7 +45,7 @@ pub(crate) fn flatten_impl(name: &Ident, fields: &[Field], generics: &Generics) 
             };
         };
 
-        (Vec::new(), beside)
+        (&[][..], beside)
     };
 
     quote! {
@@ -64,11 +63,11 @@ pub(crate) fn flatten_impl(name: &Ident, fields: &[Field], generics: &Generics) 
 }
 
 /// The statement that has the `store` or the `load` of a generic struct evaluate the constant of its names,
-/// and so its checks, once its type parameters are known: a clash then fails `cargo build`,
+/// and so `checks`, its assertions, once its type parameters are known: a clash then fails `cargo build`,
 /// but not `cargo check`, which evaluates no constant of a generic item.
 /// Nothing for a struct with no check, or one that is not generic, checked beside its `AFlatten` impl.
-pub(crate) fn names_checked(fields: &[Field], generics: &Generics) -> TokenStream {
-    if !generics.is_generic() || shadowing_checks(fields).is_empty() {
+pub(crate) fn names_checked(checks: &[TokenStream], generics: &Generics) -> TokenStream {
+    if !generics.is_generic() || checks.is_empty() {
         return quote! {};
     }
 
@@ -91,7 +90,9 @@ fn names_of(ty: &Type) -> TokenStream {
 /// or one of each of two structs that two flattened fields hold.
 /// Each is spanned to the field it refuses, the later one of two flattened fields.
 /// None for a struct with no flattened field, nor for two of its own fields, which `fields::distinct_names` refuses.
-fn shadowing_checks(fields: &[Field]) -> Vec<TokenStream> {
+/// They are built once per struct, for its `AFlatten` impl ([`flatten_impl`]) and its `store` and `load`
+/// ([`names_checked`]).
+pub(crate) fn shadowing_checks(fields: &[Field]) -> Vec<TokenStream> {
     let flattened: Vec<&Field> = fields.iter().filter(|field| field.attrs().is_flatten()).collect();
     let mut checks = Vec::new();
 

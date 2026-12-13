@@ -10,12 +10,15 @@ use quote::quote;
 use syn::Ident;
 
 /// Generates `impl AData for Struct`, storing/loading one child vnode per field.
+/// `checks` are the assertions that no two fields sharing the struct's object are stored at one name
+/// (`flatten::shadowing_checks`), which the `store` and `load` of a generic struct evaluate.
 pub(crate) fn a_data_impl(
     name: &Ident,
     ref_name: &Ident,
     mut_name: &Ident,
     fields: &[Field],
     generics: &Generics,
+    checks: &[TokenStream],
 ) -> TokenStream {
     // Only in-shape fields are written; `skip_store_if` makes the write conditional,
     // and `store_with` / `with` replace the field type's `AData::store`.
@@ -177,7 +180,7 @@ pub(crate) fn a_data_impl(
     let ty_generics = generics.adata_ty();
     let where_clause = generics.adata_where_flattening(flattened_types(fields));
     let accessor_ty = generics.accessor_ty();
-    let checked = names_checked(fields, generics);
+    let checked = names_checked(checks, generics);
 
     quote! {
         #[automatically_derived]
