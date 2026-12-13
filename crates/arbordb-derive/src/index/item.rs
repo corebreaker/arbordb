@@ -13,18 +13,50 @@ use syn::{
     Result as SynResult,
 };
 
-/// One item of an `index(...)` declaration.
+/// One item of an `index(...)` declaration, with its key as written, which an `index(...)` takes once.
 pub(super) enum Item {
     /// `name = "..."`.
-    Name(LitStr),
+    Name {
+        /// The key, as written: `name`.
+        key:   Ident,
+        /// The index name.
+        value: LitStr,
+    },
     /// `columns(a, b desc, …)`.
-    Columns(Vec<ColumnSpec>),
+    Columns {
+        /// The key, as written: `columns`.
+        key:   Ident,
+        /// The columns, in declared order.
+        value: Vec<ColumnSpec>,
+    },
     /// `unique`, or `unique(nulls-not-distinct)`.
     Unique {
+        /// The key, as written: `unique`.
+        key:                Ident,
         /// Whether `nulls-not-distinct` was given: a column tuple holding a `Null`
         /// then collides like any other.
         nulls_not_distinct: bool,
     },
+}
+
+impl Item {
+    /// The key of the item, as written: `name`, `columns` or `unique`.
+    pub(super) fn key(&self) -> &Ident {
+        match self {
+            Self::Name {
+                key,
+                ..
+            }
+            | Self::Columns {
+                key,
+                ..
+            }
+            | Self::Unique {
+                key,
+                ..
+            } => key,
+        }
+    }
 }
 
 impl Parse for Item {
@@ -35,7 +67,10 @@ impl Parse for Item {
             "name" => {
                 input.parse::<Token![=]>()?;
 
-                Ok(Item::Name(input.parse()?))
+                Ok(Item::Name {
+                    key,
+                    value: input.parse()?,
+                })
             }
             "columns" => {
                 let inner;
@@ -43,11 +78,15 @@ impl Parse for Item {
 
                 let columns = Punctuated::<ColumnSpec, Token![,]>::parse_terminated(&inner)?;
 
-                Ok(Item::Columns(columns.into_iter().collect()))
+                Ok(Item::Columns {
+                    key,
+                    value: columns.into_iter().collect(),
+                })
             }
             "unique" => {
                 if !input.peek(Paren) {
                     return Ok(Item::Unique {
+                        key,
                         nulls_not_distinct: false,
                     });
                 }
@@ -63,6 +102,7 @@ impl Parse for Item {
                 }
 
                 Ok(Item::Unique {
+                    key,
                     nulls_not_distinct: true,
                 })
             }

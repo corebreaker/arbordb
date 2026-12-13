@@ -1,0 +1,17 @@
+error: `rename` is already given to this variant, which takes it only once
+  --> tests/ui/repeated/variants.rs:10:31
+   |
+10 |     #[arbor(rename = "click", rename = "tap")]
+   |                               ^^^^^^
+
+error: `rename` is already given to this variant, which takes it only once
+  --> tests/ui/repeated/variants.rs:18:28
+   |
+18 |     #[arbor(alias = "end", rename = "quit")]
+   |                            ^^^^^^
+
+error: `other` is already given to this variant, which takes it only once
+  --> tests/ui/repeated/variants.rs:26:20
+   |
+26 |     #[arbor(other, other)]
+   |                    ^^^^^

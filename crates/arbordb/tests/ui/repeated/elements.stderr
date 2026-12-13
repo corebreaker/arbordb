@@ -1,0 +1,11 @@
+error: `default` is already given to this element, which takes it only once
+  --> tests/ui/repeated/elements.rs:16:34
+   |
+16 |     Sample(i64, #[arbor(default, default = "zero")] u32),
+   |                                  ^^^^^^^
+
+error: `skip` is already given to this element, which takes it only once
+  --> tests/ui/repeated/elements.rs:22:33
+   |
+22 |     Both(#[arbor(skip)] #[arbor(skip)] u32, i64),
+   |                                 ^^^^

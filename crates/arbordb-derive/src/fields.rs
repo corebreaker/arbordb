@@ -87,7 +87,7 @@ fn resolve(named: &FieldsNamed, rename_all: RenameRule) -> SynResult<Vec<Field<'
         .iter()
         .map(|field| {
             let ident = field.ident.as_ref().expect("a named field has an identifier");
-            let attrs = FieldAttrs::parse(&field.attrs)?;
+            let attrs = FieldAttrs::parse(&field.attrs, "field")?;
             let name = attrs
                 .rename()
                 .unwrap_or_else(|| rename_all.apply_to_field(&ident.unraw().to_string()));

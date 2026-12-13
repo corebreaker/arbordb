@@ -1,0 +1,53 @@
+error: `rename_all` is already given to this type, which takes it only once
+  --> tests/ui/repeated/container.rs:10:35
+   |
+10 | #[arbor(rename_all = "camelCase", rename_all = "snake_case")]
+   |                                   ^^^^^^^^^^
+
+error: `tag` is already given to this type, which takes it only once
+  --> tests/ui/repeated/container.rs:18:9
+   |
+18 | #[arbor(tag = "type")]
+   |         ^^^
+
+error: `content` is already given to this type, which takes it only once
+  --> tests/ui/repeated/container.rs:26:41
+   |
+26 | #[arbor(tag = "kind", content = "body", content = "body")]
+   |                                         ^^^^^^^
+
+error: `untagged` is already given to this type, which takes it only once
+  --> tests/ui/repeated/container.rs:33:19
+   |
+33 | #[arbor(untagged, untagged)]
+   |                   ^^^^^^^^
+
+error: `expecting` is already given to this type, which takes it only once
+  --> tests/ui/repeated/container.rs:41:32
+   |
+41 | #[arbor(expecting = "a level", expecting = "a rank")]
+   |                                ^^^^^^^^^
+
+error: `bound` is already given to this type, which takes it only once
+  --> tests/ui/repeated/container.rs:50:9
+   |
+50 | #[arbor(bound = "T: AData + Clone")]
+   |         ^^^^^
+
+error: `from` is already given to this type, which takes it only once
+  --> tests/ui/repeated/container.rs:57:37
+   |
+57 | #[arbor(from = "i64", into = "i64", from = "i64")]
+   |                                     ^^^^
+
+error: `into` is already given to this type, which takes it only once
+  --> tests/ui/repeated/container.rs:79:9
+   |
+79 | #[arbor(into = "i64")]
+   |         ^^^^
+
+error: `try_from` is already given to this type, which takes it only once
+   --> tests/ui/repeated/container.rs:100:27
+    |
+100 | #[arbor(try_from = "i64", try_from = "i64", into = "i64")]
+    |                           ^^^^^^^^

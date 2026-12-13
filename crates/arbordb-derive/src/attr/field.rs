@@ -1,6 +1,7 @@
 //! Field-level `#[arbor(...)]` attributes: on a field of a struct, or of an enum variant.
 
-use super::default::FieldDefault;
+use super::{default::FieldDefault, keys::Keys};
+
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{spanned::Spanned, parse_quote, Attribute, Error, LitStr, Path, Result as SynResult, Token};
@@ -37,9 +38,12 @@ pub(crate) struct FieldAttrs {
 }
 
 impl FieldAttrs {
-    /// Parses the `#[arbor(...)]` attributes attached to a field.
-    pub(crate) fn parse(attrs: &[Attribute]) -> SynResult<Self> {
+    /// Parses the `#[arbor(...)]` attributes attached to a field, or to an element of a tuple variant,
+    /// as `site` names it: `field` or `element`.
+    /// It takes each key once, but `alias`: one given twice is refused, pointing at the second ([`Keys`]).
+    pub(crate) fn parse(attrs: &[Attribute], site: &'static str) -> SynResult<Self> {
         let mut out = Self::default();
+        let mut keys = Keys::new(site, &["alias"]);
 
         for attr in attrs {
             if !attr.path().is_ident("arbor") {
@@ -47,6 +51,8 @@ impl FieldAttrs {
             }
 
             attr.parse_nested_meta(|meta| {
+                keys.give(&meta.path)?;
+
                 if meta.path.is_ident("rename") {
                     out.rename = Some(meta.value()?.parse::<LitStr>()?);
 

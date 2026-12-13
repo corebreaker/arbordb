@@ -1,6 +1,10 @@
 //! The parsed `#[arbor(index(...))]` declaration.
 
-use crate::index::{column_spec::ColumnSpec, item::Item};
+use crate::{
+    attr::keys::Keys,
+    index::{column_spec::ColumnSpec, item::Item},
+};
+
 use syn::{parse::ParseStream, punctuated::Punctuated, Error, LitStr, Token, Result as SynResult};
 
 /// A parsed `index(name = "...", columns(...), unique)` declaration.
@@ -19,21 +23,33 @@ pub(crate) struct IndexAttr {
 impl IndexAttr {
     /// Parses the body of an `index(...)` item — `input` is the parenthesized
     /// content (`name = "x", columns(a), unique`).
+    /// It takes each key once, every column in one `columns(...)`:
+    /// one given twice is refused, pointing at the second ([`Keys`]).
     pub(crate) fn from_body(input: ParseStream) -> SynResult<Self> {
         let span = input.span();
         let items = Punctuated::<Item, Token![,]>::parse_terminated(input)?;
 
+        let mut keys = Keys::new("`index(...)`", &[]);
         let mut name = None;
         let mut columns = None;
         let mut unique = false;
         let mut nulls_not_distinct = false;
 
         for item in items {
+            keys.give(item.key())?;
+
             match item {
-                Item::Name(value) => name = Some(value),
-                Item::Columns(value) => columns = Some(value),
+                Item::Name {
+                    value,
+                    ..
+                } => name = Some(value),
+                Item::Columns {
+                    value,
+                    ..
+                } => columns = Some(value),
                 Item::Unique {
                     nulls_not_distinct: value,
+                    ..
                 } => {
                     unique = true;
                     nulls_not_distinct = value;

@@ -1,6 +1,11 @@
 //! Container-level `#[arbor(...)]` attributes (on the struct or enum itself).
 
-use crate::{attr::rename::RenameRule, generics::Bounds, index::IndexAttr};
+use crate::{
+    attr::{keys::Keys, rename::RenameRule},
+    generics::Bounds,
+    index::IndexAttr,
+};
+
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Attribute, Ident, LitStr, Type, Result as SynResult};
@@ -41,8 +46,10 @@ pub(crate) struct ContainerAttrs {
 
 impl ContainerAttrs {
     /// Parses the `#[arbor(...)]` attributes attached to a container.
+    /// It takes each key once, but `index(...)`: one given twice is refused, pointing at the second ([`Keys`]).
     pub(crate) fn parse(attrs: &[Attribute]) -> SynResult<Self> {
         let mut out = Self::default();
+        let mut keys = Keys::new("type", &["index"]);
 
         for attr in attrs {
             if !attr.path().is_ident("arbor") {
@@ -50,6 +57,8 @@ impl ContainerAttrs {
             }
 
             attr.parse_nested_meta(|meta| {
+                keys.give(&meta.path)?;
+
                 if let Some(key) = meta.path.get_ident()
                     && LAYOUT_KEYS.iter().any(|layout| key == layout)
                 {
