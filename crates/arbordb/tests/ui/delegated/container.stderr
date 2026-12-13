@@ -1,0 +1,35 @@
+error: `rename_all` does not apply to a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+ --> tests/ui/delegated/container.rs:9:37
+  |
+9 | #[arbor(from = "i64", into = "i64", rename_all = "camelCase")]
+  |                                     ^^^^^^^^^^
+
+error: `index` does not apply to a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/container.rs:10:9
+   |
+10 | #[arbor(index(name = "by_total", columns(total)))]
+   |         ^^^^^
+
+error: `tag` does not apply to a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/container.rs:32:9
+   |
+32 | #[arbor(tag = "kind", content = "body", expecting = "a level")]
+   |         ^^^
+
+error: `content` does not apply to a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/container.rs:32:23
+   |
+32 | #[arbor(tag = "kind", content = "body", expecting = "a level")]
+   |                       ^^^^^^^
+
+error: `expecting` does not apply to a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/container.rs:32:41
+   |
+32 | #[arbor(tag = "kind", content = "body", expecting = "a level")]
+   |                                         ^^^^^^^^^
+
+error: `untagged` does not apply to a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/container.rs:58:49
+   |
+58 | #[arbor(from = "Option<T>", into = "Option<T>", untagged, bound = "T: AData + Clone")]
+   |                                                 ^^^^^^^^

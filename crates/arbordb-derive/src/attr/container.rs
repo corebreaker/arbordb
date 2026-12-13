@@ -3,7 +3,11 @@
 use crate::{attr::rename::RenameRule, generics::Bounds, index::IndexAttr};
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Attribute, LitStr, Type, Result as SynResult};
+use syn::{Attribute, Ident, LitStr, Type, Result as SynResult};
+
+/// The keys of the container attributes that describe how the type itself is stored, or indexed,
+/// by its own fields or variants: a type stored as another one takes none of them.
+const LAYOUT_KEYS: [&str; 6] = ["rename_all", "tag", "content", "untagged", "expecting", "index"];
 
 /// Parsed container attributes.
 #[derive(Default)]
@@ -30,6 +34,9 @@ pub(crate) struct ContainerAttrs {
     bound:                 Option<Bounds>,
     /// `index(...)` declarations (repeatable), each a secondary index on this type.
     indexes:               Vec<IndexAttr>,
+    /// The keys, as written, of the attributes above that describe how the type itself is stored, or indexed
+    /// ([`LAYOUT_KEYS`]), in declaration order.
+    layout:                Vec<Ident>,
 }
 
 impl ContainerAttrs {
@@ -43,6 +50,12 @@ impl ContainerAttrs {
             }
 
             attr.parse_nested_meta(|meta| {
+                if let Some(key) = meta.path.get_ident()
+                    && LAYOUT_KEYS.iter().any(|layout| key == layout)
+                {
+                    out.layout.push(key.clone());
+                }
+
                 if meta.path.is_ident("rename_all") {
                     out.rename_all = RenameRule::from_lit(&meta.value()?.parse::<LitStr>()?)?;
 
@@ -166,5 +179,12 @@ impl ContainerAttrs {
     /// The `index(...)` declarations on this type.
     pub(crate) fn indexes(&self) -> &[IndexAttr] {
         &self.indexes
+    }
+
+    /// The keys, as written, of the attributes that describe how the type itself is stored, or indexed,
+    /// by its own fields or variants — `rename_all`, `tag`, `content`, `untagged`, `expecting` and `index` —,
+    /// in declaration order: a type stored as another one takes none of them.
+    pub(crate) fn layout(&self) -> &[Ident] {
+        &self.layout
     }
 }

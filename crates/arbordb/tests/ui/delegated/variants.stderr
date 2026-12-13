@@ -1,0 +1,23 @@
+error: `#[arbor(...)]` does not apply to a variant of a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/variants.rs:13:5
+   |
+13 |     #[arbor(rename = "z", nonsense)]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `#[arbor(...)]` does not apply to a variant of a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/variants.rs:15:5
+   |
+15 |     #[arbor(other)]
+   |     ^^^^^^^^^^^^^^^
+
+error: `#[arbor(...)]` does not apply to a field of a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/variants.rs:17:11
+   |
+17 |     Tuple(#[arbor(skip)] i64, i64),
+   |           ^^^^^^^^^^^^^^
+
+error: `#[arbor(...)]` does not apply to a field of a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/variants.rs:19:9
+   |
+19 |         #[arbor(alias = "old")]
+   |         ^^^^^^^^^^^^^^^^^^^^^^^

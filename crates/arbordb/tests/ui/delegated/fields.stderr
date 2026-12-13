@@ -1,0 +1,29 @@
+error: `#[arbor(...)]` does not apply to a field of a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/fields.rs:13:5
+   |
+13 |     #[arbor(rename = "x", bogus, skip_store_if = "no_such_fn")]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `#[arbor(...)]` does not apply to a field of a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/fields.rs:16:5
+   |
+16 |     #[arbor(skip)]
+   |     ^^^^^^^^^^^^^^
+
+error: `#[arbor(...)]` does not apply to a field of a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/fields.rs:17:5
+   |
+17 |     #[arbor(default)]
+   |     ^^^^^^^^^^^^^^^^^
+
+error: `#[arbor(...)]` does not apply to a field of a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/fields.rs:39:15
+   |
+39 | struct Meters(#[arbor(with = "no_such_module")] i64);
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `#[arbor(...)]` does not apply to a field of a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/fields.rs:57:5
+   |
+57 |     #[arbor(flatten)]
+   |     ^^^^^^^^^^^^^^^^^
