@@ -15,6 +15,7 @@ mod fields;
 mod flatten;
 mod generics;
 mod index;
+mod refusal;
 
 use proc_macro::TokenStream;
 use syn::{parse_macro_input, DeriveInput};

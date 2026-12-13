@@ -11,7 +11,7 @@
 //! and any `#[arbor(...)]` on one of its variants or fields, fail to compile, each where it is written.
 //! Its `bound` still bounds the impl of a generic type.
 
-use crate::{attr::ContainerAttrs, generics::Generics};
+use crate::{attr::ContainerAttrs, generics::Generics, refusal};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Attribute, Data, DeriveInput, Error, Field, Result as SynResult};
@@ -135,17 +135,7 @@ fn refuse_layout(input: &DeriveInput, container: &ContainerAttrs) -> SynResult<(
         Data::Union(data) => refuse_on_fields(&data.fields.named, &mut refusals),
     }
 
-    let mut refusals = refusals.into_iter();
-
-    let Some(mut refused) = refusals.next() else {
-        return Ok(());
-    };
-
-    // no-coverage:start — attribute-validation error (invalid input never compiles)
-    refused.extend(refusals);
-
-    Err(refused)
-    // no-coverage:stop
+    refusal::all(refusals)
 }
 
 /// Refuses each `#[arbor(...)]` on one of `fields`, those of a struct, of a variant or of a union.
