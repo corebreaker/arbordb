@@ -83,6 +83,15 @@ impl<'t> EntryBlob<'t> {
             Bytes::Owned(bytes) => Arc::from(bytes),
         }
     }
+
+    /// The bytes as a writer's own copy, which it edits before writing it back:
+    /// a file the writer edited already is shared as its write-back cache holds it, while any other is copied once.
+    pub(crate) fn into_edit(self) -> Arc<Vec<u8>> {
+        match self.bytes {
+            Bytes::Buffered(bytes) => bytes,
+            _ => Arc::new(self.to_vec()),
+        }
+    }
 }
 
 impl Deref for EntryBlob<'_> {
@@ -121,6 +130,13 @@ mod tests {
         let page = EntryBlob::page(table.get(7u128).unwrap().unwrap());
         assert_eq!(&*page, &[1, 2, 3]);
         assert_eq!(&*page.into_shared(), &[1, 2, 3]);
+
+        // A writer's copy to edit is taken out of the page, and shared as its write-back cache holds it.
+        let page = EntryBlob::page(table.get(7u128).unwrap().unwrap());
+        assert_eq!(*page.into_edit(), [1, 2, 3]);
+
+        let held = Arc::new(vec![11u8, 12]);
+        assert!(Arc::ptr_eq(&EntryBlob::buffered(Arc::clone(&held)).into_edit(), &held));
 
         // A shared copy is handed over as is — the very same buffer, not a new one.
         let cached: Arc<[u8]> = Arc::from([4u8, 5].as_slice());

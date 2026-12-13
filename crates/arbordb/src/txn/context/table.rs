@@ -158,14 +158,24 @@ pub(in crate::txn) fn put_scalar_into(
     #[cfg(feature = "permissions")]
     ctx.check(akey, Rights::Modify)?;
 
+    set_scalar_in(&mut entry, path, at, scalar)?;
+
+    ctx.put_file_edit(akey, entry)
+}
+
+/// Sets `scalar` at `at` in `entry`, the entry of the file at `path`: patched in place when it keeps the byte width
+/// of the leaf there — no decode, no re-encode —, otherwise decoded, set, and re-encoded.
+/// A value with no room for the scalar at `at` refuses it, as [`Value::try_set_value`] does,
+/// and the entry of a directory with [`AdbError::CannotAccess`]: either way, `entry` is left as it was.
+pub(in crate::txn) fn set_scalar_in(entry: &mut Vec<u8>, path: &APath, at: &VPath, scalar: &Scalar) -> AdbResult<()> {
     // Fast path: a leaf that keeps its width is patched in place — every other
     // offset in the blob stays valid, so nothing is re-encoded.
-    if patch_scalar(&mut entry, at, scalar)? {
-        return ctx.put_file_edit(akey, entry);
+    if patch_scalar(entry, at, scalar)? {
+        return Ok(());
     }
 
     // Slow path: decode the (untouched) blob, edit the value, re-encode.
-    let (kind, payload) = entry_split(&entry)?;
+    let (kind, payload) = entry_split(entry)?;
     let mut value = match kind {
         EntryKind::File => decode(payload)?,
         EntryKind::Dir => {
@@ -174,8 +184,54 @@ pub(in crate::txn) fn put_scalar_into(
     };
 
     value.try_set_value(at, Value::Leaf(scalar.clone()))?;
+    *entry = file_entry(&encode(&value));
 
-    ctx.put_file_edit(akey, file_entry(&encode(&value)))
+    Ok(())
+}
+
+/// Writes `edited`, the entry of the file at `path` as the writes of a value stored into it in memory left it,
+/// in place of `original`, the entry they were made on: so they make one write of the file
+/// (see [`Draft`](crate::txn::Draft)).
+///
+/// Only `access::store` writes this way, through the cursor of a mutable accessor, and it never creates its file:
+/// once none is at `path`, the write fails with [`AdbError::ValueNotFound`].
+/// Nor does it write over a change that the transaction made to the file while the value was stored into it,
+/// which it would drop: the write is refused with [`AdbError::CannotAccess`] when the file holds `original` no more.
+/// Either way, nothing is written.
+///
+/// It reads the file as a scalar write does, verified unless the transaction wrote it, and checks the same right,
+/// in the same order, but compares the entry with `original` where it lives, uncopied.
+///
+/// `hint` is the a-node key the accessor resolved for `path`, as for [`put_scalar_into`].
+pub(in crate::txn) fn put_edited_file_into(
+    ctx: &mut Context,
+    path: &APath,
+    hint: Option<(AKey, u64)>,
+    original: &Arc<Vec<u8>>,
+    edited: Vec<u8>,
+) -> AdbResult<()> {
+    // The hinted a-node while the epoch is unchanged, as for a scalar write; otherwise `path`, walked afresh.
+    let akey = match hint {
+        Some((akey, epoch)) if epoch == ctx.resolution_epoch() => Some(akey),
+        _ => ctx.resolve(path)?,
+    };
+
+    let Some(akey) = akey else {
+        return Err(AdbError::ValueNotFound(path.clone()));
+    };
+
+    let unchanged = ctx.holds_entry(akey, original)?;
+
+    #[cfg(feature = "permissions")]
+    ctx.check(akey, Rights::Modify)?;
+
+    if !unchanged {
+        return Err(AdbError::CannotAccess(format!(
+            "'{path}' changed while a value was stored into it"
+        )));
+    }
+
+    ctx.put_file_edit(akey, edited)
 }
 
 /// Patches `entry` in place when its file's leaf at `at` keeps its encoded width

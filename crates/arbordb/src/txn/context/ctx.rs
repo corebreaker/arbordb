@@ -32,7 +32,7 @@ use super::{
 
 use redb::ReadableTable;
 use smol_str::SmolStr;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// The per-transaction data table (borrows the write transaction).
 pub(in super::super) type DataTable<'txn> = redb::Table<'txn, u128, EntryBytes>;
@@ -470,6 +470,22 @@ impl<'txn, 'a> Context<'txn, 'a> {
         }
 
         Ok(entry)
+    }
+
+    /// Whether the entry of a-node `akey` holds `expected`, `false` when it has none.
+    /// The entry is read as [`read_verified`](Self::read_verified) reads it — the write-back cache's trusted,
+    /// any other verified — but compared where it lives, uncopied:
+    /// one the cache shares with `expected` holds it at once.
+    pub(super) fn holds_entry(&self, akey: AKey, expected: &Arc<Vec<u8>>) -> AdbResult<bool> {
+        if let Some(entry) = self.dirs.file_get(akey)
+            && Arc::ptr_eq(&entry, expected)
+        {
+            return Ok(true);
+        }
+
+        Ok(self
+            .with_entry(akey, |entry| Ok(entry == expected.as_slice()))?
+            .unwrap_or(false))
     }
 
     /// Whether a-node `akey` exists — a bare presence probe that neither copies the

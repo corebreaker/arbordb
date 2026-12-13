@@ -1,6 +1,7 @@
 //! Opaque read and write transactions over a table.
 
 mod context;
+mod draft;
 mod lock;
 mod own_state;
 mod query;
@@ -10,6 +11,7 @@ mod write;
 
 pub(crate) mod grab;
 
+pub(crate) use self::draft::Draft;
 pub use self::{
     query::IndexQuery,
     read::ReadTxn,

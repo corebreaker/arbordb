@@ -1,7 +1,8 @@
 //! A [`Writer`] that edits one stored file in place.
 //!
 //! Backs `WriteTxn::fetch_mut`.
-//! It is a thin, stateless handle — a borrow of the transaction plus the file's access path —
+//! It is a thin handle — a borrow of the transaction plus the file's access path —,
+//! whose only state is the draft a value stored through it with `access::store` edits, behind a lock,
 //! so an `Arc` of it is `Send + Sync`.
 //! Each operation reads the latest state of the file in the transaction, so sequential edits accumulate.
 //!
@@ -27,27 +28,36 @@
 //! with the write it asks for to vacate its place — the removal of a vnode,
 //! or a `Null` leaf in place of an element of a list —, and the cursor puts the vnode there instead,
 //! in the same write (see [`replacement`]).
-//! So is a value stored through it with [`access::store`](super::store()): the cursor lends it the value of its file,
-//! decoded, for the value to be stored into it in memory, then puts the result in place of its file's,
-//! in one write (see [`store`](mod@store)). [`AData::store`](crate::data::AData::store) through it, on its own,
-//! makes one write per vnode: a unique index judges each, and a refusal takes back that one alone.
+//! So is a value stored through it with [`access::store`](super::store()), whatever the writes it takes:
+//! the cursor opens a [`Draft`] of its file's entry first, then each of its writes edits the draft
+//! as it would edit the file, and each of its reads reads the draft, recording no access of the file;
+//! once the value is stored, it writes the draft in place of its file's entry, in one write (see [`store`](mod@store)).
+//! [`AData::store`](crate::data::AData::store) through it, on its own, makes one write per vnode:
+//! a unique index judges each, and a refusal takes back that one alone.
 //!
 //! Under `permissions`, each read checks `Access` on the file, as each write checks `Modify` on it:
 //! through a mutable accessor, a principal reads no more than a `load` would return it.
 //! Under `entry-timestamps`, each read is recorded as an access of the file, as a `load` is,
 //! and no write is, even a structural one that loads the value to rewrite it.
 
-use super::{replacement, store, Reader, Writer};
+use super::{
+    replacement,
+    store::{self, Errand},
+    Reader,
+    Writer,
+};
 use crate::{
     codec::ArchivedNode,
     data::Scalar,
     error::{AdbError, AdbResult},
     vnode::NodeKind,
     path::{APath, VPath},
-    txn::WriteTxn,
+    txn::{Draft, WriteTxn},
     value::Value,
     AKey,
 };
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// A read/write cursor over one file, reading it in place and rewriting it per operation.
 pub(crate) struct MutCursor<'t> {
@@ -67,6 +77,10 @@ pub(crate) struct MutCursor<'t> {
     /// so the read or the write re-resolves `apath` afresh instead of trusting a hint the relink may have repointed,
     /// or the ACL change closed.
     epoch: u64,
+    /// The draft of the file's entry that `access::store` opened, while it stores a value through this cursor:
+    /// each read and each write of the cursor goes to it rather than to the transaction,
+    /// until the store has it written in one write, or dropped (see [`Draft`]).
+    draft: Mutex<Option<Draft>>,
 }
 
 impl<'t> MutCursor<'t> {
@@ -78,6 +92,7 @@ impl<'t> MutCursor<'t> {
             apath,
             akey,
             epoch,
+            draft: Mutex::new(None),
         }
     }
 
@@ -87,11 +102,26 @@ impl<'t> MutCursor<'t> {
         Some((self.akey, self.epoch))
     }
 
+    /// The draft of the file's entry, while `access::store` stores a value through this cursor.
+    /// The lock is held for one operation of the cursor alone, which runs no code but its own:
+    /// one that panicked in it left the draft as whole as any operation does, and the draft is taken all the same.
+    fn draft(&self) -> MutexGuard<'_, Option<Draft>> {
+        self.draft.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Hands `read` the vnode at `at` in the file's current value, navigated in place, or `None` if nothing is there,
     /// for a read through the accessor. Fails with [`AdbError::ValueNotFound`] once no file is at the cursor's path.
     /// Under `permissions`, a principal that may not read the file is refused it;
     /// under `entry-timestamps`, the read is recorded as an access of the file.
+    /// While a draft is open, it reads the draft, checked when it was opened, and records no access of the file.
     fn read<R>(&self, at: &VPath, read: impl FnOnce(Option<ArchivedNode<'_>>) -> AdbResult<R>) -> AdbResult<R> {
+        let draft = self.draft();
+        if let Some(draft) = draft.as_ref() {
+            return draft.read(|root| read(root.navigate(at)?));
+        }
+
+        drop(draft);
+
         self.txn
             .read_value_at(&self.apath, self.hint(), |root| read(root.navigate(at)?))
     }
@@ -101,36 +131,79 @@ impl<'t> MutCursor<'t> {
     /// the value is then neither decoded nor written.
     /// Fails with [`AdbError::ValueNotFound`] once no file is at the cursor's path:
     /// the write has nothing to start from. Checked as for a read, but recorded as no access of the file.
+    /// While a draft is open, it reads the value the draft holds.
     fn value_to_rewrite(
         &self,
         at: &VPath,
         unchanged: impl FnOnce(Option<ArchivedNode<'_>>) -> AdbResult<bool>,
     ) -> AdbResult<Option<Value>> {
-        self.txn.read_value_to_rewrite_at(&self.apath, self.hint(), |root| {
+        let rewrite = |root: ArchivedNode<'_>| {
             if unchanged(root.navigate(at)?)? {
                 return Ok(None);
             }
 
             Ok(Some(root.to_value()?))
-        })
+        };
+
+        let draft = self.draft();
+        if let Some(draft) = draft.as_ref() {
+            return draft.read(rewrite);
+        }
+
+        drop(draft);
+
+        self.txn.read_value_to_rewrite_at(&self.apath, self.hint(), rewrite)
     }
 
-    /// The file's current value, decoded whole, for [`store`](super::store()) to store a value into it in memory.
-    /// Fails with [`AdbError::ValueNotFound`] once no file is at the cursor's path.
-    /// Checked as for a read, but recorded as no access of the file: the value is lent for a write.
-    fn value_to_store(&self) -> AdbResult<Value> {
-        self.txn
-            .read_value_to_rewrite_at(&self.apath, self.hint(), |root| root.to_value())
-    }
-
-    /// Re-encodes `value` and writes it back to the file.
+    /// Re-encodes `value` and writes it back to the file, or into the draft while one is open.
     fn write(&self, value: &Value) -> AdbResult<()> {
+        let mut draft = self.draft();
+        if let Some(draft) = draft.as_mut() {
+            draft.write(value);
+
+            return Ok(());
+        }
+
+        drop(draft);
+
         self.txn.store_value_at(&self.apath, value)
     }
 
-    /// Sets `scalar` at `at` in the file's value, patched in place when it keeps the byte width of the leaf there.
+    /// Sets `scalar` at `at` in the file's value, or in the draft while one is open,
+    /// patched in place when it keeps the byte width of the leaf there.
     fn write_scalar(&self, at: &VPath, scalar: Scalar) -> AdbResult<()> {
+        let mut draft = self.draft();
+        if let Some(draft) = draft.as_mut() {
+            return draft.put_scalar(&self.apath, at, &scalar);
+        }
+
+        drop(draft);
+
         self.txn.put_scalar_at(&self.apath, self.hint(), at, scalar)
+    }
+
+    /// Runs `errand`, which `access::store` sent this cursor, and answers whether it ran it.
+    /// It opens a draft of the file's entry, checked as for a write but recorded as no access of the file,
+    /// unless one is open already: the value stored then is part of the one that opened it, and the errand declined.
+    /// It writes the draft in place of the file's entry, in one write, or drops it, and closes it.
+    fn run(&self, errand: Errand) -> AdbResult<bool> {
+        match errand {
+            Errand::Open => {
+                if self.draft().is_some() {
+                    return Ok(false);
+                }
+
+                let opened = self.txn.open_draft_at(&self.apath, self.hint())?;
+                *self.draft() = Some(opened);
+            }
+            Errand::Close => {
+                let closed = self.draft().take();
+                closed.map_or(Ok(()), |draft| self.txn.put_draft_at(&self.apath, self.hint(), draft))?;
+            }
+            Errand::Abort => drop(self.draft().take()),
+        }
+
+        Ok(true)
     }
 
     /// Puts `vnode` in place of the vnode at `at` in the file's value, or at `at` if none is there, in one write:
@@ -191,13 +264,8 @@ impl Reader for MutCursor<'_> {
     }
 
     fn exists_at(&self, at: &VPath) -> AdbResult<bool> {
-        // `access::store` sends its errands on this read: it lends the file's value, decoded,
-        // then puts the value stored into it in place of the file's, in one write.
-        if store::serve(
-            self,
-            || self.value_to_store(),
-            |value| self.replace(&VPath::root(), value),
-        )? {
+        // `access::store` sends its errands on this read: to open a draft of the file's entry, then to write it.
+        if store::serve(self, |errand| self.run(errand))? {
             return Ok(true);
         }
 
@@ -272,11 +340,12 @@ impl Writer for MutCursor<'_> {
 mod tests {
     use super::*;
     use crate::{
-        data::{AIdentifiable, AMut},
+        access::store,
+        data::{AData, AIdentifiable, AMut, Map, MapMut},
         ArborDb,
     };
 
-    use std::{collections::BTreeMap, sync::Arc};
+    use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 
     /// The paths each test reads at: on fields, on elements, past the ends, and through a vnode of the wrong kind.
     const PATHS: [&str; 19] = [
@@ -552,5 +621,92 @@ mod tests {
 
         cursor.put_scalar(&VPath::root(), Scalar::I64(10)).unwrap();
         assert_eq!(w.load_value("d/v").unwrap(), Some(leaf(10)));
+    }
+
+    /// One operation through a writer, and what it answered.
+    type Operation = fn(&dyn Writer) -> AdbResult<String>;
+
+    /// Operations of every kind on [`sample`]: scalars patched in place or re-encoded, containers created,
+    /// kept or replaced, removals, writes the value has no room for, and reads, some of which fail.
+    const OPERATIONS: [Operation; 22] = [
+        |w| w.put_scalar(&vp("n"), Scalar::I64(6)).map(|()| String::new()),
+        |w| {
+            w.put_scalar(&vp("s"), Scalar::Str(String::from("a longer text")))
+                .map(|()| String::new())
+        },
+        |w| w.scalar_at(&vp("s")).map(|scalar| format!("{scalar:?}")),
+        |w| w.put_scalar(&vp("obj"), Scalar::I64(7)).map(|()| String::new()),
+        |w| w.put_scalar(&vp("xs[3]"), Scalar::I64(8)).map(|()| String::new()),
+        |w| w.put_scalar(&vp("n/x"), Scalar::I64(9)).map(|()| String::new()),
+        |w| w.put_scalar(&vp("xs[9]"), Scalar::I64(9)).map(|()| String::new()),
+        |w| w.ensure_container(&vp("xs"), true).map(|()| String::new()),
+        |w| w.ensure_container(&vp("xs[1]"), false).map(|()| String::new()),
+        |w| w.ensure_container(&vp("fresh/deep"), true).map(|()| String::new()),
+        |w| w.ensure_container(&vp("s/b"), true).map(|()| String::new()),
+        |w| w.kind_at(&vp("xs[1]")).map(|kind| format!("{kind:?}")),
+        |w| w.remove(&vp("xs[0]")).map(|removed| removed.to_string()),
+        |w| w.remove(&vp("missing")).map(|removed| removed.to_string()),
+        |w| w.len_at(&vp("xs")).map(|len| len.to_string()),
+        |w| w.len_at(&vp("n")).map(|len| len.to_string()),
+        |w| w.keys_at(&VPath::root()).map(|keys| keys.join(",")),
+        |w| w.keys_at(&vp("missing")).map(|keys| keys.join(",")),
+        |w| w.exists_at(&VPath::root()).map(|exists| exists.to_string()),
+        |w| w.exists_at(&vp("xs[5]")).map(|exists| exists.to_string()),
+        |w| w.remove(&vp("fresh")).map(|removed| removed.to_string()),
+        |w| w.put_scalar(&vp("xs[0]"), Scalar::Bool(true)).map(|()| String::new()),
+    ];
+
+    /// A value whose `store` runs [`OPERATIONS`] through its writer, and records what each answered.
+    struct Script {
+        /// What each operation answered, its error included.
+        answers: RefCell<Vec<String>>,
+    }
+
+    impl AData for Script {
+        type Mut<'t> = MapMut<'t, i64>;
+        type Ref<'t> = Map<'t, i64>;
+
+        fn store<W: Writer>(&self, writer: &W, _: &VPath) -> AdbResult<()> {
+            self.answers.borrow_mut().extend(run(writer));
+
+            Ok(())
+        }
+
+        fn load<R: Reader>(_: &R, _: &VPath) -> AdbResult<Self> {
+            unreachable!("only stored")
+        }
+    }
+
+    /// What each of [`OPERATIONS`] answers through `writer`, run in turn.
+    fn run(writer: &dyn Writer) -> Vec<String> {
+        OPERATIONS
+            .iter()
+            .map(|operation| format!("{:?}", operation(writer).map_err(|error| error.to_string())))
+            .collect()
+    }
+
+    #[test]
+    fn a_cursor_with_a_draft_open_answers_and_writes_as_it_does_on_the_file() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let w = table.write().unwrap();
+        w.store_value("d/direct", &sample()).unwrap();
+        w.store_value("d/drafted", &sample()).unwrap();
+
+        // Each operation straight through a cursor, then through one with a draft open, which `access::store` opens.
+        let direct: Raw<'_> = w.fetch_mut("d/direct").unwrap().unwrap();
+        let answers = run(&*direct.cursor);
+
+        let drafted: Raw<'_> = w.fetch_mut("d/drafted").unwrap().unwrap();
+        let script = Script {
+            answers: RefCell::new(Vec::new()),
+        };
+
+        store(&drafted.cursor, &VPath::root(), &script).unwrap();
+
+        // Each answers alike, and the draft, written in one write, leaves the value the operations left in the file.
+        assert_eq!(script.answers.into_inner(), answers);
+        assert_eq!(w.load_value("d/drafted").unwrap(), w.load_value("d/direct").unwrap());
+        assert_ne!(w.load_value("d/drafted").unwrap(), Some(sample()));
     }
 }

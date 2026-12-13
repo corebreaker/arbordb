@@ -250,10 +250,13 @@ Deferred to the end: the benchmark-comparison tool.
   A new accessor operation that makes several writes must go through `replace`, or a refusal keeps the earlier ones;
   `Writer` stays as it is: a crate-only channel is no change of the public API.
   The public `access::store` does as much for a caller's own accessor, but writes into what is there,
-  as `AData::store` does: it sends the writer two errands on a read (`exists_at` at the root),
-  for a `MutCursor` to lend its file's value, decoded, which `store` edits in an `EditWriter` —
-  each write as the cursor would make it —, then to put the result in place in one write;
-  any other writer answers the read, and has the value stored through it one write at a time.
+  as `AData::store` does: it sends the writer errands on a read (`exists_at` at the root),
+  for a `MutCursor` to open a `Draft` of its file's entry (`txn/draft.rs`), then to write it, or to drop it.
+  In between, the value is stored through the cursor write by write, but each write edits the draft
+  as it would edit the file — a same-width scalar patched in place — and each read reads it;
+  the draft is then written in one mutation, unless its writes left it as it was,
+  and only over the entry it was taken from: a change made to the file meanwhile refuses it.
+  Any other writer answers the read, and has the value stored through it one write at a time.
 - **A vnode put in place of an element of a list keeps its index.**
   `Writer::remove` at an element of a list removes it from the list: the elements after it shift,
   and a value stored at its index lands on the next one.

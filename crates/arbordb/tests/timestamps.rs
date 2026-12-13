@@ -448,7 +448,7 @@ fn a_value_stored_with_access_store_is_no_access_through_a_cursor_nor_through_a_
 
     sleep(Duration::from_millis(5));
 
-    // The cursor lends its value for a write, and a writer that wraps it stores write by write:
+    // The cursor takes a copy of its file's entry for a write, and a writer that wraps it stores write by write:
     // neither reads the value for the caller, so neither is an access.
     {
         let w = t.write().unwrap();
@@ -469,4 +469,36 @@ fn a_value_stored_with_access_store_is_no_access_through_a_cursor_nor_through_a_
         assert!(after.modified() > before.modified(), "the store modifies its value");
         assert_eq!(after.accessed(), before.accessed(), "the store is no access");
     }
+}
+
+#[test]
+fn a_value_stored_with_access_store_that_changes_nothing_modifies_nothing() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let t = db.open_table("t").unwrap();
+    let times = |path: &str| t.read().unwrap().times(path).unwrap().unwrap();
+
+    {
+        let w = t.write().unwrap();
+        w.store("v", &BTreeMap::from([(String::from("n"), 1i64)])).unwrap();
+        w.commit().unwrap();
+    }
+    let before = times("v");
+
+    sleep(Duration::from_millis(5));
+
+    // The store writes `n` over itself, which leaves the copy of the file's entry as it was: nothing is written.
+    {
+        let w = t.write().unwrap();
+        let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
+        access::store(&raw.writer, &VPath::root().child_name("n"), &1i64).unwrap();
+
+        drop(raw);
+        w.commit().unwrap();
+    }
+
+    assert_eq!(
+        times("v").modified(),
+        before.modified(),
+        "a store that changes nothing modifies nothing"
+    );
 }

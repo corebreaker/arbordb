@@ -8,7 +8,6 @@
 //! where `AData::store` writes it one vnode at a time.
 
 mod archived;
-mod edit;
 mod mem;
 mod mut_cursor;
 mod reader;
