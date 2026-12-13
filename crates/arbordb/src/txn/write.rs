@@ -2,6 +2,7 @@
 
 use super::{
     context::{table, Context, Journal},
+    draft::Draft,
     grab::{self, Grab},
     own_state::OwnState,
     query::QueryTxn,
@@ -15,7 +16,7 @@ use crate::{
     data::{AData, AMut, ARef, AValue, Scalar},
     db::DbInner,
     durability::Durability,
-    engine::{data_def, entry_split, Entry, EntryKind, INDEX_TABLE, META_TABLE},
+    engine::{data_def, entry_split, Entry, EntryBlob, EntryKind, INDEX_TABLE, META_TABLE},
     error::{AdbError, AdbResult},
     index::{
         maintenance,
@@ -290,6 +291,40 @@ impl WriteTxn {
         })
     }
 
+    /// Takes a [`Draft`] of the entry of the file at `path`, for `access::store` to store a value into it
+    /// through a mutable accessor, in memory, before [`put_draft_at`](Self::put_draft_at) writes it.
+    /// Fails with [`AdbError::ValueNotFound`] once no file is at `path`, and errors if `path` names a directory.
+    ///
+    /// It finds the file as a read through the accessor does, given the accessor's `hint`
+    /// (see [`read_value_at`](Self::read_value_at)), but records no access of it: the copy is taken for a write.
+    /// Under `permissions`, the principal must be allowed to change the file, as the write that follows must.
+    pub(crate) fn open_draft_at(&self, path: &APath, hint: Option<(AKey, u64)>) -> AdbResult<Draft> {
+        let state = self.own_state()?;
+        let akey = self.accessor_target(&state, path, hint)?;
+
+        #[cfg(feature = "permissions")]
+        state.authorize(akey, Rights::Modify)?;
+
+        Self::accessor_entry(&state, path, akey, |entry| Ok(Draft::new(entry.into_edit())))
+    }
+
+    /// Writes `draft` in place of the entry of the file at `path`, which [`open_draft_at`](Self::open_draft_at)
+    /// took it from: the writes of the value stored into it make one mutation, which keeps the indexes in sync,
+    /// which a unique index judges whole, and which a refusal or any failure takes back whole.
+    /// A draft its writes left as it was writes nothing.
+    ///
+    /// It never creates the file, nor writes over a change made to it since the draft was taken
+    /// (see [`table::put_edited_file_into`]). `hint` is the accessor's, as for [`put_scalar_at`](Self::put_scalar_at).
+    pub(crate) fn put_draft_at(&self, path: &APath, hint: Option<(AKey, u64)>, draft: Draft) -> AdbResult<()> {
+        let Some((original, edited)) = draft.into_change() else {
+            return Ok(());
+        };
+
+        self.reindex_around(std::slice::from_ref(path), Some(path), |ctx| {
+            table::put_edited_file_into(ctx, path, hint, &original, edited)
+        })
+    }
+
     /// The transaction's resolution epoch — every `name → child` relink bumps it, and under `permissions`
     /// every ACL change. A mutable accessor from [`fetch_mut`](Self::fetch_mut) captures it when opened,
     /// and passes its key hint to a read or an in-place scalar patch only while the epoch is unchanged:
@@ -445,6 +480,22 @@ impl WriteTxn {
         akey: AKey,
         read: impl FnOnce(ArchivedNode<'_>) -> AdbResult<R>,
     ) -> AdbResult<R> {
+        Self::accessor_entry(state, path, akey, |entry| {
+            let (_, payload) = entry_split(&entry)?;
+
+            read(ArchivedValue::new(payload)?.root())
+        })
+    }
+
+    /// Hands `use_entry` the entry of the file `akey` that a mutable accessor reached at `path`,
+    /// held for its span: borrowed in place, or shared with the write-back cache.
+    /// Fails with [`AdbError::ValueNotFound`] if the a-node has no entry, and errors if `path` names a directory.
+    fn accessor_entry<'s, R>(
+        state: &'s OwnState<'_>,
+        path: &APath,
+        akey: AKey,
+        use_entry: impl FnOnce(EntryBlob<'s>) -> AdbResult<R>,
+    ) -> AdbResult<R> {
         let Some(entry) = state.entry_blob(akey)? else {
             return Err(AdbError::ValueNotFound(path.clone()));
         };
@@ -453,9 +504,8 @@ impl WriteTxn {
         #[cfg(feature = "permissions")]
         state.verify(akey, &entry)?;
 
-        let (kind, payload) = entry_split(&entry)?;
-        match kind {
-            EntryKind::File => read(ArchivedValue::new(payload)?.root()),
+        match entry_split(&entry)?.0 {
+            EntryKind::File => use_entry(entry),
             EntryKind::Dir => Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file"))),
         }
     }

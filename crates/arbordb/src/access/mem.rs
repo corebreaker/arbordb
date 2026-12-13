@@ -76,24 +76,6 @@ fn refusal(at: &VPath, expected: NodeKind, found: NodeKind) -> AdbError {
     }
 }
 
-/// The length of the list at `at` in `value`, as [`Reader::len_at`] answers it from a value in memory.
-pub(super) fn len_in(value: &Value, at: &VPath) -> AdbResult<usize> {
-    match value.subtree(at) {
-        Some(Value::List(list)) => Ok(list.len()),
-        Some(_) => Err(AdbError::CannotAccess(format!("'{at}' is not a list"))),
-        None => Err(AdbError::PathNotFound(at.clone())),
-    }
-}
-
-/// The field names of the object at `at` in `value`, as [`Reader::keys_at`] answers them from a value in memory.
-pub(super) fn keys_in(value: &Value, at: &VPath) -> AdbResult<Vec<String>> {
-    match value.subtree(at) {
-        Some(Value::Node(map)) => Ok(map.keys().cloned().collect()),
-        Some(_) => Err(AdbError::CannotAccess(format!("'{at}' is not an object"))),
-        None => Err(AdbError::PathNotFound(at.clone())),
-    }
-}
-
 impl Reader for MemWriter {
     fn scalar_at(&self, at: &VPath) -> AdbResult<Option<Scalar>> {
         Ok(self.value.borrow().subtree(at).and_then(|node| node.leaf().cloned()))
@@ -104,11 +86,19 @@ impl Reader for MemWriter {
     }
 
     fn len_at(&self, at: &VPath) -> AdbResult<usize> {
-        len_in(&self.value.borrow(), at)
+        match self.value.borrow().subtree(at) {
+            Some(Value::List(list)) => Ok(list.len()),
+            Some(_) => Err(AdbError::CannotAccess(format!("'{at}' is not a list"))),
+            None => Err(AdbError::PathNotFound(at.clone())),
+        }
     }
 
     fn keys_at(&self, at: &VPath) -> AdbResult<Vec<String>> {
-        keys_in(&self.value.borrow(), at)
+        match self.value.borrow().subtree(at) {
+            Some(Value::Node(map)) => Ok(map.keys().cloned().collect()),
+            Some(_) => Err(AdbError::CannotAccess(format!("'{at}' is not an object"))),
+            None => Err(AdbError::PathNotFound(at.clone())),
+        }
     }
 
     fn exists_at(&self, at: &VPath) -> AdbResult<bool> {
