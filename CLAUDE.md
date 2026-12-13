@@ -150,9 +150,13 @@ writes the file node and links it into its parent directory.
 The builder (`MemWriter`) refuses a write the value has no room for, and one that would replace a vnode
 an earlier write placed (a container, or a leaf: a second scalar there is `NodeWrittenTwice`):
 the store then fails, and writes nothing, rather than drop what other fields wrote.
-The derive refuses at compile time two fields stored at one name — a field of a flattened struct included,
-at any depth, through the names its `AFlatten` impl declares —, a field of an internally tagged variant
-named like the tag, an adjacent `content` named like the `tag`.
+The derive refuses at compile time two fields of a struct or of a struct variant stored at one name
+— a field of a flattened struct included, at any depth, through the names its `AFlatten` impl declares —,
+a field or an element of an internally tagged variant stored at the name of the tag,
+whether the variant holds it or flattens a struct that does, an adjacent `content` named like the `tag`.
+A field of a struct variant takes the attributes of a field of a struct; an element of a tuple variant,
+stored at its position among those the variant stores, takes all but `rename`, `alias` and `flatten`,
+and `skip_store_if` only as the last element the variant stores.
 A partial write that overwrites a scalar with one of the same byte width patches the blob's bytes in place
 (no decode, no re-encode); any other partial write re-encodes and rewrites the file blob,
 unless it would change nothing (a container already in place, a vnode put in place of an equal one,

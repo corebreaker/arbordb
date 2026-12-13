@@ -1,7 +1,15 @@
 //! A resolved enum variant: its AST vnode paired with the `#[arbor(...)]` naming
-//! (stored tag, load-only aliases, and the `other` catch-all flag).
+//! (stored tag, load-only aliases, and the `other` catch-all flag),
+//! and its payload, with the attributes of its elements or fields parsed.
 
-use syn::{Fields, Ident, Variant};
+use super::{repr::EnumRepr, shape::Shape};
+use crate::{
+    fields::Field,
+    flatten::{flattened_types, shadowing_checks, tag_checks},
+};
+use proc_macro2::TokenStream;
+use quote::format_ident;
+use syn::{Ident, Type, Variant};
 
 /// One variant with its `#[arbor(...)]` naming resolved.
 pub(super) struct VariantInfo<'a> {
@@ -13,16 +21,19 @@ pub(super) struct VariantInfo<'a> {
     aliases: Vec<String>,
     /// Whether this is the `#[arbor(other)]` catch-all variant.
     other:   bool,
+    /// The variant's payload, with the `#[arbor(...)]` attributes of its elements or fields parsed.
+    shape:   Shape<'a>,
 }
 
 impl<'a> VariantInfo<'a> {
-    /// Pairs a variant's AST vnode with its resolved `#[arbor(...)]` naming.
-    pub(super) fn new(variant: &'a Variant, tag: String, aliases: Vec<String>, other: bool) -> Self {
+    /// Pairs a variant's AST vnode with its resolved `#[arbor(...)]` naming and its payload.
+    pub(super) fn new(variant: &'a Variant, tag: String, aliases: Vec<String>, other: bool, shape: Shape<'a>) -> Self {
         Self {
             variant,
             tag,
             aliases,
             other,
+            shape,
         }
     }
 
@@ -33,12 +44,12 @@ impl<'a> VariantInfo<'a> {
 
     /// Whether the variant carries no payload.
     pub(super) fn is_unit(&self) -> bool {
-        matches!(self.variant.fields, Fields::Unit)
+        matches!(self.shape, Shape::Unit)
     }
 
-    /// The variant's fields (unit, tuple, or named).
-    pub(super) fn fields(&self) -> &Fields {
-        &self.variant.fields
+    /// The variant's payload: none, its elements, or its fields.
+    pub(super) fn shape(&self) -> &Shape<'a> {
+        &self.shape
     }
 
     /// Extra tags accepted on load, in declaration order.
@@ -55,4 +66,41 @@ impl<'a> VariantInfo<'a> {
     pub(super) fn other(&self) -> bool {
         self.other
     }
+
+    /// The types of the variant's flattened fields, each of which the enum's impls require to be `AFlatten`.
+    pub(super) fn flattened_types(&self) -> impl Iterator<Item = &Type> {
+        let fields: &[Field] = match &self.shape {
+            Shape::Named(fields) => fields,
+            Shape::Unit | Shape::Tuple(_) => &[],
+        };
+
+        flattened_types(fields)
+    }
+
+    /// The assertions that refuse two fields of a struct variant stored at one name in the object of its payload,
+    /// one of them held by a struct that a flattened field holds (`flatten::shadowing_checks`),
+    /// and, under internal tagging, a field of such a struct stored at the name of the tag (`flatten::tag_checks`).
+    /// None for a variant with no flattened field: the names of its own fields are checked at once.
+    pub(super) fn checks(&self, repr: &EnumRepr) -> Vec<TokenStream> {
+        let Shape::Named(fields) = &self.shape else {
+            return Vec::new();
+        };
+
+        let mut checks = shadowing_checks(fields);
+
+        if let EnumRepr::Internal {
+            tag,
+        } = repr
+        {
+            checks.extend(tag_checks(fields, self.ident(), tag));
+        }
+
+        checks
+    }
+}
+
+/// The name that binds, in the generated code, the value of the element or field of a variant declared at `index`:
+/// a name of its own, which shadows neither a name of the generated code (`writer`, `at`, ...) nor a user's path.
+pub(super) fn binding(index: usize) -> Ident {
+    format_ident!("__field{index}")
 }

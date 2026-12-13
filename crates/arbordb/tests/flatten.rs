@@ -2,11 +2,12 @@
 //!
 //! The type of the field must be [`AFlatten`], stored as an object whose fields merge into the parent's.
 //! `#[derive(AData)]` implements it for each struct with named fields, and requires it of each flattened type,
-//! so that a field of any other type fails to compile: a scalar, a list, an option, a map, an enum,
-//! or a type stored as another one (the cases under `tests/ui/flatten`).
+//! of a struct or of a struct variant, so that a field of any other type fails to compile:
+//! a scalar, a list, an option, a map, an enum, or a type stored as another one (the cases under `tests/ui/flatten`).
 //! A hand-written type that implements it, but stores a vnode of another kind, is caught when a value is stored:
 //! the in-memory writer that builds the value refuses to replace the object of the parent, and nothing is written.
 //! A field stored at the name of a field of a flattened struct fails to compile (`tests/shared_names.rs`).
+//! A struct variant flattens a struct as a struct does (`tests/variant_fields.rs`).
 
 #![cfg(feature = "derive")]
 

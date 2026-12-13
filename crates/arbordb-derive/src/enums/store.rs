@@ -1,10 +1,20 @@
 //! Store codegen for enum variants, per representation.
+//!
+//! Each element or field of a variant binds to a name of its own ([`binding`]), and is stored as its
+//! `#[arbor(...)]` attributes direct: a field of a struct variant as a field of a struct is
+//! ([`store_field`]), an element of a tuple variant at its position ([`Element::store`]).
 
-use super::variant::VariantInfo;
-use crate::enums::repr::EnumRepr;
+use super::{
+    element::Element,
+    repr::EnumRepr,
+    shape::Shape,
+    variant::{binding, VariantInfo},
+};
+
+use crate::{fields::Field, field_code::store_field};
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
-use syn::{Fields, Ident};
+use quote::quote;
+use syn::Ident;
 
 /// The first statement of `store`: it vacates the place of the vnode at `at`,
 /// so that no field of another variant survives a change.
@@ -32,111 +42,108 @@ pub(super) fn vacate() -> TokenStream {
     }
 }
 
-/// The `match self` store arm for one variant (External / Adjacent / Untagged;
-/// Internal is dispatched to [`internal_store_arm`]).
+/// The `match self` store arm for one variant.
 pub(super) fn store_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
-    if let EnumRepr::Internal {
-        ..
-    } = repr
-    {
-        return internal_store_arm(info, repr);
-    }
-
     let id = info.ident();
     let tag = info.tag();
-    let tag_store = repr.tag_store(tag);
-    let base = repr.payload_base_store(tag);
 
-    match info.fields() {
-        Fields::Unit => {
-            let unit_body = repr.unit_store(tag);
+    match info.shape() {
+        Shape::Unit => {
+            let unit = repr.unit_store(tag);
 
             quote! {
                 Self::#id => {
-                    #unit_body
+                    #unit
                 }
             }
         }
-        Fields::Unnamed(fields) if fields.unnamed.len() == 1 => quote! {
-            Self::#id(inner) => {
-                #tag_store
-                ::arbordb::data::AData::store(inner, writer, &#base)?;
-            }
-        },
-        Fields::Unnamed(fields) => {
-            let binds: Vec<Ident> = (0..fields.unnamed.len()).map(|i| format_ident!("f{i}")).collect();
-            let stores = binds.iter().enumerate().map(|(index, bind)| {
-                let index = index as u64;
+        Shape::Tuple(elements) => tuple_store_arm(id, tag, elements, repr),
+        Shape::Named(fields) => named_store_arm(id, tag, fields, repr),
+    }
+}
 
-                quote! {
-                    ::arbordb::data::AData::store(#bind, writer, &payload.child_index(#index))?;
-                }
-            });
+/// The store arm of a tuple variant: its tag, then each element it stores, at its position in the payload.
+/// A newtype variant stores its element as its payload, any other a list of its elements,
+/// which internal tagging keys by position beside the tag instead.
+/// A newtype variant whose element it never stores is stored as a unit variant is, as Serde does.
+fn tuple_store_arm(id: &Ident, tag: &str, elements: &[Element], repr: &EnumRepr) -> TokenStream {
+    let newtype = elements.len() == 1;
 
-            quote! {
-                Self::#id(#(#binds),*) => {
-                    #tag_store
-                    let payload = #base;
-                    ::arbordb::access::Writer::ensure_container(writer, &payload, true)?;
-                    #(#stores)*
-                }
+    if newtype && elements[0].position().is_none() {
+        let unit = repr.unit_store(tag);
+
+        return quote! {
+            Self::#id(_) => {
+                #unit
             }
+        };
+    }
+
+    let tag_store = repr.tag_store(tag);
+    let payload = repr.payload_store(tag);
+    let patterns = elements.iter().map(Element::pattern);
+    let stores = elements.iter().map(|element| element.store(repr, newtype));
+
+    // A list holds the elements, but for a newtype variant, whose element is the payload,
+    // and under internal tagging, which stores them in the object of the tag.
+    let list = if newtype || repr.is_internal() {
+        quote! {}
+    } else {
+        quote! {
+            ::arbordb::access::Writer::ensure_container(writer, __payload, true)?;
         }
-        Fields::Named(fields) => {
-            let names: Vec<&Ident> = fields.named.iter().map(|f| f.ident.as_ref().unwrap()).collect();
-            let name_strs: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    };
 
-            quote! {
-                Self::#id { #(#names),* } => {
-                    #tag_store
-                    let payload = #base;
-                    ::arbordb::access::Writer::ensure_container(writer, &payload, false)?;
-                    #( ::arbordb::data::AData::store(#names, writer, &payload.child_name(#name_strs))?; )*
-                }
-            }
+    quote! {
+        Self::#id(#(#patterns),*) => {
+            #tag_store
+            let __payload: &::arbordb::path::VPath = #payload;
+            #list
+            #(#stores)*
         }
     }
 }
 
-/// Internal tagging: the tag plus the payload flattened into a single object at
-/// `at`; tuple/newtype elements are keyed by their decimal index.
-fn internal_store_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
-    let id = info.ident();
-    let tag_store = repr.tag_store(info.tag());
+/// The store arm of a struct variant: its tag, then each field it stores, as a field of a struct is,
+/// into the object of its payload, which internal tagging shares with the tag.
+fn named_store_arm(id: &Ident, tag: &str, fields: &[Field], repr: &EnumRepr) -> TokenStream {
+    let tag_store = repr.tag_store(tag);
+    let payload = repr.payload_store(tag);
+    let object = quote! { __payload };
 
-    match info.fields() {
-        Fields::Unit => quote! {
-            Self::#id => {
-                #tag_store
-            }
-        },
-        Fields::Unnamed(fields) => {
-            let binds: Vec<Ident> = (0..fields.unnamed.len()).map(|i| format_ident!("f{i}")).collect();
-            let stores = binds.iter().enumerate().map(|(index, bind)| {
-                let key = index.to_string();
+    // Only the fields in shape are bound: the others are never stored.
+    let patterns = fields
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| field.attrs().in_shape())
+        .map(|(index, field)| {
+            let ident = field.ident();
+            let bind = binding(index);
 
-                quote! {
-                    ::arbordb::data::AData::store(#bind, writer, &at.child_name(#key))?;
-                }
-            });
+            quote! { #ident: #bind }
+        });
 
-            quote! {
-                Self::#id(#(#binds),*) => {
-                    #tag_store
-                    #(#stores)*
-                }
-            }
+    let stores = fields.iter().enumerate().map(|(index, field)| {
+        let bind = binding(index);
+
+        store_field(field, &quote! { #bind }, &object)
+    });
+
+    // The prelude of internal tagging has already shaped the object that the tag and the fields share.
+    let ensure = if repr.is_internal() {
+        quote! {}
+    } else {
+        quote! {
+            ::arbordb::access::Writer::ensure_container(writer, __payload, false)?;
         }
-        Fields::Named(fields) => {
-            let names: Vec<&Ident> = fields.named.iter().map(|f| f.ident.as_ref().unwrap()).collect();
-            let name_strs: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    };
 
-            quote! {
-                Self::#id { #(#names),* } => {
-                    #tag_store
-                    #( ::arbordb::data::AData::store(#names, writer, &at.child_name(#name_strs))?; )*
-                }
-            }
+    quote! {
+        Self::#id { #(#patterns,)* .. } => {
+            #tag_store
+            let __payload: &::arbordb::path::VPath = #payload;
+            #ensure
+            #(#stores)*
         }
     }
 }

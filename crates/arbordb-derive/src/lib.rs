@@ -10,6 +10,7 @@ mod data;
 mod desc;
 mod enums;
 mod expand;
+mod field_code;
 mod fields;
 mod flatten;
 mod generics;

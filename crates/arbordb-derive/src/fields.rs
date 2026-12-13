@@ -1,10 +1,11 @@
-//! Extraction of a struct's named fields, with their `#[arbor(...)]` naming applied.
+//! Extraction of the named fields of a struct, or of a struct variant of an enum,
+//! with their `#[arbor(...)]` naming applied.
 
-use crate::attr::{ContainerAttrs, FieldAttrs};
+use crate::attr::{ContainerAttrs, FieldAttrs, RenameRule};
 use proc_macro2::Span;
-use syn::{Data, DeriveInput, Fields, Ident, Type, Result as SynResult};
+use syn::{Data, DeriveInput, Fields, FieldsNamed, Ident, Type, Result as SynResult};
 
-/// One named field of the derived struct.
+/// One named field of the derived struct, or of a struct variant of the derived enum.
 pub(crate) struct Field<'a> {
     /// The field identifier (also the read getter name).
     ident: &'a Ident,
@@ -38,7 +39,7 @@ impl<'a> Field<'a> {
         &self.attrs
     }
 
-    /// Whether the struct stores the field at its name, a child of the struct's object:
+    /// Whether the field is stored at its name, a child of the object that holds it:
     /// a field in shape, which `skip_store_if` may yet skip, and not flattened.
     pub(crate) fn is_stored_at_name(&self) -> bool {
         self.attrs.in_shape() && !self.attrs.is_flatten()
@@ -46,7 +47,7 @@ impl<'a> Field<'a> {
 }
 
 /// Extracts the named fields of a struct, rejecting the shapes not yet supported
-/// and resolving each field's stored name from its `#[arbor(...)]` attributes.
+/// and resolving each field's stored name from its `#[arbor(...)]` attributes and the container's `rename_all`.
 /// Two fields that the struct stores may not share a name (see [`distinct_names`]).
 pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttrs) -> SynResult<Vec<Field<'a>>> {
     let Data::Struct(data) = &input.data else {
@@ -67,17 +68,28 @@ pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttr
         // no-coverage:stop
     };
 
+    resolve(named, container.rename_all)
+}
+
+/// Extracts the fields of a struct variant, resolving each field's stored name from its `#[arbor(...)]` attributes:
+/// the container's `rename_all` renames the tags of the variants, and leaves their fields at their identifiers.
+/// Two fields that the variant stores may not share a name (see [`distinct_names`]).
+pub(crate) fn variant_fields(named: &FieldsNamed) -> SynResult<Vec<Field<'_>>> {
+    resolve(named, RenameRule::None)
+}
+
+/// Pairs each of the `named` fields with its parsed `#[arbor(...)]` attributes and the name at which it is stored:
+/// its `rename`, else `rename_all` applied to its identifier.
+fn resolve(named: &FieldsNamed, rename_all: RenameRule) -> SynResult<Vec<Field<'_>>> {
     let fields = named
         .named
         .iter()
         .map(|field| {
             let ident = field.ident.as_ref().expect("a named field has an identifier");
             let attrs = FieldAttrs::parse(&field.attrs)?;
-
             let name = attrs
                 .rename()
-                .map(str::to_string)
-                .unwrap_or_else(|| container.rename_all.apply_to_field(&ident.to_string()));
+                .unwrap_or_else(|| rename_all.apply_to_field(&ident.to_string()));
 
             Ok(Field {
                 ident,
@@ -93,12 +105,12 @@ pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttr
     Ok(fields)
 }
 
-/// Rejects a field that the struct stores at the name of another one it stores,
+/// Rejects a field stored at the name of another one that the struct or the variant stores,
 /// whether both names are their identifiers, renamed, or renamed by `rename_all`:
 /// the value holds one vnode per name, so one of the two would be lost.
-/// A field that is not stored (out of shape), or that is flattened (stored at the struct's own vnode), has no name.
+/// A field that is not stored (out of shape), or that is flattened (stored at the object that holds it), has no name.
 /// The names of a flattened field's type are known in a constant only,
-/// where the derive checks the struct's fields against them (`flatten::shadowing_checks`).
+/// where the derive checks the other fields against them (`flatten::shadowing_checks`).
 fn distinct_names(fields: &[Field]) -> SynResult<()> {
     let stored = || fields.iter().filter(|field| field.is_stored_at_name());
 

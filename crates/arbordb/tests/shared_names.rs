@@ -2,11 +2,12 @@
 //! so the two would share it, and `store` keep one of them, or merge them.
 //!
 //! The derive refuses them at compile time (the cases under `tests/ui/names`):
-//! two fields of a struct stored at one name, a field stored at the name of a field of a struct flattened beside it,
-//! at any depth, whatever the kinds of the two, two flattened structs that hold a field at one name,
-//! a field of an internally tagged variant stored at the name of the tag,
-//! and an adjacent `content` named like the `tag`.
-//! A generic struct is checked once its type parameters are known, where it is stored or loaded.
+//! two fields of a struct, or of a struct variant, stored at one name,
+//! a field stored at the name of a field of a struct flattened beside it, at any depth, whatever the kinds of the two,
+//! two flattened structs that hold a field at one name,
+//! a field or an element of an internally tagged variant stored at the name of the tag,
+//! whether the variant holds it or flattens a struct that does, and an adjacent `content` named like the `tag`.
+//! A generic type is checked once its type parameters are known, where it is stored or loaded.
 //! A flattened type written by hand declares no names, so the derive checks none:
 //! the in-memory writer that builds the value refuses a second write at a leaf,
 //! or a vnode where one of another kind stands, and the store then fails and writes nothing;
@@ -313,12 +314,13 @@ fn fields_that_a_derived_type_writes_at_the_same_name_fail_to_compile() {
 }
 
 #[test]
-fn a_generic_struct_whose_flattened_type_shadows_its_fields_fails_to_build_where_it_is_stored_once_per_clash() {
+fn a_generic_type_whose_flattened_type_shadows_a_field_or_the_tag_fails_to_build_where_it_is_stored_once_per_clash() {
     // A case that must pass has trybuild build the cases, as `cargo build` does, rather than check them:
-    // the clash of a generic struct is refused once its type parameter is known, which `cargo check` never evaluates.
+    // the clash of a generic type is refused once its type parameter is known, which `cargo check` never evaluates.
     // Each clash has a constant of its own, evaluated once, though the struct is both stored and loaded.
     let cases = trybuild::TestCases::new();
 
     cases.pass("tests/ui/names/generic/distinct.rs");
     cases.compile_fail("tests/ui/names/generic/shadowed.rs");
+    cases.compile_fail("tests/ui/names/generic/variant_shadowed.rs");
 }
