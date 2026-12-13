@@ -1,189 +1,224 @@
 //! Load codegen for enum variants, per representation.
+//!
+//! Each element or field of a variant is loaded as its `#[arbor(...)]` attributes direct:
+//! a field of a struct variant as a field of a struct is ([`load_field`]),
+//! an element of a tuple variant from its position ([`Element::load`]).
 
-use super::variant::VariantInfo;
-use crate::enums::repr::EnumRepr;
+use super::{
+    element::Element,
+    repr::EnumRepr,
+    shape::Shape,
+    variant::{binding, VariantInfo},
+};
+
+use crate::{fields::Field, field_code::load_field};
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
-use syn::{Fields, Ident};
+use quote::quote;
+use syn::Ident;
 
-/// The `match tag` load arm for one variant (External / Adjacent; Internal is
-/// dispatched to [`internal_load_arm`]). The arm matches the primary tag or any
-/// alias.
+/// The `match __tag` load arm for one variant (external, adjacent or internal tagging).
+/// The arm matches the primary tag or any alias, and rebuilds the variant from the payload at `__payload`.
 pub(super) fn load_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
-    if repr.is_internal() {
-        return internal_load_arm(info);
-    }
-
-    let id = info.ident();
-    let tag = info.tag();
-    let aliases = info.aliases();
-    let base = repr.payload_base_load();
-
-    match info.fields() {
-        Fields::Unit => quote! {
-            #tag #(| #aliases)* => ::core::result::Result::Ok(Self::#id),
-        },
-        Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
-            let ty = &fields.unnamed[0].ty;
-
-            quote! {
-                #tag #(| #aliases)* => ::core::result::Result::Ok(Self::#id(
-                    <#ty as ::arbordb::data::AData>::load(reader, &#base)?,
-                )),
-            }
-        }
-        Fields::Unnamed(fields) => {
-            let loads = fields.unnamed.iter().enumerate().map(|(index, field)| {
-                let ty = &field.ty;
-                let index = index as u64;
-
-                quote! {
-                    <#ty as ::arbordb::data::AData>::load(reader, &payload.child_index(#index))?
-                }
-            });
-
-            quote! {
-                #tag #(| #aliases)* => {
-                    let payload = #base;
-
-                    ::core::result::Result::Ok(Self::#id(#(#loads),*))
-                }
-            }
-        }
-        Fields::Named(fields) => {
-            let inits = fields.named.iter().map(|field| {
-                let name = field.ident.as_ref().unwrap();
-                let name_str = name.to_string();
-                let ty = &field.ty;
-
-                quote! {
-                    #name: <#ty as ::arbordb::data::AData>::load(reader, &payload.child_name(#name_str))?
-                }
-            });
-
-            quote! {
-                #tag #(| #aliases)* => {
-                    let payload = #base;
-
-                    ::core::result::Result::Ok(Self::#id { #(#inits),* })
-                }
-            }
-        }
-    }
-}
-
-/// Internal tagging: rebuild from the flattened object at `at`; tuple/newtype
-/// elements are keyed by their decimal index.
-fn internal_load_arm(info: &VariantInfo) -> TokenStream {
     let id = info.ident();
     let tag = info.tag();
     let aliases = info.aliases();
 
-    match info.fields() {
-        Fields::Unit => quote! {
-            #tag #(| #aliases)* => ::core::result::Result::Ok(Self::#id),
-        },
-        Fields::Unnamed(fields) => {
-            let loads = fields.unnamed.iter().enumerate().map(|(index, field)| {
-                let ty = &field.ty;
-                let key = index.to_string();
-
-                quote! {
-                    <#ty as ::arbordb::data::AData>::load(reader, &at.child_name(#key))?
-                }
-            });
-
-            quote! {
-                #tag #(| #aliases)* => ::core::result::Result::Ok(Self::#id(#(#loads),*)),
-            }
+    let value = match info.shape() {
+        Shape::Unit => {
+            return quote! {
+                #tag #(| #aliases)* => ::core::result::Result::Ok(Self::#id),
+            };
         }
-        Fields::Named(fields) => {
-            let inits = fields.named.iter().map(|field| {
-                let name = field.ident.as_ref().unwrap();
-                let name_str = name.to_string();
-                let ty = &field.ty;
+        Shape::Tuple(elements) => {
+            let newtype = elements.len() == 1;
+            let loads = elements.iter().map(|element| element.load(repr, newtype));
 
-                quote! {
-                    #name: <#ty as ::arbordb::data::AData>::load(reader, &at.child_name(#name_str))?
-                }
+            quote! { Self::#id(#(#loads),*) }
+        }
+        Shape::Named(fields) => {
+            let object = quote! { __payload };
+            let inits = fields.iter().map(|field| {
+                let ident = field.ident();
+                let load = load_field(field, &object);
+
+                quote! { #ident: #load }
             });
 
-            quote! {
-                #tag #(| #aliases)* => ::core::result::Result::Ok(Self::#id { #(#inits),* }),
-            }
+            quote! { Self::#id { #(#inits),* } }
+        }
+    };
+
+    let payload = repr.payload_load();
+
+    quote! {
+        #tag #(| #aliases)* => {
+            let __payload: &::arbordb::path::VPath = #payload;
+
+            ::core::result::Result::Ok(#value)
         }
     }
 }
 
 /// Untagged: one attempt block per variant, tried in declaration order; the first
 /// that decodes wins.
-pub(super) fn untagged_arm(info: &VariantInfo) -> TokenStream {
+///
+/// A struct variant is tried on an object alone, and a tuple variant of two elements or more on a list alone,
+/// so that one whose fields or elements are all defaulted, or skipped, does not take a vnode of another kind:
+/// each element or field it loads must then load, at its name, or its position, in the payload at `at`.
+pub(super) fn untagged_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
     let id = info.ident();
 
-    match info.fields() {
-        Fields::Unit => quote! {
+    match info.shape() {
+        Shape::Unit => quote! {
             if let ::core::result::Result::Ok(::core::option::Option::Some(::arbordb::data::Scalar::Null)) =
                 ::arbordb::access::Reader::scalar_at(reader, at)
             {
                 return ::core::result::Result::Ok(Self::#id);
             }
         },
-        Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
-            let ty = &fields.unnamed[0].ty;
+        Shape::Tuple(elements) if elements.len() == 1 => untagged_newtype(id, &elements[0], repr),
+        Shape::Tuple(elements) => {
+            let kind = quote! { ::arbordb::NodeKind::List };
+            let lets = elements
+                .iter()
+                .filter(|element| element.attrs().loads_from_node())
+                .map(|element| attempt(&element.binding(), element.ty(), &element.load(repr, false)));
+            let values = elements.iter().map(element_value);
 
-            quote! {
-                if let ::core::result::Result::Ok(inner) = <#ty as ::arbordb::data::AData>::load(reader, at) {
-                    return ::core::result::Result::Ok(Self::#id(inner));
-                }
-            }
+            untagged_attempt(&kind, repr, lets, quote! { Self::#id(#(#values),*) })
         }
-        Fields::Unnamed(fields) => {
-            let binds: Vec<Ident> = (0..fields.unnamed.len()).map(|i| format_ident!("f{i}")).collect();
-            let lets = fields.unnamed.iter().enumerate().map(|(index, field)| {
-                let ty = &field.ty;
-                let bind = &binds[index];
-                let index = index as u64;
+        Shape::Named(fields) => {
+            let kind = quote! { ::arbordb::NodeKind::Object };
+            let object = quote! { __payload };
+            let lets = fields
+                .iter()
+                .enumerate()
+                .filter(|(_, field)| field.attrs().loads_from_node())
+                .map(|(index, field)| attempt(&binding(index), field.ty(), &load_field(field, &object)));
+            let inits = fields.iter().enumerate().map(|(index, field)| named_init(index, field));
 
-                quote! {
-                    let ::core::result::Result::Ok(#bind) =
-                        <#ty as ::arbordb::data::AData>::load(reader, &at.child_index(#index))
-                    else {
-                        break '__attempt;
-                    };
-                }
-            });
-
-            quote! {
-                '__attempt: {
-                    #(#lets)*
-
-                    return ::core::result::Result::Ok(Self::#id(#(#binds),*));
-                }
-            }
+            untagged_attempt(&kind, repr, lets, quote! { Self::#id { #(#inits),* } })
         }
-        Fields::Named(fields) => {
-            let names: Vec<&Ident> = fields.named.iter().map(|f| f.ident.as_ref().unwrap()).collect();
-            let lets = fields.named.iter().map(|field| {
-                let name = field.ident.as_ref().unwrap();
-                let name_str = name.to_string();
-                let ty = &field.ty;
+    }
+}
 
-                quote! {
-                    let ::core::result::Result::Ok(#name) =
-                        <#ty as ::arbordb::data::AData>::load(reader, &at.child_name(#name_str))
-                    else {
-                        break '__attempt;
-                    };
-                }
-            });
+/// The attempt of an untagged newtype variant, whose element is its payload, at `at`.
+/// One whose element it never stores is stored as a unit variant is, a `Null` leaf, which it is tried on;
+/// one whose element it stores but never loads (`skip_load`) takes whatever vnode is there.
+fn untagged_newtype(id: &Ident, element: &Element, repr: &EnumRepr) -> TokenStream {
+    if element.position().is_none() {
+        let default = element.attrs().default_expr();
 
-            quote! {
-                '__attempt: {
-                    #(#lets)*
+        return quote! {
+            if let ::core::result::Result::Ok(::core::option::Option::Some(::arbordb::data::Scalar::Null)) =
+                ::arbordb::access::Reader::scalar_at(reader, at)
+            {
+                return ::core::result::Result::Ok(Self::#id(#default));
+            }
+        };
+    }
 
-                    return ::core::result::Result::Ok(Self::#id { #(#names),* });
-                }
+    if !element.attrs().loads_from_node() {
+        let default = element.attrs().default_expr();
+
+        return quote! {
+            if let ::core::result::Result::Ok(true) = ::arbordb::access::Reader::exists_at(reader, at) {
+                return ::core::result::Result::Ok(Self::#id(#default));
+            }
+        };
+    }
+
+    let bind = element.binding();
+    let value = fallible(element.ty(), &element.load(repr, true));
+    let payload = repr.payload_load();
+
+    quote! {
+        {
+            let __payload: &::arbordb::path::VPath = #payload;
+
+            if let ::core::result::Result::Ok(#bind) = #value {
+                return ::core::result::Result::Ok(Self::#id(#bind));
             }
         }
     }
+}
+
+/// The attempt block of an untagged struct or tuple variant: on a vnode of the `kind` its payload has,
+/// each of `lets` binds an element or a field it loads, or gives the variant up, then `value` rebuilds it.
+fn untagged_attempt(
+    kind: &TokenStream,
+    repr: &EnumRepr,
+    lets: impl Iterator<Item = TokenStream>,
+    value: TokenStream,
+) -> TokenStream {
+    let payload = repr.payload_load();
+
+    quote! {
+        '__attempt: {
+            if !::core::matches!(
+                ::arbordb::access::Reader::kind_at(reader, at),
+                ::core::result::Result::Ok(::core::option::Option::Some(#kind))
+            ) {
+                break '__attempt;
+            }
+
+            let __payload: &::arbordb::path::VPath = #payload;
+            #(#lets)*
+
+            return ::core::result::Result::Ok(#value);
+        }
+    }
+}
+
+/// The statement that binds `bind` to the value of `load`, an expression of type `ty` which returns on an error
+/// with `?`, or gives the attempt up when it fails.
+fn attempt(bind: &Ident, ty: &syn::Type, load: &TokenStream) -> TokenStream {
+    let value = fallible(ty, load);
+
+    quote! {
+        let ::core::result::Result::Ok(#bind) = #value else {
+            break '__attempt;
+        };
+    }
+}
+
+/// An expression of type `AdbResult<ty>` that evaluates `load`, an expression of type `ty` which returns on an error
+/// with `?`, in a closure of its own: the error ends the attempt, rather than the `load` of the enum.
+fn fallible(ty: &syn::Type, load: &TokenStream) -> TokenStream {
+    // `Ok(load)` would be `Ok(value?)` where `load` is a plain call, which clippy flags in the user's crate.
+    quote! {
+        (|| -> ::arbordb::AdbResult<#ty> {
+            let __value: #ty = #load;
+
+            ::core::result::Result::Ok(__value)
+        })()
+    }
+}
+
+/// The value of an element in an untagged tuple variant:
+/// the binding of an element it loads, or the default of one it never loads.
+fn element_value(element: &Element) -> TokenStream {
+    if element.attrs().loads_from_node() {
+        let bind = element.binding();
+
+        return quote! { #bind };
+    }
+
+    element.attrs().default_expr()
+}
+
+/// The initializer of the field declared at `index` in an untagged struct variant:
+/// the binding of a field it loads, or the default of one it never loads.
+fn named_init(index: usize, field: &Field) -> TokenStream {
+    let ident = field.ident();
+
+    if field.attrs().loads_from_node() {
+        let bind = binding(index);
+
+        return quote! { #ident: #bind };
+    }
+
+    let default = field.attrs().default_expr();
+
+    quote! { #ident: #default }
 }

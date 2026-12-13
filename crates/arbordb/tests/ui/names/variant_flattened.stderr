@@ -1,0 +1,17 @@
+error[E0080]: evaluation panicked: field `a` is stored at the name "a", as a field of the flattened field `inner` is: a value holds one vnode per name
+  --> tests/ui/names/variant_flattened.rs:30:9
+   |
+30 |         a:     i64,
+   |         ^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: flattened fields `first` and `second` both hold a field stored at one name: a value holds one vnode per name
+  --> tests/ui/names/variant_flattened.rs:44:9
+   |
+44 |         second: AlsoA,
+   |         ^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: the flattened field `inner` of variant `V` holds a field stored at the name of the tag "kind", which it would replace
+  --> tests/ui/names/variant_flattened.rs:54:9
+   |
+54 |         inner: HoldsKind,
+   |         ^^^^^ evaluation of `_` failed here

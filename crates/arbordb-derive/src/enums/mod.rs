@@ -11,10 +11,17 @@
 //! applied to the variant name, else the name verbatim. `alias` tags are accepted
 //! on load only. `#[arbor(other)]` marks a unit variant as the catch-all for an
 //! unknown tag; `#[arbor(expecting = "...")]` overrides the "no match" error.
+//!
+//! The fields of a struct variant take the attributes of the fields of a struct, with the same effect,
+//! but keep their identifiers without a `rename`: `rename_all` renames the tags alone, as Serde's does.
+//! The elements of a tuple variant are stored at their positions, and take the attributes
+//! that need no name ([`element`]).
 
+mod element;
 mod expand;
 mod load;
 mod repr;
+mod shape;
 mod store;
 mod variant;
 

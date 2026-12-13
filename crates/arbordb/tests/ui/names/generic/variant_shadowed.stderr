@@ -1,0 +1,25 @@
+error[E0080]: evaluation panicked: field `name` is stored at the name "name", as a field of the flattened field `inner` is: a value holds one vnode per name
+  --> tests/ui/names/generic/variant_shadowed.rs:12:9
+   |
+12 |         name:  String,
+   |         ^^^^ evaluation of `Wrap::<Named>::__ARBORDB_SHADOWING_CHECK_0` failed here
+
+note: erroneous constant encountered
+ --> tests/ui/names/generic/variant_shadowed.rs:8:10
+  |
+8 | #[derive(AData)]
+  |          ^^^^^
+  |
+  = note: this note originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0080]: evaluation panicked: the flattened field `inner` of variant `V` holds a field stored at the name of the tag "kind", which it would replace
+  --> tests/ui/names/generic/variant_shadowed.rs:14:9
+   |
+14 |         inner: T,
+   |         ^^^^^ evaluation of `Wrap::<Named>::__ARBORDB_SHADOWING_CHECK_1` failed here
+
+note: the above error was encountered while instantiating `fn <Wrap<Named> as AData>::store::<access::mem::MemWriter>`
+ --> src/data/definition.rs
+  |
+  |         self.store(&writer, &VPath::root())?;
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

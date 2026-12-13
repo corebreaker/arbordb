@@ -1,0 +1,11 @@
+error: `skip_store_if` does not apply to the element of a newtype variant, which is stored as the variant's payload
+  --> tests/ui/elements/left_out.rs:15:31
+   |
+15 |     A(#[arbor(skip_store_if = "is_zero")] i64),
+   |                               ^^^^^^^^^
+
+error: `skip_store_if` applies only to the last element that a tuple variant stores: the elements after this one would take its position when it is left out
+  --> tests/ui/elements/left_out.rs:21:31
+   |
+21 |     A(#[arbor(skip_store_if = "is_zero", default)] i64, i64),
+   |                               ^^^^^^^^^

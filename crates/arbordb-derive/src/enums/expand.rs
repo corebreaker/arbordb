@@ -3,6 +3,8 @@
 //! accessors, and the descriptor.
 
 use super::{
+    element,
+    shape::Shape,
     variant::VariantInfo,
     load::{load_arm, untagged_arm},
 };
@@ -10,13 +12,14 @@ use super::{
 use crate::{
     attr::{ContainerAttrs, VariantAttrs},
     enums::{repr::EnumRepr, store},
+    flatten::{check_constants, names_checked},
     generics::Generics,
     desc::desc_enum,
 };
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{DataEnum, DeriveInput, Error, Fields, Ident, Result as SynResult};
+use syn::{DataEnum, DeriveInput, Error, Ident, Result as SynResult};
 
 /// Expands `#[derive(AData)]` for an enum into its impl, accessors, and descriptor.
 pub(crate) fn expand_enum(
@@ -38,18 +41,32 @@ pub(crate) fn expand_enum(
         .iter()
         .map(|variant| {
             let attrs = VariantAttrs::parse(&variant.attrs)?;
+            let shape = Shape::parse(&variant.fields)?;
 
             let tag = attrs
                 .rename()
                 .map(str::to_string)
                 .unwrap_or_else(|| container.rename_all.apply_to_variant(&variant.ident.to_string()));
 
-            Ok(VariantInfo::new(variant, tag, attrs.aliases().to_vec(), attrs.other()))
+            Ok(VariantInfo::new(
+                variant,
+                tag,
+                attrs.aliases().to_vec(),
+                attrs.other(),
+                shape,
+            ))
         })
         .collect::<SynResult<Vec<_>>>()?;
 
     let other_variant = other_variant(&variants, &repr)?;
     payload_beside_tag(&variants, &repr)?;
+
+    // The flattened fields of the struct variants: the impls require each type to be `AFlatten`,
+    // and its names may meet neither those of the variant's other fields, nor the tag under internal tagging.
+    let where_clause = generics.adata_where_flattening(variants.iter().flat_map(VariantInfo::flattened_types));
+    let checks: Vec<TokenStream> = variants.iter().flat_map(|info| info.checks(&repr)).collect();
+    let checked = names_checked(&checks, generics);
+    let constants = check_constants(name, generics, &where_clause, &checks);
 
     let store_arms = variants.iter().map(|info| store::store_arm(info, &repr));
     let vacate = store::vacate();
@@ -59,7 +76,6 @@ pub(crate) fn expand_enum(
 
     let impl_generics = generics.adata_impl();
     let ty_generics = generics.adata_ty();
-    let where_clause = generics.adata_where();
     let accessor_ty = generics.accessor_ty();
 
     let adata = quote! {
@@ -73,6 +89,7 @@ pub(crate) fn expand_enum(
                 writer: &__W,
                 at: &::arbordb::path::VPath,
             ) -> ::arbordb::AdbResult<()> {
+                #checked
                 #vacate
                 #store_prelude
 
@@ -87,6 +104,7 @@ pub(crate) fn expand_enum(
                 reader: &__R,
                 at: &::arbordb::path::VPath,
             ) -> ::arbordb::AdbResult<Self> {
+                #checked
                 #load_body
             }
         }
@@ -97,6 +115,7 @@ pub(crate) fn expand_enum(
 
     Ok(quote! {
         #adata
+        #constants
         #accessors
         #desc
     })
@@ -140,8 +159,10 @@ fn other_variant<'a>(variants: &'a [VariantInfo<'a>], repr: &EnumRepr) -> SynRes
 }
 
 /// Rejects, under internal tagging, a variant whose payload stores a field at the name of the tag:
-/// a named field called like it, or a tuple element keyed by its index (`"0"`, `"1"`, …) when the tag is one.
+/// a field of a struct variant stored there, by its identifier or its `rename`,
+/// or an element of a tuple variant keyed by its position (`"0"`, `"1"`, …) when the tag is one.
 /// The payload shares the object of the tag, which holds one vnode per name, so the field would replace the tag.
+/// A field of a struct that a flattened field holds is checked in a constant (`flatten::tag_checks`).
 fn payload_beside_tag(variants: &[VariantInfo], repr: &EnumRepr) -> SynResult<()> {
     let EnumRepr::Internal {
         tag,
@@ -151,29 +172,28 @@ fn payload_beside_tag(variants: &[VariantInfo], repr: &EnumRepr) -> SynResult<()
     };
 
     for info in variants {
-        let clash = match info.fields() {
-            Fields::Unit => None,
-            Fields::Named(fields) => fields
-                .named
-                .iter()
-                .filter_map(|field| field.ident.as_ref())
-                .find(|ident| ident.to_string() == *tag)
-                .map(|ident| (ident.span(), format!("field `{ident}`"))),
-            Fields::Unnamed(fields) => (0..fields.unnamed.len())
-                .find(|index| index.to_string() == *tag)
-                .map(|index| (info.ident().span(), format!("element {index}"))),
-        };
+        match info.shape() {
+            Shape::Unit => {}
+            Shape::Tuple(elements) => element::beside_tag(elements, info.ident(), tag)?,
+            Shape::Named(fields) => {
+                let clash = fields
+                    .iter()
+                    .find(|field| field.is_stored_at_name() && field.name() == tag);
 
-        if let Some((span, what)) = clash {
-            // no-coverage:start — attribute-validation error (invalid input never compiles)
-            return Err(Error::new(
-                span,
-                format!(
-                    "{what} of variant `{}` is stored at the name of the tag \"{tag}\", which it would replace",
-                    info.ident()
-                ),
-            ));
-            // no-coverage:stop
+                if let Some(field) = clash {
+                    // no-coverage:start — attribute-validation error (invalid input never compiles)
+                    return Err(Error::new(
+                        field.ident().span(),
+                        format!(
+                            "field `{}` of variant `{}` is stored at the name of the tag \"{tag}\", \
+                             which it would replace",
+                            field.ident(),
+                            info.ident(),
+                        ),
+                    ));
+                    // no-coverage:stop
+                }
+            }
         }
     }
 
@@ -189,7 +209,7 @@ fn load_body(
     other_variant: Option<&Ident>,
 ) -> TokenStream {
     if repr.is_untagged() {
-        let attempts = variants.iter().map(untagged_arm);
+        let attempts = variants.iter().map(|info| untagged_arm(info, repr));
         let error = container.no_match_error(quote! { ::std::format!("no untagged variant matched at '{at}'") });
 
         return quote! {
@@ -212,7 +232,7 @@ fn load_body(
             _ => ::core::result::Result::Ok(Self::#id),
         },
         None => {
-            let error = container.no_match_error(quote! { ::std::format!("unknown enum variant tag: {tag}") });
+            let error = container.no_match_error(quote! { ::std::format!("unknown enum variant tag: {__tag}") });
 
             quote! {
                 _ => ::core::result::Result::Err(#error),
@@ -223,7 +243,7 @@ fn load_body(
     quote! {
         #tag_load
 
-        match tag.as_str() {
+        match __tag.as_str() {
             #(#load_arms)*
             #catch_all
         }

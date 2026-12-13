@@ -1,0 +1,17 @@
+error: field `b` is stored at the name "x", as field `a` is: a value holds one vnode per name
+  --> tests/ui/names/variant.rs:13:9
+   |
+13 |         b: i64,
+   |         ^
+
+error: field `k` of variant `A` is stored at the name of the tag "kind", which it would replace
+  --> tests/ui/names/variant.rs:23:9
+   |
+23 |         k: i64,
+   |         ^
+
+error: element 1 of variant `A` is stored at the name of the tag "0", which it would replace
+  --> tests/ui/names/variant.rs:31:5
+   |
+31 |     A(#[arbor(skip)] i64, i64),
+   |     ^

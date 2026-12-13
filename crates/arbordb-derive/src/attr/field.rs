@@ -1,18 +1,18 @@
-//! Field-level `#[arbor(...)]` attributes.
+//! Field-level `#[arbor(...)]` attributes: on a field of a struct, or of an enum variant.
 
 use super::default::FieldDefault;
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use syn::{spanned::Spanned, parse_quote, Attribute, LitStr, Path, Result as SynResult, Token};
+use syn::{spanned::Spanned, parse_quote, Attribute, Error, LitStr, Path, Result as SynResult, Token};
 
 /// Parsed field attributes.
 #[derive(Default)]
 pub(crate) struct FieldAttrs {
     /// An explicit stored name, overriding the container's `rename_all`.
-    rename:        Option<String>,
+    rename:        Option<LitStr>,
     /// Extra names accepted on load, in declaration order. The stored name is
     /// always the primary one; aliases are load-only.
-    aliases:       Vec<String>,
+    aliases:       Vec<LitStr>,
     /// Never store or load this field; load produces the default.
     skip:          bool,
     /// Never store this field; load produces the default (like `skip`).
@@ -48,13 +48,13 @@ impl FieldAttrs {
 
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("rename") {
-                    out.rename = Some(meta.value()?.parse::<LitStr>()?.value());
+                    out.rename = Some(meta.value()?.parse::<LitStr>()?);
 
                     return Ok(());
                 }
 
                 if meta.path.is_ident("alias") {
-                    out.aliases.push(meta.value()?.parse::<LitStr>()?.value());
+                    out.aliases.push(meta.value()?.parse::<LitStr>()?);
 
                     return Ok(());
                 }
@@ -129,12 +129,12 @@ impl FieldAttrs {
     }
 
     /// The explicit stored name (`rename = "..."`), if set.
-    pub(crate) fn rename(&self) -> Option<&str> {
-        self.rename.as_deref()
+    pub(crate) fn rename(&self) -> Option<String> {
+        self.rename.as_ref().map(LitStr::value)
     }
 
     /// Extra names accepted on load, in declaration order.
-    pub(crate) fn aliases(&self) -> &[String] {
+    pub(crate) fn aliases(&self) -> &[LitStr] {
         &self.aliases
     }
 
@@ -193,6 +193,40 @@ impl FieldAttrs {
         self.flatten.is_some()
     }
 
+    /// Rejects, on an element of a tuple variant, the attributes that only a named field takes:
+    /// the element is stored at its position, rather than at a name, and in no object of its own.
+    pub(crate) fn check_positional(&self) -> SynResult<()> {
+        if let Some(rename) = &self.rename {
+            // no-coverage:start — attribute-validation error (invalid input never compiles)
+            return Err(Error::new_spanned(
+                rename,
+                "`rename` does not apply to an element of a tuple variant, which is stored at its position",
+            ));
+            // no-coverage:stop
+        }
+
+        if let Some(alias) = self.aliases.first() {
+            // no-coverage:start — attribute-validation error (invalid input never compiles)
+            return Err(Error::new_spanned(
+                alias,
+                "`alias` does not apply to an element of a tuple variant, which is loaded from its position",
+            ));
+            // no-coverage:stop
+        }
+
+        if let Some(span) = self.flatten {
+            // no-coverage:start — attribute-validation error (invalid input never compiles)
+            return Err(Error::new(
+                span,
+                "`flatten` does not apply to an element of a tuple variant, which is stored at its position: \
+                 only a named field merges into the object that holds it",
+            ));
+            // no-coverage:stop
+        }
+
+        Ok(())
+    }
+
     /// Rejects attribute combinations that cannot both hold.
     fn check_conflicts(&self) -> SynResult<()> {
         // A flattened field has no named vnode of its own, so no other attribute applies.
@@ -209,7 +243,7 @@ impl FieldAttrs {
                 || self.load_with.is_some())
         {
             // no-coverage:start — attribute-validation error (invalid input never compiles)
-            return Err(syn::Error::new(
+            return Err(Error::new(
                 span,
                 "`flatten` cannot be combined with other field attributes",
             ));
@@ -221,7 +255,7 @@ impl FieldAttrs {
             && let Some(dup) = self.store_with.as_ref().or(self.load_with.as_ref())
         {
             // no-coverage:start — attribute-validation error (invalid input never compiles)
-            return Err(syn::Error::new_spanned(
+            return Err(Error::new_spanned(
                 dup,
                 "`store_with`/`load_with` cannot be combined with `with`",
             ));
@@ -233,7 +267,7 @@ impl FieldAttrs {
             && (self.skip || self.skip_store)
         {
             // no-coverage:start — attribute-validation error (invalid input never compiles)
-            return Err(syn::Error::new_spanned(
+            return Err(Error::new_spanned(
                 store,
                 "`store_with`/`with` conflicts with `skip`/`skip_store`: the field is never stored",
             ));
@@ -245,7 +279,7 @@ impl FieldAttrs {
             && (self.skip || self.skip_load)
         {
             // no-coverage:start — attribute-validation error (invalid input never compiles)
-            return Err(syn::Error::new_spanned(
+            return Err(Error::new_spanned(
                 load,
                 "`load_with`/`with` conflicts with `skip`/`skip_load`: the field is never loaded",
             ));

@@ -158,11 +158,21 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 - **Generics:** supported, with an optional `bound = "..."`.
 - **Flatten:** `flatten` merges the fields of a struct that the derive stores field by field into the parent's object.
   A field of any other type — a scalar, a list, an option, a map, an enum — fails to compile, as it is not `AFlatten`.
+- **Fields of enum variants:** a field of a struct variant takes the field attributes, `flatten` included,
+  with the same effect as on a field of a struct, whatever the representation;
+  `rename_all` renames the tags of the variants alone, as Serde's does.
+  An element of a tuple variant is stored at its position among those that the variant stores:
+  `skip` leaves it out, and the elements after it take its position;
+  a newtype variant whose element is left out is stored as a unit variant.
+  An element takes no attribute that names a field (`rename`, `alias`, `flatten`),
+  and takes `skip_store_if` only as the last element that the variant stores, whose omission shifts no other.
+  An untagged struct variant is tried on an object alone, and an untagged tuple variant on a list alone.
 - **Distinct names:** two fields stored at one name fail to compile, whatever their kinds:
-  two fields of a struct, a field and a field of a struct flattened beside it, at any depth,
-  or two flattened structs that hold one name (a generic struct is checked once its type parameters are known,
-  where it is stored or loaded); so do a field of an internally tagged variant named like the tag,
-  and an adjacent `content` named like the `tag`.
+  two fields of a struct or of a struct variant, a field and a field of a struct flattened beside it, at any depth,
+  or two flattened structs that hold one name (a generic type is checked once its type parameters are known,
+  where it is stored or loaded);
+  so do a field or an element of an internally tagged variant stored at the name of the tag,
+  whether the variant holds it or flattens a struct that does, and an adjacent `content` named like the `tag`.
 
 ---
 

@@ -1,13 +1,15 @@
 //! [`FieldNames`]: the names at which a struct stores its fields, for the derive to check at compile time.
 
-/// The names at which a struct stores its fields, in its own object or in that of a struct that flattens it:
+/// The names at which a struct stores its fields,
+/// in its own object or in that of a struct, or of a struct variant, that flattens it:
 /// those of its own fields, and those of the structs it flattens in turn, at any depth.
 ///
 /// `#[derive(AData)]` declares them in the `AFlatten` impl of each struct it stores field by field,
-/// and checks, in a constant per pair of fields,
-/// that the struct stores no field at a name that a struct it flattens holds too,
+/// and checks, in a constant per pair of fields of a struct or of a struct variant,
+/// that it stores no field at a name that a struct it flattens holds too,
 /// nor two structs it flattens a field at one name: a value holds one vnode per name,
 /// so the two fields would share it, and `store` keep one of them, or merge them.
+/// In a variant of an internally tagged enum, it checks as well that no struct it flattens holds the name of the tag.
 /// Public only so that the code the derive generates can build and check them from the user's crate;
 /// it is **not** part of the stable API.
 #[doc(hidden)]

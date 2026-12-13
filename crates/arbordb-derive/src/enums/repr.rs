@@ -131,27 +131,65 @@ impl EnumRepr {
         }
     }
 
-    /// The base path a non-unit variant's payload is written under. Internal
-    /// flattens the payload and is handled separately.
-    pub(super) fn payload_base_store(&self, variant_tag: &str) -> TokenStream {
+    /// Where a variant that is not a unit stores its payload, an expression of type `&VPath`:
+    /// under its tag (external), at `content` (adjacent), or at the enum's own vnode,
+    /// beside the tag (internal) or bare (untagged).
+    pub(super) fn payload_store(&self, variant_tag: &str) -> TokenStream {
         match self {
-            Self::External => quote! { at.child_name(#variant_tag) },
+            Self::External => quote! { &at.child_name(#variant_tag) },
             Self::Adjacent {
                 content,
                 ..
-            } => quote! { at.child_name(#content) },
-            Self::Untagged => quote! { at.clone() },
+            } => quote! { &at.child_name(#content) },
             Self::Internal {
                 ..
-            } => unreachable!("internal tagging is handled by internal_store_arm"),
+            }
+            | Self::Untagged => quote! { at },
         }
     }
 
-    /// Statements binding `tag: String` ahead of the load match (tag-based reprs only).
+    /// Where a variant that is not a unit loads its payload from, an expression of type `&VPath`:
+    /// under the tag that `tag_load` found (external), at `content` (adjacent), or at the enum's own vnode,
+    /// beside the tag (internal) or bare (untagged).
+    pub(super) fn payload_load(&self) -> TokenStream {
+        match self {
+            Self::External => quote! { &at.child_name(__tag.as_str()) },
+            Self::Adjacent {
+                content,
+                ..
+            } => quote! { &at.child_name(#content) },
+            Self::Internal {
+                ..
+            }
+            | Self::Untagged => quote! { at },
+        }
+    }
+
+    /// The path of the element of a tuple variant that is stored at `position`,
+    /// in the payload that the generated code binds to `__payload`, an expression of type `&VPath`:
+    /// the key named after the position, beside the tag (internal),
+    /// else the payload itself for the single element of a `newtype` variant, or the position in its list.
+    pub(super) fn element_path(&self, newtype: bool, position: usize) -> TokenStream {
+        if self.is_internal() {
+            let key = position.to_string();
+
+            return quote! { &__payload.child_name(#key) };
+        }
+
+        if newtype {
+            return quote! { __payload };
+        }
+
+        let index = position as u64;
+
+        quote! { &__payload.child_index(#index) }
+    }
+
+    /// Statements binding `__tag: String` ahead of the load match (tag-based reprs only).
     pub(super) fn tag_load(&self) -> TokenStream {
         match self {
             Self::External => quote! {
-                let tag = ::arbordb::access::Reader::keys_at(reader, at)?
+                let __tag = ::arbordb::access::Reader::keys_at(reader, at)?
                     .into_iter()
                     .next()
                     .ok_or_else(|| {
@@ -165,24 +203,9 @@ impl EnumRepr {
             | Self::Internal {
                 tag,
             } => quote! {
-                let tag = <::std::string::String as ::arbordb::data::AData>::load(reader, &at.child_name(#tag))?;
+                let __tag = <::std::string::String as ::arbordb::data::AData>::load(reader, &at.child_name(#tag))?;
             },
             Self::Untagged => unreachable!("untagged enums do not match on a tag"),
-        }
-    }
-
-    /// The base path a non-unit variant's payload is read from (external/adjacent only).
-    pub(super) fn payload_base_load(&self) -> TokenStream {
-        match self {
-            Self::External => quote! { at.child_name(tag.as_str()) },
-            Self::Adjacent {
-                content,
-                ..
-            } => quote! { at.child_name(#content) },
-            Self::Internal {
-                ..
-            }
-            | Self::Untagged => unreachable!("handled by internal_load_arm / untagged_arm"),
         }
     }
 
