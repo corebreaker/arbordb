@@ -128,7 +128,7 @@ pub(super) fn elements(unnamed: &FieldsUnnamed) -> SynResult<Vec<Element<'_>>> {
     let mut stored = 0;
 
     for (index, field) in unnamed.unnamed.iter().enumerate() {
-        let attrs = FieldAttrs::parse(&field.attrs)?;
+        let attrs = FieldAttrs::parse(&field.attrs, "element")?;
         attrs.check_positional()?;
 
         let position = if attrs.in_shape() {

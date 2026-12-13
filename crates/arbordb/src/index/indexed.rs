@@ -9,6 +9,7 @@ use super::IndexDef;
 /// names a field, `asc` unless followed by `desc`, and `unique` is optional —
 /// `unique(nulls-not-distinct)` makes its `Null`s compare equal (see
 /// [`Nulls`](super::Nulls)).
+/// It takes each key once, every column in one `columns(...)`: a key given twice fails to compile.
 ///
 /// A column reads the field it names at the name at which the struct stores it.
 /// So it must name a field stored there: one that `skip` or `skip_store` never stores,

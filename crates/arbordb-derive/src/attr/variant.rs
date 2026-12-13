@@ -1,5 +1,7 @@
 //! Variant-level `#[arbor(...)]` attributes (on an enum variant).
 
+use super::keys::Keys;
+
 use syn::{Attribute, LitStr, Result as SynResult};
 
 /// Parsed variant attributes.
@@ -16,8 +18,10 @@ pub(crate) struct VariantAttrs {
 
 impl VariantAttrs {
     /// Parses the `#[arbor(...)]` attributes attached to a variant.
+    /// It takes each key once, but `alias`: one given twice is refused, pointing at the second ([`Keys`]).
     pub(crate) fn parse(attrs: &[Attribute]) -> SynResult<Self> {
         let mut out = Self::default();
+        let mut keys = Keys::new("variant", &["alias"]);
 
         for attr in attrs {
             if !attr.path().is_ident("arbor") {
@@ -25,6 +29,8 @@ impl VariantAttrs {
             }
 
             attr.parse_nested_meta(|meta| {
+                keys.give(&meta.path)?;
+
                 if meta.path.is_ident("rename") {
                     let lit: LitStr = meta.value()?.parse()?;
                     out.rename = Some(lit.value());

@@ -1,0 +1,65 @@
+error: `rename` is already given to this field, which takes it only once
+  --> tests/ui/repeated/fields.rs:58:30
+   |
+58 |     #[arbor(rename = "mail", rename = "email_address")]
+   |                              ^^^^^^
+
+error: `skip_store_if` is already given to this field, which takes it only once
+  --> tests/ui/repeated/fields.rs:66:13
+   |
+66 |     #[arbor(skip_store_if = "str::is_empty")]
+   |             ^^^^^^^^^^^^^
+
+error: `default` is already given to this field, which takes it only once
+  --> tests/ui/repeated/fields.rs:73:22
+   |
+73 |     #[arbor(default, default = "start")]
+   |                      ^^^^^^^
+
+error: `with` is already given to this field, which takes it only once
+  --> tests/ui/repeated/fields.rs:80:31
+   |
+80 |     #[arbor(with = "doubled", with = "tripled")]
+   |                               ^^^^
+
+error: `store_with` is already given to this field, which takes it only once
+  --> tests/ui/repeated/fields.rs:87:73
+   |
+87 |     #[arbor(store_with = "doubled::store", load_with = "doubled::load", store_with = "tripled::store")]
+   |                                                                         ^^^^^^^^^^
+
+error: `load_with` is already given to this field, which takes it only once
+  --> tests/ui/repeated/fields.rs:95:13
+   |
+95 |     #[arbor(load_with = "tripled::load")]
+   |             ^^^^^^^^^
+
+error: `skip` is already given to this field, which takes it only once
+   --> tests/ui/repeated/fields.rs:103:19
+    |
+103 |     #[arbor(skip, skip)]
+    |                   ^^^^
+
+error: `skip_store` is already given to this field, which takes it only once
+   --> tests/ui/repeated/fields.rs:111:34
+    |
+111 |     #[arbor(skip_store, default, skip_store)]
+    |                                  ^^^^^^^^^^
+
+error: `skip_load` is already given to this field, which takes it only once
+   --> tests/ui/repeated/fields.rs:120:13
+    |
+120 |     #[arbor(skip_load)]
+    |             ^^^^^^^^^
+
+error: `flatten` is already given to this field, which takes it only once
+   --> tests/ui/repeated/fields.rs:128:22
+    |
+128 |     #[arbor(flatten, flatten)]
+    |                      ^^^^^^^
+
+error: `rename` is already given to this field, which takes it only once
+   --> tests/ui/repeated/fields.rs:136:31
+    |
+136 |         #[arbor(rename = "r", rename = "radius")]
+    |                               ^^^^^^

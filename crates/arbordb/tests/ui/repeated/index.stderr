@@ -1,0 +1,23 @@
+error: `name` is already given to this `index(...)`, which takes it only once
+  --> tests/ui/repeated/index.rs:10:34
+   |
+10 | #[arbor(index(name = "by_email", name = "by_phone", columns(email), columns(phone)))]
+   |                                  ^^^^
+
+error: `columns` is already given to this `index(...)`, which takes it only once
+  --> tests/ui/repeated/index.rs:18:52
+   |
+18 | #[arbor(index(name = "by_city_age", columns(city), columns(age)))]
+   |                                                    ^^^^^^^
+
+error: `unique` is already given to this `index(...)`, which takes it only once
+  --> tests/ui/repeated/index.rs:26:78
+   |
+26 | #[arbor(index(name = "by_email", columns(email), unique(nulls-not-distinct), unique))]
+   |                                                                              ^^^^^^
+
+error: `unique` is already given to this `index(...)`, which takes it only once
+  --> tests/ui/repeated/index.rs:33:108
+   |
+33 | #[arbor(index(name = "by_handle", columns(handle), unique), index(name = "by_team", unique, columns(team), unique))]
+   |                                                                                                            ^^^^^^

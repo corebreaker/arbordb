@@ -178,6 +178,10 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   where it is stored or loaded);
   so do a field or an element of an internally tagged variant stored at the name of the tag,
   whether the variant holds it or flattens a struct that does, and an adjacent `content` named like the `tag`.
+- **Each key once:** a type, a variant, a field, an element and an `index(...)` take each of their keys once,
+  a flag included, in one attribute or across several: a key given twice fails to compile, pointing at the second,
+  whatever their values. Only `alias` and `index(...)` repeat: each `alias` adds a name to load from,
+  and each `index(...)` an index.
 
 ---
 
