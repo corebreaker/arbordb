@@ -10,6 +10,12 @@ use super::IndexDef;
 /// `unique(nulls-not-distinct)` makes its `Null`s compare equal (see
 /// [`Nulls`](super::Nulls)).
 ///
+/// A column reads the field it names at the name at which the struct stores it.
+/// So it must name a field stored there: one that `skip` or `skip_store` never stores,
+/// or a flattened one, whose fields are stored in the object of the struct, fails to compile,
+/// since the index would hold every entity under `Null`, whatever the value of the field.
+/// An [`IndexDef`] built by hand can still index a field of a flattened struct, at the name at which it is stored.
+///
 /// The attributes fix each index's **schema** — its name, columns (in priority
 /// order, each ASC or DESC) and uniqueness. [`index_defs`](AIndexed::index_defs)
 /// pairs that schema with a **scope** (a path `pattern`) to produce ready-to-create

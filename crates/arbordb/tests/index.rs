@@ -1,4 +1,7 @@
 //! The secondary-index public API: `create` / `ensure` / `delete` and back-fill.
+//!
+//! A column of an index that `#[derive(AData)]` declares reads its field where the struct stores it, at its name:
+//! one that names a field with no vnode of its own fails to compile (the cases under `tests/ui/index`).
 
 #![cfg(feature = "derive")]
 
@@ -510,6 +513,71 @@ fn a_unique_index_whose_nulls_are_not_distinct_rejects_a_second_none_on_back_fil
         table.index_def("by_email").unwrap().map(|def| def.nulls()),
         Some(Nulls::Distinct),
     );
+}
+
+/// A contact whose indexed fields are each stored at its name, under an attribute of its own:
+/// `rename` stores `age` at `years`, `skip_load` stores `email` but never loads it back,
+/// and `skip_store_if` leaves `nickname` out of the value when it is empty, which its `default` loads back.
+#[derive(AData, Debug, Clone, PartialEq)]
+#[arbor(index(name = "by_age", columns(age)))]
+#[arbor(index(name = "by_email", columns(email)))]
+#[arbor(index(name = "by_nickname", columns(nickname)))]
+struct Contact {
+    name:     String,
+    #[arbor(rename = "years")]
+    age:      i64,
+    #[arbor(skip_load)]
+    email:    String,
+    #[arbor(skip_store_if = "String::is_empty", default)]
+    nickname: String,
+}
+
+fn contact(name: &str, age: i64, email: &str, nickname: &str) -> Contact {
+    Contact {
+        name: name.into(),
+        age,
+        email: email.into(),
+        nickname: nickname.into(),
+    }
+}
+
+#[test]
+fn a_column_reads_its_field_where_the_struct_stores_it_whatever_attribute_stores_it_there() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table.create_indexes::<Contact>("contacts/*").unwrap();
+
+    let w = table.write().unwrap();
+    w.store("contacts/ann", &contact("Ann", 30, "ann@example.io", "Annie"))
+        .unwrap();
+    w.store("contacts/bob", &contact("Bob", 40, "bob@example.io", ""))
+        .unwrap();
+
+    // Each index finds a contact by the value of its field, though `email` is never loaded back.
+    assert_eq!(
+        w.find::<Contact>("by_age", &[Scalar::I64(40)]).unwrap(),
+        vec![contact("Bob", 40, "", "")],
+    );
+    assert_eq!(
+        w.find::<Contact>("by_email", &[email("ann@example.io")]).unwrap(),
+        vec![contact("Ann", 30, "", "Annie")],
+    );
+    assert_eq!(
+        w.find::<Contact>("by_nickname", &[Scalar::Str(String::from("Annie"))])
+            .unwrap(),
+        vec![contact("Ann", 30, "", "Annie")],
+    );
+
+    // An empty nickname, left out of the value, is indexed under `Null`, as a `None` is.
+    assert_eq!(
+        w.find::<Contact>("by_nickname", &[Scalar::Null]).unwrap(),
+        vec![contact("Bob", 40, "", "")],
+    );
+}
+
+#[test]
+fn a_column_on_a_field_with_no_vnode_of_its_own_fails_to_compile() {
+    trybuild::TestCases::new().compile_fail("tests/ui/index/*.rs");
 }
 
 /// The shared index table, as the raw engine sees it.

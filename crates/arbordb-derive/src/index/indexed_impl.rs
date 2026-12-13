@@ -1,6 +1,11 @@
 //! Codegen for the `AIndexed` impl from the `#[arbor(index(...))]` attributes.
 
-use crate::{fields::Field, generics::Generics, index::IndexAttr};
+use crate::{
+    fields::Field,
+    generics::Generics,
+    index::{column_spec::ColumnSpec, IndexAttr},
+    refusal,
+};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{ext::IdentExt, Error, Ident, Result as SynResult};
@@ -8,28 +13,15 @@ use syn::{ext::IdentExt, Error, Ident, Result as SynResult};
 /// Generates `impl AIndexed for #name`, turning each `index(...)` declaration into
 /// an `IndexDef` scoped to the caller-supplied `pattern`. A struct with no index
 /// declarations still gets an impl returning an empty list.
+/// Each column reads the field it names at the name at which the struct stores it,
+/// so it must name a field that the struct stores there ([`check_columns`]).
 pub(crate) fn indexed_impl(
     name: &Ident,
     fields: &[Field],
     indexes: &[IndexAttr],
     generics: &Generics,
 ) -> SynResult<TokenStream> {
-    // Every column must name a field of the struct.
-    for index in indexes {
-        for column in index.columns() {
-            if !fields
-                .iter()
-                .any(|field| field.ident().unraw() == column.field().unraw())
-            {
-                // no-coverage:start — attribute-validation error (invalid input never compiles)
-                return Err(Error::new(
-                    column.field().span(),
-                    format!("index column `{col}` is not a field of `{name}`", col = column.field()),
-                ));
-                // no-coverage:stop
-            }
-        }
-    }
+    check_columns(name, fields, indexes)?;
 
     let defs = indexes.iter().map(|index| {
         let index_name = index.name();
@@ -39,9 +31,7 @@ pub(crate) fn indexed_impl(
             .then(|| quote! { .with_nulls(::arbordb::index::Nulls::NotDistinct) });
         let columns = index.columns().iter().map(|column| {
             // The column path uses the field's STORED vnode name (rename-aware).
-            let stored = fields
-                .iter()
-                .find(|field| field.ident().unraw() == column.field().unraw())
+            let stored = column_field(fields, column)
                 .expect("column validated above")
                 .name()
                 .to_string();
@@ -78,4 +68,53 @@ pub(crate) fn indexed_impl(
             }
         }
     })
+}
+
+/// Refuses each column of `indexes` that names no field of the struct `name`, or a field it does not store at its name,
+/// all of them at once, each pointing at the column.
+/// No vnode stands at the name of a field that `skip` or `skip_store` never stores,
+/// nor at that of a flattened one, whose fields are stored in the object of the struct:
+/// an index on either would hold every entity under `Null`, whatever the value of the field.
+/// A field that `skip_store_if` may skip is stored at its name otherwise, and reads as `Null` where it is not,
+/// as an `Option` does where it holds `None`.
+fn check_columns(name: &Ident, fields: &[Field], indexes: &[IndexAttr]) -> SynResult<()> {
+    let mut refusals = Vec::new();
+
+    for column in indexes.iter().flat_map(IndexAttr::columns) {
+        let col = column.field();
+
+        let Some(field) = column_field(fields, column) else {
+            // no-coverage:start — attribute-validation error (invalid input never compiles)
+            refusals.push(Error::new(
+                col.span(),
+                format!("index column `{col}` is not a field of `{name}`"),
+            ));
+
+            continue;
+            // no-coverage:stop
+        };
+
+        if !field.is_stored_at_name() {
+            // no-coverage:start — attribute-validation error (invalid input never compiles)
+            let unstored = match field.attrs().left_out_by() {
+                Some(attr) => format!("a field that `{attr}` never stores"),
+                None => format!("a flattened field, stored in the object of `{name}` rather than at its name"),
+            };
+
+            refusals.push(Error::new(
+                col.span(),
+                format!("index column `{col}` names {unstored}: the index would hold every entity under `Null`"),
+            ));
+            // no-coverage:stop
+        }
+    }
+
+    refusal::all(refusals)
+}
+
+/// The field among `fields` that `column` names by its identifier, a raw one with or without its `r#`.
+fn column_field<'f, 'a>(fields: &'f [Field<'a>], column: &ColumnSpec) -> Option<&'f Field<'a>> {
+    fields
+        .iter()
+        .find(|field| field.ident().unraw() == column.field().unraw())
 }

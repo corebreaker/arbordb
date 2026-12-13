@@ -1,0 +1,23 @@
+error: index column `sessions` names a field that `skip` never stores: the index would hold every entity under `Null`
+  --> tests/ui/index/columns.rs:17:45
+   |
+17 | #[arbor(index(name = "by_sessions", columns(sessions)))]
+   |                                             ^^^^^^^^
+
+error: index column `cache` names a field that `skip_store` never stores: the index would hold every entity under `Null`
+  --> tests/ui/index/columns.rs:18:53
+   |
+18 | #[arbor(index(name = "by_name_cache", columns(name, cache desc)))]
+   |                                                     ^^^^^
+
+error: index column `audit` names a flattened field, stored in the object of `Account` rather than at its name: the index would hold every entity under `Null`
+  --> tests/ui/index/columns.rs:19:42
+   |
+19 | #[arbor(index(name = "by_audit", columns(audit), unique(nulls-not-distinct)))]
+   |                                          ^^^^^
+
+error: index column `created` is not a field of `Account`
+  --> tests/ui/index/columns.rs:20:44
+   |
+20 | #[arbor(index(name = "by_created", columns(created)))]
+   |                                            ^^^^^^^

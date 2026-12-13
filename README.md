@@ -217,6 +217,12 @@ fn main() -> arbordb::AdbResult<()> {
 }
 ```
 
+A column of a declared index names a field of the type, and reads it at the name at which the type stores it.
+A field that has no vnode at that name fails to compile as a column:
+one that `skip` or `skip_store` never stores, or a flattened one, whose fields merge into the object of the type,
+since the index would hold every entity under `Null`.
+An `IndexDef` built by hand can still index a field of a flattened struct, at the name at which it is stored.
+
 The encoding is order-preserving across types, byte lengths and sign,
 so a prefix on a composite index returns every match ordered by the trailing columns,
 and reversing a query walks the index backward.
