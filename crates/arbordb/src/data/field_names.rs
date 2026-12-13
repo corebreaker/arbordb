@@ -130,38 +130,30 @@ impl FieldNames {
     }
 }
 
-/// Whether `names` holds `name`.
+/// Whether `names` holds `name`, compared byte by byte: a constant can neither call `<[&str]>::contains`,
+/// nor compare two `str` with `==`.
 const fn contains(names: &[&str], name: &str) -> bool {
+    let name = name.as_bytes();
+
     let mut index = 0;
     while index < names.len() {
-        if same(names[index], name) {
-            return true;
+        let held = names[index].as_bytes();
+
+        if held.len() == name.len() {
+            let mut byte = 0;
+            while byte < name.len() && held[byte] == name[byte] {
+                byte += 1;
+            }
+
+            if byte == name.len() {
+                return true;
+            }
         }
 
         index += 1;
     }
 
     false
-}
-
-/// Whether `a` and `b` are the same string: `==` compares no `str` in a constant.
-const fn same(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-
-    if a.len() != b.len() {
-        return false;
-    }
-
-    let mut index = 0;
-    while index < a.len() {
-        if a[index] != b[index] {
-            return false;
-        }
-
-        index += 1;
-    }
-
-    true
 }
 
 #[cfg(test)]
@@ -184,8 +176,9 @@ mod tests {
             assert!(LABELED.holds(name), "{name}");
         }
 
-        // A name of the same length, or a prefix, is another name; an alias is not one at which a field is stored.
-        for name in ["", "z", "xx", "lab", "labels", "title", "width", "left"] {
+        // A name of the same length, even one that differs from `label` in its last byte alone, or a prefix,
+        // is another name; an alias is not one at which a field is stored.
+        for name in ["", "z", "xx", "lab", "labex", "labels", "title", "width", "left"] {
             assert!(!LABELED.holds(name), "{name}");
         }
 
