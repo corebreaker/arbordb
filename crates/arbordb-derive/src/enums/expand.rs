@@ -19,7 +19,7 @@ use crate::{
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{DataEnum, DeriveInput, Error, Ident, Result as SynResult};
+use syn::{ext::IdentExt, DataEnum, DeriveInput, Error, Ident, Result as SynResult};
 
 /// Expands `#[derive(AData)]` for an enum into its impl, accessors, and descriptor.
 pub(crate) fn expand_enum(
@@ -43,10 +43,11 @@ pub(crate) fn expand_enum(
             let attrs = VariantAttrs::parse(&variant.attrs)?;
             let shape = Shape::parse(&variant.fields)?;
 
-            let tag = attrs
-                .rename()
-                .map(str::to_string)
-                .unwrap_or_else(|| container.rename_all.apply_to_variant(&variant.ident.to_string()));
+            let tag = attrs.rename().map(str::to_string).unwrap_or_else(|| {
+                container
+                    .rename_all
+                    .apply_to_variant(&variant.ident.unraw().to_string())
+            });
 
             Ok(VariantInfo::new(
                 variant,
@@ -111,7 +112,7 @@ pub(crate) fn expand_enum(
     };
 
     let accessors = accessors(input, &ref_name, &mut_name, &repr, generics);
-    let desc = desc_enum(vis, &desc_name, &name.to_string(), &variant_names);
+    let desc = desc_enum(vis, &desc_name, &name.unraw().to_string(), &variant_names);
 
     Ok(quote! {
         #adata

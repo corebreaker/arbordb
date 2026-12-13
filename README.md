@@ -150,6 +150,8 @@ fn main() -> arbordb::AdbResult<()> {
 The derive supports a Serde-style attribute set under the `arbor` namespace:
 
 - **Naming:** `rename = "..."`, `rename_all = "camelCase"` (the eight casings), `alias = "..."` (load-only).
+  A raw identifier names a field or a variant without its `r#`, as Serde's does:
+  a field `r#type` is stored at `type`, and `rename_all` applies to that name.
 - **Presence:** `skip`, `skip_store`, `skip_load`, `skip_store_if = "path"`, `default` / `default = "path"`.
 - **Custom (de)serialization:** `with = "module"`, `store_with = "path"`, `load_with = "path"`.
 - **Whole-type conversion:** `from = "T"`, `into = "T"`, `try_from = "T"`.

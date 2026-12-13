@@ -4,7 +4,7 @@
 
 use crate::{attr::ContainerAttrs, generics::Generics, accessors, convert, data, desc, enums, fields, flatten, index};
 use quote::format_ident;
-use syn::{Data, DeriveInput, Result as SynResult};
+use syn::{ext::IdentExt, Data, DeriveInput, Result as SynResult};
 
 /// Dispatches on the input's shape (delegated conversion, struct, or enum; unions
 /// rejected). Generics are supported via [`Generics`].
@@ -65,7 +65,7 @@ fn expand_struct(
 
     let adata = data::a_data_impl(name, &ref_name, &mut_name, &fields, generics, &checks);
     let accessors = accessors::accessors(vis, &ref_name, &mut_name, &fields, generics);
-    let desc = desc::desc_struct(vis, &desc_name, &name.to_string(), &field_names);
+    let desc = desc::desc_struct(vis, &desc_name, &name.unraw().to_string(), &field_names);
     let flatten = flatten::flatten_impl(name, &fields, generics, &checks);
     let indexed = index::indexed_impl(name, &fields, container.indexes(), generics)?;
 
