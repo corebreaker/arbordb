@@ -12,6 +12,10 @@ use std::sync::Arc;
 /// Building a value for `store`, so does a write that would replace a vnode an earlier write placed:
 /// a container, with what the other writes put in it, or a leaf,
 /// which a second scalar there refuses with [`NodeWrittenTwice`](crate::AdbError::NodeWrittenTwice).
+///
+/// Through the writer of a mutable accessor from [`fetch_mut`](crate::txn::WriteTxn::fetch_mut),
+/// each call is one mutation of the transaction, which a unique index judges alone:
+/// [`store`](super::store()) stores a value through it in one.
 pub trait Writer: Reader {
     /// Sets `scalar` at `at`, creating missing containers along the way.
     fn put_scalar(&self, at: &VPath, scalar: Scalar) -> AdbResult<()>;

@@ -27,13 +27,17 @@
 //! with the write it asks for to vacate its place — the removal of a vnode,
 //! or a `Null` leaf in place of an element of a list —, and the cursor puts the vnode there instead,
 //! in the same write (see [`replacement`]).
+//! So is a value stored through it with [`access::store`](super::store()): the cursor lends it the value of its file,
+//! decoded, for the value to be stored into it in memory, then puts the result in place of its file's,
+//! in one write (see [`store`](mod@store)). [`AData::store`](crate::data::AData::store) through it, on its own,
+//! makes one write per vnode: a unique index judges each, and a refusal takes back that one alone.
 //!
 //! Under `permissions`, each read checks `Access` on the file, as each write checks `Modify` on it:
 //! through a mutable accessor, a principal reads no more than a `load` would return it.
 //! Under `entry-timestamps`, each read is recorded as an access of the file, as a `load` is,
 //! and no write is, even a structural one that loads the value to rewrite it.
 
-use super::{replacement, Reader, Writer};
+use super::{replacement, store, Reader, Writer};
 use crate::{
     codec::ArchivedNode,
     data::Scalar,
@@ -111,6 +115,14 @@ impl<'t> MutCursor<'t> {
         })
     }
 
+    /// The file's current value, decoded whole, for [`store`](super::store()) to store a value into it in memory.
+    /// Fails with [`AdbError::ValueNotFound`] once no file is at the cursor's path.
+    /// Checked as for a read, but recorded as no access of the file: the value is lent for a write.
+    fn value_to_store(&self) -> AdbResult<Value> {
+        self.txn
+            .read_value_to_rewrite_at(&self.apath, self.hint(), |root| root.to_value())
+    }
+
     /// Re-encodes `value` and writes it back to the file.
     fn write(&self, value: &Value) -> AdbResult<()> {
         self.txn.store_value_at(&self.apath, value)
@@ -179,6 +191,16 @@ impl Reader for MutCursor<'_> {
     }
 
     fn exists_at(&self, at: &VPath) -> AdbResult<bool> {
+        // `access::store` sends its errands on this read: it lends the file's value, decoded,
+        // then puts the value stored into it in place of the file's, in one write.
+        if store::serve(
+            self,
+            || self.value_to_store(),
+            |value| self.replace(&VPath::root(), value),
+        )? {
+            return Ok(true);
+        }
+
         self.read(at, |node| Ok(node.is_some()))
     }
 }
