@@ -1,6 +1,7 @@
 //! A raw identifier names a field or a variant by its name alone, without its `r#`, as Serde does:
 //! a field `r#type` is stored at `type`, and `rename_all` applies to that name;
-//! a variant `r#Loop` is tagged `Loop`. The accessors keep the raw identifier.
+//! a variant `r#Loop` is tagged `Loop`, and a type `r#Type` is described as `Type`.
+//! The accessors keep the raw identifier.
 //! A field renamed to the name of a raw identifier beside it fails to compile (`tests/ui/names/raw.rs`).
 
 #![cfg(feature = "derive")]
@@ -38,6 +39,18 @@ enum Keyword {
 #[arbor(tag = "kind", rename_all = "snake_case")]
 enum Statement {
     r#WhileLoop { r#type: i64 },
+}
+
+/// A struct named by a raw identifier.
+#[derive(AData, Debug, PartialEq)]
+struct r#Type {
+    n: i64,
+}
+
+/// An enum named by a raw identifier.
+#[derive(AData, Debug, PartialEq)]
+enum r#Mode {
+    On,
 }
 
 /// A scalar leaf.
@@ -117,6 +130,16 @@ fn a_raw_identifier_is_stored_at_its_name() {
         },
         object([("kind", text("while_loop")), ("type", leaf(3))]),
     );
+
+    assert_stored(
+        &w,
+        "type",
+        r#Type {
+            n: 4,
+        },
+        object([("n", leaf(4))]),
+    );
+    assert_stored(&w, "mode", r#Mode::On, object([("On", Value::Leaf(Scalar::Null))]));
 }
 
 #[test]
@@ -125,6 +148,8 @@ fn the_descriptors_name_a_raw_identifier_without_its_prefix() {
     assert_eq!(ArborCamelDesc::FIELDS, &["typeName"]);
     assert_eq!(ArborKeywordDesc::VARIANTS, &["Loop", "Match", "Ref"]);
     assert_eq!(ArborStatementDesc::VARIANTS, &["while_loop"]);
+    assert_eq!(ArborTypeDesc::TYPE_NAME, "Type");
+    assert_eq!(ArborModeDesc::TYPE_NAME, "Mode");
 }
 
 #[test]
