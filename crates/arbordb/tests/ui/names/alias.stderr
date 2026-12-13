@@ -1,0 +1,41 @@
+error: field `total` has the alias "count", at which field `count` is stored: where `total` is missing, it would load the value of `count`
+ --> tests/ui/names/alias.rs:9:21
+  |
+9 |     #[arbor(alias = "count", skip_store_if = "Option::is_none", default)]
+  |                     ^^^^^^^
+
+error: field `total` has the alias "n", at which field `count` is stored: where `total` is missing, it would load the value of `count`
+  --> tests/ui/names/alias.rs:17:21
+   |
+17 |     #[arbor(alias = "n")]
+   |                     ^^^
+
+error: field `total` has the alias "itemCount", at which field `item_count` is stored: where `total` is missing, it would load the value of `item_count`
+  --> tests/ui/names/alias.rs:27:21
+   |
+27 |     #[arbor(alias = "itemCount")]
+   |                     ^^^^^^^^^^^
+
+error: field `kind` has the alias "type", at which field `r#type` is stored: where `kind` is missing, it would load the value of `r#type`
+  --> tests/ui/names/alias.rs:35:21
+   |
+35 |     #[arbor(alias = "type")]
+   |                     ^^^^^^
+
+error: field `total` has the alias "audit", at which field `audit` is stored: where `total` is missing, it would load the value of `audit`
+  --> tests/ui/names/alias.rs:43:21
+   |
+43 |     #[arbor(alias = "audit")]
+   |                     ^^^^^^^
+
+error: field `a` has the alias "b", at which field `b` is stored: where `a` is missing, it would load the value of `b`
+  --> tests/ui/names/alias.rs:53:38
+   |
+53 |     #[arbor(alias = "old_a", alias = "b")]
+   |                                      ^^^
+
+error: field `b` has the alias "a", at which field `a` is stored: where `b` is missing, it would load the value of `a`
+  --> tests/ui/names/alias.rs:55:21
+   |
+55 |     #[arbor(alias = "a")]
+   |                     ^^^

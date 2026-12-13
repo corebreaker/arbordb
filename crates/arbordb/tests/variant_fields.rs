@@ -15,7 +15,8 @@
 //! An untagged struct variant is tried on an object alone, and an untagged tuple variant on a list alone,
 //! so that a variant whose fields are all defaulted takes no vnode of another kind;
 //! one that misses a field or an element it requires gives way to the next.
-//! Two fields of a variant stored at one name fail to compile (`tests/shared_names.rs`).
+//! Two fields of a variant stored at one name fail to compile, as does an alias at the name of another field
+//! (`tests/shared_names.rs`).
 
 #![cfg(feature = "derive")]
 

@@ -153,7 +153,9 @@ the store then fails, and writes nothing, rather than drop what other fields wro
 The derive refuses at compile time two fields of a struct or of a struct variant stored at one name
 — a field of a flattened struct included, at any depth, through the names its `AFlatten` impl declares —,
 a field or an element of an internally tagged variant stored at the name of the tag,
-whether the variant holds it or flattens a struct that does, an adjacent `content` named like the `tag`.
+whether the variant holds it or flattens a struct that does, an adjacent `content` named like the `tag`,
+and an alias at the name of another field of its object, or of the tag, through the aliases `AFlatten` declares too:
+where its field is missing, the field would load that value as its own.
 A field of a struct variant takes the attributes of a field of a struct; an element of a tuple variant,
 stored at its position among those the variant stores, takes all but `rename`, `alias` and `flatten`,
 and `skip_store_if` only as the last element the variant stores.
@@ -282,8 +284,9 @@ Deferred to the end: the benchmark-comparison tool.
   of each flattened type, so a misuse fails to compile. A scalar, a list, an `Option` (`None` is a `Null` leaf),
   an enum (its store clears the vnode) or a map (its load takes every field) given `AFlatten`
   would let `store` drop the parent's other fields again.
-  The derived impl declares the names at which the struct stores its fields, those of its flattened fields included
-  (`AFlatten::NAMES`, hidden, a tree of `FieldNames`), and the derive checks that no two clash,
+  The derived impl declares the names at which the struct stores its fields, and the aliases from which they load,
+  those of its flattened fields included (`AFlatten::NAMES`, hidden, a tree of `FieldNames`),
+  and the derive checks that no two names clash, nor an alias meets a name,
   each check in a constant of its own, so that every clash is reported: beside the impl, evaluated at once,
   or, for a generic struct, hidden in an impl of its own,
   whose constants its `store` and `load` evaluate once its parameters are known (`cargo build`, not `cargo check`).

@@ -1,6 +1,7 @@
 //! Codegen for `#[arbor(flatten)]`: the types a struct's flattened fields must merge as,
 //! the struct's own `AFlatten` impl, which lets another struct flatten it in turn,
-//! and the checks that no two of the fields that share an object are stored at one name:
+//! and the checks that no two of the fields that share an object are stored at one name,
+//! nor one loads from an alias at the name of another:
 //! the object of a struct, or the payload of a struct variant of an enum, and its tag under internal tagging.
 
 use crate::{
@@ -24,14 +25,17 @@ pub(crate) fn flattened_types<'f>(fields: &'f [Field]) -> impl Iterator<Item = &
 /// whose fields merge into the object of a struct that flattens it.
 /// It is bounded as the `AData` impl is, which requires `AFlatten` of the struct's own flattened fields.
 ///
-/// It declares the names at which the struct stores its fields, those of its flattened fields' types included,
-/// and stands beside the constants that hold `checks`, the assertions of [`shadowing_checks`] ([`check_constants`]).
+/// It declares the names at which the struct stores its fields, and the aliases from which they load,
+/// those of its flattened fields' types included,
+/// and stands beside the constants that hold `checks`, the assertions of [`shadowing_checks`] and [`alias_checks`]
+/// ([`check_constants`]).
 pub(crate) fn flatten_impl(name: &Ident, fields: &[Field], generics: &Generics, checks: &[TokenStream]) -> TokenStream {
     let impl_generics = generics.adata_impl();
     let ty_generics = generics.adata_ty();
     let where_clause = generics.adata_where_flattening(flattened_types(fields));
 
     let own = fields.iter().filter(|field| field.is_stored_at_name()).map(Field::name);
+    let aliases = fields.iter().flat_map(Field::load_aliases);
     let flattened = flattened_types(fields).map(names_of);
     let checked = check_constants(name, generics, &where_clause, checks);
 
@@ -39,7 +43,7 @@ pub(crate) fn flatten_impl(name: &Ident, fields: &[Field], generics: &Generics, 
         #[automatically_derived]
         impl #impl_generics ::arbordb::data::AFlatten for #name #ty_generics #where_clause {
             const NAMES: &'static ::arbordb::data::FieldNames =
-                &::arbordb::data::FieldNames::new(&[#(#own),*], &[#(#flattened),*]);
+                &::arbordb::data::FieldNames::new(&[#(#own),*], &[#(#aliases),*], &[#(#flattened),*]);
         }
 
         #checked
@@ -47,7 +51,8 @@ pub(crate) fn flatten_impl(name: &Ident, fields: &[Field], generics: &Generics, 
 }
 
 /// The constants that hold `checks`, the assertions that refuse two fields stored at one name in an object
-/// that a flattened field shares, of the struct or the enum `name`, each in a constant of its own,
+/// that a flattened field shares, or an alias at the name of another field there,
+/// of the struct or the enum `name`, each in a constant of its own,
 /// so that each clash is reported, where a constant that held them all would stop at the first.
 /// A type that is not generic has them in free constants, evaluated at once, `cargo check` included.
 /// A constant outside the impls cannot name the types of a generic type's fields:
@@ -171,26 +176,117 @@ pub(crate) fn shadowing_checks(fields: &[Field]) -> Vec<TokenStream> {
     checks
 }
 
-/// The assertions that refuse, among `fields`, those of the struct variant `variant` of an internally tagged enum,
-/// a flattened field whose type holds a field stored at the name of the tag, at any depth:
-/// the payload shares the object of the tag, which holds one vnode per name, so the field would replace the tag.
-/// Each is spanned to the flattened field it refuses.
-/// A field of the variant's own stored at that name is refused at once (`enums::expand`): its name is known there.
-pub(crate) fn tag_checks(fields: &[Field], variant: &Ident, tag: &str) -> Vec<TokenStream> {
-    fields
-        .iter()
-        .filter(|field| field.attrs().is_flatten())
-        .map(|flat| {
-            let names = names_of(flat.ty());
+/// The assertions that refuse, among `fields`, those of a struct or of a struct variant of an enum,
+/// an alias from which a field loads at a name at which another field that shares its object is stored,
+/// where one of the two is a field of a struct that a flattened field holds, at any depth:
+/// where the field is missing, it would load the value of the other.
+/// The alias is that of a field of its own, at a name that a flattened field's type holds;
+/// that of a field of a flattened field's type, at the name of a field of its own, or at a name that another holds.
+/// Each points at the alias of a field of its own, or at the flattened field whose type holds the alias.
+/// None without a flattened field, nor for an alias of a field of its own at the name of another,
+/// which `fields::aliases_apart` refuses.
+/// They are built once per type, as those of [`shadowing_checks`] are, and held and evaluated with them.
+pub(crate) fn alias_checks(fields: &[Field]) -> Vec<TokenStream> {
+    let flattened: Vec<&Field> = fields.iter().filter(|field| field.attrs().is_flatten()).collect();
+    let mut checks = Vec::new();
+
+    for (position, flat) in flattened.iter().enumerate() {
+        let names = names_of(flat.ty());
+
+        for field in fields {
+            for alias in field.load_aliases() {
+                let message = format!(
+                    "field `{}` has the alias \"{}\", at which a field of the flattened field `{}` is stored: \
+                     where `{}` is missing, it would load that field's value",
+                    field.ident(),
+                    alias.value(),
+                    flat.ident(),
+                    field.ident(),
+                );
+
+                checks.push(quote_spanned! { alias.span() =>
+                    ::core::assert!(!#names.holds(#alias), "{}", #message);
+                });
+            }
+        }
+
+        for field in fields.iter().filter(|field| field.is_stored_at_name()) {
+            let stored = field.name();
             let message = format!(
-                "the flattened field `{}` of variant `{variant}` holds a field stored at the name of the tag \
-                 \"{tag}\", which it would replace",
+                "a field of the flattened field `{}` has the alias \"{stored}\", at which field `{}` is stored: \
+                 where it is missing, it would load the value of `{}`",
                 flat.ident(),
+                field.ident(),
+                field.ident(),
             );
 
-            quote_spanned! { flat.ident().span() =>
-                ::core::assert!(!#names.holds(#tag), "{}", #message);
-            }
-        })
-        .collect()
+            checks.push(quote_spanned! { flat.ident().span() =>
+                ::core::assert!(!#names.has_alias(#stored), "{}", #message);
+            });
+        }
+
+        for earlier in &flattened[..position] {
+            checks.push(reads_check(earlier, flat));
+            checks.push(reads_check(flat, earlier));
+        }
+    }
+
+    checks
+}
+
+/// The assertion that refuses a field of the type of `reader`, a flattened field,
+/// with an alias at a name at which the type of `read`, another flattened field, holds a field, at any depth of either.
+/// It points at `reader`, whose type holds the alias.
+fn reads_check(reader: &Field, read: &Field) -> TokenStream {
+    let reader_names = names_of(reader.ty());
+    let read_names = names_of(read.ty());
+    let message = format!(
+        "a field of the flattened field `{}` has an alias at which a field of the flattened field `{}` is stored: \
+         where it is missing, it would load that field's value",
+        reader.ident(),
+        read.ident(),
+    );
+
+    quote_spanned! { reader.ident().span() =>
+        ::core::assert!(!#reader_names.reads(#read_names), "{}", #message);
+    }
+}
+
+/// The assertions that refuse, among `fields`, those of the struct variant `variant` of an internally tagged enum,
+/// a flattened field whose type holds a field stored at the name of the tag, at any depth:
+/// the payload shares the object of the tag, which holds one vnode per name, so the field would replace the tag;
+/// then one whose type holds a field with that alias, which would load the tag where it is missing.
+/// Each is spanned to the flattened field it refuses.
+/// A field of the variant's own stored at that name, or with that alias, is refused at once (`enums::expand`):
+/// its name and its aliases are known there.
+pub(crate) fn tag_checks(fields: &[Field], variant: &Ident, tag: &str) -> Vec<TokenStream> {
+    let flattened: Vec<&Field> = fields.iter().filter(|field| field.attrs().is_flatten()).collect();
+
+    let held = flattened.iter().map(|flat| {
+        let names = names_of(flat.ty());
+        let message = format!(
+            "the flattened field `{}` of variant `{variant}` holds a field stored at the name of the tag \
+             \"{tag}\", which it would replace",
+            flat.ident(),
+        );
+
+        quote_spanned! { flat.ident().span() =>
+            ::core::assert!(!#names.holds(#tag), "{}", #message);
+        }
+    });
+
+    let aliased = flattened.iter().map(|flat| {
+        let names = names_of(flat.ty());
+        let message = format!(
+            "a field of the flattened field `{}` of variant `{variant}` has the alias \"{tag}\", the name of the tag: \
+             where it is missing, it would load the tag",
+            flat.ident(),
+        );
+
+        quote_spanned! { flat.ident().span() =>
+            ::core::assert!(!#names.has_alias(#tag), "{}", #message);
+        }
+    });
+
+    held.chain(aliased).collect()
 }

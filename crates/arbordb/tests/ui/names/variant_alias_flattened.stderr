@@ -1,0 +1,23 @@
+error[E0080]: evaluation panicked: field `total` has the alias "count", at which a field of the flattened field `inner` is stored: where `total` is missing, it would load that field's value
+  --> tests/ui/names/variant_alias_flattened.rs:33:25
+   |
+33 |         #[arbor(alias = "count")]
+   |                         ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: a field of the flattened field `inner` has the alias "count", at which field `count` is stored: where it is missing, it would load the value of `count`
+  --> tests/ui/names/variant_alias_flattened.rs:47:9
+   |
+47 |         inner: Totaled,
+   |         ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: a field of the flattened field `totaled` has an alias at which a field of the flattened field `counted` is stored: where it is missing, it would load that field's value
+  --> tests/ui/names/variant_alias_flattened.rs:57:9
+   |
+57 |         totaled: Totaled,
+   |         ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: a field of the flattened field `inner` of variant `V` has the alias "kind", the name of the tag: where it is missing, it would load the tag
+  --> tests/ui/names/variant_alias_flattened.rs:69:9
+   |
+69 |         inner: Labeled,
+   |         ^^^^^ evaluation of `_` failed here

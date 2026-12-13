@@ -6,7 +6,8 @@
 //! a scalar, a list, an option, a map, an enum, or a type stored as another one (the cases under `tests/ui/flatten`).
 //! A hand-written type that implements it, but stores a vnode of another kind, is caught when a value is stored:
 //! the in-memory writer that builds the value refuses to replace the object of the parent, and nothing is written.
-//! A field stored at the name of a field of a flattened struct fails to compile (`tests/shared_names.rs`).
+//! A field stored at the name of a field of a flattened struct fails to compile, as does an alias at such a name,
+//! on either side (`tests/shared_names.rs`).
 //! A struct variant flattens a struct as a struct does (`tests/variant_fields.rs`).
 
 #![cfg(feature = "derive")]

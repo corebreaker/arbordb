@@ -63,7 +63,8 @@ fn expand_struct(
         .collect();
 
     // Built once, for the constants that hold them and for the `store` and `load` that evaluate them.
-    let checks = flatten::shadowing_checks(&fields);
+    let mut checks = flatten::shadowing_checks(&fields);
+    checks.extend(flatten::alias_checks(&fields));
 
     let adata = data::a_data_impl(name, &ref_name, &mut_name, &fields, generics, &checks);
     let accessors = accessors::accessors(vis, &ref_name, &mut_name, &fields, generics);
