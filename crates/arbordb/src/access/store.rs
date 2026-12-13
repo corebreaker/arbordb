@@ -15,6 +15,8 @@
 //! Each errand rides on a read, [`exists_at`](super::Reader::exists_at) at the root, which any other writer,
 //! one of the caller's own or one that wraps a cursor, answers as the read it is:
 //! the value is then stored through it, one write at a time.
+//! A cursor that a writer passes that read on to, while the errand names the writer, answers it reading nothing,
+//! so that it checks and records nothing a write by write store would not: the read carries the errand, no more.
 
 use super::{edit::EditWriter, Writer};
 use crate::{data::AData, error::AdbResult, path::VPath, value::Value};
@@ -131,6 +133,18 @@ fn send(writer: &Arc<dyn Writer + '_>, errand: Errand) -> AdbResult<Option<Answe
     writer.exists_at(&VPath::root())?;
 
     Ok(sent.answer())
+}
+
+/// Whether [`store`] sent an errand to a writer other than `writer`, still pending:
+/// the read at the root that carries it, passed on to `writer` by the writer it names, which wraps it.
+pub(crate) fn passed_on<W: ?Sized>(writer: &W) -> bool {
+    let address = ptr::from_ref(writer).cast::<()>();
+
+    ERRAND.with_borrow(|request| {
+        request
+            .as_ref()
+            .is_some_and(|request| request.errand.is_some() && !ptr::eq(request.to, address))
+    })
 }
 
 /// Runs the errand sent to `writer`, if [`store`] sent it one, and returns whether it ran it:
@@ -312,6 +326,10 @@ mod tests {
 
         let first = Sent::new(ptr::from_ref(&named).cast(), Errand::Lend);
         assert!(!serve(&other, lend, |_| unreachable!()).unwrap());
+
+        // The read that carries the errand, passed on to another writer, is known for one there alone.
+        assert!(passed_on(&other));
+        assert!(!passed_on(&named));
         assert!(first.answer().is_none());
         {
             // An errand sent while another is pending leaves the first as it found it, once done.
@@ -330,8 +348,9 @@ mod tests {
         assert!(serve(&named, lend, |_| unreachable!()).unwrap());
         assert!(matches!(first.answer(), Some(Answer::Lent(value)) if value == Value::Leaf(Scalar::I64(1))));
 
-        // Run once, the errand is gone.
+        // Run once, the errand is gone, and a read passed on carries it no more.
         assert!(!serve(&named, lend, |_| unreachable!()).unwrap());
+        assert!(!passed_on(&other));
 
         drop(first);
         assert!(ERRAND.with_borrow(Option::is_none));

@@ -4,11 +4,15 @@
 #![cfg(feature = "entry-timestamps")]
 
 use arbordb::{
-    data::{LeafMut, MapMut, Scalar},
+    access::{self, Reader, Writer},
+    data::{AIdentifiable, AMut, LeafMut, MapMut, Scalar},
+    path::VPath,
+    AdbResult,
     ArborDb,
+    NodeKind,
     Value,
 };
-use std::{collections::BTreeMap, thread::sleep, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, thread::sleep, time::Duration};
 
 fn leaf(n: i64) -> Value {
     Value::Leaf(Scalar::I64(n))
@@ -361,4 +365,108 @@ fn flushing_access_times_is_a_noop_when_nothing_was_read() {
 
     // No reads have buffered an access time, so the flush drains an empty batch.
     db.flush_access_times().unwrap();
+}
+
+/// A mutable accessor of the caller's own, which keeps the writer `fetch_mut` opens it on.
+struct Raw<'t> {
+    /// The writer of the accessor, the cursor of `fetch_mut`.
+    writer: Arc<dyn Writer + 't>,
+    /// The path the accessor was opened at, the root of the value.
+    base:   VPath,
+}
+
+impl AIdentifiable for Raw<'_> {
+    fn path(&self) -> &VPath {
+        &self.base
+    }
+}
+
+impl<'t> AMut<'t> for Raw<'t> {
+    fn open(writer: Arc<dyn Writer + 't>, base: VPath) -> Self {
+        Self {
+            writer,
+            base,
+        }
+    }
+}
+
+/// A writer of the caller's own that passes every call on to the writer it wraps.
+struct Wrapper<'t>(Arc<dyn Writer + 't>);
+
+impl Reader for Wrapper<'_> {
+    fn scalar_at(&self, at: &VPath) -> AdbResult<Option<Scalar>> {
+        self.0.scalar_at(at)
+    }
+
+    fn kind_at(&self, at: &VPath) -> AdbResult<Option<NodeKind>> {
+        self.0.kind_at(at)
+    }
+
+    fn len_at(&self, at: &VPath) -> AdbResult<usize> {
+        self.0.len_at(at)
+    }
+
+    fn keys_at(&self, at: &VPath) -> AdbResult<Vec<String>> {
+        self.0.keys_at(at)
+    }
+
+    fn exists_at(&self, at: &VPath) -> AdbResult<bool> {
+        self.0.exists_at(at)
+    }
+}
+
+impl Writer for Wrapper<'_> {
+    fn put_scalar(&self, at: &VPath, scalar: Scalar) -> AdbResult<()> {
+        self.0.put_scalar(at, scalar)
+    }
+
+    fn ensure_container(&self, at: &VPath, list: bool) -> AdbResult<()> {
+        self.0.ensure_container(at, list)
+    }
+
+    fn remove(&self, at: &VPath) -> AdbResult<bool> {
+        self.0.remove(at)
+    }
+}
+
+// The wrapper of the test holds the cursor behind an `Arc<dyn Writer>`, which is neither `Send` nor `Sync`.
+#[allow(clippy::arc_with_non_send_sync)]
+#[test]
+fn a_value_stored_with_access_store_is_no_access_through_a_cursor_nor_through_a_writer_that_wraps_one() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let t = db.open_table("t").unwrap();
+    let times = |path: &str| t.read().unwrap().times(path).unwrap().unwrap();
+
+    {
+        let w = t.write().unwrap();
+        w.store("direct", &BTreeMap::from([(String::from("n"), 1i64)])).unwrap();
+        w.store("wrapped", &BTreeMap::from([(String::from("n"), 1i64)]))
+            .unwrap();
+        w.commit().unwrap();
+    }
+    let before = [times("direct"), times("wrapped")];
+
+    sleep(Duration::from_millis(5));
+
+    // The cursor lends its value for a write, and a writer that wraps it stores write by write:
+    // neither reads the value for the caller, so neither is an access.
+    {
+        let w = t.write().unwrap();
+        let n = VPath::root().child_name("n");
+
+        let direct: Raw<'_> = w.fetch_mut("direct").unwrap().unwrap();
+        access::store(&direct.writer, &n, &2i64).unwrap();
+
+        let wrapped: Raw<'_> = w.fetch_mut("wrapped").unwrap().unwrap();
+        let wrapper: Arc<dyn Writer + '_> = Arc::new(Wrapper(Arc::clone(&wrapped.writer)));
+        access::store(&wrapper, &n, &2i64).unwrap();
+
+        drop((direct, wrapped, wrapper));
+        w.commit().unwrap();
+    }
+
+    for (before, after) in before.into_iter().zip([times("direct"), times("wrapped")]) {
+        assert!(after.modified() > before.modified(), "the store modifies its value");
+        assert_eq!(after.accessed(), before.accessed(), "the store is no access");
+    }
 }

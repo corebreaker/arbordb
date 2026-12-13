@@ -201,6 +201,12 @@ impl Reader for MutCursor<'_> {
             return Ok(true);
         }
 
+        // The read that carries an errand for a writer that wraps this cursor, passed on to it, carries nothing more:
+        // it is answered reading nothing, so that it checks no right, and records no access, of the file.
+        if at.is_root() && store::passed_on(self) {
+            return Ok(true);
+        }
+
         self.read(at, |node| Ok(node.is_some()))
     }
 }
