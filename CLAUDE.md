@@ -249,6 +249,11 @@ Deferred to the end: the benchmark-comparison tool.
   any other writer leaves it, makes that write, and has the value stored through it.
   A new accessor operation that makes several writes must go through `replace`, or a refusal keeps the earlier ones;
   `Writer` stays as it is: a crate-only channel is no change of the public API.
+  The public `access::store` does as much for a caller's own accessor, but writes into what is there,
+  as `AData::store` does: it sends the writer two errands on a read (`exists_at` at the root),
+  for a `MutCursor` to lend its file's value, decoded, which `store` edits in an `EditWriter` —
+  each write as the cursor would make it —, then to put the result in place in one write;
+  any other writer answers the read, and has the value stored through it one write at a time.
 - **A vnode put in place of an element of a list keeps its index.**
   `Writer::remove` at an element of a list removes it from the list: the elements after it shift,
   and a value stored at its index lands on the next one.

@@ -449,6 +449,8 @@ Nothing is on by default.
   Each operation of a mutable accessor is one mutation, whatever the shape of the value it stores:
   a `MapMut::insert`, an `OptMut::set` or a `SeqMut::push` puts the whole value in place in one write,
   so that a refused one leaves the value as it was, and the index sees no state halfway through it.
+  So does `access::store`, which stores a value through the writer of an accessor of the caller's own:
+  `AData::store` through that writer makes one mutation per vnode it writes, each judged alone.
 
 ---
 

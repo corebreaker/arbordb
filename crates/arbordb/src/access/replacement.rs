@@ -8,6 +8,8 @@
 //! Through the cursor of `WriteTxn::fetch_mut`, each is one mutation of the transaction, which a unique index may
 //! refuse, and which is taken back alone: those before a refused one would stay, and a commit would persist them.
 //! Nothing in the trait marks where an operation begins and ends, and the trait, public, stays as it is.
+//! [`store`](super::store()) is the counterpart for a value that writes into what is there, as `AData::store` does,
+//! where an operation here puts its value in place of what it finds.
 //!
 //! So [`replace`] builds the vnode the value stores in memory, as `WriteTxn::store` builds a value,
 //! then asks its writer to vacate the place of the vnode at the path, and offers it, with that write,

@@ -9,9 +9,12 @@
 //!
 //! An operation of a mutable accessor that stores a whole value — a map entry inserted, an option set,
 //! a value pushed onto a list — is one mutation, whatever the shape of the value: a refusal takes it back whole.
+//! So is a value stored with [`access::store`](arbordb::access::store()) through the writer of an accessor
+//! of the caller's own: the index judges the value it lands, never one of the states it goes through.
 
 use arbordb::{
-    data::{LeafMut, MapMut, OptMut, Scalar, SeqMut},
+    access::{self, Writer},
+    data::{AData, AIdentifiable, AMut, LeafMut, MapMut, OptMut, Scalar, SeqMut},
     entry::Entry,
     index::{IndexColumn, IndexDef, Nulls},
     path::VPath,
@@ -21,7 +24,7 @@ use arbordb::{
     Table,
 };
 
-use std::{collections::BTreeMap, fmt::Debug};
+use std::{collections::BTreeMap, fmt::Debug, sync::Arc};
 
 /// A user: an id, which tells users apart, and an age, which the index keys.
 type User = BTreeMap<String, i64>;
@@ -64,6 +67,70 @@ fn by_lead_age() -> IndexDef {
         vec![IndexColumn::asc(lead_age)],
         true,
     )
+}
+
+/// A point: the index of the points keys its two coordinates together.
+type Point = BTreeMap<String, i64>;
+
+/// A value holding the one list `xs`: the index of the lists keys its first element.
+type Lists = BTreeMap<String, Vec<i64>>;
+
+/// The point `(x, y)`.
+fn point(x: i64, y: i64) -> Point {
+    BTreeMap::from([(String::from("x"), x), (String::from("y"), y)])
+}
+
+/// A value holding the one list `xs`, of `elements`.
+fn xs(elements: &[i64]) -> Lists {
+    BTreeMap::from([(String::from("xs"), elements.to_vec())])
+}
+
+/// The unique index `by_xy` over the points under `points`, keyed by their two coordinates.
+fn by_xy() -> IndexDef {
+    IndexDef::new(
+        String::from("by_xy"),
+        String::from("points/*"),
+        vec![
+            IndexColumn::asc(VPath::root().child_name("x")),
+            IndexColumn::asc(VPath::root().child_name("y")),
+        ],
+        true,
+    )
+}
+
+/// The unique index `by_first` over the lists under `lists`, keyed by their first element,
+/// with its `Null`s not distinct: one list only may be empty.
+fn by_first() -> IndexDef {
+    IndexDef::new(
+        String::from("by_first"),
+        String::from("lists/*"),
+        vec![IndexColumn::asc(VPath::root().child_name("xs").child_index(0))],
+        true,
+    )
+    .with_nulls(Nulls::NotDistinct)
+}
+
+/// A mutable accessor of the caller's own, which keeps the writer `fetch_mut` opens it on.
+struct Raw<'t> {
+    /// The writer of the accessor, the cursor of `fetch_mut`.
+    writer: Arc<dyn Writer + 't>,
+    /// The path the accessor was opened at, the root of the value.
+    base:   VPath,
+}
+
+impl AIdentifiable for Raw<'_> {
+    fn path(&self) -> &VPath {
+        &self.base
+    }
+}
+
+impl<'t> AMut<'t> for Raw<'t> {
+    fn open(writer: Arc<dyn Writer + 't>, base: VPath) -> Self {
+        Self {
+            writer,
+            base,
+        }
+    }
 }
 
 /// Asserts that `result` failed because the unique index `name` refused it.
@@ -233,6 +300,67 @@ fn write_duplicate_ages_through_accessors(table: &Table) {
     );
 }
 
+/// Stores values through accessors of the caller's own with `access::store`, in one write each:
+/// a point whose key no other point holds, though it shares a coordinate with one, lands,
+/// and one whose key another point holds is refused whole; a list stored over a longer one, which clears it first,
+/// lands, though it is empty in between, beside an empty list. The transaction commits what landed.
+fn store_whole_values_through_accessors(table: &Table) {
+    {
+        let w = table.write().unwrap();
+        w.store("points/a", &point(1, 2)).unwrap();
+        w.store("points/b", &point(3, 2)).unwrap();
+        w.store("points/c", &point(7, 6)).unwrap();
+        w.store("lists/a", &xs(&[1, 2, 3])).unwrap();
+        w.store("lists/b", &xs(&[])).unwrap();
+        w.commit().unwrap();
+    }
+
+    let w = table.write().unwrap();
+    {
+        let a: Raw<'_> = w.fetch_mut("points/a").unwrap().unwrap();
+        let root = VPath::root();
+
+        // `(3, 5)` is no other point's, though `(3, 2)`, which `a` would hold once its `x` alone is written, is `b`'s.
+        access::store(&a.writer, &root, &point(3, 5)).unwrap();
+        assert_eq!(w.load::<Point>("points/a").unwrap(), Some(point(3, 5)));
+
+        // `(7, 6)` is `c`'s: refused whole, `a` keeps both its coordinates.
+        assert_refused_by("by_xy", access::store(&a.writer, &root, &point(7, 6)));
+        assert_eq!(w.load::<Point>("points/a").unwrap(), Some(point(3, 5)));
+
+        // The `Null` leaf with which `[9]` clears `[1, 2, 3]` first would give `a` the key of `b`, which is empty.
+        // `AData::store` on its own makes one write per vnode, and the index judges the first alone: the clear.
+        let lists: Raw<'_> = w.fetch_mut("lists/a").unwrap().unwrap();
+        let list = root.child_name("xs");
+
+        assert_refused_by("by_first", vec![9_i64].store(&lists.writer, &list));
+        assert_eq!(w.load::<Lists>("lists/a").unwrap(), Some(xs(&[1, 2, 3])));
+
+        access::store(&lists.writer, &list, &vec![9_i64]).unwrap();
+        assert_eq!(w.load::<Lists>("lists/a").unwrap(), Some(xs(&[9])));
+
+        // A value that changes the key of `a` lands as well.
+        access::store(&lists.writer, &list, &vec![4_i64, 5]).unwrap();
+        assert_eq!(w.load::<Lists>("lists/a").unwrap(), Some(xs(&[4, 5])));
+    }
+
+    assert_eq!(
+        w.find::<Point>("by_xy", &[]).unwrap(),
+        [point(3, 2), point(3, 5), point(7, 6)]
+    );
+
+    w.commit().unwrap();
+
+    let r = table.read().unwrap();
+    assert_eq!(r.load::<Point>("points/a").unwrap(), Some(point(3, 5)));
+    assert_eq!(r.load::<Lists>("lists/a").unwrap(), Some(xs(&[4, 5])));
+    assert_eq!(
+        r.find::<Point>("by_xy", &[]).unwrap(),
+        [point(3, 2), point(3, 5), point(7, 6)]
+    );
+    assert_eq!(r.find::<Lists>("by_first", &[]).unwrap(), [xs(&[]), xs(&[4, 5])]);
+}
+
 /// Stores an entity whose age another one holds, under directories that the store creates:
 /// the refusal takes them back too.
 fn store_under_new_directories(table: &Table) {
@@ -310,6 +438,16 @@ fn an_operation_through_an_accessor_that_a_unique_index_refuses_changes_nothing(
     table.create_index(&by_lead_age()).unwrap();
 
     write_duplicate_ages_through_accessors(&table);
+}
+
+#[test]
+fn a_value_stored_whole_through_an_accessor_is_judged_whole_by_a_unique_index() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table.create_index(&by_xy()).unwrap();
+    table.create_index(&by_first()).unwrap();
+
+    store_whole_values_through_accessors(&table);
 }
 
 #[test]
@@ -473,7 +611,7 @@ fn a_refused_mkdir_leaves_the_times_of_the_directory_it_would_create_in() {
 /// so that her transaction commits, and a guest verifies every value it holds.
 #[cfg(feature = "permissions")]
 mod protected {
-    use super::{by_age, by_lead_age, names, team, user, Team, User};
+    use super::{by_age, by_first, by_lead_age, by_xy, names, point, team, user, xs, Lists, Point, Team, User};
 
     use arbordb::{
         index::{IndexDef, Nulls},
@@ -542,6 +680,23 @@ mod protected {
                 team(vec![user(8, 37), user(7, 36)])
             ]
         );
+    }
+
+    #[test]
+    fn a_value_stored_whole_through_an_accessor_is_judged_whole_by_a_unique_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.redb");
+        as_alice(
+            &path,
+            &[by_xy(), by_first()],
+            super::store_whole_values_through_accessors,
+        );
+
+        // A guest verifies the signature of each value stored whole.
+        let guest = ArborDb::open(&path).unwrap();
+        let r = guest.open_table("t").unwrap().read().unwrap();
+        assert_eq!(r.load::<Point>("points/a").unwrap(), Some(point(3, 5)));
+        assert_eq!(r.load::<Lists>("lists/a").unwrap(), Some(xs(&[4, 5])));
     }
 
     #[test]

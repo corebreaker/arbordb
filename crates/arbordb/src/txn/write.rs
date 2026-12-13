@@ -74,8 +74,9 @@ pub(crate) fn reap_owned_in(txn: &WriteTransaction, table: &str, uid: u32, princ
 /// Every mutation keeps the table's indexes in sync.
 /// A unique index refuses one that would give an entity a key another entity holds:
 /// it fails with [`AdbError::UniqueViolation`], and writes nothing — the transaction reads as before it, and goes on.
-/// A `store`, a `mkdir`, a `cp` or a `mv` is one mutation, and so is each operation of a mutable accessor
-/// (see [`fetch_mut`](Self::fetch_mut)).
+/// A `store`, a `mkdir`, a `cp` or a `mv` is one mutation, and so is each operation of a mutable accessor,
+/// and so is a value stored through its writer with [`access::store`](crate::access::store()):
+/// see [`fetch_mut`](Self::fetch_mut).
 pub struct WriteTxn {
     /// The underlying engine write transaction.
     txn:   WriteTransaction,
@@ -320,6 +321,10 @@ impl WriteTxn {
     /// [`MapMut::insert`](crate::data::MapMut::insert), [`OptMut::set`](crate::data::OptMut::set)
     /// and [`SeqMut::push`](crate::data::SeqMut::push) put the whole value in place in one write,
     /// so that a refusal, or any failure, leaves the file as it was.
+    /// So does [`access::store`](crate::access::store()) through the writer that [`AMut::open`] hands an accessor
+    /// of the caller's own, whereas [`AData::store`] through it makes one mutation per write — a container,
+    /// then each value it holds —: a unique index judges each state the value goes through,
+    /// and a refusal takes back the refused write alone, leaving those before it.
     ///
     /// Under `permissions`, it walks `path` as a read does: a directory on it the principal may not traverse fails
     /// with [`AdbError::PermissionDenied`], and one altered outside the library with [`AdbError::Tampered`].
