@@ -154,6 +154,7 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   A raw identifier names a field or a variant without its `r#`, as Serde's does:
   a field `r#type` is stored at `type`, and `rename_all` applies to that name.
 - **Presence:** `skip`, `skip_store`, `skip_load`, `skip_store_if = "path"`, `default` / `default = "path"`.
+  Only `load` falls back to a `default`: an index column reads a field missing from the value as `Null`.
 - **Custom (de)serialization:** `with = "module"`, `store_with = "path"`, `load_with = "path"`.
 - **Whole-type conversion:** `from = "T"`, `into = "T"`, `try_from = "T"`.
   A `T` is stored and loaded in place of the type, which takes no other attribute but `bound`:
@@ -227,7 +228,8 @@ fn main() -> arbordb::AdbResult<()> {
 A column of a declared index names a field of the type, and reads it at the name at which the type stores it,
 else at the first of its aliases present, as `load` reads it:
 a value stored under an alias, before the field was renamed, is indexed under the value it loads with.
-A field that has no vnode at that name fails to compile as a column:
+A column never reads the `default` that `load` falls back to where the value misses the field (see below).
+A field that has no vnode at its name fails to compile as a column:
 one that `skip` or `skip_store` never stores, or a flattened one, whose fields merge into the object of the type,
 since the index would hold every entity under `Null`.
 An `IndexDef` built by hand can still index a field of a flattened struct, at the name at which it is stored,
@@ -240,6 +242,13 @@ Maintenance is bracketed around every mutation (delete affected entries → appl
 so a whole-value replace stays consistent even under a unique index.
 A mutation that a unique index refuses is taken back whole, the entries it took out included:
 it fails with `AdbError::UniqueViolation`, and its transaction reads as before it.
+
+A value stored before its field existed, or whose field `skip_store_if` left out,
+loads with the field's `default`, but is indexed under `Null`, since a column reads what the value stores.
+A query for the default misses it, so query `Scalar::Null` as well to find every value that loads with the default,
+and a unique index never takes it for a duplicate of the default, so it may hold several values that load alike.
+A `load` followed by a `store` writes the default, unless `skip_store_if` leaves it out:
+the value then moves from `Null` to the default, and a unique index refuses the store where another value holds it.
 
 A unique index treats `Null`s as distinct, as SQL does.
 A column missing at its name and at each of its aliases, or that holds `None` or no scalar, reads as `Null`,

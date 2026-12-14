@@ -19,6 +19,16 @@
 //! records that it requires the `index-column-aliases` feature, so that release refuses to open it
 //! ([`FeatureRequired`](crate::AdbError::FeatureRequired)).
 //!
+//! # Defaults
+//!
+//! A column reads what the value stores, never the `default` that a derived type gives a field the value misses:
+//! a value stored before the field existed, or whose field `skip_store_if` left out,
+//! loads with the default, but is indexed under `Null` (see below).
+//! A query for the default misses it: query `Null` as well to find every value that loads with the default.
+//! A unique index never takes it for a duplicate of the default, so that it may hold several values that load alike.
+//! A `load` followed by a `store` writes the default, unless `skip_store_if` leaves it out:
+//! the value then moves from `Null` to the default, and a unique index refuses the store where another value holds it.
+//!
 //! # Uniqueness and `Null`
 //!
 //! A column that is missing, at its path and at each of its aliases, holds `None`, or is not a scalar leaf,

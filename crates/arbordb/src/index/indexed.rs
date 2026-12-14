@@ -19,6 +19,10 @@ use super::IndexDef;
 /// since the index would hold every entity under `Null`, whatever the value of the field.
 /// An [`IndexDef`] built by hand can still index a field of a flattened struct, at the name at which it is stored.
 ///
+/// A column never reads the field's `default`, which `load` falls back to where the value misses the field:
+/// a value stored before the field existed, or whose field `skip_store_if` left out,
+/// loads with the default, but is indexed under `Null` (see the [module docs](crate::index#defaults)).
+///
 /// The attributes fix each index's **schema** — its name, columns (in priority
 /// order, each ASC or DESC) and uniqueness. [`index_defs`](AIndexed::index_defs)
 /// pairs that schema with a **scope** (a path `pattern`) to produce ready-to-create

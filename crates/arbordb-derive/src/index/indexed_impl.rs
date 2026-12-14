@@ -16,6 +16,9 @@ use syn::{ext::IdentExt, Error, Ident, Result as SynResult};
 /// Each column reads the field it names at the name at which the struct stores it,
 /// else at the first of the aliases present from which the field loads, as `load` reads it:
 /// so it must name a field that the struct stores at its name ([`check_columns`]).
+/// It never reads the field's default: a value that misses the field, at its name and at each alias,
+/// loads with the default but is indexed under `Null`, so that a unique index whose `Null`s are distinct
+/// holds any number of such values.
 pub(crate) fn indexed_impl(
     name: &Ident,
     fields: &[Field],
@@ -80,7 +83,7 @@ pub(crate) fn indexed_impl(
 /// nor at that of a flattened one, whose fields are stored in the object of the struct:
 /// an index on either would hold every entity under `Null`, whatever the value of the field.
 /// A field that `skip_store_if` may skip is stored at its name otherwise, and reads as `Null` where it is not,
-/// as an `Option` does where it holds `None`.
+/// as an `Option` does where it holds `None`, though it loads with its default there.
 fn check_columns(name: &Ident, fields: &[Field], indexes: &[IndexAttr]) -> SynResult<()> {
     let mut refusals = Vec::new();
 
