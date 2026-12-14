@@ -162,6 +162,7 @@ where
 /// at its path, else at the first of its aliases where a vnode stands,
 /// as a derived type loads a field missing at its name from its first alias present.
 /// `Null` when the entity is absent or not a file, when no vnode stands at any of those paths,
+/// even where a derived type loads the field with its `default` (see the [module docs](crate::index#defaults)),
 /// or when the first one found is not a leaf.
 fn column_scalar<R>(data: &R, entity: AKey, column: &IndexColumn) -> AdbResult<Scalar>
 where

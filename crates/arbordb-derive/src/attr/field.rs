@@ -20,10 +20,11 @@ pub(crate) struct FieldAttrs {
     skip_store:    bool,
     /// Store this field, but never read it on load; load produces the default.
     skip_load:     bool,
-    /// Skip storing when this predicate (`fn(&T) -> bool`) returns true.
+    /// Skip storing when this predicate (`fn(&T) -> bool`) returns true:
+    /// the value then misses the field, which loads with its default, and which an index column reads as `Null`.
     skip_store_if: Option<Path>,
-    /// How to produce the value on load when the vnode is absent or the field is
-    /// skipped.
+    /// How to produce the value on load when the vnode is absent or the field is skipped.
+    /// An index column never reads it, and reads an absent vnode as `Null`.
     field_default: Option<FieldDefault>,
     /// Custom store function (`store_with = "path"`) replacing `AData::store`.
     store_with:    Option<Path>,

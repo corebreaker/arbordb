@@ -190,6 +190,10 @@ since the index would hold every entity under `Null`.
 It reads the field there, else at the first of the aliases present from which the field loads, as `load` does:
 the column carries those aliases (`IndexColumn::with_alias`), and the registry records them,
 which makes the database require `index-column-aliases`, a feature ArborDb 1.0.0 lacks.
+It never reads the field's `default`, which `load` falls back to where the value misses the field:
+a value stored before the field existed, or whose field `skip_store_if` left out, is indexed under `Null`,
+so that a unique index, whose `Null`s are distinct by default, holds any number of them, as it does `None`s,
+where the default would make them collide.
 
 **Export (JSON/YAML).** A read-only, hand-written renderer (the `export` module — no external JSON/YAML crate,
 mirroring the hand-rolled codec) turns a stored value into text.

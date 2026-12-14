@@ -3,6 +3,7 @@
 //! A column of an index that `#[derive(AData)]` declares reads its field where the struct stores it, at its name,
 //! else at the first of the field's aliases present, as `load` reads it:
 //! one that names a field with no vnode of its own fails to compile (the cases under `tests/ui/index`).
+//! It never reads the field's `default`: a value that misses the field loads with it, but is indexed under `Null`.
 
 #![cfg(feature = "derive")]
 
@@ -10,6 +11,7 @@ use arbordb::{
     data::Scalar,
     index::{IndexColumn, IndexDef, Nulls},
     path::VPath,
+    txn::WriteTxn,
     AData,
     AdbError,
     ArborDb,
@@ -570,10 +572,16 @@ fn a_column_reads_its_field_where_the_struct_stores_it_whatever_attribute_stores
         vec![contact("Ann", 30, "", "Annie")],
     );
 
-    // An empty nickname, left out of the value, is indexed under `Null`, as a `None` is.
+    // An empty nickname, left out of the value, is indexed under `Null`, as a `None` is,
+    // though Bob loads with it, his nickname's default: a query for the empty nickname misses him.
     assert_eq!(
         w.find::<Contact>("by_nickname", &[Scalar::Null]).unwrap(),
         vec![contact("Bob", 40, "", "")],
+    );
+    assert!(
+        w.find::<Contact>("by_nickname", &[Scalar::Str(String::new())])
+            .unwrap()
+            .is_empty()
     );
 }
 
@@ -709,6 +717,89 @@ fn an_index_registered_without_the_aliases_of_its_column_is_another_schema() {
         [tally("old", 7)]
     );
     assert!(r.find::<Tally>("by_total", &[Scalar::Null]).unwrap().is_empty());
+}
+
+/// A player whose `rank`, which no two players may share, came after the first players were stored:
+/// those load with the default rank, 0.
+#[derive(AData, Debug, Clone, PartialEq)]
+#[arbor(index(name = "by_rank", columns(rank), unique))]
+struct Player {
+    name: String,
+    #[arbor(default)]
+    rank: i64,
+}
+
+fn player(name: &str, rank: i64) -> Player {
+    Player {
+        name: name.into(),
+        rank,
+    }
+}
+
+/// A player as stored before `rank` existed: its name alone.
+fn early_player(name: &str) -> Value {
+    let name = (String::from("name"), Value::Leaf(Scalar::Str(name.into())));
+
+    Value::Node(BTreeMap::from([name]))
+}
+
+/// The sorted names of the players that `by_rank` holds under `rank`:
+/// players under `Null` come back in entity-key order, which a test cannot predict.
+fn ranked(w: &WriteTxn, rank: Scalar) -> Vec<String> {
+    let mut names = w
+        .find::<Player>("by_rank", &[rank])
+        .unwrap()
+        .into_iter()
+        .map(|player| player.name)
+        .collect::<Vec<_>>();
+
+    names.sort();
+    names
+}
+
+#[test]
+fn a_value_missing_a_field_loads_with_its_default_but_is_indexed_under_null() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    {
+        let w = table.write().unwrap();
+        w.store_value("players/old", &early_player("old")).unwrap();
+        w.store_value("players/older", &early_player("older")).unwrap();
+        w.commit().unwrap();
+    }
+
+    // Both players load with the default rank, but a column reads what the value stores, never a default:
+    // the back-fill indexes both under `Null`, rather than refuse the second one as a duplicate of the first.
+    table.create_indexes::<Player>("players/*").unwrap();
+
+    let w = table.write().unwrap();
+    assert_eq!(w.load::<Player>("players/old").unwrap(), Some(player("old", 0)));
+    assert_eq!(w.load::<Player>("players/older").unwrap(), Some(player("older", 0)));
+    assert_eq!(ranked(&w, Scalar::Null), ["old", "older"]);
+    assert!(ranked(&w, Scalar::I64(0)).is_empty());
+
+    // So the unique index takes neither for a duplicate of a new player of the default rank,
+    // which a query for that rank finds alone.
+    w.store("players/new", &player("new", 0)).unwrap();
+    assert_eq!(ranked(&w, Scalar::I64(0)), ["new"]);
+
+    // Storing again the value an old player loads with writes its rank, which the new player holds:
+    // the unique index refuses the store, which is taken back whole, and the old player stays under `Null`.
+    let old = w.load::<Player>("players/old").unwrap().unwrap();
+    assert!(matches!(
+        w.store("players/old", &old),
+        Err(AdbError::UniqueViolation { .. }),
+    ));
+    assert_eq!(w.load_value("players/old").unwrap(), Some(early_player("old")));
+    assert_eq!(ranked(&w, Scalar::Null), ["old", "older"]);
+
+    // Once the new player leaves that rank, the old one moves from `Null` to it.
+    w.store("players/new", &player("new", 1)).unwrap();
+    w.store("players/old", &old).unwrap();
+    assert_eq!(ranked(&w, Scalar::I64(0)), ["old"]);
+    assert_eq!(ranked(&w, Scalar::Null), ["older"]);
+    w.commit().unwrap();
 }
 
 #[test]

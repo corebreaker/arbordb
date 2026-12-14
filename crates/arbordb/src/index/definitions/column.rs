@@ -24,6 +24,8 @@ const ALIASED: u8 = 0x80;
 /// where a value stored before the field was renamed holds it.
 /// A column of an index that the type declares reads the field's aliases in the same order,
 /// so that such a value is indexed under the value it loads with, rather than under `Null`.
+/// It never reads the field's `default`, though, which the type falls back to where the value misses the field:
+/// such a value is indexed under `Null` (see the [module docs](crate::index#defaults)).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct IndexColumn {
     /// Path of the column value, relative to a matched entity.
