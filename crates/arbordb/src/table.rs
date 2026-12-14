@@ -116,7 +116,8 @@ impl Table {
     /// It fails with [`InvalidPath`](AdbError::InvalidPath), and registers nothing,
     /// if a column reads a path, or an alias, that holds a name the text of a path cannot carry:
     /// an empty name, or one with a `/`, a `[` or a `]`,
-    /// which [`VPath::child_name`](crate::path::VPath::child_name) takes as it comes.
+    /// which [`VPath::child_name`](crate::path::VPath::child_name) takes as it comes,
+    /// or the name `.` or `..`, which the path of the entry of a [`Map`](crate::data::Map) at such a key holds.
     /// The registry records each path as its text, which would read back as another path, or as none
     /// (see [`IndexColumn`](crate::index::IndexColumn)).
     pub fn create_index(&self, def: &IndexDef) -> AdbResult<()> {

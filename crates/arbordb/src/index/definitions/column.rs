@@ -28,8 +28,9 @@ const ALIASED: u8 = 0x80;
 /// such a value is indexed under `Null` (see the [module docs](crate::index#defaults)).
 ///
 /// The registry records the path of a column, and each of its aliases, as its text,
-/// which carries no empty name, nor one that holds a `/`, a `[` or a `]`:
-/// [`VPath::child_name`] takes such a name as it comes, but its text would read back as another path, or as none.
+/// which carries no empty name, nor one that holds a `/`, a `[` or a `]`, nor the name `.` or `..`:
+/// [`VPath::child_name`] takes the first ones as they come, and the path of the entry of a [`Map`](crate::data::Map)
+/// holds its key whole, any of them included, but the text of such a path would read back as another path, or as none.
 /// A table refuses to create an index with a column that reads such a path
 /// ([`InvalidPath`](crate::AdbError::InvalidPath)).
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -96,8 +97,9 @@ impl IndexColumn {
 
     /// The first of the paths the column reads ([`paths`](Self::paths)) that the registry cannot record, if any:
     /// one that would not read back as itself from the text that [`encode`](Self::encode) records it as.
-    /// [`VPath::child_name`] keeps a name as it comes, but the text of a path carries no empty name,
-    /// and reads a `/`, a `[` or a `]` as the end of a name, or as the bounds of a list index.
+    /// [`VPath::child_name`] keeps a name as it comes, and [`VPath::child_key`] any key of a map,
+    /// but the text of a path carries no empty name, reads a `/`, a `[` or a `]` as the end of a name,
+    /// or as the bounds of a list index, and the name `.` or `..` as a step.
     pub(super) fn unrecordable(&self) -> Option<&VPath> {
         self.paths()
             .find(|path| !VPath::parse(&path.to_string()).is_ok_and(|read| read == **path))
@@ -246,6 +248,12 @@ mod tests {
                 .with_alias(at("sum"))
                 .with_alias(path.clone());
             assert_eq!(aliased.unrecordable(), Some(&path), "{name:?}");
+        }
+
+        // The path of the entry of a map holds its key whole, even `.` or `..`, which its text reads as a step.
+        for key in [".", ".."] {
+            let path = at("stats").child_key(key);
+            assert_eq!(IndexColumn::asc(path.clone()).unrecordable(), Some(&path), "{key:?}");
         }
 
         // The first such path is reported: the column's own, then its aliases in order.

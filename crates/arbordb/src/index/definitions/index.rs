@@ -95,7 +95,8 @@ impl IndexDef {
 
         Err(AdbError::InvalidPath(format!(
             "index '{}' has a column that reads {:?}, which does not read back as itself from its text '{path}': \
-             the registry records a path as its text, which carries no empty name, nor one holding a '/', '[' or ']'",
+             the registry records a path as its text, which carries no empty name, nor one holding a '/', '[' or ']', \
+             nor the name '.' or '..'",
             self.name,
             path.segments(),
         )))
@@ -337,7 +338,7 @@ mod tests {
             def.check_recordable().unwrap_err().to_string(),
             "invalid path: index 'by_total' has a column that reads [Name(\"sum/x\")], which does not read back as \
              itself from its text 'sum/x': the registry records a path as its text, \
-             which carries no empty name, nor one holding a '/', '[' or ']'"
+             which carries no empty name, nor one holding a '/', '[' or ']', nor the name '.' or '..'"
         );
     }
 

@@ -9,6 +9,7 @@
 //!
 //! Both normalize `.` (current, dropped) and `..` (parent, removes the preceding
 //! segment) at parse time and never store them; a `..` above the root is an error.
+//! A `VPath` holds either as a name in one case alone: the path of the entry of a map at such a key (see [`VPath`]).
 //! The `/` operator appends to a `VPath`: another path joins segment-wise
 //! (`a / b`), a string adds one field name (`a / "x"`). See [`VPath::join`] /
 //! [`PathTail`].
