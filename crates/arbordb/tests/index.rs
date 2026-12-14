@@ -1,6 +1,7 @@
 //! The secondary-index public API: `create` / `ensure` / `delete` and back-fill.
 //!
-//! A column of an index that `#[derive(AData)]` declares reads its field where the struct stores it, at its name:
+//! A column of an index that `#[derive(AData)]` declares reads its field where the struct stores it, at its name,
+//! else at the first of the field's aliases present, as `load` reads it:
 //! one that names a field with no vnode of its own fails to compile (the cases under `tests/ui/index`).
 
 #![cfg(feature = "derive")]
@@ -12,10 +13,11 @@ use arbordb::{
     AData,
     AdbError,
     ArborDb,
+    Value,
 };
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 #[derive(AData, Debug, Clone, PartialEq)]
 #[arbor(index(name = "by_age", columns(age)))]
@@ -575,6 +577,140 @@ fn a_column_reads_its_field_where_the_struct_stores_it_whatever_attribute_stores
     );
 }
 
+/// A tally whose `total` was stored under `sum` before it was renamed, and still loads from there,
+/// a total that no two tallies may share.
+#[derive(AData, Debug, Clone, PartialEq)]
+#[arbor(index(name = "by_total", columns(total), unique))]
+struct Tally {
+    name:  String,
+    #[arbor(alias = "sum")]
+    total: i64,
+}
+
+fn tally(name: &str, total: i64) -> Tally {
+    Tally {
+        name: name.into(),
+        total,
+    }
+}
+
+/// A tally as the value holds it, at each of the given names of its total: `sum` before the rename, `total` after.
+fn stored_tally(name: &str, totals: &[(&str, i64)]) -> Value {
+    let name = (String::from("name"), Value::Leaf(Scalar::Str(name.into())));
+    let totals = totals
+        .iter()
+        .map(|(at, total)| (String::from(*at), Value::Leaf(Scalar::I64(*total))));
+
+    Value::Node(BTreeMap::from_iter([name].into_iter().chain(totals)))
+}
+
+/// The index of `Tally`, as a release that followed no alias registered it: over `total` alone.
+fn by_total_without_alias() -> IndexDef {
+    IndexDef::new(
+        String::from("by_total"),
+        String::from("tallies/*"),
+        vec![IndexColumn::asc(VPath::root().child_name("total"))],
+        true,
+    )
+}
+
+#[test]
+fn a_value_stored_under_an_alias_is_indexed_under_the_value_it_loads_with() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    {
+        let w = table.write().unwrap();
+        w.store_value("tallies/old", &stored_tally("old", &[("sum", 7)]))
+            .unwrap();
+        w.commit().unwrap();
+    }
+
+    // The back-fill reads the old tally's total at its alias, from which it loads, rather than `Null`.
+    table.create_indexes::<Tally>("tallies/*").unwrap();
+
+    let w = table.write().unwrap();
+    assert_eq!(w.load::<Tally>("tallies/old").unwrap(), Some(tally("old", 7)));
+    assert_eq!(
+        w.find::<Tally>("by_total", &[Scalar::I64(7)]).unwrap(),
+        [tally("old", 7)]
+    );
+    assert!(w.find::<Tally>("by_total", &[Scalar::Null]).unwrap().is_empty());
+
+    // So the unique index refuses a new tally of the same total.
+    assert!(matches!(
+        w.store("tallies/new", &tally("new", 7)),
+        Err(AdbError::UniqueViolation { .. }),
+    ));
+
+    // A store reads the alias too; and a value that holds both names is indexed under the one at its name,
+    // which `load` reads: the 8 at its alias, which the older tally holds, is no duplicate.
+    w.store_value("tallies/older", &stored_tally("older", &[("sum", 8)]))
+        .unwrap();
+    w.store_value("tallies/both", &stored_tally("both", &[("sum", 8), ("total", 10)]))
+        .unwrap();
+
+    assert_eq!(
+        w.find::<Tally>("by_total", &[Scalar::I64(8)]).unwrap(),
+        [tally("older", 8)]
+    );
+    assert_eq!(
+        w.find::<Tally>("by_total", &[Scalar::I64(10)]).unwrap(),
+        [tally("both", 10)]
+    );
+
+    // Stored again, at its name, the old tally leaves the total it held at its alias, which frees it.
+    w.store("tallies/old", &tally("old", 9)).unwrap();
+    w.store("tallies/new", &tally("new", 7)).unwrap();
+
+    assert_eq!(
+        w.find::<Tally>("by_total", &[]).unwrap(),
+        [tally("new", 7), tally("older", 8), tally("old", 9), tally("both", 10)],
+    );
+    w.commit().unwrap();
+}
+
+#[test]
+fn an_index_registered_without_the_aliases_of_its_column_is_another_schema() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    {
+        let w = table.write().unwrap();
+        w.store_value("tallies/old", &stored_tally("old", &[("sum", 7)]))
+            .unwrap();
+        w.commit().unwrap();
+    }
+
+    // Registered without its alias, the index holds the old tally under `Null`.
+    table.create_index(&by_total_without_alias()).unwrap();
+
+    {
+        let r = table.read().unwrap();
+        assert_eq!(r.find::<Tally>("by_total", &[Scalar::Null]).unwrap(), [tally("old", 7)]);
+    }
+
+    // The type declares it with its alias: another schema, which `ensure_indexes` leaves as it is.
+    assert!(matches!(
+        table.create_indexes::<Tally>("tallies/*"),
+        Err(AdbError::SchemaMismatch(_)),
+    ));
+
+    table.ensure_indexes::<Tally>("tallies/*").unwrap();
+    assert_eq!(table.index_def("by_total").unwrap(), Some(by_total_without_alias()));
+
+    // Created again, the index reads the alias.
+    assert!(table.delete_index("by_total").unwrap());
+    table.create_indexes::<Tally>("tallies/*").unwrap();
+
+    let r = table.read().unwrap();
+    assert_eq!(
+        r.find::<Tally>("by_total", &[Scalar::I64(7)]).unwrap(),
+        [tally("old", 7)]
+    );
+    assert!(r.find::<Tally>("by_total", &[Scalar::Null]).unwrap().is_empty());
+}
+
 #[test]
 fn a_column_on_a_field_with_no_vnode_of_its_own_fails_to_compile() {
     trybuild::TestCases::new().compile_fail("tests/ui/index/*.rs");
@@ -595,6 +731,9 @@ const UNIQUE_NULLS_DISTINCT: &str = "unique-nulls-distinct";
 /// The feature a database requires once it registers a unique index whose `Null`s
 /// are not distinct.
 const UNIQUE_NULLS_NOT_DISTINCT: &str = "unique-nulls-not-distinct";
+
+/// The feature a database requires once it registers an index with a column that reads aliases.
+const INDEX_COLUMN_ALIASES: &str = "index-column-aliases";
 
 /// The features the database file at `path` requires a reader to understand: a
 /// `u32` count, then that many length-prefixed names.
@@ -734,16 +873,76 @@ fn registering_an_index_whose_nulls_are_not_distinct_records_its_feature() {
 }
 
 #[test]
+fn registering_an_index_with_a_column_that_reads_aliases_records_its_feature() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.redb");
+
+    {
+        let db = ArborDb::create(&path).unwrap();
+        let table = db.open_table("t").unwrap();
+
+        // An index none of whose columns reads an alias needs no feature.
+        table.create_indexes::<Member>("members/*").unwrap();
+
+        let w = table.write().unwrap();
+        w.store("members/ann", &member("ann", 30)).unwrap();
+        w.store_value("tallies/old", &stored_tally("old", &[("sum", 7)]))
+            .unwrap();
+        w.commit().unwrap();
+    }
+
+    assert!(required_features(&path).is_empty());
+
+    {
+        let db = ArborDb::open(&path).unwrap();
+        let table = db.open_table("t").unwrap();
+        table.create_indexes::<Tally>("tallies/*").unwrap();
+    }
+
+    assert_eq!(required_features(&path), [INDEX_COLUMN_ALIASES]);
+
+    // This build understands the feature, so it still opens the file, aliases intact:
+    // declaring the type again is a no-op, and the back-filled entry still answers a query.
+    let db = ArborDb::open(&path).unwrap();
+    let table = db.open_table("t").unwrap();
+    assert_eq!(
+        table
+            .index_def("by_total")
+            .unwrap()
+            .map(|def| def.columns()[0].aliases().to_vec()),
+        Some(vec![VPath::root().child_name("sum")]),
+    );
+
+    table.create_indexes::<Tally>("tallies/*").unwrap();
+    table.create_indexes::<Member>("members/*").unwrap();
+
+    let r = table.read().unwrap();
+    assert_eq!(
+        r.find::<Tally>("by_total", &[Scalar::I64(7)]).unwrap(),
+        [tally("old", 7)]
+    );
+    assert_eq!(
+        r.find::<Member>("by_age", &[Scalar::I64(30)]).unwrap(),
+        [member("ann", 30)]
+    );
+}
+
+#[test]
 fn a_database_requiring_a_feature_this_build_lacks_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("db.redb");
     drop(ArborDb::create(&path).unwrap());
 
-    // ArborDb 1.0.0 lacks both index features as this build lacks a feature of a
+    // ArborDb 1.0.0 lacks every index feature as this build lacks a feature of a
     // later release: it refuses the file the same way.
     record_required_features(
         &path,
-        &[UNIQUE_NULLS_DISTINCT, UNIQUE_NULLS_NOT_DISTINCT, "a-later-feature"],
+        &[
+            UNIQUE_NULLS_DISTINCT,
+            UNIQUE_NULLS_NOT_DISTINCT,
+            INDEX_COLUMN_ALIASES,
+            "a-later-feature",
+        ],
     );
 
     assert!(matches!(

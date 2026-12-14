@@ -190,10 +190,11 @@ impl RegistryRepository {
         Ok(Some(entry))
     }
 
-    /// Registers `def`, returning whether a new index was created (`false` when an
-    /// identical one already existed — idempotent). A unique index whose `Null`s are
-    /// not distinct also records the requirement that keeps ArborDb 1.0.0 from
-    /// rewriting it as one whose `Null`s are (see [`requirement`]).
+    /// Registers `def`, returning whether a new index was created
+    /// (`false` when an identical one already existed — idempotent).
+    /// It records the requirements that keep ArborDb 1.0.0 from the database (see [`requirement`]):
+    /// a unique index whose `Null`s are not distinct, which that release would rewrite as one whose `Null`s are,
+    /// and a column with aliases, which it could not decode.
     pub(super) fn create(meta: &mut MetaTable<'_>, table: &str, def: &IndexDef) -> AdbResult<bool> {
         let mut registry = Self::load(meta)?;
         let entry = registry
@@ -226,6 +227,7 @@ impl RegistryRepository {
 
         registry.store(meta)?;
         requirement::require_unique_nulls_not_distinct(meta, def)?;
+        requirement::require_column_aliases(meta, def)?;
 
         Ok(true)
     }
@@ -300,6 +302,36 @@ mod tests {
         RegistryRepository::create(&mut meta, "t", &strict).unwrap();
         RegistryRepository::create(&mut meta, "u", &strict).unwrap();
         assert_eq!(required_features(&meta).unwrap(), [UNIQUE_NULLS_NOT_DISTINCT_FEATURE]);
+    }
+
+    #[test]
+    fn registering_an_index_with_a_column_that_reads_aliases_records_its_requirement() {
+        use crate::{constants::INDEX_COLUMN_ALIASES_FEATURE, engine::required_features};
+
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut meta = txn.open_table(META_TABLE).unwrap();
+
+        // No column of these reads an alias.
+        RegistryRepository::create(&mut meta, "t", &def("by_age", true)).unwrap();
+        assert!(required_features(&meta).unwrap().is_empty());
+
+        let at = |name: &str| VPath::root().child_name(name);
+        let aliased = IndexDef::new(
+            String::from("by_years"),
+            String::from("users/*"),
+            vec![IndexColumn::asc(at("years")).with_alias(at("age"))],
+            false,
+        );
+
+        RegistryRepository::create(&mut meta, "t", &aliased).unwrap();
+        RegistryRepository::create(&mut meta, "t", &def("by_rank", false)).unwrap();
+        assert_eq!(required_features(&meta).unwrap(), [INDEX_COLUMN_ALIASES_FEATURE]);
+
+        // The registry keeps the aliases, and its walk by name steps over them to the next record.
+        let entry = RegistryRepository::lookup(&meta, "t", "by_years").unwrap().unwrap();
+        assert_eq!(entry.def(), &aliased);
+        assert!(RegistryRepository::has(&meta, "t", "by_rank").unwrap());
     }
 
     #[test]

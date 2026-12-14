@@ -35,6 +35,12 @@ pub(crate) const UNIQUE_NULLS_DISTINCT_FEATURE: &str = "unique-nulls-distinct";
 /// distinct, so the file must be refused by it.
 pub(crate) const UNIQUE_NULLS_NOT_DISTINCT_FEATURE: &str = "unique-nulls-not-distinct";
 
+/// The required feature recording that the index registry holds a column with aliases,
+/// which it reads where no vnode stands at its path. ArborDb 1.0.0 would read such a column
+/// as one of an unknown direction, and so could decode no registry that holds it:
+/// the file must be refused by it.
+pub(crate) const INDEX_COLUMN_ALIASES_FEATURE: &str = "index-column-aliases";
+
 /// The metadata key holding the serialized user + keyring store (protected DBs).
 #[cfg(feature = "permissions")]
 pub(crate) const META_USERS_KEY: &str = "users";

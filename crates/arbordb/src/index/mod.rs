@@ -8,9 +8,21 @@
 //! mutation keeps it in sync, and a query
 //! ([`ReadTxn::find`](crate::txn::ReadTxn::find)) scans it in key order.
 //!
+//! # Aliases
+//!
+//! A column reads the value at its path, else at the first of its aliases ([`IndexColumn::with_alias`])
+//! where a vnode stands, as a derived type loads a field missing at its name from the first of its aliases present:
+//! a column of an index that the type declares takes its field's aliases,
+//! so that a value stored before the field was renamed is indexed under the value it loads with.
+//!
+//! ArborDb 1.0.0 cannot read such a column: a database that registers an index with one
+//! records that it requires the `index-column-aliases` feature, so that release refuses to open it
+//! ([`FeatureRequired`](crate::AdbError::FeatureRequired)).
+//!
 //! # Uniqueness and `Null`
 //!
-//! A column that is missing, holds `None`, or is not a scalar leaf reads as `Null`.
+//! A column that is missing, at its path and at each of its aliases, holds `None`, or is not a scalar leaf,
+//! reads as `Null`.
 //! By default a unique index treats `Null`s as distinct, as SQL does: it rejects a
 //! second entity only when both column tuples are equal and hold no `Null`. An
 //! optional field can therefore carry a unique index, and one can be created over
