@@ -9,10 +9,12 @@ use syn::{Attribute, LitStr, Result as SynResult};
 pub(crate) struct VariantAttrs {
     /// An explicit stored tag, overriding the container's `rename_all`:
     /// under external tagging, one that a path carries as one name (see `enums::expand`).
+    /// No other variant takes it, as its tag or as an alias, unless the enum is untagged (see `enums::tags`).
     rename:  Option<LitStr>,
     /// Extra tags accepted on load, in declaration order. The stored tag is
     /// always the primary one; aliases are load-only.
     /// Under external tagging, each is one that a path carries as one name (see `enums::expand`).
+    /// No other variant takes one of them, as its tag or as an alias, unless the enum is untagged (see `enums::tags`).
     aliases: Vec<LitStr>,
     /// Catch-all: an otherwise-unknown tag loads as this (unit) variant.
     other:   bool,

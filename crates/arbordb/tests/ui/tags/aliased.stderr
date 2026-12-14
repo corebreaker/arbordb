@@ -1,0 +1,29 @@
+error: variant `B` is tagged "B", which variant `A` takes as an alias: a value of `B` would be read as `A`
+  --> tests/ui/tags/aliased.rs:11:5
+   |
+11 |     B,
+   |     ^
+
+error: variant `Available` has the alias "in_stock", which variant `InStock` takes as its tag: a value tagged "in_stock" would be read as `InStock`, never as `Available`
+  --> tests/ui/tags/aliased.rs:20:21
+   |
+20 |     #[arbor(alias = "in_stock")]
+   |                     ^^^^^^^^^^
+
+error: variant `B` has the alias "legacy", which variant `A` takes as an alias: a value tagged "legacy" would be read as `A`, never as `B`
+  --> tests/ui/tags/aliased.rs:30:36
+   |
+30 |     #[arbor(alias = "old", alias = "legacy")]
+   |                                    ^^^^^^^^
+
+error: variant `B` is tagged "B", which variant `A` takes as an alias: a value of `B` would be read as `A`
+  --> tests/ui/tags/aliased.rs:42:5
+   |
+42 |     B(i64),
+   |     ^
+
+error: variant `B` has the alias "A", which variant `A` takes as its tag: a value tagged "A" would be read as `A`, never as `B`
+  --> tests/ui/tags/aliased.rs:41:21
+   |
+41 |     #[arbor(alias = "A")]
+   |                     ^^^

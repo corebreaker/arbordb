@@ -1,0 +1,53 @@
+error: variant `B` is tagged "x", which variant `A` takes as its tag: a value of `B` would be read as `A`
+  --> tests/ui/tags/renamed.rs:12:5
+   |
+12 |     B,
+   |     ^
+
+error: variant `Feet` is tagged "Meters", which variant `Meters` takes as its tag: a value of `Feet` would be read as `Meters`
+  --> tests/ui/tags/renamed.rs:20:5
+   |
+20 |     Feet(f64),
+   |     ^^^^
+
+error: variant `AB` is tagged "ab", which variant `Ab` takes as its tag: a value of `AB` would be read as `Ab`
+  --> tests/ui/tags/renamed.rs:28:5
+   |
+28 |     AB,
+   |     ^^
+
+error: variant `Available` is tagged "in_stock", which variant `InStock` takes as its tag: a value of `Available` would be read as `InStock`
+  --> tests/ui/tags/renamed.rs:37:5
+   |
+37 |     Available,
+   |     ^^^^^^^^^
+
+error: variant `Kind` is tagged "type", which variant `r#type` takes as its tag: a value of `Kind` would be read as `r#type`
+  --> tests/ui/tags/renamed.rs:46:5
+   |
+46 |     Kind,
+   |     ^^^^
+
+error: variant `Square` is tagged "shape", which variant `Circle` takes as its tag: a value of `Square` would be read as `Circle`
+  --> tests/ui/tags/renamed.rs:56:5
+   |
+56 |     Square { side: i64 },
+   |     ^^^^^^
+
+error: variant `Text` is tagged "n", which variant `Int` takes as its tag: a value of `Text` would be read as `Int`
+  --> tests/ui/tags/renamed.rs:66:5
+   |
+66 |     Text(String),
+   |     ^^^^
+
+error: variant `B` is tagged "x", which variant `A` takes as its tag: a value of `B` would be read as `A`
+  --> tests/ui/tags/renamed.rs:75:5
+   |
+75 |     B,
+   |     ^
+
+error: variant `C` is tagged "x", which variant `A` takes as its tag: a value of `C` would be read as `A`
+  --> tests/ui/tags/renamed.rs:77:5
+   |
+77 |     C,
+   |     ^

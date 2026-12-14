@@ -9,7 +9,7 @@ use crate::{
 };
 use proc_macro2::TokenStream;
 use quote::format_ident;
-use syn::{Ident, Type, Variant};
+use syn::{Ident, LitStr, Type, Variant};
 
 /// One variant with its `#[arbor(...)]` naming resolved.
 pub(super) struct VariantInfo<'a> {
@@ -18,8 +18,8 @@ pub(super) struct VariantInfo<'a> {
     /// The stored tag (primary name written on store):
     /// the variant's `rename`, else `rename_all` applied to its identifier, a raw one without its `r#`.
     tag:     String,
-    /// Extra tags accepted on load, in declaration order.
-    aliases: Vec<String>,
+    /// Extra tags accepted on load, in declaration order, as written, so that a refusal points at one.
+    aliases: Vec<LitStr>,
     /// Whether this is the `#[arbor(other)]` catch-all variant.
     other:   bool,
     /// The variant's payload, with the `#[arbor(...)]` attributes of its elements or fields parsed.
@@ -28,7 +28,7 @@ pub(super) struct VariantInfo<'a> {
 
 impl<'a> VariantInfo<'a> {
     /// Pairs a variant's AST vnode with its resolved `#[arbor(...)]` naming and its payload.
-    pub(super) fn new(variant: &'a Variant, tag: String, aliases: Vec<String>, other: bool, shape: Shape<'a>) -> Self {
+    pub(super) fn new(variant: &'a Variant, tag: String, aliases: Vec<LitStr>, other: bool, shape: Shape<'a>) -> Self {
         Self {
             variant,
             tag,
@@ -54,8 +54,8 @@ impl<'a> VariantInfo<'a> {
         &self.shape
     }
 
-    /// Extra tags accepted on load, in declaration order.
-    pub(super) fn aliases(&self) -> &[String] {
+    /// Extra tags accepted on load, in declaration order, as written.
+    pub(super) fn aliases(&self) -> &[LitStr] {
         &self.aliases
     }
 
