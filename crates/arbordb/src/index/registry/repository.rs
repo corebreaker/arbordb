@@ -192,10 +192,14 @@ impl RegistryRepository {
 
     /// Registers `def`, returning whether a new index was created
     /// (`false` when an identical one already existed — idempotent).
+    /// It refuses, first of all, a definition that it could not record, so as to read it back as itself
+    /// ([`IndexDef::check_recordable`]).
     /// It records the requirements that keep ArborDb 1.0.0 from the database (see [`requirement`]):
     /// a unique index whose `Null`s are not distinct, which that release would rewrite as one whose `Null`s are,
     /// and a column with aliases, which it could not decode.
     pub(super) fn create(meta: &mut MetaTable<'_>, table: &str, def: &IndexDef) -> AdbResult<bool> {
+        def.check_recordable()?;
+
         let mut registry = Self::load(meta)?;
         let entry = registry
             .entries
@@ -332,6 +336,44 @@ mod tests {
         let entry = RegistryRepository::lookup(&meta, "t", "by_years").unwrap().unwrap();
         assert_eq!(entry.def(), &aliased);
         assert!(RegistryRepository::has(&meta, "t", "by_rank").unwrap());
+    }
+
+    #[test]
+    fn a_definition_the_registry_cannot_record_is_refused_before_anything_is_registered() {
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut meta = txn.open_table(META_TABLE).unwrap();
+
+        RegistryRepository::create(&mut meta, "t", &def("by_age", false)).unwrap();
+
+        // Under the name of an index already there, it is refused as unrecordable, rather than as another schema.
+        for name in ["by_age", "by_size"] {
+            let slashed = IndexDef::new(
+                String::from(name),
+                String::from("users/*"),
+                vec![IndexColumn::asc(VPath::root().child_name("size/bytes"))],
+                false,
+            );
+
+            assert!(matches!(
+                RegistryRepository::create(&mut meta, "t", &slashed),
+                Err(AdbError::InvalidPath(_))
+            ));
+        }
+
+        // The registry holds what it held, and hands out the next id where it would have.
+        assert_eq!(RegistryRepository::for_table(&meta, "t").unwrap().len(), 1);
+        assert_eq!(
+            RegistryRepository::lookup(&meta, "t", "by_age").unwrap().unwrap().def(),
+            &def("by_age", false)
+        );
+        assert!(!RegistryRepository::has(&meta, "t", "by_size").unwrap());
+
+        RegistryRepository::create(&mut meta, "t", &def("by_rank", false)).unwrap();
+        assert_eq!(
+            RegistryRepository::lookup(&meta, "t", "by_rank").unwrap().unwrap().id(),
+            IndexId(1)
+        );
     }
 
     #[test]

@@ -26,10 +26,12 @@ pub(crate) struct ContainerAttrs {
     into:                  Option<Type>,
     /// `try_from = "U"`: load the value by reading a `U` and converting it fallibly.
     try_from:              Option<Type>,
-    /// `tag = "..."`: the field name carrying the variant tag (internal / adjacent).
-    tag:                   Option<String>,
-    /// `content = "..."`: the field name carrying the payload (adjacent tagging).
-    content:               Option<String>,
+    /// `tag = "..."`: the field name carrying the variant tag (internal / adjacent),
+    /// one that a path carries as one name (see `EnumRepr::from_container`).
+    tag:                   Option<LitStr>,
+    /// `content = "..."`: the field name carrying the payload (adjacent tagging),
+    /// one that a path carries as one name (see `EnumRepr::from_container`).
+    content:               Option<LitStr>,
     /// `untagged`: the payload is stored bare, with no variant tag.
     untagged:              bool,
     /// `expecting = "..."`: overrides the "no variant matched" load error message.
@@ -90,13 +92,13 @@ impl ContainerAttrs {
                 }
 
                 if meta.path.is_ident("tag") {
-                    out.tag = Some(meta.value()?.parse::<LitStr>()?.value());
+                    out.tag = Some(meta.value()?.parse::<LitStr>()?);
 
                     return Ok(());
                 }
 
                 if meta.path.is_ident("content") {
-                    out.content = Some(meta.value()?.parse::<LitStr>()?.value());
+                    out.content = Some(meta.value()?.parse::<LitStr>()?);
 
                     return Ok(());
                 }
@@ -157,13 +159,13 @@ impl ContainerAttrs {
     }
 
     /// The `tag` field name (internal / adjacent tagging).
-    pub(crate) fn tag(&self) -> Option<&str> {
-        self.tag.as_deref()
+    pub(crate) fn tag(&self) -> Option<&LitStr> {
+        self.tag.as_ref()
     }
 
     /// The `content` field name (adjacent tagging).
-    pub(crate) fn content(&self) -> Option<&str> {
-        self.content.as_deref()
+    pub(crate) fn content(&self) -> Option<&LitStr> {
+        self.content.as_ref()
     }
 
     /// Whether the enum is untagged.

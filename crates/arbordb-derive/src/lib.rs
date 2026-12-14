@@ -15,6 +15,7 @@ mod fields;
 mod flatten;
 mod generics;
 mod index;
+mod path_name;
 mod refusal;
 
 use proc_macro::TokenStream;

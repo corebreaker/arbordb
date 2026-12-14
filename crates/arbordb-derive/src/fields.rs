@@ -3,6 +3,7 @@
 
 use crate::{
     attr::{ContainerAttrs, FieldAttrs, RenameRule},
+    path_name,
     refusal,
 };
 
@@ -62,7 +63,8 @@ impl<'a> Field<'a> {
 
 /// Extracts the named fields of a struct, rejecting the shapes not yet supported
 /// and resolving each field's stored name from its `#[arbor(...)]` attributes and the container's `rename_all`.
-/// Two fields that the struct stores may not share a name (see [`distinct_names`]),
+/// A path must carry the `rename` and each alias of a field as one name (see [`names_carried`]),
+/// two fields that the struct stores may not share a name (see [`distinct_names`]),
 /// nor may a field load from an alias at the name of another (see [`aliases_apart`]).
 pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttrs) -> SynResult<Vec<Field<'a>>> {
     let Data::Struct(data) = &input.data else {
@@ -88,7 +90,8 @@ pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttr
 
 /// Extracts the fields of a struct variant, resolving each field's stored name from its `#[arbor(...)]` attributes:
 /// the container's `rename_all` renames the tags of the variants, and leaves their fields at their identifiers.
-/// Two fields that the variant stores may not share a name (see [`distinct_names`]),
+/// A path must carry the `rename` and each alias of a field as one name (see [`names_carried`]),
+/// two fields that the variant stores may not share a name (see [`distinct_names`]),
 /// nor may a field load from an alias at the name of another (see [`aliases_apart`]).
 pub(crate) fn variant_fields(named: &FieldsNamed) -> SynResult<Vec<Field<'_>>> {
     resolve(named, RenameRule::None)
@@ -106,6 +109,7 @@ fn resolve(named: &FieldsNamed, rename_all: RenameRule) -> SynResult<Vec<Field<'
             let attrs = FieldAttrs::parse(&field.attrs, "field")?;
             let name = attrs
                 .rename()
+                .map(LitStr::value)
                 .unwrap_or_else(|| rename_all.apply_to_field(&ident.unraw().to_string()));
 
             Ok(Field {
@@ -117,10 +121,37 @@ fn resolve(named: &FieldsNamed, rename_all: RenameRule) -> SynResult<Vec<Field<'
         })
         .collect::<SynResult<Vec<_>>>()?;
 
+    names_carried(&fields)?;
     distinct_names(&fields)?;
     aliases_apart(&fields)?;
 
     Ok(fields)
+}
+
+/// Rejects a `rename` or an `alias` of a field that a path cannot carry as one name,
+/// all of them at once, each pointing at the name (see [`path_name`]):
+/// the empty name, `.` and `..`, or a name that holds a `/`, a `[` or a `]`.
+/// A field stored at `.` or `..`, or loaded from there, would read the object that holds it, or its parent:
+/// a path takes either for a step, not for a name.
+/// An index column on a field stored at any other such name, or loaded from it, would read another path,
+/// since the registry records a column, and each of its aliases, as its text.
+/// The identifier of a field, under any `rename_all`, is always a name that a path carries.
+fn names_carried(fields: &[Field]) -> SynResult<()> {
+    let mut refusals = Vec::new();
+
+    for field in fields {
+        let ident = field.ident();
+
+        if let Some(rename) = field.attrs().rename() {
+            refusals.extend(path_name::refusal(rename, format_args!("field `{ident}` is stored at")));
+        }
+
+        for alias in field.attrs().aliases() {
+            refusals.extend(path_name::refusal(alias, format_args!("field `{ident}` has the alias")));
+        }
+    }
+
+    refusal::all(refusals)
 }
 
 /// Rejects a field stored at the name of another one that the struct or the variant stores,

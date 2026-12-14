@@ -15,11 +15,13 @@ use crate::{
     flatten::{check_constants, names_checked},
     generics::Generics,
     desc::desc_enum,
+    path_name,
+    refusal,
 };
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{ext::IdentExt, DataEnum, DeriveInput, Error, Ident, Result as SynResult};
+use syn::{ext::IdentExt, DataEnum, DeriveInput, Error, Ident, LitStr, Result as SynResult, Variant};
 
 /// Expands `#[derive(AData)]` for an enum into its impl, accessors, and descriptor.
 pub(crate) fn expand_enum(
@@ -36,6 +38,7 @@ pub(crate) fn expand_enum(
 
     let repr = EnumRepr::from_container(container, name)?;
 
+    let mut refusals = Vec::new();
     let variants = data
         .variants
         .iter()
@@ -43,7 +46,11 @@ pub(crate) fn expand_enum(
             let attrs = VariantAttrs::parse(&variant.attrs)?;
             let shape = Shape::parse(&variant.fields)?;
 
-            let tag = attrs.rename().map(str::to_string).unwrap_or_else(|| {
+            if repr.is_external() {
+                refusals.extend(tags_refused(variant, &attrs));
+            }
+
+            let tag = attrs.rename().map(LitStr::value).unwrap_or_else(|| {
                 container
                     .rename_all
                     .apply_to_variant(&variant.ident.unraw().to_string())
@@ -52,12 +59,14 @@ pub(crate) fn expand_enum(
             Ok(VariantInfo::new(
                 variant,
                 tag,
-                attrs.aliases().to_vec(),
+                attrs.aliases().iter().map(LitStr::value).collect(),
                 attrs.other(),
                 shape,
             ))
         })
         .collect::<SynResult<Vec<_>>>()?;
+
+    refusal::all(refusals)?;
 
     let other_variant = other_variant(&variants, &repr)?;
     payload_beside_tag(&variants, &repr)?;
@@ -120,6 +129,33 @@ pub(crate) fn expand_enum(
         #accessors
         #desc
     })
+}
+
+/// The refusals of the `rename` and of each alias of `variant`, whose attributes are `attrs`,
+/// that a path cannot carry as one name, each pointing at the name (see [`path_name`]):
+/// external tagging stores the payload of a variant at the name of its tag, and loads it from the name it finds,
+/// its tag or an alias, so a variant stored at `.` or `..` would land in the object of the enum, or in its parent.
+/// The tag that `rename_all` gives a variant is always a name that a path carries;
+/// under any other tagging, a tag is a value, rather than a name, or is not stored at all.
+fn tags_refused(variant: &Variant, attrs: &VariantAttrs) -> Vec<Error> {
+    let ident = &variant.ident;
+    let mut refusals = Vec::new();
+
+    if let Some(rename) = attrs.rename() {
+        refusals.extend(path_name::refusal(
+            rename,
+            format_args!("variant `{ident}` is stored at"),
+        ));
+    }
+
+    for alias in attrs.aliases() {
+        refusals.extend(path_name::refusal(
+            alias,
+            format_args!("variant `{ident}` has the alias"),
+        ));
+    }
+
+    refusals
 }
 
 /// Validates the `#[arbor(other)]` catch-all — at most one, unit, never untagged —

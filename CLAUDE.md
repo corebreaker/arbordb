@@ -156,6 +156,11 @@ a field or an element of an internally tagged variant stored at the name of the 
 whether the variant holds it or flattens a struct that does, an adjacent `content` named like the `tag`,
 and an alias at the name of another field of its object, or of the tag, through the aliases `AFlatten` declares too:
 where its field is missing, the field would load that value as its own.
+It refuses as well a name that a path cannot carry as one name (`path_name`): the empty name, `.` and `..`,
+or one with a `/`, a `[` or a `]`, given to a field (`rename`, `alias`), as a `tag` or a `content`,
+or to a variant under external tagging, which stores the variant at the name of its tag:
+`child_name` takes `.` and `..` for steps, and the text of a path, as the index registry records it,
+reads the others as no name, as two names, or as a list index.
 A field of a struct variant takes the attributes of a field of a struct; an element of a tuple variant,
 stored at its position among those the variant stores, takes all but `rename`, `alias` and `flatten`,
 and `skip_store_if` only as the last element the variant stores.
@@ -194,6 +199,9 @@ It never reads the field's `default`, which `load` falls back to where the value
 a value stored before the field existed, or whose field `skip_store_if` left out, is indexed under `Null`,
 so that a unique index, whose `Null`s are distinct by default, holds any number of them, as it does `None`s,
 where the default would make them collide.
+The registry records the path of each column, and each of its aliases, as its text:
+`create_index` refuses (`InvalidPath`) a column of an `IndexDef` built by hand that would not read back as itself
+(`IndexDef::check_recordable`), as a name that `child_name` keeps whole, though its text cannot carry it.
 
 **Export (JSON/YAML).** A read-only, hand-written renderer (the `export` module — no external JSON/YAML crate,
 mirroring the hand-rolled codec) turns a stored value into text.

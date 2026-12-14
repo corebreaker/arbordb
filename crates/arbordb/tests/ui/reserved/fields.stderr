@@ -1,0 +1,83 @@
+error: field `blank` is stored at "", which a path cannot carry as one name: the text of a path holds no empty name
+  --> tests/ui/reserved/fields.rs:12:22
+   |
+12 |     #[arbor(rename = "")]
+   |                      ^^
+
+error: field `here` is stored at ".", which a path cannot carry as one name: a path takes `.` for a step to the vnode itself
+  --> tests/ui/reserved/fields.rs:14:22
+   |
+14 |     #[arbor(rename = ".")]
+   |                      ^^^
+
+error: field `up` is stored at "..", which a path cannot carry as one name: a path takes `..` for a step to the parent vnode
+  --> tests/ui/reserved/fields.rs:16:22
+   |
+16 |     #[arbor(rename = "..")]
+   |                      ^^^^
+
+error: field `slashed` is stored at "size/bytes", which a path cannot carry as one name: the text of a path ends a name at a `/`
+  --> tests/ui/reserved/fields.rs:18:22
+   |
+18 |     #[arbor(rename = "size/bytes")]
+   |                      ^^^^^^^^^^^^
+
+error: field `indexed` is stored at "tags[0]", which a path cannot carry as one name: the text of a path reads `[` and `]` around a list index
+  --> tests/ui/reserved/fields.rs:20:22
+   |
+20 |     #[arbor(rename = "tags[0]")]
+   |                      ^^^^^^^^^
+
+error: field `closed` is stored at "size]", which a path cannot carry as one name: the text of a path reads `[` and `]` around a list index
+  --> tests/ui/reserved/fields.rs:22:22
+   |
+22 |     #[arbor(rename = "size]")]
+   |                      ^^^^^^^
+
+error: field `total` has the alias "", which a path cannot carry as one name: the text of a path holds no empty name
+  --> tests/ui/reserved/fields.rs:29:21
+   |
+29 |     #[arbor(alias = "", alias = ".", alias = "..")]
+   |                     ^^
+
+error: field `total` has the alias ".", which a path cannot carry as one name: a path takes `.` for a step to the vnode itself
+  --> tests/ui/reserved/fields.rs:29:33
+   |
+29 |     #[arbor(alias = "", alias = ".", alias = "..")]
+   |                                 ^^^
+
+error: field `total` has the alias "..", which a path cannot carry as one name: a path takes `..` for a step to the parent vnode
+  --> tests/ui/reserved/fields.rs:29:46
+   |
+29 |     #[arbor(alias = "", alias = ".", alias = "..")]
+   |                                              ^^^^
+
+error: field `count` has the alias "sum/x", which a path cannot carry as one name: the text of a path ends a name at a `/`
+  --> tests/ui/reserved/fields.rs:31:21
+   |
+31 |     #[arbor(alias = "sum/x", alias = "sums[1]", alias = "sum]", default)]
+   |                     ^^^^^^^
+
+error: field `count` has the alias "sums[1]", which a path cannot carry as one name: the text of a path reads `[` and `]` around a list index
+  --> tests/ui/reserved/fields.rs:31:38
+   |
+31 |     #[arbor(alias = "sum/x", alias = "sums[1]", alias = "sum]", default)]
+   |                                      ^^^^^^^^^
+
+error: field `count` has the alias "sum]", which a path cannot carry as one name: the text of a path reads `[` and `]` around a list index
+  --> tests/ui/reserved/fields.rs:31:57
+   |
+31 |     #[arbor(alias = "sum/x", alias = "sums[1]", alias = "sum]", default)]
+   |                                                         ^^^^^^
+
+error: field `title` is stored at "..", which a path cannot carry as one name: a path takes `..` for a step to the parent vnode
+  --> tests/ui/reserved/fields.rs:40:26
+   |
+40 |         #[arbor(rename = "..")]
+   |                          ^^^^
+
+error: field `body` has the alias "body/text", which a path cannot carry as one name: the text of a path ends a name at a `/`
+  --> tests/ui/reserved/fields.rs:42:25
+   |
+42 |         #[arbor(alias = "body/text")]
+   |                         ^^^^^^^^^^^

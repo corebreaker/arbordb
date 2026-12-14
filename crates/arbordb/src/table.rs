@@ -112,6 +112,13 @@ impl Table {
     /// is missing or `None` are never duplicates: a unique index treats `Null`s as
     /// distinct, unless built with [`Nulls::NotDistinct`](crate::index::Nulls::NotDistinct)
     /// (see [`IndexDef`]).
+    ///
+    /// It fails with [`InvalidPath`](AdbError::InvalidPath), and registers nothing,
+    /// if a column reads a path, or an alias, that holds a name the text of a path cannot carry:
+    /// an empty name, or one with a `/`, a `[` or a `]`,
+    /// which [`VPath::child_name`](crate::path::VPath::child_name) takes as it comes.
+    /// The registry records each path as its text, which would read back as another path, or as none
+    /// (see [`IndexColumn`](crate::index::IndexColumn)).
     pub fn create_index(&self, def: &IndexDef) -> AdbResult<()> {
         let txn = self.inner.db().begin_write()?;
 
@@ -149,7 +156,9 @@ impl Table {
     /// Registers `def` and back-fills it **only if no index of that name already
     /// exists** here; otherwise a no-op, leaving the present index untouched (its
     /// definition is *not* reconciled with `def`). The idempotent-by-name
-    /// counterpart of [`create_index`](Self::create_index).
+    /// counterpart of [`create_index`](Self::create_index): where it registers `def`,
+    /// it refuses what `create_index` refuses, such as a column that reads a path the registry cannot record
+    /// ([`InvalidPath`](AdbError::InvalidPath)).
     pub fn ensure_index(&self, def: &IndexDef) -> AdbResult<()> {
         let txn = self.inner.db().begin_write()?;
 
