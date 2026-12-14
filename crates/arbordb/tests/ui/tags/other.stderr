@@ -1,0 +1,17 @@
+error: variant `Unknown` is tagged "low", which variant `Low` takes as its tag: a value of `Unknown` would be read as `Low`
+  --> tests/ui/tags/other.rs:11:5
+   |
+11 |     Unknown,
+   |     ^^^^^^^
+
+error: variant `Unknown` is tagged "Unknown", which variant `Low` takes as an alias: a value of `Unknown` would be read as `Low`
+  --> tests/ui/tags/other.rs:23:5
+   |
+23 |     Unknown,
+   |     ^^^^^^^
+
+error: variant `Unknown` has the alias "Low", which variant `Low` takes as its tag: a value tagged "Low" would be read as `Low`, never as `Unknown`
+  --> tests/ui/tags/other.rs:31:28
+   |
+31 |     #[arbor(other, alias = "Low")]
+   |                            ^^^^^

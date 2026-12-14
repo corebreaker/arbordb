@@ -11,6 +11,8 @@
 //! applied to the variant name, else the name verbatim. `alias` tags are accepted
 //! on load only. `#[arbor(other)]` marks a unit variant as the catch-all for an
 //! unknown tag; `#[arbor(expecting = "...")]` overrides the "no match" error.
+//! Two variants may not take one tag, as the tag that one stores or as an alias, unless the enum is untagged
+//! ([`tags`]): the tag that a value holds loads one variant alone.
 //!
 //! The fields of a struct variant take the attributes of the fields of a struct, with the same effect,
 //! but keep their identifiers without a `rename`: `rename_all` renames the tags alone, as Serde's does.
@@ -23,6 +25,7 @@ mod load;
 mod repr;
 mod shape;
 mod store;
+mod tags;
 mod variant;
 
 pub(crate) use expand::expand_enum;

@@ -14,14 +14,16 @@ use super::{
 use crate::{fields::Field, field_code::load_field};
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::Ident;
+use syn::{Ident, LitStr};
 
 /// The `match __tag` load arm for one variant (external, adjacent or internal tagging).
 /// The arm matches the primary tag or any alias, and rebuilds the variant from the payload at `__payload`.
+/// No other arm lists any of them, nor is any the tag that the `other` variant stores, which the catch-all loads:
+/// the derive refuses a tag that two variants take (`tags::distinct_tags`).
 pub(super) fn load_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
     let id = info.ident();
     let tag = info.tag();
-    let aliases = info.aliases();
+    let aliases: Vec<String> = info.aliases().iter().map(LitStr::value).collect();
 
     let value = match info.shape() {
         Shape::Unit => {

@@ -7,6 +7,7 @@ use super::{
     shape::Shape,
     variant::VariantInfo,
     load::{load_arm, untagged_arm},
+    tags::distinct_tags,
 };
 
 use crate::{
@@ -59,7 +60,7 @@ pub(crate) fn expand_enum(
             Ok(VariantInfo::new(
                 variant,
                 tag,
-                attrs.aliases().iter().map(LitStr::value).collect(),
+                attrs.aliases().to_vec(),
                 attrs.other(),
                 shape,
             ))
@@ -69,6 +70,7 @@ pub(crate) fn expand_enum(
     refusal::all(refusals)?;
 
     let other_variant = other_variant(&variants, &repr)?;
+    distinct_tags(&variants, &repr)?;
     payload_beside_tag(&variants, &repr)?;
 
     // The flattened fields of the struct variants: the impls require each type to be `AFlatten`,
