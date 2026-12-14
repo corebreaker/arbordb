@@ -1,32 +1,45 @@
-//! [`IndexColumn`] — one column of an index: an intra-value [`VPath`] plus a sort
-//! [`Direction`].
+//! [`IndexColumn`] — one column of an index: an intra-value [`VPath`],
+//! the aliases it reads where no vnode stands there, and a sort [`Direction`], with its registry encoding.
 
-use super::Direction;
-use crate::path::VPath;
+use super::{misc::read_string, Direction};
+use crate::{
+    codec::{self, Reader},
+    error::AdbResult,
+    path::VPath,
+};
 
-/// One column of an index: the value found at `path` (an intra-value [`VPath`]
-/// relative to each indexed entity), sorted in `direction`.
+use std::iter;
+
+/// The flag that the direction byte of a column carries in the registry when the column has aliases,
+/// whose paths follow that byte: a `u32` count, then each path.
+/// A column without aliases is encoded as ArborDb 1.0.0 encoded every column.
+/// That release would read the flag as an unknown direction, and so could decode no registry that holds such a column:
+/// registering one makes the database require a feature it lacks (see [`requirement`](crate::index::requirement)).
+const ALIASED: u8 = 0x80;
+
+/// One column of an index: the value found at `path` (an intra-value [`VPath`] relative to each indexed entity),
+/// else at the first of its aliases where a vnode stands, sorted in `direction`.
+///
+/// A derived type loads a field missing at its name from the first of its aliases present,
+/// where a value stored before the field was renamed holds it.
+/// A column of an index that the type declares reads the field's aliases in the same order,
+/// so that such a value is indexed under the value it loads with, rather than under `Null`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct IndexColumn {
     /// Path of the column value, relative to a matched entity.
     path:      VPath,
+    /// The paths read in turn where no vnode stands at `path`, relative to a matched entity.
+    aliases:   Vec<VPath>,
     /// Sort direction for this column.
     direction: Direction,
 }
 
 impl IndexColumn {
-    /// A column over `path` with an explicit sort `direction`.
-    pub(super) fn new(path: VPath, direction: Direction) -> Self {
-        Self {
-            path,
-            direction,
-        }
-    }
-
     /// An ascending column over `path`.
     pub fn asc(path: VPath) -> Self {
         Self {
             path,
+            aliases: Vec::new(),
             direction: Direction::Asc,
         }
     }
@@ -35,8 +48,21 @@ impl IndexColumn {
     pub fn desc(path: VPath) -> Self {
         Self {
             path,
+            aliases: Vec::new(),
             direction: Direction::Desc,
         }
+    }
+
+    /// Adds `alias` to the paths the column reads where no vnode stands at its path, nor at an alias added before,
+    /// returned for chaining: `IndexColumn::asc(total).with_alias(sum)`.
+    /// The first vnode found ends the search, even a `Null` leaf or a container, which reads as `Null`.
+    ///
+    /// ArborDb 1.0.0 cannot read a column with aliases:
+    /// a database that registers one requires a feature that release lacks, so it refuses to open it
+    /// (see the [module docs](crate::index#aliases)).
+    pub fn with_alias(mut self, alias: VPath) -> Self {
+        self.aliases.push(alias);
+        self
     }
 
     /// The column value's path, relative to a matched entity.
@@ -44,8 +70,155 @@ impl IndexColumn {
         &self.path
     }
 
+    /// The paths the column reads in turn where no vnode stands at its [`path`](Self::path),
+    /// relative to a matched entity.
+    pub fn aliases(&self) -> &[VPath] {
+        &self.aliases
+    }
+
     /// This column's sort direction.
     pub fn direction(&self) -> Direction {
         self.direction
+    }
+
+    /// The paths the column reads in turn, until a vnode stands at one: its path, then each of its aliases.
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &VPath> {
+        iter::once(&self.path).chain(&self.aliases)
+    }
+
+    /// Appends the registry encoding of this column to `buf`:
+    /// its path, then its direction byte, flagged when the column has aliases, then their count and each of them.
+    pub(super) fn encode(&self, buf: &mut Vec<u8>) {
+        codec::put_bytes(buf, self.path.to_string().as_bytes());
+
+        if self.aliases.is_empty() {
+            buf.push(self.direction.to_byte());
+
+            return;
+        }
+
+        buf.push(self.direction.to_byte() | ALIASED);
+        codec::put_u32(buf, self.aliases.len() as u32);
+
+        for alias in &self.aliases {
+            codec::put_bytes(buf, alias.to_string().as_bytes());
+        }
+    }
+
+    /// Decodes a column written by [`encode`](Self::encode).
+    pub(super) fn decode(r: &mut Reader<'_>) -> AdbResult<Self> {
+        let path = VPath::parse(&read_string(r)?)?;
+        let byte = r.u8()?;
+        let direction = Direction::from_byte(byte & !ALIASED)?;
+
+        let mut aliases = Vec::new();
+        if byte & ALIASED != 0 {
+            for _ in 0..r.u32()? {
+                aliases.push(VPath::parse(&read_string(r)?)?);
+            }
+        }
+
+        Ok(Self {
+            path,
+            aliases,
+            direction,
+        })
+    }
+
+    /// Advances `r` past a column written by [`encode`](Self::encode), without parsing any of its paths.
+    pub(super) fn skip(r: &mut Reader<'_>) -> AdbResult<()> {
+        let _path = r.bytes()?;
+
+        if r.u8()? & ALIASED != 0 {
+            for _ in 0..r.u32()? {
+                let _alias = r.bytes()?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::AdbError;
+
+    fn at(name: &str) -> VPath {
+        VPath::root().child_name(name)
+    }
+
+    fn encoded(column: &IndexColumn) -> Vec<u8> {
+        let mut buf = Vec::new();
+        column.encode(&mut buf);
+
+        buf
+    }
+
+    #[test]
+    fn a_column_reads_its_path_then_each_alias_in_the_order_they_were_added() {
+        let column = IndexColumn::desc(at("total"))
+            .with_alias(at("sum"))
+            .with_alias(at("amount"));
+
+        assert_eq!(column.path(), &at("total"));
+        assert_eq!(column.aliases(), [at("sum"), at("amount")]);
+        assert_eq!(column.direction(), Direction::Desc);
+        assert_eq!(
+            column.paths().collect::<Vec<_>>(),
+            [&at("total"), &at("sum"), &at("amount")]
+        );
+
+        // Aliases are part of the column: the same path without them is another column.
+        assert_ne!(column, IndexColumn::desc(at("total")));
+        assert!(IndexColumn::asc(at("total")).aliases().is_empty());
+    }
+
+    #[test]
+    fn a_column_without_aliases_is_encoded_as_every_release_encodes_it() {
+        // The path, then the bare direction byte: what ArborDb 1.0.0 wrote and reads.
+        for (column, direction) in [(IndexColumn::asc(at("age")), 0), (IndexColumn::desc(at("age")), 1)] {
+            let buf = encoded(&column);
+            assert_eq!(buf, [&[0, 0, 0, 3][..], b"age", &[direction]].concat());
+
+            let mut r = Reader::new(&buf);
+            assert_eq!(IndexColumn::decode(&mut r).unwrap(), column);
+
+            let mut r = Reader::new(&buf);
+            IndexColumn::skip(&mut r).unwrap();
+            assert!(r.u8().is_err(), "the whole column is skipped");
+        }
+    }
+
+    #[test]
+    fn a_column_with_aliases_flags_its_direction_byte_and_round_trips() {
+        let nested = VPath::parse("stats/sum").unwrap();
+        let column = IndexColumn::desc(at("total"))
+            .with_alias(nested)
+            .with_alias(at("amount"));
+
+        let buf = encoded(&column);
+        assert_eq!(buf[4 + "total".len()], 1 | ALIASED);
+
+        let mut r = Reader::new(&buf);
+        assert_eq!(IndexColumn::decode(&mut r).unwrap(), column);
+        assert!(r.u8().is_err(), "the whole column is decoded");
+
+        let mut r = Reader::new(&buf);
+        IndexColumn::skip(&mut r).unwrap();
+        assert!(r.u8().is_err(), "the whole column is skipped");
+    }
+
+    #[test]
+    fn an_unknown_direction_is_corrupt_whether_flagged_or_not() {
+        for byte in [2, 2 | ALIASED] {
+            let mut buf = encoded(&IndexColumn::asc(at("age")));
+            *buf.last_mut().unwrap() = byte;
+
+            assert!(matches!(
+                IndexColumn::decode(&mut Reader::new(&buf)),
+                Err(AdbError::Corrupt(_))
+            ));
+        }
     }
 }

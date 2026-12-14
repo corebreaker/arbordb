@@ -149,7 +149,8 @@ fn main() -> arbordb::AdbResult<()> {
 
 The derive supports a Serde-style attribute set under the `arbor` namespace:
 
-- **Naming:** `rename = "..."`, `rename_all = "camelCase"` (the eight casings), `alias = "..."` (load-only).
+- **Naming:** `rename = "..."`, `rename_all = "camelCase"` (the eight casings),
+  `alias = "..."` (read-only: by `load`, and by an index column).
   A raw identifier names a field or a variant without its `r#`, as Serde's does:
   a field `r#type` is stored at `type`, and `rename_all` applies to that name.
 - **Presence:** `skip`, `skip_store`, `skip_load`, `skip_store_if = "path"`, `default` / `default = "path"`.
@@ -223,11 +224,14 @@ fn main() -> arbordb::AdbResult<()> {
 }
 ```
 
-A column of a declared index names a field of the type, and reads it at the name at which the type stores it.
+A column of a declared index names a field of the type, and reads it at the name at which the type stores it,
+else at the first of its aliases present, as `load` reads it:
+a value stored under an alias, before the field was renamed, is indexed under the value it loads with.
 A field that has no vnode at that name fails to compile as a column:
 one that `skip` or `skip_store` never stores, or a flattened one, whose fields merge into the object of the type,
 since the index would hold every entity under `Null`.
-An `IndexDef` built by hand can still index a field of a flattened struct, at the name at which it is stored.
+An `IndexDef` built by hand can still index a field of a flattened struct, at the name at which it is stored,
+and gives a column its aliases with `IndexColumn::with_alias`.
 
 The encoding is order-preserving across types, byte lengths and sign,
 so a prefix on a composite index returns every match ordered by the trailing columns,
@@ -238,7 +242,7 @@ A mutation that a unique index refuses is taken back whole, the entries it took 
 it fails with `AdbError::UniqueViolation`, and its transaction reads as before it.
 
 A unique index treats `Null`s as distinct, as SQL does.
-A column that is missing, holds `None` or is not a scalar reads as `Null`,
+A column missing at its name and at each of its aliases, or that holds `None` or no scalar, reads as `Null`,
 and a column tuple holding a `Null` never counts as a duplicate:
 an `Option<T>` field can carry a unique index with any number of `None`s,
 and a unique index can be created over values stored before its field existed.
@@ -251,6 +255,12 @@ ArborDb 1.0.0, whose unique indexes all admitted a single `Null`, can safely mai
 A database records that it requires the `unique-nulls-distinct` feature once a unique index keeps a `Null` distinct,
 and the `unique-nulls-not-distinct` feature once it registers an index whose `Null`s are not distinct,
 so ArborDb 1.0.0 refuses to open it (`AdbError::FeatureRequired`) rather than corrupt its indexes.
+
+ArborDb 1.0.0 read no alias in a column, and cannot decode the registry of an index whose column reads one:
+a database records that it requires the `index-column-aliases` feature once it registers such an index.
+An index that 1.0.0 registered over a field with an alias reads the field at its name alone:
+declared again, it is another schema, which `create_indexes` refuses (`AdbError::SchemaMismatch`)
+and `ensure_indexes` keeps as it is. Delete it and create it again, so that it reads the alias.
 
 ---
 

@@ -11,7 +11,9 @@ use super::IndexDef;
 /// [`Nulls`](super::Nulls)).
 /// It takes each key once, every column in one `columns(...)`: a key given twice fails to compile.
 ///
-/// A column reads the field it names at the name at which the struct stores it.
+/// A column reads the field it names at the name at which the struct stores it,
+/// else at the first of the field's aliases present, as `load` reads the field
+/// (see the [module docs](crate::index#aliases)).
 /// So it must name a field stored there: one that `skip` or `skip_store` never stores,
 /// or a flattened one, whose fields are stored in the object of the struct, fails to compile,
 /// since the index would hold every entity under `Null`, whatever the value of the field.

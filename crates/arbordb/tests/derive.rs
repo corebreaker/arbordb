@@ -1495,6 +1495,47 @@ fn index_column_uses_the_stored_field_name() {
     assert_eq!(defs[0].columns()[0].path().to_string(), "fullName");
 }
 
+// A column reads the aliases from which its field loads, in their order: those of a field never loaded are never read.
+#[derive(AData)]
+#[arbor(index(name = "by_total", columns(total desc)))]
+#[arbor(index(name = "by_email", columns(email)))]
+struct Tally {
+    #[arbor(rename = "grandTotal", alias = "sum", alias = "amount")]
+    total: i64,
+    #[arbor(skip_load, alias = "mail")]
+    email: String,
+}
+
+#[test]
+fn index_column_reads_the_aliases_from_which_its_field_loads() {
+    use arbordb::index::{AIndexed, IndexColumn, IndexDef};
+    use arbordb::path::VPath;
+
+    let at = |name: &str| VPath::root().child_name(name);
+
+    assert_eq!(
+        Tally::index_defs("tallies/*"),
+        vec![
+            IndexDef::new(
+                String::from("by_total"),
+                String::from("tallies/*"),
+                vec![
+                    IndexColumn::desc(at("grandTotal"))
+                        .with_alias(at("sum"))
+                        .with_alias(at("amount"))
+                ],
+                false,
+            ),
+            IndexDef::new(
+                String::from("by_email"),
+                String::from("tallies/*"),
+                vec![IndexColumn::asc(at("email"))],
+                false,
+            ),
+        ],
+    );
+}
+
 // A struct without any index declaration still implements `AIndexed`.
 #[test]
 fn a_struct_without_indexes_has_an_empty_index_set() {

@@ -6,10 +6,12 @@
 //!   with the entity too: 1.0.0 would leave that entry stale once the entity changed.
 //! - `unique-nulls-not-distinct`, once a unique index whose `Null`s are not distinct is registered: 1.0.0 would read it
 //!   as plain unique, and record it so whenever it rewrote the registry, which would make its `Null`s distinct.
+//! - `index-column-aliases`, once an index with a column that reads aliases is registered: 1.0.0 would read the flag
+//!   that marks such a column as an unknown direction, and so could decode no registry that holds it.
 
 use super::{IndexDef, Nulls};
 use crate::{
-    constants::{UNIQUE_NULLS_DISTINCT_FEATURE, UNIQUE_NULLS_NOT_DISTINCT_FEATURE},
+    constants::{INDEX_COLUMN_ALIASES_FEATURE, UNIQUE_NULLS_DISTINCT_FEATURE, UNIQUE_NULLS_NOT_DISTINCT_FEATURE},
     db::DbInner,
     engine::{META_TABLE, require_feature},
     error::AdbResult,
@@ -44,6 +46,20 @@ pub(crate) fn require_unique_nulls_not_distinct(
 ) -> AdbResult<()> {
     if def.nulls() == Nulls::NotDistinct {
         require_feature(meta, UNIQUE_NULLS_NOT_DISTINCT_FEATURE)?;
+    }
+
+    Ok(())
+}
+
+/// Records in `meta` that the database requires the `index-column-aliases` feature
+/// when `def`, which is being registered, has a column with aliases.
+/// Idempotent, and cheap enough for the rare registration.
+pub(crate) fn require_column_aliases(
+    meta: &mut Table<'_, &'static str, &'static [u8]>,
+    def: &IndexDef,
+) -> AdbResult<()> {
+    if def.columns().iter().any(|column| !column.aliases().is_empty()) {
+        require_feature(meta, INDEX_COLUMN_ALIASES_FEATURE)?;
     }
 
     Ok(())

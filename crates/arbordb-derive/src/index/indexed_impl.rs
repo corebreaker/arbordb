@@ -14,7 +14,8 @@ use syn::{ext::IdentExt, Error, Ident, Result as SynResult};
 /// an `IndexDef` scoped to the caller-supplied `pattern`. A struct with no index
 /// declarations still gets an impl returning an empty list.
 /// Each column reads the field it names at the name at which the struct stores it,
-/// so it must name a field that the struct stores there ([`check_columns`]).
+/// else at the first of the aliases present from which the field loads, as `load` reads it:
+/// so it must name a field that the struct stores at its name ([`check_columns`]).
 pub(crate) fn indexed_impl(
     name: &Ident,
     fields: &[Field],
@@ -30,18 +31,21 @@ pub(crate) fn indexed_impl(
             .nulls_not_distinct()
             .then(|| quote! { .with_nulls(::arbordb::index::Nulls::NotDistinct) });
         let columns = index.columns().iter().map(|column| {
-            // The column path uses the field's STORED vnode name (rename-aware).
-            let stored = column_field(fields, column)
-                .expect("column validated above")
-                .name()
-                .to_string();
+            // The column path uses the field's STORED vnode name (rename-aware),
+            // and its aliases those from which the field loads, in their order.
+            let field = column_field(fields, column).expect("column validated above");
+            let stored = field.name();
+            let aliases = field.load_aliases();
 
             let path = quote! { ::arbordb::path::VPath::root().child_name(#stored) };
-
-            if column.descending() {
+            let column = if column.descending() {
                 quote! { ::arbordb::index::IndexColumn::desc(#path) }
             } else {
                 quote! { ::arbordb::index::IndexColumn::asc(#path) }
+            };
+
+            quote! {
+                #column #(.with_alias(::arbordb::path::VPath::root().child_name(#aliases)))*
             }
         });
 

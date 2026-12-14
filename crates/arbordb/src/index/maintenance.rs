@@ -12,16 +12,16 @@
 //! when one [may refuse](may_refuse) what a mutation lands, the caller records every row both steps change
 //! in an [`IndexJournal`], so that a refused mutation puts the index back as it found it.
 //!
-//! A missing or non-leaf column yields `Null`, so an entity always produces a
-//! well-formed key. Under a unique index such a tuple never collides unless the
-//! index treats `Null`s as not distinct (see [`PhysicalEntry`]); [`insert`] reports
-//! when it keeps one distinct, which the database must then record it requires (see
-//! [`requirement`](super::requirement)).
+//! A column reads its path, else the first of its aliases where a vnode stands;
+//! one that finds no vnode there, or no leaf, yields `Null`, so an entity always produces a well-formed key.
+//! Under a unique index such a tuple never collides unless the index treats `Null`s as not distinct
+//! (see [`PhysicalEntry`]); [`insert`] reports when it keeps one distinct,
+//! which the database must then record it requires (see [`requirement`](super::requirement)).
 
 use super::{
     IndexId,
     IndexJournal,
-    definitions::IndexDef,
+    definitions::{IndexColumn, IndexDef},
     key,
     pattern::Pattern,
     physical::{IndexTable, PhysicalEntry},
@@ -33,7 +33,7 @@ use crate::{
     engine::{entry_split, EntryBytes, EntryKind},
     error::AdbResult,
     vnode::NodeKind,
-    path::{APath, VPath},
+    path::APath,
     AKey,
 };
 
@@ -150,7 +150,7 @@ where
     let values = def
         .columns()
         .iter()
-        .map(|column| column_scalar(data, entity, column.path()))
+        .map(|column| column_scalar(data, entity, column))
         // no-coverage:start — only a corrupted entry or an engine failure fails this
         .collect::<AdbResult<Vec<_>>>()?;
     // no-coverage:stop
@@ -158,9 +158,12 @@ where
     Ok(PhysicalEntry::new(id, def, &values, entity))
 }
 
-/// The scalar at `column` relative to `entity`, or `Null` when the entity is
-/// absent / not a file, or the path is absent / not a leaf.
-fn column_scalar<R>(data: &R, entity: AKey, column: &VPath) -> AdbResult<Scalar>
+/// The scalar that `column` reads relative to `entity`:
+/// at its path, else at the first of its aliases where a vnode stands,
+/// as a derived type loads a field missing at its name from its first alias present.
+/// `Null` when the entity is absent or not a file, when no vnode stands at any of those paths,
+/// or when the first one found is not a leaf.
+fn column_scalar<R>(data: &R, entity: AKey, column: &IndexColumn) -> AdbResult<Scalar>
 where
     R: ReadableTable<u128, EntryBytes>, {
     // Borrowed in place: only the one scalar is kept.
@@ -173,14 +176,17 @@ where
         return Ok(Scalar::Null);
     }
 
-    let Some(node) = ArchivedValue::new(payload)?.root().navigate(column)? else {
-        return Ok(Scalar::Null);
-    };
-
-    match node.kind()? {
-        NodeKind::Leaf => node.scalar(),
-        _ => Ok(Scalar::Null),
+    let root = ArchivedValue::new(payload)?.root();
+    for path in column.paths() {
+        if let Some(node) = root.navigate(path)? {
+            return match node.kind()? {
+                NodeKind::Leaf => node.scalar(),
+                _ => Ok(Scalar::Null),
+            };
+        }
     }
+
+    Ok(Scalar::Null)
 }
 
 #[cfg(test)]
@@ -190,6 +196,7 @@ mod tests {
     use crate::engine::{data_def, dir_entry, file_entry, INDEX_TABLE, META_TABLE};
     use crate::error::AdbError;
     use crate::index::{registry, scan, IndexColumn, IndexDef};
+    use crate::path::VPath;
     use crate::value::Value;
 
     use redb::{Database, backends::InMemoryBackend};
@@ -251,6 +258,50 @@ mod tests {
         // Off their line, nothing it refuses lands.
         for at in ["bob", "users/bob"] {
             assert!(!may_refuse(&indexes, &path(at)).unwrap(), "'{at}'");
+        }
+    }
+
+    #[test]
+    fn a_column_reads_its_path_else_the_first_of_its_aliases_where_a_vnode_stands() {
+        let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
+        let txn = db.begin_write().unwrap();
+        let mut data = txn.open_table(data_def("t")).unwrap();
+
+        let at = |name: &str| VPath::root().child_name(name);
+        let int = |n: i64| Value::Leaf(Scalar::I64(n));
+        let column = IndexColumn::asc(at("total"))
+            .with_alias(at("sum"))
+            .with_alias(at("amount"));
+
+        let cases = [
+            // At its path, whatever its aliases hold.
+            (vec![("total", int(9)), ("sum", int(7))], Scalar::I64(9)),
+            // Missing there: at the first of its aliases present, in their order.
+            (vec![("sum", int(7)), ("amount", int(5))], Scalar::I64(7)),
+            (vec![("amount", int(5))], Scalar::I64(5)),
+            // The first vnode found ends the search: a `Null` leaf, or a container, which reads as `Null`.
+            (
+                vec![("total", Value::Leaf(Scalar::Null)), ("sum", int(7))],
+                Scalar::Null,
+            ),
+            (vec![("sum", user(30)), ("amount", int(5))], Scalar::Null),
+            // Missing everywhere.
+            (vec![("count", int(3))], Scalar::Null),
+        ];
+
+        for (fields, expected) in cases {
+            let value = Value::Node(
+                fields
+                    .into_iter()
+                    .map(|(name, value)| (String::from(name), value))
+                    .collect(),
+            );
+
+            let entity = AKey::generate();
+            data.insert(u128::from(entity), file_entry(&encode(&value)).as_slice())
+                .unwrap();
+
+            assert_eq!(column_scalar(&data, entity, &column).unwrap(), expected, "{value:?}");
         }
     }
 

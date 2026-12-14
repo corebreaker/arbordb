@@ -8,7 +8,6 @@ use crate::{
     data::Scalar,
     error::{AdbError, AdbResult},
     index::ordered,
-    path::VPath,
 };
 
 /// The registry byte recording whether an index is unique and, if so, how it
@@ -28,22 +27,22 @@ mod uniqueness {
 
 /// A secondary index definition.
 ///
-/// `pattern` is a path pattern selecting which nodes are indexed *entities*: a
-/// slash-separated access path where `*` matches any single child and every other
-/// segment matches literally (e.g. `users/*` indexes every direct child of
-/// `users`; the empty string `""` indexes the table root). `columns` form the
-/// sort key, each a [`VPath`] relative to a matched entity, in priority order. A
-/// `unique` index rejects a second entity that produces the same column tuple.
+/// `pattern` is a path pattern selecting which nodes are indexed *entities*:
+/// a slash-separated access path where `*` matches any single child and every other segment matches literally
+/// (e.g. `users/*` indexes every direct child of `users`; the empty string `""` indexes the table root).
+/// `columns` form the sort key, in priority order: each reads the value at a [`VPath`](crate::path::VPath)
+/// relative to a matched entity, else at the first of its aliases where a vnode stands (see [`IndexColumn`]).
+/// A `unique` index rejects a second entity that produces the same column tuple.
 ///
-/// A column that is missing, holds a `Null` leaf (as `None` is stored), or is not
-/// a leaf reads as [`Scalar::Null`]. By default a unique index treats `Null`s as
-/// distinct, as SQL does: a tuple holding a `Null` in any column never collides, so
-/// any number of entities may leave a unique column unset, and a unique index can
-/// be created over values stored before its column existed. Those entities are
-/// still indexed, under `Null` — which sorts first in an ascending column, last in
-/// a descending one — so a query for `Scalar::Null` finds them. With
-/// [`Nulls::NotDistinct`] (see [`with_nulls`](Self::with_nulls)), a tuple holding a
-/// `Null` collides like any other instead.
+/// A column that finds no vnode, at its path nor at any of its aliases, or that finds a `Null` leaf
+/// (as `None` is stored) or no leaf at all, reads as [`Scalar::Null`].
+/// By default a unique index treats `Null`s as distinct, as SQL does:
+/// a tuple holding a `Null` in any column never collides, so any number of entities may leave a unique column unset,
+/// and a unique index can be created over values stored before its column existed.
+/// Those entities are still indexed, under `Null` — which sorts first in an ascending column,
+/// last in a descending one — so a query for `Scalar::Null` finds them.
+/// With [`Nulls::NotDistinct`] (see [`with_nulls`](Self::with_nulls)),
+/// a tuple holding a `Null` collides like any other instead.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct IndexDef {
     /// The index name (unique per table).
@@ -94,16 +93,14 @@ impl IndexDef {
         codec::put_u32(buf, self.columns.len() as u32);
 
         for column in &self.columns {
-            codec::put_bytes(buf, column.path().to_string().as_bytes());
-            buf.push(column.direction().to_byte());
+            column.encode(buf);
         }
     }
 
-    /// Reads only the **name** of an encoded definition, advancing `r` past the
-    /// whole record. The registry's presence check needs the name alone, so this
-    /// skips the pattern, uniqueness flag and columns rather than materializing an
-    /// [`IndexDef`] (notably, it never parses a [`VPath`] per column). Returns a
-    /// borrow into `r`'s buffer — no allocation.
+    /// Reads only the **name** of an encoded definition, advancing `r` past the whole record.
+    /// The registry's presence check needs the name alone, so this skips the pattern, uniqueness flag and columns
+    /// rather than materializing an [`IndexDef`] (notably, it never parses the `VPath` of a column, nor of an alias).
+    /// Returns a borrow into `r`'s buffer — no allocation.
     pub(crate) fn decode_name<'a>(r: &mut Reader<'a>) -> AdbResult<&'a str> {
         let name = std::str::from_utf8(r.bytes()?)
             // no-coverage:start — only a corrupted definition holds a name that is not UTF-8
@@ -115,8 +112,7 @@ impl IndexDef {
 
         let count = r.u32()?;
         for _ in 0..count {
-            let _path = r.bytes()?;
-            let _direction = r.u8()?;
+            IndexColumn::skip(r)?;
         }
 
         Ok(name)
@@ -131,9 +127,7 @@ impl IndexDef {
 
         let mut columns = Vec::with_capacity(count as usize);
         for _ in 0..count {
-            let path = VPath::parse(&read_string(r)?)?;
-            let direction = Direction::from_byte(r.u8()?)?;
-            columns.push(IndexColumn::new(path, direction));
+            columns.push(IndexColumn::decode(r)?);
         }
 
         Ok(IndexDef {
@@ -209,6 +203,7 @@ impl IndexDef {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::path::VPath;
 
     fn by_email(unique: bool) -> IndexDef {
         IndexDef::new(
@@ -242,6 +237,31 @@ mod tests {
 
         // `decode_name` reads only the name, without materializing the columns.
         assert_eq!(IndexDef::decode_name(&mut Reader::new(&buf)).unwrap(), "by_city_age");
+    }
+
+    #[test]
+    fn a_definition_whose_columns_have_aliases_round_trips_and_its_name_alone_skips_them() {
+        let total = IndexColumn::asc(VPath::root().child_name("total")).with_alias(VPath::root().child_name("sum"));
+        let city = IndexColumn::desc(VPath::root().child_name("city"));
+        let aliased = IndexDef::new(
+            String::from("by_total"),
+            String::from("tallies/*"),
+            vec![total, city],
+            true,
+        );
+
+        // A second record follows the first, as in the registry: each read must stop where its record ends.
+        let mut buf = Vec::new();
+        aliased.encode(&mut buf);
+        by_email(false).encode(&mut buf);
+
+        let mut r = Reader::new(&buf);
+        assert_eq!(IndexDef::decode(&mut r).unwrap(), aliased);
+        assert_eq!(IndexDef::decode(&mut r).unwrap(), by_email(false));
+
+        let mut r = Reader::new(&buf);
+        assert_eq!(IndexDef::decode_name(&mut r).unwrap(), "by_total");
+        assert_eq!(IndexDef::decode_name(&mut r).unwrap(), "by_email");
     }
 
     #[test]

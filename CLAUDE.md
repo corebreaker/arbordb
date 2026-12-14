@@ -187,6 +187,9 @@ and an index entry's entity identity is the value's `AKey`.
 A column of a derived index names a field that the struct stores at its name:
 the derive refuses one that `skip` or `skip_store` never stores, or a flattened one,
 since the index would hold every entity under `Null`.
+It reads the field there, else at the first of the aliases present from which the field loads, as `load` does:
+the column carries those aliases (`IndexColumn::with_alias`), and the registry records them,
+which makes the database require `index-column-aliases`, a feature ArborDb 1.0.0 lacks.
 
 **Export (JSON/YAML).** A read-only, hand-written renderer (the `export` module — no external JSON/YAML crate,
 mirroring the hand-rolled codec) turns a stored value into text.
