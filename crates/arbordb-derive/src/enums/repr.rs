@@ -5,10 +5,11 @@
 //! stores the tag and the payload in two named fields; `Untagged` stores the
 //! payload bare and, on load, tries each variant in declaration order.
 
-use crate::attr::ContainerAttrs;
+use crate::{attr::ContainerAttrs, path_name, refusal};
+
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, Ident, Result as SynResult};
+use syn::{Error, Ident, LitStr, Result as SynResult};
 
 /// How an enum maps onto the tree; `External` is the default.
 pub(super) enum EnumRepr {
@@ -35,8 +36,24 @@ impl EnumRepr {
     /// Derives the representation from the container attributes, rejecting the
     /// combinations that cannot hold: `content` without `tag`, `untagged` with either,
     /// and a `content` named like the `tag`, which shares its object.
+    /// Before them, it rejects a `tag` or a `content` that a path cannot carry as one name, both at once,
+    /// each pointing at its name (see [`path_name`]): the enum stores the tag, or the payload, at that name.
     pub(super) fn from_container(container: &ContainerAttrs, name: &Ident) -> SynResult<Self> {
-        match (container.tag(), container.content(), container.untagged()) {
+        let names = [
+            (container.tag(), "the tag is stored at"),
+            (container.content(), "the content is stored at"),
+        ];
+        let refusals = names
+            .into_iter()
+            .filter_map(|(lit, subject)| lit.and_then(|lit| path_name::refusal(lit, subject)))
+            .collect();
+
+        refusal::all(refusals)?;
+
+        let tag = container.tag().map(LitStr::value);
+        let content = container.content().map(LitStr::value);
+
+        match (tag, content, container.untagged()) {
             (None, None, false) => Ok(Self::External),
             // no-coverage:start — attribute-validation error (invalid input never compiles)
             (Some(tag), Some(content), false) if tag == content => Err(Error::new(
@@ -45,11 +62,11 @@ impl EnumRepr {
             )),
             // no-coverage:stop
             (Some(tag), Some(content), false) => Ok(Self::Adjacent {
-                tag:     tag.to_string(),
-                content: content.to_string(),
+                tag,
+                content,
             }),
             (Some(tag), None, false) => Ok(Self::Internal {
-                tag: tag.to_string(),
+                tag,
             }),
             // no-coverage:start — attribute-validation error (invalid input never compiles)
             (None, Some(_), false) => Err(Error::new(name.span(), "`content` requires `tag`")),
@@ -62,6 +79,12 @@ impl EnumRepr {
             )),
             // no-coverage:stop
         }
+    }
+
+    /// Whether the enum stores the payload of a variant at the name of its tag (external tagging),
+    /// which a path must then carry as one name, as it must each alias of the variant.
+    pub(super) fn is_external(&self) -> bool {
+        matches!(self, Self::External)
     }
 
     /// Whether the enum stores no tag (payload bare, variants tried in order).

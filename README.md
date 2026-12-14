@@ -153,6 +153,11 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   `alias = "..."` (read-only: by `load`, and by an index column).
   A raw identifier names a field or a variant without its `r#`, as Serde's does:
   a field `r#type` is stored at `type`, and `rename_all` applies to that name.
+  A `rename` or an `alias` that a path cannot carry as one name fails to compile:
+  the empty name, `.` and `..`, which a path takes for steps, and a name with a `/`, a `[` or a `]`,
+  which the text of a path reads as the end of a name, or around a list index.
+  So does such a `tag` or `content`, and the `rename` or the `alias` of a variant of an externally tagged enum,
+  which stores the variant at the name of its tag.
 - **Presence:** `skip`, `skip_store`, `skip_load`, `skip_store_if = "path"`, `default` / `default = "path"`.
   Only `load` falls back to a `default`: an index column reads a field missing from the value as `Null`.
 - **Custom (de)serialization:** `with = "module"`, `store_with = "path"`, `load_with = "path"`.
@@ -234,6 +239,9 @@ one that `skip` or `skip_store` never stores, or a flattened one, whose fields m
 since the index would hold every entity under `Null`.
 An `IndexDef` built by hand can still index a field of a flattened struct, at the name at which it is stored,
 and gives a column its aliases with `IndexColumn::with_alias`.
+The registry records the path of each column, and each of its aliases, as its text:
+a table refuses to create an index whose column reads a name that this text cannot carry (`AdbError::InvalidPath`),
+an empty one, or one with a `/`, a `[` or a `]`, which `VPath::child_name` takes as it comes.
 
 The encoding is order-preserving across types, byte lengths and sign,
 so a prefix on a composite index returns every match ordered by the trailing columns,

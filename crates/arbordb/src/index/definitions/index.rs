@@ -85,6 +85,22 @@ impl IndexDef {
         }
     }
 
+    /// Refuses a definition that the registry cannot record, with [`InvalidPath`](AdbError::InvalidPath):
+    /// one with a column whose path, or an alias, would not read back as itself from the text it is recorded as
+    /// (see [`IndexColumn`]), so that a definition reads back from the registry as the one registered.
+    pub(crate) fn check_recordable(&self) -> AdbResult<()> {
+        let Some(path) = self.columns.iter().find_map(IndexColumn::unrecordable) else {
+            return Ok(());
+        };
+
+        Err(AdbError::InvalidPath(format!(
+            "index '{}' has a column that reads {:?}, which does not read back as itself from its text '{path}': \
+             the registry records a path as its text, which carries no empty name, nor one holding a '/', '[' or ']'",
+            self.name,
+            path.segments(),
+        )))
+    }
+
     /// Appends the registry encoding of this definition to `buf`.
     pub(crate) fn encode(&self, buf: &mut Vec<u8>) {
         codec::put_bytes(buf, self.name.as_bytes());
@@ -301,6 +317,28 @@ mod tests {
             IndexDef::decode(&mut Reader::new(&buf)),
             Err(AdbError::Corrupt(_))
         ));
+    }
+
+    #[test]
+    fn a_definition_is_recordable_unless_a_column_reads_a_path_that_does_not_read_back_from_its_text() {
+        assert!(by_email(true).check_recordable().is_ok());
+
+        let total = IndexColumn::asc(VPath::root().child_name("total"));
+        let slashed = total.clone().with_alias(VPath::root().child_name("sum/x"));
+        let def = IndexDef::new(
+            String::from("by_total"),
+            String::from("tallies/*"),
+            vec![IndexColumn::desc(VPath::root().child_name("city")), slashed],
+            false,
+        );
+
+        // Refused with `InvalidPath`, whose text begins with `invalid path`.
+        assert_eq!(
+            def.check_recordable().unwrap_err().to_string(),
+            "invalid path: index 'by_total' has a column that reads [Name(\"sum/x\")], which does not read back as \
+             itself from its text 'sum/x': the registry records a path as its text, \
+             which carries no empty name, nor one holding a '/', '[' or ']'"
+        );
     }
 
     #[test]

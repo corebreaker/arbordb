@@ -9,10 +9,12 @@ use syn::{spanned::Spanned, parse_quote, Attribute, Error, LitStr, Path, Result 
 /// Parsed field attributes.
 #[derive(Default)]
 pub(crate) struct FieldAttrs {
-    /// An explicit stored name, overriding the container's `rename_all`.
+    /// An explicit stored name, overriding the container's `rename_all`:
+    /// one that a path carries as one name (see `fields::names_carried`).
     rename:        Option<LitStr>,
     /// Extra names accepted on load, in declaration order. The stored name is
     /// always the primary one; aliases are load-only.
+    /// Each is one that a path carries as one name (see `fields::names_carried`).
     aliases:       Vec<LitStr>,
     /// Never store or load this field; load produces the default.
     skip:          bool,
@@ -136,8 +138,8 @@ impl FieldAttrs {
     }
 
     /// The explicit stored name (`rename = "..."`), if set.
-    pub(crate) fn rename(&self) -> Option<String> {
-        self.rename.as_ref().map(LitStr::value)
+    pub(crate) fn rename(&self) -> Option<&LitStr> {
+        self.rename.as_ref()
     }
 
     /// Extra names accepted on load, in declaration order.

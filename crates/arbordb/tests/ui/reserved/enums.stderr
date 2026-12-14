@@ -1,0 +1,47 @@
+error: the tag is stored at ".", which a path cannot carry as one name: a path takes `.` for a step to the vnode itself
+  --> tests/ui/reserved/enums.rs:10:15
+   |
+10 | #[arbor(tag = ".")]
+   |               ^^^
+
+error: the tag is stored at "", which a path cannot carry as one name: the text of a path holds no empty name
+  --> tests/ui/reserved/enums.rs:17:15
+   |
+17 | #[arbor(tag = "", content = "..")]
+   |               ^^
+
+error: the content is stored at "..", which a path cannot carry as one name: a path takes `..` for a step to the parent vnode
+  --> tests/ui/reserved/enums.rs:17:29
+   |
+17 | #[arbor(tag = "", content = "..")]
+   |                             ^^^^
+
+error: variant `Up` is stored at "..", which a path cannot carry as one name: a path takes `..` for a step to the parent vnode
+  --> tests/ui/reserved/enums.rs:25:22
+   |
+25 |     #[arbor(rename = "..")]
+   |                      ^^^^
+
+error: variant `Slashed` is stored at "a/b", which a path cannot carry as one name: the text of a path ends a name at a `/`
+  --> tests/ui/reserved/enums.rs:27:22
+   |
+27 |     #[arbor(rename = "a/b", alias = "[0]")]
+   |                      ^^^^^
+
+error: variant `Slashed` has the alias "[0]", which a path cannot carry as one name: the text of a path reads `[` and `]` around a list index
+  --> tests/ui/reserved/enums.rs:27:37
+   |
+27 |     #[arbor(rename = "a/b", alias = "[0]")]
+   |                                     ^^^^^
+
+error: variant `Here` has the alias ".", which a path cannot carry as one name: a path takes `.` for a step to the vnode itself
+  --> tests/ui/reserved/enums.rs:29:21
+   |
+29 |     #[arbor(alias = ".")]
+   |                     ^^^
+
+error: variant `Unit` is stored at "end]", which a path cannot carry as one name: the text of a path reads `[` and `]` around a list index
+  --> tests/ui/reserved/enums.rs:31:22
+   |
+31 |     #[arbor(rename = "end]")]
+   |                      ^^^^^^

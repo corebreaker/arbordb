@@ -7,11 +7,13 @@ use syn::{Attribute, LitStr, Result as SynResult};
 /// Parsed variant attributes.
 #[derive(Default)]
 pub(crate) struct VariantAttrs {
-    /// An explicit stored tag, overriding the container's `rename_all`.
-    rename:  Option<String>,
+    /// An explicit stored tag, overriding the container's `rename_all`:
+    /// under external tagging, one that a path carries as one name (see `enums::expand`).
+    rename:  Option<LitStr>,
     /// Extra tags accepted on load, in declaration order. The stored tag is
     /// always the primary one; aliases are load-only.
-    aliases: Vec<String>,
+    /// Under external tagging, each is one that a path carries as one name (see `enums::expand`).
+    aliases: Vec<LitStr>,
     /// Catch-all: an otherwise-unknown tag loads as this (unit) variant.
     other:   bool,
 }
@@ -32,15 +34,13 @@ impl VariantAttrs {
                 keys.give(&meta.path)?;
 
                 if meta.path.is_ident("rename") {
-                    let lit: LitStr = meta.value()?.parse()?;
-                    out.rename = Some(lit.value());
+                    out.rename = Some(meta.value()?.parse::<LitStr>()?);
 
                     return Ok(());
                 }
 
                 if meta.path.is_ident("alias") {
-                    let lit: LitStr = meta.value()?.parse()?;
-                    out.aliases.push(lit.value());
+                    out.aliases.push(meta.value()?.parse::<LitStr>()?);
 
                     return Ok(());
                 }
@@ -61,12 +61,12 @@ impl VariantAttrs {
     }
 
     /// The explicit stored tag (`rename = "..."`), if set.
-    pub(crate) fn rename(&self) -> Option<&str> {
-        self.rename.as_deref()
+    pub(crate) fn rename(&self) -> Option<&LitStr> {
+        self.rename.as_ref()
     }
 
     /// Extra tags accepted on load, in declaration order.
-    pub(crate) fn aliases(&self) -> &[String] {
+    pub(crate) fn aliases(&self) -> &[LitStr] {
         &self.aliases
     }
 

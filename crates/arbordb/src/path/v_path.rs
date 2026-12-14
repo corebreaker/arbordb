@@ -62,7 +62,11 @@ impl VPath {
         self.segments.last()
     }
 
-    /// Appends a named segment.
+    /// Appends a named segment: `.` is a no-op, and `..` drops the preceding segment, if any.
+    /// Any other name is kept whole, as one segment, even one that the text of a path cannot carry as one name:
+    /// the empty name, or one that holds a `/`, a `[` or a `]`, which the text reads as the end of a name,
+    /// or as the bounds of a list index. The text of such a path (its [`Display`]) reads back as another path,
+    /// or as none.
     pub fn push_name(&mut self, name: impl AsRef<str>) {
         match name.as_ref() {
             "." => {}
@@ -78,7 +82,7 @@ impl VPath {
         self.segments.push(Segment::Index(index));
     }
 
-    /// Returns a copy of this path with a named segment appended.
+    /// Returns a copy of this path with a named segment appended, as [`push_name`](Self::push_name) appends it.
     pub fn child_name(&self, name: impl AsRef<str>) -> Self {
         let mut path = self.clone();
         path.push_name(name);
@@ -390,6 +394,29 @@ mod tests {
     #[test]
     fn parse_rejects_an_index_that_is_not_a_number() {
         assert!(matches!(VPath::parse("t[x]"), Err(AdbError::InvalidPath(_))));
+    }
+
+    #[test]
+    fn push_name_keeps_whole_a_name_that_the_text_of_a_path_cannot_carry() {
+        // The empty name reads back as the root, or as no path at all past the first segment.
+        assert_eq!(VPath::root().child_name("").segments(), &[Segment::Name("".into())]);
+        assert!(
+            VPath::parse(&VPath::root().child_name("").to_string())
+                .unwrap()
+                .is_root()
+        );
+        assert!(VPath::parse(&VPath::parse("a").unwrap().child_name("").to_string()).is_err());
+
+        // A `/` ends a name, a `[` opens a list index, and a `]` alone is refused.
+        let read_back = |name: &str| VPath::parse(&VPath::root().child_name(name).to_string());
+
+        assert_eq!(read_back("a/b").unwrap(), VPath::parse("a/b").unwrap());
+        assert_eq!(
+            read_back("t[0]").unwrap().segments(),
+            &[Segment::Name("t".into()), Segment::Index(0)]
+        );
+        assert!(read_back("a]").is_err());
+        assert!(read_back("a[").is_err());
     }
 
     #[test]

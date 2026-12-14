@@ -26,6 +26,12 @@ const ALIASED: u8 = 0x80;
 /// so that such a value is indexed under the value it loads with, rather than under `Null`.
 /// It never reads the field's `default`, though, which the type falls back to where the value misses the field:
 /// such a value is indexed under `Null` (see the [module docs](crate::index#defaults)).
+///
+/// The registry records the path of a column, and each of its aliases, as its text,
+/// which carries no empty name, nor one that holds a `/`, a `[` or a `]`:
+/// [`VPath::child_name`] takes such a name as it comes, but its text would read back as another path, or as none.
+/// A table refuses to create an index with a column that reads such a path
+/// ([`InvalidPath`](crate::AdbError::InvalidPath)).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct IndexColumn {
     /// Path of the column value, relative to a matched entity.
@@ -86,6 +92,15 @@ impl IndexColumn {
     /// The paths the column reads in turn, until a vnode stands at one: its path, then each of its aliases.
     pub(crate) fn paths(&self) -> impl Iterator<Item = &VPath> {
         iter::once(&self.path).chain(&self.aliases)
+    }
+
+    /// The first of the paths the column reads ([`paths`](Self::paths)) that the registry cannot record, if any:
+    /// one that would not read back as itself from the text that [`encode`](Self::encode) records it as.
+    /// [`VPath::child_name`] keeps a name as it comes, but the text of a path carries no empty name,
+    /// and reads a `/`, a `[` or a `]` as the end of a name, or as the bounds of a list index.
+    pub(super) fn unrecordable(&self) -> Option<&VPath> {
+        self.paths()
+            .find(|path| !VPath::parse(&path.to_string()).is_ok_and(|read| read == **path))
     }
 
     /// Appends the registry encoding of this column to `buf`:
@@ -209,6 +224,33 @@ mod tests {
         let mut r = Reader::new(&buf);
         IndexColumn::skip(&mut r).unwrap();
         assert!(r.u8().is_err(), "the whole column is skipped");
+    }
+
+    #[test]
+    fn a_column_is_unrecordable_at_the_first_path_that_does_not_read_back_from_its_text() {
+        // Its text carries any name that holds none of `/`, `[` and `]`, dots included, and any list index.
+        let carried = IndexColumn::asc(VPath::parse("stats/.hidden/.../a.b[2]").unwrap())
+            .with_alias(VPath::root())
+            .with_alias(VPath::parse("[0]/x[1][2]").unwrap());
+
+        assert_eq!(carried.unrecordable(), None);
+
+        // `child_name` keeps any other name whole, which its text would read back as another path, or as none.
+        for name in ["", "size/bytes", "tags[0]", "size]", "size["] {
+            let path = at("stats").child_name(name);
+            assert_ne!(VPath::parse(&path.to_string()).ok(), Some(path.clone()), "{name:?}");
+
+            assert_eq!(IndexColumn::desc(path.clone()).unrecordable(), Some(&path), "{name:?}");
+
+            let aliased = IndexColumn::asc(at("total"))
+                .with_alias(at("sum"))
+                .with_alias(path.clone());
+            assert_eq!(aliased.unrecordable(), Some(&path), "{name:?}");
+        }
+
+        // The first such path is reported: the column's own, then its aliases in order.
+        let column = IndexColumn::asc(at("a/b")).with_alias(at("c]"));
+        assert_eq!(column.unrecordable(), Some(&at("a/b")));
     }
 
     #[test]
