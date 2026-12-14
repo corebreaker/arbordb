@@ -82,6 +82,8 @@ which is why a value's identity follows its key, not its location.
 
 A file's value is **never shredded** — it is one blob. Navigation *inside* a value, down to a scalar,
 uses a `VPath` (`home/city`, `tags[2]`), read zero-copy over the blob.
+A map (`BTreeMap<String, T>`) takes any key: its accessors, its `store` and its `load` reach an entry at its key whole,
+`.` and `..` included, which the text of a path and `VPath::child_name` take for steps.
 
 ---
 
@@ -241,7 +243,8 @@ An `IndexDef` built by hand can still index a field of a flattened struct, at th
 and gives a column its aliases with `IndexColumn::with_alias`.
 The registry records the path of each column, and each of its aliases, as its text:
 a table refuses to create an index whose column reads a name that this text cannot carry (`AdbError::InvalidPath`),
-an empty one, or one with a `/`, a `[` or a `]`, which `VPath::child_name` takes as it comes.
+an empty one, or one with a `/`, a `[` or a `]`, which `VPath::child_name` takes as it comes,
+or the name `.` or `..`, which the path of the entry of a map at such a key holds.
 
 The encoding is order-preserving across types, byte lengths and sign,
 so a prefix on a composite index returns every match ordered by the trailing columns,

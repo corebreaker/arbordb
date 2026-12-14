@@ -113,6 +113,8 @@ The root is `AKey::ROOT`. A file's value is never shredded — it is one blob. r
   (load parent dir blob → binary-search the name → child `AKey` → repeat), amortized by the caches.
 - `VPath` — an intra-value path (`Name` + `Index [i]` segments) that navigates WITHIN a file's `Value` to a `Scalar`.
   It is the successor to StratoDb's `SPath`.
+  `child_name` takes `.` and `..` for steps; a map reaches each entry at its key whole, through `child_key`,
+  `.` and `..` included (see the invariant on keys below).
 
 **Filesystem API + caching.** Public ops `ls` / `mv` (relink, O(1), identity preserved) /
 `cp` (deep copy under fresh AKeys) / `mkdir` / `rm` (cascade), plus value ops `store` / `load` / `get` / `kind`.
@@ -201,7 +203,8 @@ so that a unique index, whose `Null`s are distinct by default, holds any number 
 where the default would make them collide.
 The registry records the path of each column, and each of its aliases, as its text:
 `create_index` refuses (`InvalidPath`) a column of an `IndexDef` built by hand that would not read back as itself
-(`IndexDef::check_recordable`), as a name that `child_name` keeps whole, though its text cannot carry it.
+(`IndexDef::check_recordable`), as a name that `child_name` keeps whole, or a key `.` or `..` of a map,
+which the path of its entry holds, though its text cannot carry it.
 
 **Export (JSON/YAML).** A read-only, hand-written renderer (the `export` module — no external JSON/YAML crate,
 mirroring the hand-rolled codec) turns a stored value into text.
@@ -243,6 +246,12 @@ Deferred to the end: the benchmark-comparison tool.
   StratoDb's dropped flat `SPath→Skey` index blew up on list-index shifts;
   ArborDb has no positional index at the FS level (lists live only inside files, addressed by `VPath`),
   so that pitfall cannot recur.
+- **A key is data, never a step.** A name that the value holds, rather than the type declares — a key of a map —
+  reaches its vnode through `VPath::child_key`, which keeps it whole, whatever it is.
+  `child_name` takes `.` and `..` for steps, to the vnode itself and to its parent:
+  through it, a `remove` at the key `..` of a map in a field would drop the whole value, and report success.
+  The text of such a path reads back as another path, as it does for a name with a `/`, a `[` or a `]`:
+  only the index registry, which records a column as its text, needs to refuse one (`IndexDef::check_recordable`).
 - **Caches are generation-keyed; writers never use them.**
   A read snapshot's `(begin_read, generation)` is captured atomically
   against a commit's `(commit, generation bump)` via the `version_lock`,

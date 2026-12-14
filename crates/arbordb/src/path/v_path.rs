@@ -18,6 +18,10 @@ use std::{
 /// Object fields are named (`a/b`); list elements are indexed (`a/t[5]`). It is
 /// the intra-value navigation path — the counterpart of an
 /// [`APath`](super::APath), which addresses a whole value and carries no index.
+///
+/// The path of an entry of a [`Map`](crate::data::Map) holds its key whole, as one name, whatever the key:
+/// `.` and `..` included, which [`push_name`](Self::push_name) takes for steps, as the text of a path does.
+/// The text of such a path (its [`Display`]) reads back as another path, or as none.
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct VPath {
     /// The path's segments (named fields and list indices), from root to leaf.
@@ -86,6 +90,17 @@ impl VPath {
     pub fn child_name(&self, name: impl AsRef<str>) -> Self {
         let mut path = self.clone();
         path.push_name(name);
+        path
+    }
+
+    /// Returns a copy of this path with a named segment appended that holds `key` whole, as one name:
+    /// the path of the entry of a map at that key.
+    /// A key is data, any string: unlike [`child_name`](Self::child_name), it takes none for a step,
+    /// `.` and `..` included, at which a map would reach itself and the vnode that holds it.
+    /// The text of such a path (its [`Display`]) reads back as another path, or as none.
+    pub(crate) fn child_key(&self, key: impl AsRef<str>) -> Self {
+        let mut path = self.clone();
+        path.segments.push(Segment::Name(key.as_ref().into()));
         path
     }
 
@@ -417,6 +432,28 @@ mod tests {
         );
         assert!(read_back("a]").is_err());
         assert!(read_back("a[").is_err());
+    }
+
+    #[test]
+    fn child_key_keeps_any_key_whole_as_one_name_even_a_step() {
+        let tags = VPath::parse("tags").unwrap();
+
+        for key in [".", "..", "", "a/b", "t[0]", "a"] {
+            assert_eq!(
+                tags.child_key(key).segments(),
+                &[Segment::Name("tags".into()), Segment::Name(key.into())],
+                "{key:?}"
+            );
+        }
+
+        // `child_name` takes `.` for the path itself, and `..` for its parent.
+        assert_eq!(tags.child_name("."), tags);
+        assert!(tags.child_name("..").is_root());
+
+        // The text of the path of such a key reads back as another path, or as none.
+        assert_eq!(VPath::parse(&tags.child_key(".").to_string()).unwrap(), tags);
+        assert!(VPath::parse(&tags.child_key("..").to_string()).unwrap().is_root());
+        assert!(VPath::parse(&VPath::root().child_key("..").to_string()).is_err());
     }
 
     #[test]
