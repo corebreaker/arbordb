@@ -124,6 +124,8 @@ impl Table {
     /// It fails with [`SchemaMismatch`](AdbError::SchemaMismatch), and registers nothing,
     /// if two columns read one path, whatever their directions and aliases:
     /// wherever a vnode stands there, the later one would order nothing, and only key each entry by its value again.
+    /// It fails likewise if `def` has no column, since the index would key every entity by no value:
+    /// it would order none of them, and a unique one would admit a single entity, whatever its value.
     pub fn create_index(&self, def: &IndexDef) -> AdbResult<()> {
         let txn = self.inner.db().begin_write()?;
 
@@ -168,7 +170,7 @@ impl Table {
     /// counterpart of [`create_index`](Self::create_index): where it registers `def`,
     /// it refuses what `create_index` refuses, such as a column that reads a path the registry cannot record
     /// ([`InvalidPath`](AdbError::InvalidPath)),
-    /// or two columns at one path ([`SchemaMismatch`](AdbError::SchemaMismatch)).
+    /// or a definition with no column, or with two columns at one path ([`SchemaMismatch`](AdbError::SchemaMismatch)).
     pub fn ensure_index(&self, def: &IndexDef) -> AdbResult<()> {
         let txn = self.inner.db().begin_write()?;
 

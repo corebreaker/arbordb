@@ -11,7 +11,7 @@ use syn::{parse::ParseStream, punctuated::Punctuated, Error, LitStr, Token, Resu
 pub(crate) struct IndexAttr {
     /// The index name (`name = "..."`).
     name:               LitStr,
-    /// The sort-key columns, in declared order, each on a field of its own
+    /// The sort-key columns, in declared order, one at least, each on a field of its own
     /// (`indexed_impl` refuses one that names the field of an earlier one).
     columns:            Vec<ColumnSpec>,
     /// Whether the index is declared `unique`.
@@ -26,6 +26,7 @@ impl IndexAttr {
     /// content (`name = "x", columns(a), unique`).
     /// It takes each key once, every column in one `columns(...)`:
     /// one given twice is refused, pointing at the second ([`Keys`]).
+    /// It refuses an empty `columns()`, pointing at its key: the index would key every entity by no value.
     pub(crate) fn from_body(input: ParseStream) -> SynResult<Self> {
         let span = input.span();
         let items = Punctuated::<Item, Token![,]>::parse_terminated(input)?;
@@ -45,9 +46,9 @@ impl IndexAttr {
                     ..
                 } => name = Some(value),
                 Item::Columns {
+                    key,
                     value,
-                    ..
-                } => columns = Some(value),
+                } => columns = Some((key, value)),
                 Item::Unique {
                     nulls_not_distinct: value,
                     ..
@@ -59,11 +60,18 @@ impl IndexAttr {
         }
 
         let name = name.ok_or_else(|| Error::new(span, "index requires `name = \"...\"`"))?;
-        let columns = columns.ok_or_else(|| Error::new(span, "index requires `columns(...)`"))?;
+        let (key, columns) = columns.ok_or_else(|| Error::new(span, "index requires `columns(...)`"))?;
 
         if columns.is_empty() {
             // no-coverage:start — attribute-validation error (invalid input never compiles)
-            return Err(Error::new(span, "index requires at least one column"));
+            return Err(Error::new(
+                key.span(),
+                format!(
+                    "index \"{}\" has no column: it would key every entity by no value, ordering none of them, \
+                     and a unique one would admit a single entity, whatever its value",
+                    name.value(),
+                ),
+            ));
             // no-coverage:stop
         }
 

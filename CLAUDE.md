@@ -210,6 +210,9 @@ Each column of an index reads a path of its own: the derive refuses one that nam
 whatever their directions (`distinct_columns`), and `create_index` refuses (`SchemaMismatch`)
 an `IndexDef` built by hand with two columns at one path, whatever their aliases (`IndexDef::check_distinct_columns`):
 wherever a vnode stands there, the later column would order nothing, and only key each entry by its value again.
+An index has one column at least: the derive refuses an empty `columns()`, and `create_index` refuses (`SchemaMismatch`)
+an `IndexDef` built by hand with none (`IndexDef::check_has_columns`),
+which would key every entity by no value: a unique one would admit a single entity of its pattern.
 The registry records the path of each column, and each of its aliases, as its text:
 `create_index` refuses (`InvalidPath`) a column of an `IndexDef` built by hand that would not read back as itself
 (`IndexDef::check_recordable`), as a name that `child_name` keeps whole, or a key `.` or `..` of a map,

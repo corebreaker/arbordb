@@ -12,6 +12,10 @@
 //! Each column of an index reads a path of its own:
 //! a field named in two columns of one `index(...)` fails to compile (`tests/ui/index/repeated_columns.rs`),
 //! and a table refuses an `IndexDef` built by hand with two columns at one path.
+//!
+//! An index has one column at least:
+//! an `index(...)` whose `columns()` names none fails to compile (`tests/ui/index/no_columns.rs`),
+//! and a table refuses an `IndexDef` built by hand with none.
 
 #![cfg(feature = "derive")]
 
@@ -813,7 +817,7 @@ fn a_value_missing_a_field_loads_with_its_default_but_is_indexed_under_null() {
 }
 
 #[test]
-fn a_column_on_a_field_with_no_vnode_of_its_own_or_of_another_column_or_an_index_named_as_another_fails_to_compile() {
+fn an_index_with_no_column_or_named_as_another_or_a_column_on_a_field_with_no_vnode_or_named_twice_fails_to_compile() {
     trybuild::TestCases::new().compile_fail("tests/ui/index/*.rs");
 }
 
@@ -929,6 +933,49 @@ fn an_index_with_two_columns_at_one_path_is_refused_and_registers_nothing() {
 
     table.ensure_index(&by_email_twice).unwrap();
     assert_eq!(table.index_def("by_email").unwrap(), Some(by_email));
+}
+
+#[test]
+fn an_index_with_no_column_is_refused_and_registers_nothing() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let index = |name: &str, unique| IndexDef::new(String::from(name), String::from("members/*"), Vec::new(), unique);
+    let none = |message: &str| message.contains("has no column: it would key every entity by no value");
+
+    // Unique or not, it would key every member by no value: it would order none of them,
+    // and a unique one would admit a single member, whatever its age.
+    for unique in [false, true] {
+        let def = index("by_nothing", unique);
+
+        for refused in [table.create_index(&def), table.ensure_index(&def)] {
+            let refused = refused.unwrap_err();
+            assert!(
+                matches!(&refused, AdbError::SchemaMismatch(message) if none(message)),
+                "{refused}"
+            );
+        }
+
+        assert!(!table.has_index("by_nothing").unwrap());
+    }
+
+    // With nothing registered, a second member is stored, whatever its age.
+    let w = table.write().unwrap();
+    w.store("members/ann", &member("ann", 30)).unwrap();
+    w.store("members/bob", &member("bob", 40)).unwrap();
+    w.commit().unwrap();
+
+    // Under the name of an index already there, it is refused as such, rather than as another schema;
+    // `ensure_index` leaves the index there as it is, without a look at the definition.
+    table.create_index(&by_age("by_age", true)).unwrap();
+
+    let refused = table.create_index(&index("by_age", true)).unwrap_err();
+    assert!(
+        matches!(&refused, AdbError::SchemaMismatch(message) if none(message)),
+        "{refused}"
+    );
+
+    table.ensure_index(&index("by_age", true)).unwrap();
+    assert_eq!(table.index_def("by_age").unwrap(), Some(by_age("by_age", true)));
 }
 
 /// The shared index table, as the raw engine sees it.
@@ -1249,13 +1296,9 @@ fn a_null_entry_left_by_an_earlier_release_upgrades_in_place() {
 /// The `$metadata` key of the index registry.
 const REGISTRY: &str = "index_registry";
 
-/// Rewrites, in the index registry of the database file at `path`, the path `from` of a column as `to`,
-/// as a release that let two columns of an index read one path would have registered it:
-/// each path is recorded as its text, after its length.
-fn recast_column(path: &Path, from: &str, to: &str) {
-    let recorded = |text: &str| [&(text.len() as u32).to_be_bytes()[..], text.as_bytes()].concat();
-    let (from, to) = (recorded(from), recorded(to));
-
+/// Rewrites, in the index registry of the database file at `path`, the first run of bytes `from` as `to`,
+/// as a release that took a definition this one refuses would have registered it.
+fn recast_registry(path: &Path, from: &[u8], to: &[u8]) {
     let db = Database::open(path).unwrap();
     let txn = db.begin_write().unwrap();
     {
@@ -1263,10 +1306,19 @@ fn recast_column(path: &Path, from: &str, to: &str) {
         let mut registry = meta.get(REGISTRY).unwrap().unwrap().value().to_vec();
 
         let at = registry.windows(from.len()).position(|bytes| bytes == from).unwrap();
-        registry.splice(at..at + from.len(), to);
+        registry.splice(at..at + from.len(), to.iter().copied());
         meta.insert(REGISTRY, registry.as_slice()).unwrap();
     }
     txn.commit().unwrap();
+}
+
+/// Rewrites, in the index registry of the database file at `path`, the path `from` of a column as `to`,
+/// as a release that let two columns of an index read one path would have registered it:
+/// each path is recorded as its text, after its length.
+fn recast_column(path: &Path, from: &str, to: &str) {
+    let recorded = |text: &str| [&(text.len() as u32).to_be_bytes()[..], text.as_bytes()].concat();
+
+    recast_registry(path, &recorded(from), &recorded(to));
 }
 
 #[test]
@@ -1333,6 +1385,84 @@ fn an_index_registered_with_two_columns_at_one_path_stays_as_it_is_until_created
     assert_eq!(
         w.find::<Seat>("by_team_handle", &[eng()]).unwrap(),
         [seat("eng", Some("dev")), seat("eng", Some("lead"))],
+    );
+    w.commit().unwrap();
+}
+
+/// Rewrites, in the index registry of the database file at `path`, the one column of an index, ascending at `column`,
+/// as none, as a release that let an index have no column would have registered it:
+/// the count of its columns comes before them, each one its path, as its text after its length, then its direction.
+fn recast_without_columns(path: &Path, column: &str) {
+    /// The direction byte of an ascending column that reads no alias.
+    const ASC: u8 = 0;
+
+    let one = [
+        &1u32.to_be_bytes()[..],
+        &(column.len() as u32).to_be_bytes(),
+        column.as_bytes(),
+        &[ASC],
+    ]
+    .concat();
+
+    recast_registry(path, &one, &0u32.to_be_bytes());
+}
+
+#[test]
+fn an_index_registered_with_no_column_stays_as_it_is_until_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.redb");
+
+    {
+        let db = ArborDb::create(&path).unwrap();
+        let table = db.open_table("t").unwrap();
+        table.create_index(&by_age("by_age", true)).unwrap();
+    }
+
+    // `by_age` now has no column, as a release that took an `IndexDef` with none registered it.
+    recast_without_columns(&path, "age");
+
+    let db = ArborDb::open(&path).unwrap();
+    let table = db.open_table("t").unwrap();
+    let recast = table.index_def("by_age").unwrap().unwrap();
+    assert!(recast.columns().is_empty());
+
+    // It still keeps its entries, under no value: it admits a single member, whatever its age.
+    {
+        let w = table.write().unwrap();
+        w.store("members/ann", &member("ann", 30)).unwrap();
+        assert!(matches!(
+            w.store("members/bob", &member("bob", 40)),
+            Err(AdbError::UniqueViolation { .. }),
+        ));
+
+        assert_eq!(w.find::<Member>("by_age", &[]).unwrap(), [member("ann", 30)]);
+        w.commit().unwrap();
+    }
+
+    // Given its column again, it is another schema, which `create_index` refuses, and `ensure_index` keeps as it is;
+    // `create_index` refuses the definition it holds as such.
+    assert!(matches!(
+        table.create_index(&by_age("by_age", true)),
+        Err(AdbError::SchemaMismatch(message)) if message.contains("already exists with a different definition"),
+    ));
+
+    table.ensure_index(&by_age("by_age", true)).unwrap();
+    assert_eq!(table.index_def("by_age").unwrap(), Some(recast.clone()));
+
+    assert!(matches!(
+        table.create_index(&recast),
+        Err(AdbError::SchemaMismatch(message)) if message.contains("index 'by_age' has no column"),
+    ));
+
+    // Deleted and created with its column, it orders the members by age: a second one is no duplicate.
+    assert!(table.delete_index("by_age").unwrap());
+    table.create_index(&by_age("by_age", true)).unwrap();
+
+    let w = table.write().unwrap();
+    w.store("members/bob", &member("bob", 40)).unwrap();
+    assert_eq!(
+        w.find::<Member>("by_age", &[]).unwrap(),
+        [member("ann", 30), member("bob", 40)],
     );
     w.commit().unwrap();
 }

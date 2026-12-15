@@ -35,6 +35,8 @@ mod uniqueness {
 /// Each reads a path of its own: a table refuses to create an index with two columns at one path,
 /// whatever their directions and aliases ([`SchemaMismatch`](AdbError::SchemaMismatch)),
 /// since, wherever a vnode stands there, the later one would order nothing, and only key each entry by its value again.
+/// A table refuses as well an index with no column, which would key every entity by no value:
+/// it would order none of them, and a unique one would admit a single entity, whatever its value.
 /// A `unique` index rejects a second entity that produces the same column tuple.
 ///
 /// A column that finds no vnode, at its path nor at any of its aliases, or that finds a `Null` leaf
@@ -86,6 +88,23 @@ impl IndexDef {
             nulls: if self.unique { nulls } else { Nulls::Distinct },
             ..self
         }
+    }
+
+    /// Refuses a definition with no column, with [`SchemaMismatch`](AdbError::SchemaMismatch).
+    /// The index would key every entity of its pattern by no value: it would order none of them,
+    /// a query could give it no value, and a unique one would admit a single entity, whatever its value,
+    /// refusing every other one as a duplicate.
+    /// It is most likely a slip: a list of columns that a filter left empty, say.
+    pub(crate) fn check_has_columns(&self) -> AdbResult<()> {
+        if !self.columns.is_empty() {
+            return Ok(());
+        }
+
+        Err(AdbError::SchemaMismatch(format!(
+            "index '{}' has no column: it would key every entity by no value, ordering none of them, \
+             and a unique one would admit a single entity, whatever its value",
+            self.name,
+        )))
     }
 
     /// Refuses a definition that the registry cannot record, with [`InvalidPath`](AdbError::InvalidPath):
@@ -347,6 +366,26 @@ mod tests {
             IndexDef::decode(&mut Reader::new(&buf)),
             Err(AdbError::Corrupt(_))
         ));
+    }
+
+    #[test]
+    fn a_definition_with_no_column_is_refused_unique_or_not() {
+        let none = |unique| IndexDef::new(String::from("by_nothing"), String::from("users/*"), Vec::new(), unique);
+
+        // A single column is enough.
+        for unique in [false, true] {
+            assert!(by_email(unique).check_has_columns().is_ok());
+
+            let refused = none(unique).check_has_columns().unwrap_err();
+            assert!(matches!(refused, AdbError::SchemaMismatch(_)), "{refused}");
+        }
+
+        // Refused with `SchemaMismatch`, whose text begins with `schema mismatch`, naming the index.
+        assert_eq!(
+            none(true).check_has_columns().unwrap_err().to_string(),
+            "schema mismatch: index 'by_nothing' has no column: it would key every entity by no value, \
+             ordering none of them, and a unique one would admit a single entity, whatever its value"
+        );
     }
 
     #[test]

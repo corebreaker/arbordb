@@ -1,7 +1,7 @@
 //! Secondary indexes.
 //!
 //! An index is described by an [`IndexDef`] — a name, a path pattern selecting the
-//! indexed entities, sort columns ([`IndexColumn`], each with a [`Direction`]) and
+//! indexed entities, one or more sort columns ([`IndexColumn`], each with a [`Direction`]) and
 //! an optional uniqueness constraint — built by hand or declared on a type with
 //! `#[arbor(index(...))]` (see [`AIndexed`]). Creating one on a table
 //! ([`Table::create_index`](crate::Table::create_index)) back-fills it, every later

@@ -14,6 +14,12 @@ use std::{any::type_name, collections::BTreeSet};
 /// [`Nulls`](super::Nulls)).
 /// It takes each key once, every column in one `columns(...)`: a key given twice fails to compile.
 ///
+/// An index names one column at least: an empty `columns()` fails to compile,
+/// since the index would key every entity by no value: it would order none of them,
+/// and a unique one would admit a single entity, whatever its value.
+/// A table refuses to create an index whose [`IndexDef`], built by hand, has none
+/// ([`SchemaMismatch`](crate::AdbError::SchemaMismatch)).
+///
 /// Each index takes a name of its own, since a table registers one index per name:
 /// two `index(...)` of one name fail to compile, whatever their definitions.
 /// [`Table::create_indexes`](crate::Table::create_indexes) and [`Table::ensure_indexes`](crate::Table::ensure_indexes)
