@@ -1,6 +1,9 @@
 //! [`AIndexed`]: the secondary indexes a type declares.
 
 use super::IndexDef;
+use crate::error::{AdbError, AdbResult};
+
+use std::{any::type_name, collections::BTreeSet};
 
 /// A type that declares secondary indexes, via `#[derive(AData)]`'s
 /// `#[arbor(index(...))]` attributes.
@@ -10,6 +13,12 @@ use super::IndexDef;
 /// `unique(nulls-not-distinct)` makes its `Null`s compare equal (see
 /// [`Nulls`](super::Nulls)).
 /// It takes each key once, every column in one `columns(...)`: a key given twice fails to compile.
+///
+/// Each index takes a name of its own, since a table registers one index per name:
+/// two `index(...)` of one name fail to compile, whatever their definitions.
+/// [`Table::create_indexes`](crate::Table::create_indexes) and [`Table::ensure_indexes`](crate::Table::ensure_indexes)
+/// refuse an impl written by hand that declares two ([`SchemaMismatch`](crate::AdbError::SchemaMismatch)),
+/// before they register any.
 ///
 /// A column reads the field it names at the name at which the struct stores it,
 /// else at the first of the field's aliases present, as `load` reads the field
@@ -29,7 +38,7 @@ use super::IndexDef;
 /// [`IndexDef`]s. The two compose: the type says *what* to index, the caller says
 /// *which* entities.
 pub trait AIndexed {
-    /// The indexes declared on this type, each scoped to `pattern`.
+    /// The indexes declared on this type, each scoped to `pattern`, and each under a name of its own.
     ///
     /// `pattern` is a slash-separated **path pattern** (over access paths) naming
     /// which nodes are the indexed *entities* — the records the index sorts, and
@@ -47,4 +56,25 @@ pub trait AIndexed {
     /// `#[arbor(index(...))]` attributes; `pattern` is the one thing supplied at
     /// call time — the type says *what* to index, the caller says *which* nodes.
     fn index_defs(pattern: &str) -> Vec<IndexDef>;
+}
+
+/// The indexes that `T` declares, each scoped to `pattern`, checked before a table registers any of them:
+/// it fails with [`SchemaMismatch`](AdbError::SchemaMismatch) if two of them take one name,
+/// since a table registers one index per name, and would keep the first one alone.
+/// The derive refuses them at compile time: only an impl written by hand can declare them.
+pub(crate) fn declared_indexes<T: AIndexed>(pattern: &str) -> AdbResult<Vec<IndexDef>> {
+    let defs = T::index_defs(pattern);
+    let mut names = BTreeSet::new();
+
+    for def in &defs {
+        if !names.insert(def.name()) {
+            return Err(AdbError::SchemaMismatch(format!(
+                "index '{name}' is declared twice by '{ty}': a table registers one index per name",
+                name = def.name(),
+                ty = type_name::<T>(),
+            )));
+        }
+    }
+
+    Ok(defs)
 }

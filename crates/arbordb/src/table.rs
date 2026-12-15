@@ -5,7 +5,7 @@ use crate::{
     db::DbInner,
     engine::{self, INDEX_TABLE, META_TABLE},
     error::{AdbError, AdbResult},
-    index::{maintenance, registry, requirement, AIndexed, IndexDef},
+    index::{declared_indexes, maintenance, registry, requirement, AIndexed, IndexDef},
     path::APath,
     txn::{ReadTxn, WriteTxn},
 };
@@ -146,8 +146,12 @@ impl Table {
     /// access path where `*` matches any single child and every other segment
     /// matches literally (`users/*` indexes every direct child of `users`). It is
     /// not recursive, and the empty string `""` scopes the index to the table root.
+    ///
+    /// It fails with [`SchemaMismatch`](AdbError::SchemaMismatch), and registers nothing,
+    /// if `T` declares two indexes of one name, since a table registers one index per name:
+    /// the derive refuses them at compile time, so only an [`AIndexed`] impl written by hand can declare them.
     pub fn create_indexes<T: AIndexed>(&self, pattern: &str) -> AdbResult<()> {
-        for def in T::index_defs(pattern) {
+        for def in declared_indexes::<T>(pattern)? {
             self.create_index(&def)?;
         }
 
@@ -179,8 +183,12 @@ impl Table {
     /// Ensures every index that `T` declares exists here, scoping each to `pattern`.
     /// The idempotent-by-name counterpart of
     /// [`create_indexes`](Self::create_indexes).
+    ///
+    /// It fails with [`SchemaMismatch`](AdbError::SchemaMismatch), and registers nothing,
+    /// if `T` declares two indexes of one name, rather than take the first one for the second:
+    /// the derive refuses them at compile time, so only an [`AIndexed`] impl written by hand can declare them.
     pub fn ensure_indexes<T: AIndexed>(&self, pattern: &str) -> AdbResult<()> {
-        for def in T::index_defs(pattern) {
+        for def in declared_indexes::<T>(pattern)? {
             self.ensure_index(&def)?;
         }
 

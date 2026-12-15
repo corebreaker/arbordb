@@ -39,7 +39,8 @@ pub(crate) struct ContainerAttrs {
     /// `bound = "..."`: custom `where` predicates replacing the default `T: AData`
     /// on a generic type.
     bound:                 Option<Bounds>,
-    /// `index(...)` declarations (repeatable), each a secondary index on this type.
+    /// `index(...)` declarations (repeatable), each a secondary index on this type,
+    /// under a name of its own (`index::indexed_impl` refuses one named as an earlier one is).
     indexes:               Vec<IndexAttr>,
     /// The keys, as written, of the attributes above that describe how the type itself is stored, or indexed
     /// ([`LAYOUT_KEYS`]), in declaration order.

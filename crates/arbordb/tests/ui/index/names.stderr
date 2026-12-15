@@ -1,0 +1,23 @@
+error: index "by_key" is already declared on `Contact`: a table registers one index per name, so this one would never be registered
+  --> tests/ui/index/names.rs:12:22
+   |
+12 | #[arbor(index(name = "by_key", columns(phone), unique))]
+   |                      ^^^^^^^^
+
+error: index "by_email" is already declared on `Copied`: a table registers one index per name, so this one would never be registered
+  --> tests/ui/index/names.rs:20:64
+   |
+20 | #[arbor(index(name = "by_email", columns(email)), index(name = "by_email", columns(email)))]
+   |                                                                ^^^^^^^^^^
+
+error: index "by_age" is already declared on `Resident`: a table registers one index per name, so this one would never be registered
+  --> tests/ui/index/names.rs:30:22
+   |
+30 | #[arbor(index(name = r"by_age", columns(age desc)))]
+   |                      ^^^^^^^^^
+
+error: index "by_age" is already declared on `Resident`: a table registers one index per name, so this one would never be registered
+  --> tests/ui/index/names.rs:32:22
+   |
+32 | #[arbor(index(name = "by_age", columns(city, age), unique))]
+   |                      ^^^^^^^^

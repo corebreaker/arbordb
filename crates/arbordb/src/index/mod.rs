@@ -62,7 +62,7 @@ pub(crate) mod registry;
 pub(crate) mod requirement;
 pub(crate) mod scan;
 
-pub(crate) use self::{id::IndexId, journal::IndexJournal, pattern::Pattern};
+pub(crate) use self::{id::IndexId, indexed::declared_indexes, journal::IndexJournal, pattern::Pattern};
 
 pub use self::{
     definitions::{Direction, IndexColumn, IndexDef, Nulls},

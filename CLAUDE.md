@@ -193,6 +193,9 @@ The accessor still exposes the value's `AKey` and its `VPath` base for identity.
 order-preserving key encoding, pattern scope, query builder, back-fill — as in StratoDb,
 but a scope is a pattern over APaths, a column is a `VPath` into each value,
 and an index entry's entity identity is the value's `AKey`.
+A table registers one index per name: the derive refuses two `index(...)` of one name on a type,
+and `create_indexes` / `ensure_indexes` refuse (`SchemaMismatch`) an `AIndexed` impl written by hand that declares two,
+before they register any of its indexes (`index::declared_indexes`).
 A column of a derived index names a field that the struct stores at its name:
 the derive refuses one that `skip` or `skip_store` never stores, or a flattened one,
 since the index would hold every entity under `Null`.

@@ -4,17 +4,23 @@
 //! else at the first of the field's aliases present, as `load` reads it:
 //! one that names a field with no vnode of its own fails to compile (the cases under `tests/ui/index`).
 //! It never reads the field's `default`: a value that misses the field loads with it, but is indexed under `Null`.
+//!
+//! Each index of a type takes a name of its own, since a table registers one index per name:
+//! two `index(...)` of one name fail to compile (`tests/ui/index/names.rs`),
+//! and a type whose `AIndexed` impl, written by hand, declares two is refused before any of its indexes is registered.
 
 #![cfg(feature = "derive")]
 
 use arbordb::{
     data::Scalar,
-    index::{IndexColumn, IndexDef, Nulls},
+    index::{AIndexed, IndexColumn, IndexDef, Nulls},
     path::VPath,
     txn::WriteTxn,
     AData,
     AdbError,
+    AdbResult,
     ArborDb,
+    Table,
     Value,
 };
 
@@ -803,8 +809,54 @@ fn a_value_missing_a_field_loads_with_its_default_but_is_indexed_under_null() {
 }
 
 #[test]
-fn a_column_on_a_field_with_no_vnode_of_its_own_fails_to_compile() {
+fn a_column_on_a_field_with_no_vnode_of_its_own_or_an_index_named_as_another_fails_to_compile() {
     trybuild::TestCases::new().compile_fail("tests/ui/index/*.rs");
+}
+
+/// A contact whose `AIndexed` impl, written by hand, declares an index named `by_name`,
+/// then two named `by_key`: the first one over `email`, the second one, unique, over `phone`,
+/// which the derive refuses at compile time (`tests/ui/index/names.rs`).
+struct Doubled;
+
+impl AIndexed for Doubled {
+    fn index_defs(pattern: &str) -> Vec<IndexDef> {
+        let index = |name: &str, column: &str, unique| {
+            IndexDef::new(
+                String::from(name),
+                String::from(pattern),
+                vec![IndexColumn::asc(VPath::root().child_name(column))],
+                unique,
+            )
+        };
+
+        vec![
+            index("by_name", "name", false),
+            index("by_key", "email", false),
+            index("by_key", "phone", true),
+        ]
+    }
+}
+
+#[test]
+fn a_type_that_declares_two_indexes_of_one_name_is_refused_before_any_of_its_indexes_is_registered() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let registrations: [fn(&Table, &str) -> AdbResult<()>; 2] =
+        [Table::create_indexes::<Doubled>, Table::ensure_indexes::<Doubled>];
+
+    // Neither registers the first `by_key` before it meets the second one, to refuse it (`create_indexes`)
+    // or to take the first one for it, and leave the unique one unregistered (`ensure_indexes`):
+    // each refuses the type, naming the index, and leaves the table without any index of it.
+    for register in registrations {
+        let refused = register(&table, "contacts/*").unwrap_err();
+
+        assert!(
+            matches!(&refused, AdbError::SchemaMismatch(message) if message.contains("'by_key' is declared twice")),
+            "{refused}",
+        );
+        assert!(!table.has_index("by_name").unwrap());
+        assert!(!table.has_index("by_key").unwrap());
+    }
 }
 
 /// The shared index table, as the raw engine sees it.
