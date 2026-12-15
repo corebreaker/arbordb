@@ -290,21 +290,22 @@ impl Table {
 
         let txn = self.inner.db().begin_write()?;
 
-        let mut removed = 0;
-        for name in names {
-            // Drop the registry record first; the recovered entry carries the id the
-            // physical purge below needs.
-            let entry = {
-                let mut meta = txn.open_table(META_TABLE)?;
-                registry::delete(&mut meta, &self.name, name)?
-            };
+        let removed = {
+            let mut meta = txn.open_table(META_TABLE)?;
+            let mut removed = 0;
 
-            if let Some(entry) = entry {
-                let mut index = txn.open_table(INDEX_TABLE)?;
-                maintenance::delete_all(&mut index, &entry)?;
-                removed += 1;
+            for name in names {
+                // Drop the registry record first; the recovered entry carries the id the physical purge below needs.
+                // The index table opens only for an index to purge, so that a database with none gains no `$index`.
+                if let Some(entry) = registry::delete(&mut meta, &self.name, name)? {
+                    let mut index = txn.open_table(INDEX_TABLE)?;
+                    maintenance::delete_all(&mut index, &entry)?;
+                    removed += 1;
+                }
             }
-        }
+
+            removed
+        };
 
         txn.commit()?;
 
