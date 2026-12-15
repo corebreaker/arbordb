@@ -9,6 +9,10 @@
 //! two `index(...)` of one name fail to compile (`tests/ui/index/names.rs`),
 //! and a type whose `AIndexed` impl, written by hand, declares two is refused before any of its indexes is registered.
 //!
+//! The indexes of a type are registered in one transaction:
+//! a call that fails on one of them, at its registration or at its back-fill, registers none of them,
+//! nor records the features that the database would require with them.
+//!
 //! Each column of an index reads a path of its own:
 //! a field named in two columns of one `index(...)` fails to compile (`tests/ui/index/repeated_columns.rs`),
 //! and a table refuses an `IndexDef` built by hand with two columns at one path.
@@ -865,6 +869,161 @@ fn a_type_that_declares_two_indexes_of_one_name_is_refused_before_any_of_its_ind
         assert!(!table.has_index("by_name").unwrap());
         assert!(!table.has_index("by_key").unwrap());
     }
+}
+
+/// A caller whose first index reads its email, at the alias `mail` too, so that the database records
+/// that it requires `index-column-aliases` once it registers the index,
+/// and whose second one, unique, reads its phone, which two callers may share.
+#[derive(AData, Debug, Clone, PartialEq)]
+#[arbor(index(name = "by_email", columns(email)))]
+#[arbor(index(name = "by_phone", columns(phone), unique))]
+struct Caller {
+    #[arbor(alias = "mail")]
+    email: String,
+    phone: String,
+}
+
+fn caller(email: &str, phone: &str) -> Caller {
+    Caller {
+        email: email.into(),
+        phone: phone.into(),
+    }
+}
+
+/// The calls that register every index that `Caller` declares.
+const CALLER_REGISTRATIONS: [fn(&Table, &str) -> AdbResult<()>; 2] =
+    [Table::create_indexes::<Caller>, Table::ensure_indexes::<Caller>];
+
+#[test]
+fn a_type_whose_index_fails_to_back_fill_registers_none_of_its_indexes_nor_their_requirements() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.redb");
+    let ann = caller("ann@example.io", "555-0100");
+
+    {
+        let db = ArborDb::create(&path).unwrap();
+        let table = db.open_table("t").unwrap();
+
+        // Two callers share a phone, which the unique index refuses.
+        let w = table.write().unwrap();
+        w.store("callers/ann", &ann).unwrap();
+        w.store("callers/bob", &caller("bob@example.io", "555-0100")).unwrap();
+        w.commit().unwrap();
+
+        // Each call fails on the second index, and takes back the first one, registered and back-filled before it.
+        for register in CALLER_REGISTRATIONS {
+            let refused = register(&table, "callers/*").unwrap_err();
+
+            assert!(
+                matches!(&refused, AdbError::UniqueViolation { index } if index == "by_phone"),
+                "{refused}"
+            );
+            assert!(!table.has_index("by_email").unwrap());
+            assert!(!table.has_index("by_phone").unwrap());
+        }
+    }
+
+    // Nor does either call leave the requirement that the registration of the first one records:
+    // ArborDb 1.0.0 still opens the database.
+    assert!(required_features(&path).is_empty());
+
+    // Once the cause is gone, a call registers both, with the requirement.
+    let bob = caller("bob@example.io", "555-0199");
+
+    {
+        let db = ArborDb::open(&path).unwrap();
+        let table = db.open_table("t").unwrap();
+
+        let w = table.write().unwrap();
+        w.store("callers/bob", &bob).unwrap();
+        w.commit().unwrap();
+
+        table.create_indexes::<Caller>("callers/*").unwrap();
+
+        let r = table.read().unwrap();
+        assert_eq!(r.find::<Caller>("by_phone", &[]).unwrap(), [ann, bob.clone()]);
+        assert_eq!(r.find::<Caller>("by_email", &[email("bob@example.io")]).unwrap(), [bob]);
+    }
+
+    assert_eq!(required_features(&path), [INDEX_COLUMN_ALIASES]);
+}
+
+#[test]
+fn a_call_that_fails_leaves_the_indexes_it_found_as_they_are() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let ann = caller("ann@example.io", "555-0100");
+    let bob = caller("bob@example.io", "555-0100");
+
+    let w = table.write().unwrap();
+    w.store("callers/ann", &ann).unwrap();
+    w.store("callers/bob", &bob).unwrap();
+    w.commit().unwrap();
+
+    // The first index of the type is there before the call, which takes back only what it registers.
+    table.create_index(&Caller::index_defs("callers/*")[0]).unwrap();
+
+    for register in CALLER_REGISTRATIONS {
+        let refused = register(&table, "callers/*").unwrap_err();
+
+        assert!(
+            matches!(&refused, AdbError::UniqueViolation { index } if index == "by_phone"),
+            "{refused}"
+        );
+        assert!(!table.has_index("by_phone").unwrap());
+
+        let r = table.read().unwrap();
+        assert_eq!(r.find::<Caller>("by_email", &[]).unwrap(), [ann.clone(), bob.clone()]);
+    }
+}
+
+/// A caller whose `AIndexed` impl, written by hand, declares an index over its email,
+/// then one with no column, which a table refuses to register.
+struct Columnless;
+
+impl AIndexed for Columnless {
+    fn index_defs(pattern: &str) -> Vec<IndexDef> {
+        let by_email = vec![IndexColumn::asc(VPath::root().child_name("email"))];
+
+        vec![
+            IndexDef::new(String::from("by_email"), String::from(pattern), by_email, false),
+            IndexDef::new(String::from("by_nothing"), String::from(pattern), Vec::new(), false),
+        ]
+    }
+}
+
+#[test]
+fn a_type_whose_index_the_table_refuses_registers_none_of_its_indexes() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let registrations: [fn(&Table, &str) -> AdbResult<()>; 2] =
+        [Table::create_indexes::<Columnless>, Table::ensure_indexes::<Columnless>];
+
+    // Each call registers the first index, then refuses the second one, and so takes back the first one.
+    for register in registrations {
+        let refused = register(&table, "callers/*").unwrap_err();
+
+        assert!(
+            matches!(&refused, AdbError::SchemaMismatch(message) if message.contains("'by_nothing' has no column")),
+            "{refused}"
+        );
+        assert!(!table.has_index("by_email").unwrap());
+        assert!(!table.has_index("by_nothing").unwrap());
+    }
+}
+
+#[test]
+fn a_type_that_declares_no_index_registers_and_drops_none() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    table.create_indexes::<Subscriber>("subscribers/*").unwrap();
+
+    // `EarlySubscriber` declares none: each call leaves the indexes of the table as they are.
+    table.create_indexes::<EarlySubscriber>("subscribers/*").unwrap();
+    table.ensure_indexes::<EarlySubscriber>("subscribers/*").unwrap();
+    assert_eq!(table.delete_indexes::<EarlySubscriber>().unwrap(), 0);
+
+    assert!(table.has_index("by_email").unwrap());
 }
 
 #[test]

@@ -21,6 +21,12 @@ pub(crate) fn create(meta: &mut MetaTable<'_>, table: &str, def: &IndexDef) -> A
     RegistryRepository::create(meta, table, def)
 }
 
+/// Registers `def` for `table` unless an index of its name is registered there already, whatever its definition,
+/// returning whether it registered it: only then does it refuse what [`create`] refuses.
+pub(crate) fn ensure(meta: &mut MetaTable<'_>, table: &str, def: &IndexDef) -> AdbResult<bool> {
+    RegistryRepository::ensure(meta, table, def)
+}
+
 /// Looks up an index by `table` and `name`.
 pub(crate) fn lookup<T: ReadableTable<&'static str, &'static [u8]>>(
     meta: &T,

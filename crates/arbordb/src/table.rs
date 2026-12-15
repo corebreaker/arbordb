@@ -5,12 +5,19 @@ use crate::{
     db::DbInner,
     engine::{self, INDEX_TABLE, META_TABLE},
     error::{AdbError, AdbResult},
-    index::{declared_indexes, maintenance, registry, requirement, AIndexed, IndexDef},
+    index::{
+        declared_indexes,
+        maintenance,
+        registry::{self, IndexEntry, MetaTable},
+        requirement,
+        AIndexed,
+        IndexDef,
+    },
     path::APath,
     txn::{ReadTxn, WriteTxn},
 };
 
-use redb::ReadableDatabase;
+use redb::{ReadableDatabase, WriteTransaction};
 use std::sync::Arc;
 
 #[cfg(feature = "permissions")]
@@ -127,41 +134,30 @@ impl Table {
     /// It fails likewise if `def` has no column, since the index would key every entity by no value:
     /// it would order none of them, and a unique one would admit a single entity, whatever its value.
     pub fn create_index(&self, def: &IndexDef) -> AdbResult<()> {
-        let txn = self.inner.db().begin_write()?;
-
-        // Register; on a fresh creation recover the entry (it carries the new id)
-        // so the back-fill below can build its keys.
-        let new_entry = {
-            let mut meta = txn.open_table(META_TABLE)?;
-            if registry::create(&mut meta, &self.name, def)? {
-                registry::lookup(&meta, &self.name, def.name())?
-            } else {
-                None
-            }
-        };
-
-        self.backfill_and_commit(txn, new_entry)
+        self.register_all(std::slice::from_ref(def), registry::create)
     }
 
     /// Registers every index that `T` declares (via `#[arbor(index(...))]`) on this
-    /// table, scoping each to `pattern`, and back-fills them. A shorthand for
-    /// [`create_index`](Self::create_index) on each of
-    /// [`T::index_defs`](AIndexed::index_defs).
+    /// table, scoping each to `pattern`, and back-fills them:
+    /// [`create_index`](Self::create_index) on each of [`T::index_defs`](AIndexed::index_defs),
+    /// all in one transaction.
     ///
     /// `pattern` selects which nodes are the indexed *entities*: a slash-separated
     /// access path where `*` matches any single child and every other segment
     /// matches literally (`users/*` indexes every direct child of `users`). It is
     /// not recursive, and the empty string `""` scopes the index to the table root.
     ///
+    /// It fails where `create_index` fails on any of them, and then registers none of them,
+    /// nor records that the database requires a feature for them (see the [module docs](crate::index)):
+    /// a call that fails changes nothing.
+    /// It registers every index before it back-fills any,
+    /// so that a definition the table refuses fails the call before a back-fill runs.
+    ///
     /// It fails with [`SchemaMismatch`](AdbError::SchemaMismatch), and registers nothing,
     /// if `T` declares two indexes of one name, since a table registers one index per name:
     /// the derive refuses them at compile time, so only an [`AIndexed`] impl written by hand can declare them.
     pub fn create_indexes<T: AIndexed>(&self, pattern: &str) -> AdbResult<()> {
-        for def in declared_indexes::<T>(pattern)? {
-            self.create_index(&def)?;
-        }
-
-        Ok(())
+        self.register_all(&declared_indexes::<T>(pattern)?, registry::create)
     }
 
     /// Registers `def` and back-fills it **only if no index of that name already
@@ -172,34 +168,22 @@ impl Table {
     /// ([`InvalidPath`](AdbError::InvalidPath)),
     /// or a definition with no column, or with two columns at one path ([`SchemaMismatch`](AdbError::SchemaMismatch)).
     pub fn ensure_index(&self, def: &IndexDef) -> AdbResult<()> {
-        let txn = self.inner.db().begin_write()?;
-
-        let new_entry = {
-            let mut meta = txn.open_table(META_TABLE)?;
-            if registry::has(&meta, &self.name, def.name())? {
-                None
-            } else {
-                registry::create(&mut meta, &self.name, def)?;
-                registry::lookup(&meta, &self.name, def.name())?
-            }
-        };
-
-        self.backfill_and_commit(txn, new_entry)
+        self.register_all(std::slice::from_ref(def), registry::ensure)
     }
 
     /// Ensures every index that `T` declares exists here, scoping each to `pattern`.
-    /// The idempotent-by-name counterpart of
-    /// [`create_indexes`](Self::create_indexes).
+    /// The idempotent-by-name counterpart of [`create_indexes`](Self::create_indexes):
+    /// [`ensure_index`](Self::ensure_index) on each of them, all in one transaction.
+    ///
+    /// It fails where `ensure_index` fails on any of them, and then registers none of them,
+    /// nor records that the database requires a feature for them: a call that fails changes nothing.
+    /// It registers every index the table lacks before it back-fills any, as `create_indexes` does.
     ///
     /// It fails with [`SchemaMismatch`](AdbError::SchemaMismatch), and registers nothing,
     /// if `T` declares two indexes of one name, rather than take the first one for the second:
     /// the derive refuses them at compile time, so only an [`AIndexed`] impl written by hand can declare them.
     pub fn ensure_indexes<T: AIndexed>(&self, pattern: &str) -> AdbResult<()> {
-        for def in declared_indexes::<T>(pattern)? {
-            self.ensure_index(&def)?;
-        }
-
-        Ok(())
+        self.register_all(&declared_indexes::<T>(pattern)?, registry::ensure)
     }
 
     /// The definition of the named index on this table, if it exists.
@@ -223,45 +207,53 @@ impl Table {
     /// record and purges every entry the index holds. Returns whether an index was
     /// actually removed (`false`, idempotent, when none of that name exists).
     pub fn delete_index(&self, name: &str) -> AdbResult<bool> {
-        let txn = self.inner.db().begin_write()?;
-
-        // Drop the registry record first; the recovered entry carries the id the
-        // physical purge below needs.
-        let removed = {
-            let mut meta = txn.open_table(META_TABLE)?;
-            registry::delete(&mut meta, &self.name, name)?
-        };
-
-        let found = removed.is_some();
-        if let Some(entry) = removed {
-            let mut index = txn.open_table(INDEX_TABLE)?;
-            maintenance::delete_all(&mut index, &entry)?;
-        }
-
-        txn.commit()?;
-
-        Ok(found)
+        Ok(self.unregister(&[name])? > 0)
     }
 
-    /// Drops every index that `T` declares from this table, returning how many were
-    /// actually removed. An index name is fixed by the derive independent of scope,
+    /// Drops every index that `T` declares from this table, all in one transaction,
+    /// returning how many were actually removed. An index name is fixed by the derive independent of scope,
     /// so no pattern is needed; each drop is idempotent.
     pub fn delete_indexes<T: AIndexed>(&self) -> AdbResult<usize> {
-        let mut removed = 0;
-        for def in T::index_defs("") {
-            if self.delete_index(def.name())? {
-                removed += 1;
-            }
-        }
+        let defs = T::index_defs("");
+        let names = defs.iter().map(IndexDef::name).collect::<Vec<_>>();
 
-        Ok(removed)
+        self.unregister(&names)
     }
 
-    /// Back-fills the index `entry` registers, if it is fresh (`None` when the index
-    /// already existed), then commits `txn`: the registration and its entries land
-    /// together, with the `unique-nulls-distinct` requirement when an entry needs it.
-    fn backfill_and_commit(&self, txn: redb::WriteTransaction, entry: Option<registry::IndexEntry>) -> AdbResult<()> {
-        let recorded = self.backfill(&txn, entry)? && requirement::require_unique_nulls_distinct(&txn, &self.inner)?;
+    /// Registers each of `defs` through `register`: [`registry::create`] for `create_index`,
+    /// or [`registry::ensure`] for `ensure_index`. Then it back-fills each index it registered,
+    /// all in one write transaction, which commits once every one is back-filled:
+    /// a failure takes back every registration, with the requirements it recorded.
+    /// Every registration comes first, so that a definition the registry refuses fails before any back-fill runs.
+    /// With the indexes, the commit records the `unique-nulls-distinct` requirement when an entry needs it.
+    fn register_all(
+        &self,
+        defs: &[IndexDef],
+        register: fn(&mut MetaTable<'_>, &str, &IndexDef) -> AdbResult<bool>,
+    ) -> AdbResult<()> {
+        // A type that declares no index begins no transaction.
+        if defs.is_empty() {
+            return Ok(());
+        }
+
+        let txn = self.inner.db().begin_write()?;
+
+        // Register each definition; on a fresh creation recover the entry (it carries the new id)
+        // so the back-fill below can build its keys.
+        let fresh = {
+            let mut meta = txn.open_table(META_TABLE)?;
+            let mut fresh = Vec::new();
+
+            for def in defs {
+                if register(&mut meta, &self.name, def)? {
+                    fresh.extend(registry::lookup(&meta, &self.name, def.name())?);
+                }
+            }
+
+            fresh
+        };
+
+        let recorded = self.backfill(&txn, &fresh)? && requirement::require_unique_nulls_distinct(&txn, &self.inner)?;
 
         txn.commit()?;
         self.inner.mark_has_index();
@@ -273,18 +265,49 @@ impl Table {
         Ok(())
     }
 
-    /// Back-fills a freshly-registered index: indexes every pre-existing entity it
-    /// matches, reading from the data table into the shared index table. Returns
-    /// whether it kept a `Null` distinct in a unique index (see
-    /// [`maintenance::insert`]).
-    fn backfill(&self, txn: &redb::WriteTransaction, entry: Option<registry::IndexEntry>) -> AdbResult<bool> {
-        let Some(entry) = entry else {
+    /// Back-fills the freshly-registered indexes `entries`: indexes every pre-existing entity each one matches,
+    /// reading from the data table into the shared index table.
+    /// Returns whether it kept a `Null` distinct in a unique index (see [`maintenance::insert`]).
+    fn backfill(&self, txn: &WriteTransaction, entries: &[IndexEntry]) -> AdbResult<bool> {
+        if entries.is_empty() {
             return Ok(false);
-        };
+        }
 
         let data = txn.open_table(engine::data_def(&self.name))?;
         let mut index = txn.open_table(INDEX_TABLE)?;
 
-        maintenance::insert(&data, &mut index, std::slice::from_ref(&entry), &APath::root(), None)
+        maintenance::insert(&data, &mut index, entries, &APath::root(), None)
+    }
+
+    /// Drops each index of `names` registered here, all in one write transaction:
+    /// it removes the registry record of the index, and purges every entry the index holds.
+    /// Returns how many indexes it dropped.
+    fn unregister(&self, names: &[&str]) -> AdbResult<usize> {
+        // A type that declares no index begins no transaction.
+        if names.is_empty() {
+            return Ok(0);
+        }
+
+        let txn = self.inner.db().begin_write()?;
+
+        let mut removed = 0;
+        for name in names {
+            // Drop the registry record first; the recovered entry carries the id the
+            // physical purge below needs.
+            let entry = {
+                let mut meta = txn.open_table(META_TABLE)?;
+                registry::delete(&mut meta, &self.name, name)?
+            };
+
+            if let Some(entry) = entry {
+                let mut index = txn.open_table(INDEX_TABLE)?;
+                maintenance::delete_all(&mut index, &entry)?;
+                removed += 1;
+            }
+        }
+
+        txn.commit()?;
+
+        Ok(removed)
     }
 }

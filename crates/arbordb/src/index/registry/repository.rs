@@ -15,7 +15,7 @@ use crate::{
 use redb::{ReadableTable, Table};
 
 /// The write handle to the metadata table.
-pub(super) type MetaTable<'txn> = Table<'txn, &'static str, &'static [u8]>;
+pub(crate) type MetaTable<'txn> = Table<'txn, &'static str, &'static [u8]>;
 
 /// The whole registry: an id allocator plus every registered entry.
 #[derive(Default)]
@@ -237,6 +237,16 @@ impl RegistryRepository {
         requirement::require_column_aliases(meta, def)?;
 
         Ok(true)
+    }
+
+    /// Registers `def` unless an index of its name is registered on `table` already, whatever its definition,
+    /// returning whether it registered it: only then does it refuse what [`create`](Self::create) refuses.
+    pub(super) fn ensure(meta: &mut MetaTable<'_>, table: &str, def: &IndexDef) -> AdbResult<bool> {
+        if Self::has(meta, table, def.name())? {
+            return Ok(false);
+        }
+
+        Self::create(meta, table, def)
     }
 }
 

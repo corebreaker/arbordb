@@ -84,7 +84,7 @@ pub(crate) fn indexed_impl(
 /// Refuses each of `indexes` named as an earlier one is, whatever their definitions, all of them at once,
 /// each pointing at its name: a table registers one index per name.
 /// Of two indexes of the struct `name` under one name,
-/// `create_indexes` would register the first one, then refuse the second,
+/// `create_indexes` would refuse the second one, and so register neither,
 /// and `ensure_indexes` would take the first one for the second, and leave the second unregistered, unique or not.
 fn distinct_names(name: &Ident, indexes: &[IndexAttr]) -> SynResult<()> {
     let mut refusals = Vec::new();
