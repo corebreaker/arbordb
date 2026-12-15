@@ -236,6 +236,10 @@ fn main() -> arbordb::AdbResult<()> {
 }
 ```
 
+`create_indexes` and `ensure_indexes` register every index of the type, and back-fill it, in one transaction:
+a call that fails on one of them, such as a unique index over duplicate values, registers none of them,
+nor records that the database requires a feature for them (see below).
+
 A table registers one index per name, so each index of a type takes a name of its own:
 two `index(...)` of one name fail to compile, whatever their definitions.
 `create_indexes` and `ensure_indexes` refuse a type whose `AIndexed` impl, written by hand, declares two

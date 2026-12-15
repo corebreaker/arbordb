@@ -11,5 +11,6 @@ mod repository;
 
 pub(crate) use self::{
     entry::IndexEntry,
-    interface::{any, create, delete, for_table, has, lookup},
+    interface::{any, create, delete, ensure, for_table, has, lookup},
+    repository::MetaTable,
 };
