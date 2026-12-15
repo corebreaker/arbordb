@@ -255,6 +255,15 @@ a table refuses to create an index whose column reads a name that this text cann
 an empty one, or one with a `/`, a `[` or a `]`, which `VPath::child_name` takes as it comes,
 or the name `.` or `..`, which the path of the entry of a map at such a key holds.
 
+Each column of an index names a field of its own: a field named in two columns of one `index(...)` fails to compile,
+whatever their directions, since the entries that the later one compares already share the value of the field,
+so it would order nothing, and only key each entry by that value again.
+A table refuses to create an index whose `IndexDef`, built by hand, has two columns at one path,
+whatever their directions and aliases (`AdbError::SchemaMismatch`).
+An index already registered with two such columns stays as it is: declared again without the repeated one,
+it is another schema, which `create_indexes` refuses and `ensure_indexes` keeps as it is.
+Delete it and create it again.
+
 The encoding is order-preserving across types, byte lengths and sign,
 so a prefix on a composite index returns every match ordered by the trailing columns,
 and reversing a query walks the index backward.

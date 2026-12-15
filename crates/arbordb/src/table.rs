@@ -120,6 +120,10 @@ impl Table {
     /// or the name `.` or `..`, which the path of the entry of a [`Map`](crate::data::Map) at such a key holds.
     /// The registry records each path as its text, which would read back as another path, or as none
     /// (see [`IndexColumn`](crate::index::IndexColumn)).
+    ///
+    /// It fails with [`SchemaMismatch`](AdbError::SchemaMismatch), and registers nothing,
+    /// if two columns read one path, whatever their directions and aliases:
+    /// wherever a vnode stands there, the later one would order nothing, and only key each entry by its value again.
     pub fn create_index(&self, def: &IndexDef) -> AdbResult<()> {
         let txn = self.inner.db().begin_write()?;
 
@@ -163,7 +167,8 @@ impl Table {
     /// definition is *not* reconciled with `def`). The idempotent-by-name
     /// counterpart of [`create_index`](Self::create_index): where it registers `def`,
     /// it refuses what `create_index` refuses, such as a column that reads a path the registry cannot record
-    /// ([`InvalidPath`](AdbError::InvalidPath)).
+    /// ([`InvalidPath`](AdbError::InvalidPath)),
+    /// or two columns at one path ([`SchemaMismatch`](AdbError::SchemaMismatch)).
     pub fn ensure_index(&self, def: &IndexDef) -> AdbResult<()> {
         let txn = self.inner.db().begin_write()?;
 

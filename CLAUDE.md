@@ -206,6 +206,10 @@ It never reads the field's `default`, which `load` falls back to where the value
 a value stored before the field existed, or whose field `skip_store_if` left out, is indexed under `Null`,
 so that a unique index, whose `Null`s are distinct by default, holds any number of them, as it does `None`s,
 where the default would make them collide.
+Each column of an index reads a path of its own: the derive refuses one that names the field of an earlier column,
+whatever their directions (`distinct_columns`), and `create_index` refuses (`SchemaMismatch`)
+an `IndexDef` built by hand with two columns at one path, whatever their aliases (`IndexDef::check_distinct_columns`):
+wherever a vnode stands there, the later column would order nothing, and only key each entry by its value again.
 The registry records the path of each column, and each of its aliases, as its text:
 `create_index` refuses (`InvalidPath`) a column of an `IndexDef` built by hand that would not read back as itself
 (`IndexDef::check_recordable`), as a name that `child_name` keeps whole, or a key `.` or `..` of a map,

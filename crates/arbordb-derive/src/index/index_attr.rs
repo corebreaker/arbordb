@@ -11,7 +11,8 @@ use syn::{parse::ParseStream, punctuated::Punctuated, Error, LitStr, Token, Resu
 pub(crate) struct IndexAttr {
     /// The index name (`name = "..."`).
     name:               LitStr,
-    /// The sort-key columns, in declared order.
+    /// The sort-key columns, in declared order, each on a field of its own
+    /// (`indexed_impl` refuses one that names the field of an earlier one).
     columns:            Vec<ColumnSpec>,
     /// Whether the index is declared `unique`.
     unique:             bool,

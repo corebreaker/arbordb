@@ -16,7 +16,8 @@ use syn::{ext::IdentExt, Error, Ident, Result as SynResult};
 /// Each index takes a name of its own, since a table registers one index per name ([`distinct_names`]).
 /// Each column reads the field it names at the name at which the struct stores it,
 /// else at the first of the aliases present from which the field loads, as `load` reads it:
-/// so it must name a field that the struct stores at its name ([`check_columns`]).
+/// so it must name a field that the struct stores at its name ([`check_columns`]),
+/// and one that no other column of its index names ([`distinct_columns`]).
 /// It never reads the field's default: a value that misses the field, at its name and at each alias,
 /// loads with the default but is indexed under `Null`, so that a unique index whose `Null`s are distinct
 /// holds any number of such values.
@@ -28,6 +29,7 @@ pub(crate) fn indexed_impl(
 ) -> SynResult<TokenStream> {
     distinct_names(name, indexes)?;
     check_columns(name, fields, indexes)?;
+    distinct_columns(indexes)?;
 
     let defs = indexes.iter().map(|index| {
         let index_name = index.name();
@@ -142,6 +144,41 @@ fn check_columns(name: &Ident, fields: &[Field], indexes: &[IndexAttr]) -> SynRe
                 format!("index column `{col}` names {unstored}: the index would hold every entity under `Null`"),
             ));
             // no-coverage:stop
+        }
+    }
+
+    refusal::all(refusals)
+}
+
+/// Refuses each column of `indexes` that names the field of an earlier column of its index, whatever their directions,
+/// all of them at once, each pointing at the column.
+/// The entries that such a column compares already share the value of its field, which an earlier one compares:
+/// it would order nothing, and only key each entry by that value again.
+/// It is most likely a slip, for a column on another field, which the index would then lack:
+/// a unique index would constrain the fields of its other columns alone.
+/// A field compares by its identifier, a raw one with or without its `r#`, as [`column_field`] finds it.
+fn distinct_columns(indexes: &[IndexAttr]) -> SynResult<()> {
+    let mut refusals = Vec::new();
+
+    for index in indexes {
+        let columns = index.columns();
+
+        for (position, column) in columns.iter().enumerate() {
+            let col = column.field();
+            let field = col.unraw();
+
+            if columns[..position].iter().any(|first| first.field().unraw() == field) {
+                // no-coverage:start — attribute-validation error (invalid input never compiles)
+                refusals.push(Error::new(
+                    col.span(),
+                    format!(
+                        "index column `{col}` is already a column of \"{index}\": an earlier one orders the entries \
+                         by it, so this one would order nothing, and only key each entry by its value again",
+                        index = index.name().value(),
+                    ),
+                ));
+                // no-coverage:stop
+            }
         }
     }
 
