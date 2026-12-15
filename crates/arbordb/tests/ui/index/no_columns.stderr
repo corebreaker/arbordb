@@ -1,0 +1,11 @@
+error: index "by_nothing" has no column: it would key every entity by no value, ordering none of them, and a unique one would admit a single entity, whatever its value
+  --> tests/ui/index/no_columns.rs:11:36
+   |
+11 | #[arbor(index(name = "by_nothing", columns(), unique))]
+   |                                    ^^^^^^^
+
+error: index "by_none" has no column: it would key every entity by no value, ordering none of them, and a unique one would admit a single entity, whatever its value
+  --> tests/ui/index/no_columns.rs:19:15
+   |
+19 | #[arbor(index(columns(), name = "by_none"))]
+   |               ^^^^^^^

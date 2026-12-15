@@ -255,6 +255,13 @@ a table refuses to create an index whose column reads a name that this text cann
 an empty one, or one with a `/`, a `[` or a `]`, which `VPath::child_name` takes as it comes,
 or the name `.` or `..`, which the path of the entry of a map at such a key holds.
 
+An index has one column at least: an `index(...)` whose `columns()` names none fails to compile,
+and a table refuses to create an index whose `IndexDef`, built by hand, has none (`AdbError::SchemaMismatch`),
+since it would key every entity by no value: it would order none of them,
+and a unique one would admit a single entity of its pattern, whatever its value.
+An index already registered with no column stays as it is: `ensure_index` keeps it,
+and `create_index` refuses the definition it holds. Delete it, and create it again with the columns it lacks.
+
 Each column of an index names a field of its own: a field named in two columns of one `index(...)` fails to compile,
 whatever their directions, since the entries that the later one compares already share the value of the field,
 so it would order nothing, and only key each entry by that value again.
