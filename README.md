@@ -196,7 +196,7 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 - **Each key once:** a type, a variant, a field, an element and an `index(...)` take each of their keys once,
   a flag included, in one attribute or across several: a key given twice fails to compile, pointing at the second,
   whatever their values. Only `alias` and `index(...)` repeat: each `alias` adds a name to load from,
-  and each `index(...)` an index.
+  and each `index(...)` an index, under a name of its own (see below).
 
 ---
 
@@ -235,6 +235,11 @@ fn main() -> arbordb::AdbResult<()> {
     Ok(())
 }
 ```
+
+A table registers one index per name, so each index of a type takes a name of its own:
+two `index(...)` of one name fail to compile, whatever their definitions.
+`create_indexes` and `ensure_indexes` refuse a type whose `AIndexed` impl, written by hand, declares two
+(`AdbError::SchemaMismatch`), before they register any of its indexes.
 
 A column of a declared index names a field of the type, and reads it at the name at which the type stores it,
 else at the first of its aliases present, as `load` reads it:

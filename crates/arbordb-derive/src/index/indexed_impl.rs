@@ -13,6 +13,7 @@ use syn::{ext::IdentExt, Error, Ident, Result as SynResult};
 /// Generates `impl AIndexed for #name`, turning each `index(...)` declaration into
 /// an `IndexDef` scoped to the caller-supplied `pattern`. A struct with no index
 /// declarations still gets an impl returning an empty list.
+/// Each index takes a name of its own, since a table registers one index per name ([`distinct_names`]).
 /// Each column reads the field it names at the name at which the struct stores it,
 /// else at the first of the aliases present from which the field loads, as `load` reads it:
 /// so it must name a field that the struct stores at its name ([`check_columns`]).
@@ -25,6 +26,7 @@ pub(crate) fn indexed_impl(
     indexes: &[IndexAttr],
     generics: &Generics,
 ) -> SynResult<TokenStream> {
+    distinct_names(name, indexes)?;
     check_columns(name, fields, indexes)?;
 
     let defs = indexes.iter().map(|index| {
@@ -75,6 +77,33 @@ pub(crate) fn indexed_impl(
             }
         }
     })
+}
+
+/// Refuses each of `indexes` named as an earlier one is, whatever their definitions, all of them at once,
+/// each pointing at its name: a table registers one index per name.
+/// Of two indexes of the struct `name` under one name,
+/// `create_indexes` would register the first one, then refuse the second,
+/// and `ensure_indexes` would take the first one for the second, and leave the second unregistered, unique or not.
+fn distinct_names(name: &Ident, indexes: &[IndexAttr]) -> SynResult<()> {
+    let mut refusals = Vec::new();
+
+    for (position, index) in indexes.iter().enumerate() {
+        let declared = index.name().value();
+
+        if indexes[..position].iter().any(|first| first.name().value() == declared) {
+            // no-coverage:start — attribute-validation error (invalid input never compiles)
+            refusals.push(Error::new(
+                index.name().span(),
+                format!(
+                    "index \"{declared}\" is already declared on `{name}`: a table registers one index per name, \
+                     so this one would never be registered"
+                ),
+            ));
+            // no-coverage:stop
+        }
+    }
+
+    refusal::all(refusals)
 }
 
 /// Refuses each column of `indexes` that names no field of the struct `name`, or a field it does not store at its name,
