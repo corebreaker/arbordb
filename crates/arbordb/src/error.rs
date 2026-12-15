@@ -105,7 +105,8 @@ pub enum AdbError {
     },
 
     /// The on-disk format/schema does not match this build,
-    /// or an index clashes with another one of its name: one registered on the table, or one that its type declares.
+    /// or an index clashes with another one of its name: one registered on the table, or one that its type declares,
+    /// or two columns of an index clash, at one path.
     #[error("schema mismatch: {0}")]
     SchemaMismatch(String),
 

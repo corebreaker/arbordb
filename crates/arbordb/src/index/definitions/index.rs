@@ -32,6 +32,9 @@ mod uniqueness {
 /// (e.g. `users/*` indexes every direct child of `users`; the empty string `""` indexes the table root).
 /// `columns` form the sort key, in priority order: each reads the value at a [`VPath`](crate::path::VPath)
 /// relative to a matched entity, else at the first of its aliases where a vnode stands (see [`IndexColumn`]).
+/// Each reads a path of its own: a table refuses to create an index with two columns at one path,
+/// whatever their directions and aliases ([`SchemaMismatch`](AdbError::SchemaMismatch)),
+/// since, wherever a vnode stands there, the later one would order nothing, and only key each entry by its value again.
 /// A `unique` index rejects a second entity that produces the same column tuple.
 ///
 /// A column that finds no vnode, at its path nor at any of its aliases, or that finds a `Null` leaf
@@ -99,6 +102,32 @@ impl IndexDef {
              nor the name '.' or '..'",
             self.name,
             path.segments(),
+        )))
+    }
+
+    /// Refuses a definition with two columns at one path, whatever their directions and aliases,
+    /// with [`SchemaMismatch`](AdbError::SchemaMismatch).
+    /// Wherever a vnode stands at that path, the entries that the later column compares already share the value there,
+    /// which the earlier one compares: it would order nothing, and only key each entry by that value again.
+    /// It is most likely a slip, for a column at another path, which the index would then lack.
+    pub(crate) fn check_distinct_columns(&self) -> AdbResult<()> {
+        let repeated = self.columns.iter().enumerate().find_map(|(position, column)| {
+            let path = column.path();
+
+            self.columns[..position]
+                .iter()
+                .any(|earlier| earlier.path() == path)
+                .then_some(path)
+        });
+
+        let Some(path) = repeated else {
+            return Ok(());
+        };
+
+        Err(AdbError::SchemaMismatch(format!(
+            "index '{}' reads the path '{path}' in two columns: wherever a vnode stands there, \
+             the later one would order nothing, and only key each entry by its value again",
+            self.name,
         )))
     }
 
@@ -339,6 +368,59 @@ mod tests {
             "invalid path: index 'by_total' has a column that reads [Name(\"sum/x\")], which does not read back as \
              itself from its text 'sum/x': the registry records a path as its text, \
              which carries no empty name, nor one holding a '/', '[' or ']', nor the name '.' or '..'"
+        );
+    }
+
+    #[test]
+    fn a_definition_with_two_columns_at_one_path_is_refused_whatever_their_directions_and_aliases() {
+        let at = |name: &str| VPath::root().child_name(name);
+        let def = |columns| IndexDef::new(String::from("by_twice"), String::from("users/*"), columns, true);
+
+        // Columns at paths of their own pass, though they share an alias, or one reads the path of another as an alias.
+        let distinct = [
+            vec![IndexColumn::asc(at("city")), IndexColumn::desc(at("age"))],
+            vec![
+                IndexColumn::asc(at("first")).with_alias(at("name")),
+                IndexColumn::asc(at("last")).with_alias(at("name")),
+            ],
+            vec![
+                IndexColumn::asc(at("email")),
+                IndexColumn::asc(at("mail")).with_alias(at("email")),
+            ],
+            vec![IndexColumn::asc(VPath::root()), IndexColumn::asc(at("age"))],
+        ];
+
+        for columns in distinct {
+            assert!(def(columns.clone()).check_distinct_columns().is_ok(), "{columns:?}");
+        }
+
+        // Two columns at one path are refused, whatever their directions and aliases, wherever the second one stands.
+        let repeated = [
+            vec![IndexColumn::asc(at("email")), IndexColumn::desc(at("email"))],
+            vec![IndexColumn::desc(at("email")), IndexColumn::desc(at("email"))],
+            vec![
+                IndexColumn::asc(at("email")),
+                IndexColumn::asc(at("email")).with_alias(at("mail")),
+            ],
+            vec![
+                IndexColumn::asc(at("city")),
+                IndexColumn::asc(at("age")),
+                IndexColumn::desc(at("city")),
+            ],
+            vec![IndexColumn::asc(VPath::parse("stats/sum").unwrap()); 2],
+        ];
+
+        for columns in repeated {
+            let refused = def(columns).check_distinct_columns().unwrap_err();
+            assert!(matches!(refused, AdbError::SchemaMismatch(_)), "{refused}");
+        }
+
+        // Refused with `SchemaMismatch`, whose text begins with `schema mismatch`, naming the index and the path.
+        let columns = vec![IndexColumn::asc(at("email")), IndexColumn::desc(at("email"))];
+        assert_eq!(
+            def(columns).check_distinct_columns().unwrap_err().to_string(),
+            "schema mismatch: index 'by_twice' reads the path 'email' in two columns: wherever a vnode stands there, \
+             the later one would order nothing, and only key each entry by its value again"
         );
     }
 

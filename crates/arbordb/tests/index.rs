@@ -8,6 +8,10 @@
 //! Each index of a type takes a name of its own, since a table registers one index per name:
 //! two `index(...)` of one name fail to compile (`tests/ui/index/names.rs`),
 //! and a type whose `AIndexed` impl, written by hand, declares two is refused before any of its indexes is registered.
+//!
+//! Each column of an index reads a path of its own:
+//! a field named in two columns of one `index(...)` fails to compile (`tests/ui/index/repeated_columns.rs`),
+//! and a table refuses an `IndexDef` built by hand with two columns at one path.
 
 #![cfg(feature = "derive")]
 
@@ -809,7 +813,7 @@ fn a_value_missing_a_field_loads_with_its_default_but_is_indexed_under_null() {
 }
 
 #[test]
-fn a_column_on_a_field_with_no_vnode_of_its_own_or_an_index_named_as_another_fails_to_compile() {
+fn a_column_on_a_field_with_no_vnode_of_its_own_or_of_another_column_or_an_index_named_as_another_fails_to_compile() {
     trybuild::TestCases::new().compile_fail("tests/ui/index/*.rs");
 }
 
@@ -857,6 +861,74 @@ fn a_type_that_declares_two_indexes_of_one_name_is_refused_before_any_of_its_ind
         assert!(!table.has_index("by_name").unwrap());
         assert!(!table.has_index("by_key").unwrap());
     }
+}
+
+#[test]
+fn an_index_with_two_columns_at_one_path_is_refused_and_registers_nothing() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let at = |name: &str| VPath::root().child_name(name);
+    let index = |name: &str, columns| IndexDef::new(String::from(name), String::from("contacts/*"), columns, true);
+    let twice = |message: &str| message.contains("in two columns: wherever a vnode stands there");
+
+    // Whatever their directions and aliases, and wherever the second one stands among the columns,
+    // the later one would order nothing, and only key each entry by the value at its path again.
+    let repeated = [
+        vec![IndexColumn::asc(at("email")), IndexColumn::desc(at("email"))],
+        vec![
+            IndexColumn::asc(at("email")),
+            IndexColumn::asc(at("email")).with_alias(at("mail")),
+        ],
+        vec![
+            IndexColumn::asc(at("city")),
+            IndexColumn::asc(at("age")),
+            IndexColumn::desc(at("city")),
+        ],
+    ];
+
+    for columns in repeated {
+        let def = index("by_twice", columns);
+
+        for refused in [table.create_index(&def), table.ensure_index(&def)] {
+            let refused = refused.unwrap_err();
+            assert!(
+                matches!(&refused, AdbError::SchemaMismatch(message) if twice(message)),
+                "{refused}"
+            );
+        }
+
+        assert!(!table.has_index("by_twice").unwrap());
+    }
+
+    // Columns at paths of their own pass, though they share an alias, as two fields split from one may.
+    let split = index(
+        "by_split",
+        vec![
+            IndexColumn::asc(at("first")).with_alias(at("name")),
+            IndexColumn::asc(at("last")).with_alias(at("name")),
+        ],
+    );
+
+    table.create_index(&split).unwrap();
+    assert_eq!(table.index_def("by_split").unwrap(), Some(split));
+
+    // Under the name of an index already there, such a definition is refused as such, rather than as another schema;
+    // `ensure_index` leaves the index there as it is, without a look at the definition.
+    let by_email = index("by_email", vec![IndexColumn::asc(at("email"))]);
+    table.create_index(&by_email).unwrap();
+
+    let by_email_twice = index(
+        "by_email",
+        vec![IndexColumn::asc(at("email")), IndexColumn::desc(at("email"))],
+    );
+    let refused = table.create_index(&by_email_twice).unwrap_err();
+    assert!(
+        matches!(&refused, AdbError::SchemaMismatch(message) if twice(message)),
+        "{refused}"
+    );
+
+    table.ensure_index(&by_email_twice).unwrap();
+    assert_eq!(table.index_def("by_email").unwrap(), Some(by_email));
 }
 
 /// The shared index table, as the raw engine sees it.
@@ -1172,4 +1244,95 @@ fn a_null_entry_left_by_an_earlier_release_upgrades_in_place() {
 
     // bob's `Null`, kept distinct for a while, made the file require the feature.
     assert_eq!(required_features(&path), [UNIQUE_NULLS_DISTINCT]);
+}
+
+/// The `$metadata` key of the index registry.
+const REGISTRY: &str = "index_registry";
+
+/// Rewrites, in the index registry of the database file at `path`, the path `from` of a column as `to`,
+/// as a release that let two columns of an index read one path would have registered it:
+/// each path is recorded as its text, after its length.
+fn recast_column(path: &Path, from: &str, to: &str) {
+    let recorded = |text: &str| [&(text.len() as u32).to_be_bytes()[..], text.as_bytes()].concat();
+    let (from, to) = (recorded(from), recorded(to));
+
+    let db = Database::open(path).unwrap();
+    let txn = db.begin_write().unwrap();
+    {
+        let mut meta = txn.open_table(METADATA).unwrap();
+        let mut registry = meta.get(REGISTRY).unwrap().unwrap().value().to_vec();
+
+        let at = registry.windows(from.len()).position(|bytes| bytes == from).unwrap();
+        registry.splice(at..at + from.len(), to);
+        meta.insert(REGISTRY, registry.as_slice()).unwrap();
+    }
+    txn.commit().unwrap();
+}
+
+#[test]
+fn an_index_registered_with_two_columns_at_one_path_stays_as_it_is_until_created_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.redb");
+    let eng = || Scalar::Str(String::from("eng"));
+
+    {
+        let db = ArborDb::create(&path).unwrap();
+        db.open_table("t").unwrap().create_indexes::<Seat>("seats/*").unwrap();
+    }
+
+    // `by_team_handle` now reads `team` in its two columns, as a release that took `columns(team, team)` registered it.
+    recast_column(&path, "handle", "team");
+
+    let db = ArborDb::open(&path).unwrap();
+    let table = db.open_table("t").unwrap();
+    let recast = table.index_def("by_team_handle").unwrap().unwrap();
+    let paths = recast
+        .columns()
+        .iter()
+        .map(|column| column.path().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(paths, ["team", "team"]);
+
+    // It still keeps its entries, under the team alone: a second seat in a team is refused, whatever its handle.
+    {
+        let w = table.write().unwrap();
+        w.store("seats/1", &seat("eng", Some("lead"))).unwrap();
+        assert!(matches!(
+            w.store("seats/2", &seat("eng", Some("dev"))),
+            Err(AdbError::UniqueViolation { .. }),
+        ));
+
+        assert_eq!(
+            w.find::<Seat>("by_team_handle", &[eng(), eng()]).unwrap(),
+            [seat("eng", Some("lead"))]
+        );
+        w.commit().unwrap();
+    }
+
+    // Declared again on `team` then `handle`, it is another schema, which `create_indexes` refuses,
+    // and `ensure_indexes` keeps as it is; `create_index` refuses the definition it holds as such.
+    assert!(matches!(
+        table.create_indexes::<Seat>("seats/*"),
+        Err(AdbError::SchemaMismatch(message)) if message.contains("already exists with a different definition"),
+    ));
+
+    table.ensure_indexes::<Seat>("seats/*").unwrap();
+    assert_eq!(table.index_def("by_team_handle").unwrap(), Some(recast.clone()));
+
+    assert!(matches!(
+        table.create_index(&recast),
+        Err(AdbError::SchemaMismatch(message)) if message.contains("reads the path 'team' in two columns"),
+    ));
+
+    // Deleted and created again, it reads the handle: a second seat in a team is no duplicate.
+    assert!(table.delete_index("by_team_handle").unwrap());
+    table.create_indexes::<Seat>("seats/*").unwrap();
+
+    let w = table.write().unwrap();
+    w.store("seats/2", &seat("eng", Some("dev"))).unwrap();
+    assert_eq!(
+        w.find::<Seat>("by_team_handle", &[eng()]).unwrap(),
+        [seat("eng", Some("dev")), seat("eng", Some("lead"))],
+    );
+    w.commit().unwrap();
 }

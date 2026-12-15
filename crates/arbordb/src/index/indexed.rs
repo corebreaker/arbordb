@@ -28,6 +28,13 @@ use std::{any::type_name, collections::BTreeSet};
 /// since the index would hold every entity under `Null`, whatever the value of the field.
 /// An [`IndexDef`] built by hand can still index a field of a flattened struct, at the name at which it is stored.
 ///
+/// Each column of an index names a field of its own:
+/// a field named in two columns of one `index(...)` fails to compile, whatever their directions,
+/// since the entries that the later one compares already share the value of the field:
+/// it would order nothing, and only key each entry by that value again.
+/// A table refuses to create an index whose [`IndexDef`], built by hand, has two columns at one path,
+/// whatever their directions and aliases ([`SchemaMismatch`](crate::AdbError::SchemaMismatch)).
+///
 /// A column never reads the field's `default`, which `load` falls back to where the value misses the field:
 /// a value stored before the field existed, or whose field `skip_store_if` left out,
 /// loads with the default, but is indexed under `Null` (see the [module docs](crate::index#defaults)).

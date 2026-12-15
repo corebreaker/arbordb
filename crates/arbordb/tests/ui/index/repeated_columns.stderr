@@ -1,0 +1,41 @@
+error: index column `email` is already a column of "by_email_twice": an earlier one orders the entries by it, so this one would order nothing, and only key each entry by its value again
+  --> tests/ui/index/repeated_columns.rs:15:55
+   |
+15 | #[arbor(index(name = "by_email_twice", columns(email, email desc), unique))]
+   |                                                       ^^^^^
+
+error: index column `team` is already a column of "by_team": an earlier one orders the entries by it, so this one would order nothing, and only key each entry by its value again
+  --> tests/ui/index/repeated_columns.rs:23:47
+   |
+23 | #[arbor(index(name = "by_team", columns(team, team), unique))]
+   |                                               ^^^^
+
+error: index column `team` is already a column of "by_team_desc": an earlier one orders the entries by it, so this one would order nothing, and only key each entry by its value again
+  --> tests/ui/index/repeated_columns.rs:24:57
+   |
+24 | #[arbor(index(name = "by_team_desc", columns(team desc, team asc)))]
+   |                                                         ^^^^
+
+error: index column `r#handle` is already a column of "by_handle": an earlier one orders the entries by it, so this one would order nothing, and only key each entry by its value again
+  --> tests/ui/index/repeated_columns.rs:25:51
+   |
+25 | #[arbor(index(name = "by_handle", columns(handle, r#handle)))]
+   |                                                   ^^^^^^^^
+
+error: index column `city` is already a column of "by_city_age": an earlier one orders the entries by it, so this one would order nothing, and only key each entry by its value again
+  --> tests/ui/index/repeated_columns.rs:34:56
+   |
+34 | #[arbor(index(name = "by_city_age", columns(city, age, city desc)))]
+   |                                                        ^^^^
+
+error: index column `age` is already a column of "by_age": an earlier one orders the entries by it, so this one would order nothing, and only key each entry by its value again
+  --> tests/ui/index/repeated_columns.rs:35:45
+   |
+35 | #[arbor(index(name = "by_age", columns(age, age, age desc)))]
+   |                                             ^^^
+
+error: index column `age` is already a column of "by_age": an earlier one orders the entries by it, so this one would order nothing, and only key each entry by its value again
+  --> tests/ui/index/repeated_columns.rs:35:50
+   |
+35 | #[arbor(index(name = "by_age", columns(age, age, age desc)))]
+   |                                                  ^^^
