@@ -23,7 +23,7 @@ use crate::{
 /// by `acl` (`None` when the a-node has no ACL yet).
 pub(crate) fn authorize(principal: &Principal, akey: AKey, acl: Option<&Acl>, needed: Rights) -> AdbResult<()> {
     // The guest is read-only, whatever the ACL or the a-node says: it may only access.
-    if matches!(principal, Principal::Guest { .. }) && needed > Rights::Access {
+    if principal.is_guest() && needed > Rights::Access {
         return Err(denied(needed));
     }
 

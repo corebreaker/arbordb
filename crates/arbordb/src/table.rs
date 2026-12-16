@@ -237,15 +237,14 @@ impl Table {
     }
 
     /// Requires a principal that may write: under `permissions`, it fails with
-    /// [`PermissionDenied`](AdbError::PermissionDenied) for the guest of a protected database, which is read-only.
+    /// [`PermissionDenied`](AdbError::PermissionDenied) for the guest of a protected database, which is read-only
+    /// (`Principal::require_writer`).
     /// Every call that begins a write transaction on this table makes this check first,
     /// whether it writes values ([`write`](Self::write)), or registers or drops indexes
     /// ([`register_all`](Self::register_all), [`unregister`](Self::unregister)).
     fn require_writer(&self) -> AdbResult<()> {
         #[cfg(feature = "permissions")]
-        if matches!(self.principal.as_ref(), Principal::Guest { .. }) {
-            return Err(AdbError::PermissionDenied(String::from("the guest user is read-only")));
-        }
+        self.principal.require_writer()?;
 
         Ok(())
     }
