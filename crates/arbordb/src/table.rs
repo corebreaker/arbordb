@@ -90,12 +90,9 @@ impl Table {
     }
 
     /// Begins a write transaction (serialized against other writers). The guest
-    /// user is read-only and cannot obtain one.
+    /// user is read-only and cannot obtain one ([`PermissionDenied`](AdbError::PermissionDenied)).
     pub fn write(&self) -> AdbResult<WriteTxn> {
-        #[cfg(feature = "permissions")]
-        if matches!(self.principal.as_ref(), Principal::Guest { .. }) {
-            return Err(AdbError::PermissionDenied(String::from("the guest user is read-only")));
-        }
+        self.require_writer()?;
 
         let txn = self.inner.db().begin_write()?;
 
@@ -133,6 +130,9 @@ impl Table {
     /// wherever a vnode stands there, the later one would order nothing, and only key each entry by its value again.
     /// It fails likewise if `def` has no column, since the index would key every entity by no value:
     /// it would order none of them, and a unique one would admit a single entity, whatever its value.
+    ///
+    /// Under `permissions`, it fails with [`PermissionDenied`](AdbError::PermissionDenied), and registers nothing,
+    /// for the guest of a protected database, which is read-only, as [`write`](Self::write) refuses it.
     pub fn create_index(&self, def: &IndexDef) -> AdbResult<()> {
         self.register_all(std::slice::from_ref(def), registry::create)
     }
@@ -156,6 +156,9 @@ impl Table {
     /// It fails with [`SchemaMismatch`](AdbError::SchemaMismatch), and registers nothing,
     /// if `T` declares two indexes of one name, since a table registers one index per name:
     /// the derive refuses them at compile time, so only an [`AIndexed`] impl written by hand can declare them.
+    ///
+    /// Under `permissions`, it refuses the guest, which is read-only, as `create_index` does
+    /// ([`PermissionDenied`](AdbError::PermissionDenied)), even where `T` declares no index.
     pub fn create_indexes<T: AIndexed>(&self, pattern: &str) -> AdbResult<()> {
         self.register_all(&declared_indexes::<T>(pattern)?, registry::create)
     }
@@ -167,6 +170,9 @@ impl Table {
     /// it refuses what `create_index` refuses, such as a column that reads a path the registry cannot record
     /// ([`InvalidPath`](AdbError::InvalidPath)),
     /// or a definition with no column, or with two columns at one path ([`SchemaMismatch`](AdbError::SchemaMismatch)).
+    ///
+    /// Under `permissions`, it refuses the guest, which is read-only, as `create_index` does
+    /// ([`PermissionDenied`](AdbError::PermissionDenied)), even where an index of that name exists.
     pub fn ensure_index(&self, def: &IndexDef) -> AdbResult<()> {
         self.register_all(std::slice::from_ref(def), registry::ensure)
     }
@@ -182,6 +188,9 @@ impl Table {
     /// It fails with [`SchemaMismatch`](AdbError::SchemaMismatch), and registers nothing,
     /// if `T` declares two indexes of one name, rather than take the first one for the second:
     /// the derive refuses them at compile time, so only an [`AIndexed`] impl written by hand can declare them.
+    ///
+    /// Under `permissions`, it refuses the guest, which is read-only, as `ensure_index` does
+    /// ([`PermissionDenied`](AdbError::PermissionDenied)), even where `T` declares no index.
     pub fn ensure_indexes<T: AIndexed>(&self, pattern: &str) -> AdbResult<()> {
         self.register_all(&declared_indexes::<T>(pattern)?, registry::ensure)
     }
@@ -206,6 +215,10 @@ impl Table {
     /// Drops the index named `name`: in one transaction it removes the registry
     /// record and purges every entry the index holds. Returns whether an index was
     /// actually removed (`false`, idempotent, when none of that name exists).
+    ///
+    /// Under `permissions`, it fails with [`PermissionDenied`](AdbError::PermissionDenied), and drops nothing,
+    /// for the guest of a protected database, which is read-only, as [`write`](Self::write) refuses it,
+    /// even where no index of that name exists.
     pub fn delete_index(&self, name: &str) -> AdbResult<bool> {
         Ok(self.unregister(&[name])? > 0)
     }
@@ -213,11 +226,28 @@ impl Table {
     /// Drops every index that `T` declares from this table, all in one transaction,
     /// returning how many were actually removed. An index name is fixed by the derive independent of scope,
     /// so no pattern is needed; each drop is idempotent.
+    ///
+    /// Under `permissions`, it refuses the guest, which is read-only, as `delete_index` does
+    /// ([`PermissionDenied`](AdbError::PermissionDenied)), even where `T` declares no index.
     pub fn delete_indexes<T: AIndexed>(&self) -> AdbResult<usize> {
         let defs = T::index_defs("");
         let names = defs.iter().map(IndexDef::name).collect::<Vec<_>>();
 
         self.unregister(&names)
+    }
+
+    /// Requires a principal that may write: under `permissions`, it fails with
+    /// [`PermissionDenied`](AdbError::PermissionDenied) for the guest of a protected database, which is read-only.
+    /// Every call that begins a write transaction on this table makes this check first,
+    /// whether it writes values ([`write`](Self::write)), or registers or drops indexes
+    /// ([`register_all`](Self::register_all), [`unregister`](Self::unregister)).
+    fn require_writer(&self) -> AdbResult<()> {
+        #[cfg(feature = "permissions")]
+        if matches!(self.principal.as_ref(), Principal::Guest { .. }) {
+            return Err(AdbError::PermissionDenied(String::from("the guest user is read-only")));
+        }
+
+        Ok(())
     }
 
     /// Registers each of `defs` through `register`: [`registry::create`] for `create_index`,
@@ -226,11 +256,16 @@ impl Table {
     /// a failure takes back every registration, with the requirements it recorded.
     /// Every registration comes first, so that a definition the registry refuses fails before any back-fill runs.
     /// With the indexes, the commit records the `unique-nulls-distinct` requirement when an entry needs it.
+    ///
+    /// It refuses the guest before anything else ([`require_writer`](Self::require_writer)),
+    /// even where it would register nothing.
     fn register_all(
         &self,
         defs: &[IndexDef],
         register: fn(&mut MetaTable<'_>, &str, &IndexDef) -> AdbResult<bool>,
     ) -> AdbResult<()> {
+        self.require_writer()?;
+
         // A type that declares no index begins no transaction.
         if defs.is_empty() {
             return Ok(());
@@ -282,7 +317,12 @@ impl Table {
     /// Drops each index of `names` registered here, all in one write transaction:
     /// it removes the registry record of the index, and purges every entry the index holds.
     /// Returns how many indexes it dropped.
+    ///
+    /// It refuses the guest before anything else ([`require_writer`](Self::require_writer)),
+    /// even where it would drop nothing.
     fn unregister(&self, names: &[&str]) -> AdbResult<usize> {
+        self.require_writer()?;
+
         // A type that declares no index begins no transaction.
         if names.is_empty() {
             return Ok(0);

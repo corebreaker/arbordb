@@ -82,11 +82,12 @@ impl ArborDb {
         }
     }
 
-    /// Whether this handle is read-only: it holds no write key, so every write is
-    /// refused. True for a guest on a protected database; false for an authenticated
-    /// user and on an unprotected database (and always false without the `permissions`
-    /// feature). A `false` result does not promise a *given* write will succeed — a
-    /// non-guest write is still subject to per-a-node ACLs.
+    /// Whether this handle is read-only: it holds no write key, so every write is refused,
+    /// the registration and the deletion of an index included ([`PermissionDenied`](AdbError::PermissionDenied)).
+    /// True for a guest on a protected database; false for an authenticated user and on an unprotected database
+    /// (and always false without the `permissions` feature).
+    /// A `false` result does not promise a *given* write will succeed —
+    /// a non-guest write is still subject to per-a-node ACLs.
     pub fn is_readonly(&self) -> bool {
         #[cfg(feature = "permissions")]
         {
