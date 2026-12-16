@@ -240,6 +240,10 @@ fn main() -> arbordb::AdbResult<()> {
 a call that fails on one of them, such as a unique index over duplicate values, registers none of them,
 nor records that the database requires a feature for them (see below).
 
+Under `permissions`, the guest of a protected database, which is read-only, can neither register nor drop an index:
+`create_index`, `ensure_index` and `delete_index` refuse it (`AdbError::PermissionDenied`), as `Table::write` does,
+and so do `create_indexes`, `ensure_indexes` and `delete_indexes`, even where a call would change nothing.
+
 A table registers one index per name, so each index of a type takes a name of its own:
 two `index(...)` of one name fail to compile, whatever their definitions.
 `create_indexes` and `ensure_indexes` refuse a type whose `AIndexed` impl, written by hand, declares two
@@ -429,7 +433,8 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   Changing an ACL needs `Modify` on the a-node — there is no separate admin right.
   The **master user** bypasses all ACLs;
   the **master group** administers users and groups (without bypassing value ACLs);
-  the **guest** is strictly read-only (it may only `Access`).
+  the **guest** is strictly read-only (it may only `Access`):
+  `Table::write` and the calls that register or drop an index refuse it (`AdbError::PermissionDenied`).
 - **Integrity.** Every value carries two tamper tags over the same bytes — the value *and* its ACL:
   a keyed BLAKE3 MAC an authenticated reader verifies (fast, unforgeable without `K`),
   and an Ed25519 signature a keyless **guest** verifies with the public key (stored in the clear).

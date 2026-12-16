@@ -199,6 +199,8 @@ before they register any of its indexes (`index::declared_indexes`).
 They register every index of the type, then back-fill those they registered, in one write transaction
 (`Table::register_all`; `delete_indexes` drops them in one too, `Table::unregister`):
 a failure on one of them registers none, nor records the requirements of any.
+Both refuse the guest of a protected database, which is read-only (`PermissionDenied`), before anything else,
+as `Table::write` does (`Table::require_writer`): a guest registers and drops no index.
 A column of a derived index names a field that the struct stores at its name:
 the derive refuses one that `skip` or `skip_store` never stores, or a flattened one,
 since the index would hold every entity under `Null`.
@@ -280,6 +282,11 @@ Deferred to the end: the benchmark-comparison tool.
   Every write of an entry or an ACL inside it must go through `Context`, which forgets the marks the write covers,
   and every relink or ACL change bumps the resolution epoch a `fetch_mut` cursor's key hint is trusted against;
   a write that bypasses them leaves a stale verification, grant or hint, and so a check skipped.
+- **The guest begins no write transaction.**
+  Every call of a `Table` that begins one calls `Table::require_writer` first,
+  which refuses the guest of a protected database (`PermissionDenied`), even where the call would change nothing:
+  `write`, and the registration or the deletion of indexes (`Table::register_all`, `Table::unregister`).
+  A new one that calls the engine's `begin_write` directly lets the guest write, whatever `is_readonly` reports.
 - **A refused mutation leaves the index as it found it; one that a unique index refuses writes nothing.**
   `WriteTxn::reindex_around` takes the affected entities' entries out, applies the mutation,
   then puts back the entries the data implies even when the mutation failed, since the transaction may still commit:
