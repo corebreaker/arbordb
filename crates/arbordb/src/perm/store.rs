@@ -17,13 +17,13 @@ use crate::{
     crypto::{self, KEY_LEN, NONCE_LEN, PUBKEY_LEN, SALT_LEN, SEED_LEN},
     codec::{put_bytes, put_u32, Reader},
     constants::{META_CONTROL_MAC_KEY, META_EPOCH_KEY, META_GROUPS_KEY, META_PUBKEY_KEY, META_USERS_KEY},
-    engine::{data_def, required_features, require_feature, META_TABLE},
+    engine::{data_def, required_features, require_feature, EngineDb, META_TABLE},
     error::{AdbError, AdbResult},
     inode::{read_for_seal, INODES_TABLE},
     AKey,
 };
 
-use redb::{Database, ReadableDatabase, ReadableTable, Table, TableHandle};
+use redb::{ReadableTable, Table, TableHandle};
 
 /// The write handle to the metadata table.
 type MetaTable<'txn> = Table<'txn, &'static str, &'static [u8]>;
@@ -265,7 +265,7 @@ fn read_pubkey_bytes<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) ->
 
 /// The stored public verification key of a protected `db`, read in the clear. A
 /// guest handle carries it to verify each value's signature.
-pub(crate) fn load_pubkey(db: &Database) -> AdbResult<[u8; PUBKEY_LEN]> {
+pub(crate) fn load_pubkey(db: &EngineDb) -> AdbResult<[u8; PUBKEY_LEN]> {
     let txn = db.begin_read()?;
     let meta = txn.open_table(META_TABLE)?;
 
@@ -344,7 +344,7 @@ fn verify_control<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R, key: 
 }
 
 /// Whether `db` has a permission system (it records `permissions` as required).
-pub(crate) fn is_protected(db: &Database) -> AdbResult<bool> {
+pub(crate) fn is_protected(db: &EngineDb) -> AdbResult<bool> {
     let txn = db.begin_read()?;
     let meta = txn.open_table(META_TABLE)?;
 
@@ -355,7 +355,7 @@ pub(crate) fn is_protected(db: &Database) -> AdbResult<bool> {
 /// session (which holds the unwrapped integrity key and signing seed). Unknown
 /// user, no password, or wrong password all surface as
 /// [`AuthenticationFailed`](AdbError::AuthenticationFailed).
-pub(crate) fn authenticate(db: &Database, user: &str, password: &str) -> AdbResult<Session> {
+pub(crate) fn authenticate(db: &EngineDb, user: &str, password: &str) -> AdbResult<Session> {
     let txn = db.begin_read()?;
     let meta = txn.open_table(META_TABLE)?;
     let users = Users::load(&meta)?;
@@ -390,7 +390,7 @@ pub(crate) fn authenticate(db: &Database, user: &str, password: &str) -> AdbResu
 /// required, back-fills an ACL and both tags on every pre-existing a-node — sealing
 /// each table's as one batch, across threads under `parallel` — and returns the
 /// master session.
-pub(crate) fn promote_to_master(db: &Database, password: &str) -> AdbResult<Session> {
+pub(crate) fn promote_to_master(db: &EngineDb, password: &str) -> AdbResult<Session> {
     let key = crypto::random_key()?;
     let seed = crypto::random_seed()?;
     let pubkey = crypto::public_key(&seed);
@@ -519,7 +519,7 @@ pub(crate) fn promote_to_master(db: &Database, password: &str) -> AdbResult<Sess
 
 /// Re-wraps the current session's integrity key under a new password, replacing
 /// that user's keyring entry.
-pub(crate) fn change_user_password(db: &Database, session: &Session, new_password: &str) -> AdbResult<()> {
+pub(crate) fn change_user_password(db: &EngineDb, session: &Session, new_password: &str) -> AdbResult<()> {
     let (salt, nonce, wrapped) = wrap_secrets(new_password, session.key(), session.sign_seed())?;
 
     let txn = db.begin_write()?;
@@ -561,7 +561,7 @@ fn is_protected_group(gid: u32) -> bool {
 /// integrity key `key` and signing `seed`) under it. When `create_group`, also
 /// creates a same-named group and puts the user in it.
 pub(crate) fn add_user(
-    db: &Database,
+    db: &EngineDb,
     key: &[u8],
     seed: &[u8],
     name: &str,
@@ -619,7 +619,7 @@ pub(crate) fn add_user(
 }
 
 /// Adds an empty group `name`.
-pub(crate) fn add_group(db: &Database, key: &[u8], name: &str) -> AdbResult<()> {
+pub(crate) fn add_group(db: &EngineDb, key: &[u8], name: &str) -> AdbResult<()> {
     let txn = db.begin_write()?;
     {
         let mut meta = txn.open_table(META_TABLE)?;
@@ -644,7 +644,7 @@ pub(crate) fn add_group(db: &Database, key: &[u8], name: &str) -> AdbResult<()> 
 }
 
 /// Renames user `old` to `new`. The built-in master and guest users cannot be renamed.
-pub(crate) fn rename_user(db: &Database, key: &[u8], old: &str, new: &str) -> AdbResult<()> {
+pub(crate) fn rename_user(db: &EngineDb, key: &[u8], old: &str, new: &str) -> AdbResult<()> {
     let txn = db.begin_write()?;
     {
         let mut meta = txn.open_table(META_TABLE)?;
@@ -676,7 +676,7 @@ pub(crate) fn rename_user(db: &Database, key: &[u8], old: &str, new: &str) -> Ad
 }
 
 /// Renames group `old` to `new`. The built-in master and super groups cannot be renamed.
-pub(crate) fn rename_group(db: &Database, key: &[u8], old: &str, new: &str) -> AdbResult<()> {
+pub(crate) fn rename_group(db: &EngineDb, key: &[u8], old: &str, new: &str) -> AdbResult<()> {
     let txn = db.begin_write()?;
     {
         let mut meta = txn.open_table(META_TABLE)?;
@@ -708,7 +708,7 @@ pub(crate) fn rename_group(db: &Database, key: &[u8], old: &str, new: &str) -> A
 }
 
 /// Adds `user` to `group` (idempotent). A frozen user (the guest) cannot be assigned.
-pub(crate) fn assign(db: &Database, key: &[u8], user: &str, group: &str) -> AdbResult<()> {
+pub(crate) fn assign(db: &EngineDb, key: &[u8], user: &str, group: &str) -> AdbResult<()> {
     let txn = db.begin_write()?;
     {
         let mut meta = txn.open_table(META_TABLE)?;
@@ -744,7 +744,7 @@ pub(crate) fn assign(db: &Database, key: &[u8], user: &str, group: &str) -> AdbR
 }
 
 /// Removes `user` from `group` (idempotent).
-pub(crate) fn unassign(db: &Database, key: &[u8], user: &str, group: &str) -> AdbResult<()> {
+pub(crate) fn unassign(db: &EngineDb, key: &[u8], user: &str, group: &str) -> AdbResult<()> {
     let txn = db.begin_write()?;
     {
         let mut meta = txn.open_table(META_TABLE)?;
@@ -776,7 +776,7 @@ pub(crate) fn unassign(db: &Database, key: &[u8], user: &str, group: &str) -> Ad
 }
 
 /// The names of every user, sorted.
-pub(crate) fn list_users(db: &Database) -> AdbResult<Vec<String>> {
+pub(crate) fn list_users(db: &EngineDb) -> AdbResult<Vec<String>> {
     let txn = db.begin_read()?;
     let meta = txn.open_table(META_TABLE)?;
 
@@ -787,7 +787,7 @@ pub(crate) fn list_users(db: &Database) -> AdbResult<Vec<String>> {
 }
 
 /// The names of every group, sorted.
-pub(crate) fn list_groups(db: &Database) -> AdbResult<Vec<String>> {
+pub(crate) fn list_groups(db: &EngineDb) -> AdbResult<Vec<String>> {
     let txn = db.begin_read()?;
     let meta = txn.open_table(META_TABLE)?;
 
@@ -802,7 +802,7 @@ pub(crate) fn list_groups(db: &Database) -> AdbResult<Vec<String>> {
 }
 
 /// The names of the groups `user` belongs to, sorted.
-pub(crate) fn user_groups(db: &Database, user: &str) -> AdbResult<Vec<String>> {
+pub(crate) fn user_groups(db: &EngineDb, user: &str) -> AdbResult<Vec<String>> {
     let txn = db.begin_read()?;
     let meta = txn.open_table(META_TABLE)?;
     let users = Users::load(&meta)?;
@@ -868,7 +868,7 @@ pub(crate) fn name_of_group<R: ReadableTable<&'static str, &'static [u8]>>(
 }
 
 /// The names of the users belonging to `group`, sorted.
-pub(crate) fn group_members(db: &Database, group: &str) -> AdbResult<Vec<String>> {
+pub(crate) fn group_members(db: &EngineDb, group: &str) -> AdbResult<Vec<String>> {
     let txn = db.begin_read()?;
     let meta = txn.open_table(META_TABLE)?;
     let users = Users::load(&meta)?;
@@ -894,7 +894,7 @@ pub(crate) fn group_members(db: &Database, group: &str) -> AdbResult<Vec<String>
 
 /// Removes group `name`: unassigns it from every user and strips its gid from every
 /// a-node ACL. The built-in master and super groups cannot be removed.
-pub(crate) fn remove_group(db: &Database, key: &[u8], name: &str) -> AdbResult<()> {
+pub(crate) fn remove_group(db: &EngineDb, key: &[u8], name: &str) -> AdbResult<()> {
     let txn = db.begin_write()?;
 
     let gid = {

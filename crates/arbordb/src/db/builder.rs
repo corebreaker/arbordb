@@ -1,9 +1,8 @@
 //! [`ArborDbBuilder`]: configures a database before creating or opening it.
 
 use super::ArborDb;
-use crate::{cache::BlobCacheLimits, error::AdbResult};
+use crate::{cache::BlobCacheLimits, engine::EngineDb, error::AdbResult};
 
-use redb::{backends::InMemoryBackend, Database};
 use std::path::Path;
 
 /// Configures an [`ArborDb`] before creating or opening it — start from
@@ -64,19 +63,18 @@ impl ArborDbBuilder {
 
     /// Creates a new database file at `path` (truncating any existing one).
     pub fn create(&self, path: impl AsRef<Path>) -> AdbResult<ArborDb> {
-        ArborDb::wrap(Database::create(path)?, self.blob_cache)
+        ArborDb::wrap(EngineDb::create(path.as_ref())?, self.blob_cache)
     }
 
-    /// Opens an existing database file at `path`.
+    /// Opens an existing database file at `path`: read-only where the system refuses to let this process write it —
+    /// see [`ArborDb::open`].
     pub fn open(&self, path: impl AsRef<Path>) -> AdbResult<ArborDb> {
-        ArborDb::wrap(Database::open(path)?, self.blob_cache)
+        ArborDb::wrap(EngineDb::open(path.as_ref())?, self.blob_cache)
     }
 
     /// Creates a database kept entirely in memory (useful for tests).
     pub fn create_in_memory(&self) -> AdbResult<ArborDb> {
-        let db = Database::builder().create_with_backend(InMemoryBackend::new())?;
-
-        ArborDb::wrap(db, self.blob_cache)
+        ArborDb::wrap(EngineDb::create_in_memory()?, self.blob_cache)
     }
 
     /// Opens the database at `path` and authenticates as `user` — see

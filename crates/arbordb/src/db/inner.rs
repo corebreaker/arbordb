@@ -3,9 +3,10 @@
 use crate::{
     error::{AdbError, AdbResult},
     cache::{BlobCacheLimits, PathCache},
+    engine::EngineDb,
 };
 
-use redb::{Database, WriteTransaction};
+use redb::WriteTransaction;
 use std::{
     collections::HashMap,
     sync::{
@@ -19,8 +20,9 @@ use std::{
 /// Database-wide shared state, held behind an [`Arc`] so an
 /// [`ArborDb`](crate::ArborDb) is cheap to clone and share across threads.
 pub(crate) struct DbInner {
-    /// The underlying storage-engine handle.
-    db:                             Database,
+    /// The underlying storage-engine handle: opened to be written, or read-only,
+    /// where the system refuses to let this process write the file.
+    db:                             EngineDb,
     /// The database-wide version counter, bumped on every committed write.
     generation:                     AtomicU64,
     /// Serializes a read's `(snapshot, generation)` capture against a commit's
@@ -52,7 +54,7 @@ pub(crate) struct DbInner {
 impl DbInner {
     /// Bundles a fresh engine handle with its shared coordination state.
     pub(super) fn new(
-        db: Database,
+        db: EngineDb,
         generation: AtomicU64,
         version_lock: RwLock<()>,
         caches: Mutex<HashMap<String, Arc<PathCache>>>,
@@ -74,7 +76,7 @@ impl DbInner {
     }
 
     /// The underlying engine handle.
-    pub(crate) fn db(&self) -> &Database {
+    pub(crate) fn db(&self) -> &EngineDb {
         &self.db
     }
 

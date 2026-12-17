@@ -91,6 +91,8 @@ A map (`BTreeMap<String, T>`) takes any key: its accessors, its `store` and its 
 
 `create_in_memory()` keeps everything in RAM;
 for a persistent file use `ArborDb::create(path)` (or `ArborDb::open(path)` to reopen one).
+`open` commits nothing to the database it opens, and opens read-only a file that the process may not write,
+such as one on a read-only mount or medium: its handles read, but refuse every write (`is_readonly`).
 `ArborDb::builder()` configures the caches first (see [Warm and cold reads](#warm-and-cold-reads)).
 
 ```rust
@@ -395,9 +397,9 @@ so the data-table format is unchanged — a binary built *without* the feature o
 and simply ignores them. Access times are **deferred**: a read buffers the time in memory,
 and it becomes durable on the next committed write or an explicit `flush_access_times()`,
 so a read burst never turns into a write burst.
-Under `permissions`, a read of the guest of a protected database, which is read-only, records no access time,
-and `flush_access_times` refuses the guest (`AdbError::PermissionDenied`), as `Table::write` does:
-the guest leaves no trace of its reads in the file.
+A read-only handle — on a database opened read-only, or, under `permissions`, the guest of a protected database —
+records no access time on a read, and `flush_access_times` refuses it (`AdbError::PermissionDenied`),
+as `Table::write` does: it leaves no trace of its reads in the file.
 
 ```rust
 let r = table.read()?;
@@ -425,6 +427,8 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   `open_with_authentication(path, user, password)` opens and authenticates in one step;
   opening a protected database without credentials yields a read-only **guest**
   (`is_readonly` reports whether a handle can write).
+  A file that the process may not write opens read-only, for a user as for the guest,
+  so that guests read a database published on a read-only mount or medium.
 - **Access control.** Every a-node has an owner, any number of groups, and a single *graded* right —
   `None` ⊂ `Access` ⊂ `Modify` ⊂ `Delete` — for its owner, for each of its groups, and for everyone else.
   `Access` reads a file / lists a directory / traverses a directory (there is no separate `walk` right);

@@ -183,11 +183,17 @@ impl ReadTxn {
     /// Buffers a content read of `akey` in this snapshot's access log (persisted
     /// later by a committed write or an explicit flush).
     ///
-    /// The guest of a protected database, which is read-only, records none:
-    /// it may neither commit nor flush, so that its access times would stay buffered for the life of the database,
-    /// unless another handle of the database, one that may write, persisted them.
+    /// A read-only handle records none: one on a database opened read-only, none of whose handles may commit or flush,
+    /// so that its access times would stay buffered for the life of the database;
+    /// and the guest of a protected database, which may neither commit nor flush,
+    /// so that its access times would stay buffered as well, unless another handle of the database,
+    /// one that may write, persisted them.
     #[cfg(feature = "entry-timestamps")]
     fn buffer_access(&self, akey: AKey) {
+        if self.inner.db().is_read_only() {
+            return;
+        }
+
         #[cfg(feature = "permissions")]
         if self.principal.is_guest() {
             return;
