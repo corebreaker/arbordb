@@ -4,7 +4,7 @@ use super::{ArborDbBuilder, DbInner};
 use crate::{
     cache::BlobCacheLimits,
     constants::{is_reserved_table_name, UNIQUE_NULLS_DISTINCT_FEATURE},
-    engine,
+    engine::{self, EngineDb},
     error::{AdbError, AdbResult},
     table::Table,
 };
@@ -17,7 +17,7 @@ use crate::perm::{
     self,
 };
 
-use redb::{Database, ReadableDatabase, TableHandle};
+use redb::TableHandle;
 use std::{
     collections::HashMap,
     path::Path,
@@ -54,7 +54,14 @@ impl ArborDb {
         Self::builder().create(path)
     }
 
-    /// Opens an existing database file at `path`.
+    /// Opens an existing database file at `path`. Opening an existing database commits nothing to it.
+    ///
+    /// Where the system refuses to let this process write the file (a file it may not write,
+    /// or one on a read-only mount or medium), it opens the database read-only: the handle reads,
+    /// and so does every handle that shares its database, a clone or one authenticated from it,
+    /// but each refuses every write, whatever its principal ([`is_readonly`](Self::is_readonly)).
+    /// Such a file must hold a database that ArborDb created, and that its last writer closed cleanly:
+    /// recording the format of a fresh database, or repairing one, would write the file.
     pub fn open(path: impl AsRef<Path>) -> AdbResult<Self> {
         Self::builder().open(path)
     }
@@ -82,29 +89,28 @@ impl ArborDb {
         }
     }
 
-    /// Whether this handle is read-only: it holds no write key, so every write is refused,
+    /// Whether this handle is read-only: every write is refused,
     /// the registration and the deletion of an index included, and so is the flush of the access times
     /// ([`PermissionDenied`](AdbError::PermissionDenied)), which its reads do not record.
-    /// True for a guest on a protected database; false for an authenticated user and on an unprotected database
-    /// (and always false without the `permissions` feature).
+    /// True on a database that [`open`](Self::open) opened read-only, since the system refuses to let this process
+    /// write its file, whatever the principal of the handle; and for a guest on a protected database,
+    /// which holds no write key. False otherwise: for an authenticated user and on an unprotected database
+    /// (and always, without the `permissions` feature, on a database opened to be written).
     /// A `false` result does not promise a *given* write will succeed —
     /// a non-guest write is still subject to per-a-node ACLs.
     pub fn is_readonly(&self) -> bool {
         #[cfg(feature = "permissions")]
-        {
-            self.principal.is_guest()
+        if self.principal.is_guest() {
+            return true;
         }
 
-        #[cfg(not(feature = "permissions"))]
-        {
-            false
-        }
+        self.inner.db().is_read_only()
     }
 
     /// Bootstraps the metadata table then wraps the engine handle, each table's blob
     /// cache bounded by `blob_cache`. A protected database opens as the guest
     /// principal; an unprotected one is unrestricted.
-    pub(super) fn wrap(db: Database, blob_cache: BlobCacheLimits) -> AdbResult<Self> {
+    pub(super) fn wrap(db: EngineDb, blob_cache: BlobCacheLimits) -> AdbResult<Self> {
         engine::bootstrap_metadata(&db)?;
 
         // Prime the write-path flags from `$metadata`: whether any index exists, so an
@@ -203,13 +209,18 @@ impl ArborDb {
     /// The database buffers the access times of every handle that shares it, a clone or a handle authenticated from it:
     /// a flush, as a commit, persists them all, whichever handle read them.
     ///
-    /// Under `permissions`, it fails with [`PermissionDenied`](AdbError::PermissionDenied), and persists nothing,
-    /// for the guest of a protected database, which is read-only, as [`Table::write`] refuses it,
-    /// even where nothing is buffered: the reads of the guest record no access time,
+    /// It fails with [`PermissionDenied`](AdbError::PermissionDenied), and persists nothing,
+    /// for a read-only handle ([`is_readonly`](Self::is_readonly)), as [`Table::write`] refuses it,
+    /// even where nothing is buffered: on a database opened read-only, whose reads record no access time,
+    /// and, under `permissions`, for the guest of a protected database:
+    /// the reads of the guest record no access time,
     /// and those that another handle buffered stay buffered, for the next flush or commit of a handle that may write.
     #[cfg(feature = "entry-timestamps")]
     pub fn flush_access_times(&self) -> AdbResult<()> {
-        // Refused before the drain, the guest leaves buffered the access times of the other handles.
+        // A read-only handle is refused before the drain:
+        // the guest leaves buffered the access times of the other handles of its database.
+        self.inner.db().require_writable()?;
+
         #[cfg(feature = "permissions")]
         self.principal.require_writer()?;
 
@@ -263,7 +274,12 @@ impl ArborDb {
     /// becomes the master user, `new_password` becomes the master password, and the
     /// database is henceforth protected. On a protected database it changes the
     /// **current** user's password. The guest user has no password and is rejected.
+    /// A handle on a database opened read-only is refused too, whatever its principal
+    /// ([`PermissionDenied`](AdbError::PermissionDenied)): either change writes the database.
     pub fn change_password(self, new_password: &str) -> AdbResult<Self> {
+        // Refused before it derives a key from the password.
+        self.inner.db().require_writable()?;
+
         match self.principal.as_ref() {
             Principal::Guest {
                 ..
@@ -588,5 +604,34 @@ mod tests {
         }
 
         assert_eq!(db.list_tables().unwrap(), vec!["alpha", "zeta"]);
+    }
+
+    #[test]
+    fn a_database_opened_read_only_reads_and_records_no_access_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.redb");
+
+        {
+            let db = ArborDb::create(&path).unwrap();
+            let w = db.open_table("t").unwrap().write().unwrap();
+            w.store_value("note", &Value::Leaf(Scalar::I64(1))).unwrap();
+            w.commit().unwrap();
+        }
+
+        // The engine's read-only database, as `open` opens it where the system refuses to let the process write it.
+        let engine = EngineDb::ReadOnly(redb::ReadOnlyDatabase::open(&path).unwrap());
+        let db = ArborDb::wrap(engine, BlobCacheLimits::default()).unwrap();
+        let table = db.open_table("t").unwrap();
+        assert!(db.is_readonly());
+
+        // The read buffers no access time: no commit nor flush could ever persist it.
+        let read = table.read().unwrap().load_value("note").unwrap();
+        assert_eq!(read, Some(Value::Leaf(Scalar::I64(1))));
+
+        #[cfg(feature = "entry-timestamps")]
+        assert!(db.inner.drain_access_log().is_empty());
+
+        let refused = table.write();
+        assert!(matches!(refused, Err(AdbError::PermissionDenied(_))));
     }
 }

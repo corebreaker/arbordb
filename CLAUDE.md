@@ -199,8 +199,8 @@ before they register any of its indexes (`index::declared_indexes`).
 They register every index of the type, then back-fill those they registered, in one write transaction
 (`Table::register_all`; `delete_indexes` drops them in one too, `Table::unregister`):
 a failure on one of them registers none, nor records the requirements of any.
-Both refuse the guest of a protected database, which is read-only (`PermissionDenied`), before anything else,
-as `Table::write` does (`Table::require_writer`): a guest registers and drops no index.
+Both refuse a read-only handle (`PermissionDenied`) before anything else, as `Table::write` does
+(`Table::require_writer`): a guest, or any handle on a database opened read-only, registers and drops no index.
 A column of a derived index names a field that the struct stores at its name:
 the derive refuses one that `skip` or `skip_store` never stores, or a flattened one,
 since the index would hold every entity under `Null`.
@@ -282,15 +282,22 @@ Deferred to the end: the benchmark-comparison tool.
   Every write of an entry or an ACL inside it must go through `Context`, which forgets the marks the write covers,
   and every relink or ACL change bumps the resolution epoch a `fetch_mut` cursor's key hint is trusted against;
   a write that bypasses them leaves a stale verification, grant or hint, and so a check skipped.
-- **The guest begins no write transaction, and its reads record no access time.**
+- **A read-only handle begins no write transaction, and its reads record no access time.**
+  A handle is read-only (`is_readonly`) as the guest of a protected database,
+  or, whatever its principal, on a database that `open` opened read-only,
+  where the system refuses to let the process write the file (`EngineDb::ReadOnly`, a redb `ReadOnlyDatabase`).
   Every call of a `Table` that begins one calls `Table::require_writer` first,
-  which refuses the guest of a protected database (`PermissionDenied`), even where the call would change nothing:
+  which refuses both (`PermissionDenied`), even where the call would change nothing:
   `write`, and the registration or the deletion of indexes (`Table::register_all`, `Table::unregister`).
-  So does `ArborDb::flush_access_times`, through `Principal::require_writer`, which both share,
+  So does `ArborDb::flush_access_times`, through `EngineDb::require_writable` and `Principal::require_writer`,
   before it drains the access times buffered for the database: those of another handle stay buffered.
-  A new one that calls the engine's `begin_write` directly lets the guest write, whatever `is_readonly` reports.
-  A `ReadTxn` of the guest buffers no access time (`ReadTxn::buffer_access`): the guest can persist none,
-  and an authenticated handle that shares its database would persist them, with its own, at its next commit or flush.
+  A new one that calls `EngineDb::begin_write` directly is refused on a database opened read-only,
+  but lets the guest write, whatever `is_readonly` reports.
+  No open begins one on an existing database: `bootstrap_metadata` reads its format version and the features
+  it requires, and writes only on a fresh database, which a database opened read-only cannot be.
+  A `ReadTxn` of a read-only handle buffers no access time (`ReadTxn::buffer_access`): such a handle can persist none,
+  and an authenticated handle that shares the database of a guest would persist them, with its own,
+  at its next commit or flush.
 - **A refused mutation leaves the index as it found it; one that a unique index refuses writes nothing.**
   `WriteTxn::reindex_around` takes the affected entities' entries out, applies the mutation,
   then puts back the entries the data implies even when the mutation failed, since the transaction may still commit:

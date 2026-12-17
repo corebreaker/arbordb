@@ -17,7 +17,8 @@ pub struct NodeTimestamps {
     /// When the a-node was last read. Updated lazily: reads buffer the access time in
     /// memory, and it is persisted on the next committed write or by
     /// [`ArborDb::flush_access_times`](crate::ArborDb::flush_access_times).
-    /// Under `permissions`, a read of the guest of a protected database, which is read-only, records none.
+    /// A read of a read-only handle records none: one on a database opened read-only,
+    /// or, under `permissions`, the guest of a protected database.
     accessed: DateTime<Utc>,
 }
 
@@ -52,7 +53,8 @@ impl NodeTimestamps {
     }
 
     /// When the a-node was last read (see the field docs for the lazy-flush caveat).
-    /// Under `permissions`, a read of the guest of a protected database, which is read-only, records none.
+    /// A read of a read-only handle records none: one on a database opened read-only,
+    /// or, under `permissions`, the guest of a protected database.
     pub fn accessed(&self) -> DateTime<Utc> {
         self.accessed
     }

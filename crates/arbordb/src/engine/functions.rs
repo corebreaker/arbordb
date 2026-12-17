@@ -3,6 +3,7 @@
 //! this layer.
 
 use super::{
+    database::EngineDb,
     entry::{get_entry_kind, entry_split, EntryKind},
     features,
 };
@@ -14,7 +15,7 @@ use crate::{
     AKey,
 };
 
-use redb::{Database, ReadableTable, TableDefinition};
+use redb::{ReadableTable, TableDefinition, TableError};
 
 /// The value type of a data table: an a-node's entry blob. redb hands back a slice
 /// borrowing the page, which is exactly the zero-copy read path.
@@ -33,49 +34,74 @@ pub(crate) fn data_def(name: &str) -> TableDefinition<'_, u128, EntryBytes> {
 /// (`index-id · encoded-columns · entity`) → an entity key (unique) or nothing.
 pub(crate) const INDEX_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new(INDEX_TABLE_NAME);
 
-/// Opens (creating if needed) the metadata table and checks the format version,
-/// writing it on a fresh database.
-pub(crate) fn bootstrap_metadata(db: &Database) -> AdbResult<()> {
+/// Checks the format version that the database records, and the features it requires,
+/// and records the format version on a fresh database.
+///
+/// It reads them in a read transaction, and begins a write transaction only on a fresh database, which records none:
+/// the open of an existing database writes nothing, so that it needs no right to write the file,
+/// and a handle that the open makes a guest, which is read-only, begins no write transaction.
+/// A database opened read-only refuses the write transaction, so that a fresh one fails to open.
+pub(crate) fn bootstrap_metadata(db: &EngineDb) -> AdbResult<()> {
+    {
+        let txn = db.begin_read()?;
+
+        let meta = match txn.open_table(META_TABLE) {
+            Ok(meta) => Some(meta),
+            Err(TableError::TableDoesNotExist(_)) => None,
+            // no-coverage:start — a non-"missing table" engine error is an I/O-level failure
+            Err(error) => return Err(error.into()),
+            // no-coverage:stop
+        };
+
+        // An existing database records its format version. Past it, reject a file that requires an optional feature
+        // this build lacks — e.g. a protected (`permissions`) file opened by a binary compiled without it.
+        // Gracefully-degrading features are never recorded, so this never rejects them.
+        if let Some(meta) = &meta
+            && format_version_recorded(meta)?
+        {
+            return features::check(meta);
+        }
+    }
+
+    // A fresh database records the format version that this build writes.
     let txn = db.begin_write()?;
     {
         let mut meta = txn.open_table(META_TABLE)?;
+        meta.insert(META_FORMAT_VERSION_KEY, FORMAT_VERSION.to_be_bytes().as_slice())?;
 
-        let current = match meta.get(META_FORMAT_VERSION_KEY)? {
-            Some(guard) => {
-                let bytes: [u8; 8] = guard
-                    .value()
-                    .try_into()
-                    // no-coverage:start — only a corrupted record holds a version of the wrong length
-                    .map_err(|_| AdbError::Corrupt("invalid on-disk format version".into()))?;
-                // no-coverage:stop
-
-                Some(u64::from_be_bytes(bytes))
-            }
-            None => None,
-        };
-
-        match current {
-            Some(version) if version > FORMAT_VERSION => {
-                // no-coverage:start — only a file written by a newer build reaches this
-                return Err(AdbError::SchemaMismatch(format!(
-                    "on-disk format version {version} is newer than this build's {FORMAT_VERSION}"
-                )));
-                // no-coverage:stop
-            }
-            Some(_) => {}
-            None => {
-                meta.insert(META_FORMAT_VERSION_KEY, FORMAT_VERSION.to_be_bytes().as_slice())?;
-            }
-        }
-
-        // Reject a file that requires an optional feature this build lacks — e.g. a
-        // protected (`permissions`) file opened by a binary compiled without it.
-        // Gracefully-degrading features are never recorded, so this never rejects them.
         features::check(&meta)?;
     }
     txn.commit()?;
 
     Ok(())
+}
+
+/// Checks the format version that `meta` records against the one this build writes,
+/// and returns whether it records one, which a fresh database does not.
+fn format_version_recorded<R>(meta: &R) -> AdbResult<bool>
+where
+    R: ReadableTable<&'static str, EntryBytes>, {
+    let Some(guard) = meta.get(META_FORMAT_VERSION_KEY)? else {
+        return Ok(false);
+    };
+
+    let bytes: [u8; 8] = guard
+        .value()
+        .try_into()
+        // no-coverage:start — only a corrupted record holds a version of the wrong length
+        .map_err(|_| AdbError::Corrupt("invalid on-disk format version".into()))?;
+    // no-coverage:stop
+
+    let version = u64::from_be_bytes(bytes);
+    if version > FORMAT_VERSION {
+        // no-coverage:start — only a file written by a newer build reaches this
+        return Err(AdbError::SchemaMismatch(format!(
+            "on-disk format version {version} is newer than this build's {FORMAT_VERSION}"
+        )));
+        // no-coverage:stop
+    }
+
+    Ok(true)
 }
 
 /// Reads an a-node's raw entry blob (an owned copy), or `None` if absent.
@@ -114,4 +140,65 @@ where
     }
 
     ArchivedDir::new(payload)?.get(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use redb::{backends::InMemoryBackend, Database, ReadOnlyDatabase};
+
+    /// The format version that `db` records.
+    fn recorded_version(db: &EngineDb) -> Option<u64> {
+        let txn = db.begin_read().unwrap();
+        let meta = txn.open_table(META_TABLE).unwrap();
+        let version = meta.get(META_FORMAT_VERSION_KEY).unwrap();
+
+        version.map(|guard| u64::from_be_bytes(guard.value().try_into().unwrap()))
+    }
+
+    #[test]
+    fn the_bootstrap_of_an_existing_database_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.redb");
+
+        // The bootstrap of a fresh database records the format version.
+        {
+            let db = EngineDb::create(&path).unwrap();
+            bootstrap_metadata(&db).unwrap();
+        }
+
+        // Opened read-only, the database refuses every write transaction: the bootstrap only reads it.
+        let db = EngineDb::ReadOnly(ReadOnlyDatabase::open(&path).unwrap());
+        bootstrap_metadata(&db).unwrap();
+
+        assert_eq!(recorded_version(&db), Some(FORMAT_VERSION));
+    }
+
+    #[test]
+    fn a_fresh_database_opened_read_only_fails_its_bootstrap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.redb");
+        drop(Database::create(&path).unwrap());
+
+        // The file holds no metadata table: recording the format version would write it.
+        let db = EngineDb::ReadOnly(ReadOnlyDatabase::open(&path).unwrap());
+        let refused = bootstrap_metadata(&db);
+
+        assert!(matches!(&refused, Err(AdbError::PermissionDenied(_))), "{refused:?}");
+    }
+
+    #[test]
+    fn a_metadata_table_without_a_format_version_records_one() {
+        let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
+        let txn = db.begin_write().unwrap();
+        txn.open_table(META_TABLE).unwrap();
+        txn.commit().unwrap();
+
+        // The table exists, but records no format version: the database is a fresh one.
+        let db = EngineDb::Writable(db);
+        bootstrap_metadata(&db).unwrap();
+
+        assert_eq!(recorded_version(&db), Some(FORMAT_VERSION));
+    }
 }
