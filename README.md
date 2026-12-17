@@ -395,6 +395,9 @@ so the data-table format is unchanged — a binary built *without* the feature o
 and simply ignores them. Access times are **deferred**: a read buffers the time in memory,
 and it becomes durable on the next committed write or an explicit `flush_access_times()`,
 so a read burst never turns into a write burst.
+Under `permissions`, a read of the guest of a protected database, which is read-only, records no access time,
+and `flush_access_times` refuses the guest (`AdbError::PermissionDenied`), as `Table::write` does:
+the guest leaves no trace of its reads in the file.
 
 ```rust
 let r = table.read()?;
@@ -434,7 +437,8 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   The **master user** bypasses all ACLs;
   the **master group** administers users and groups (without bypassing value ACLs);
   the **guest** is strictly read-only (it may only `Access`):
-  `Table::write` and the calls that register or drop an index refuse it (`AdbError::PermissionDenied`).
+  `Table::write` and the calls that register or drop an index refuse it (`AdbError::PermissionDenied`),
+  as `flush_access_times` does, and its reads record no access time.
 - **Integrity.** Every value carries two tamper tags over the same bytes — the value *and* its ACL:
   a keyed BLAKE3 MAC an authenticated reader verifies (fast, unforgeable without `K`),
   and an Ed25519 signature a keyless **guest** verifies with the public key (stored in the clear).

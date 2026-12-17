@@ -282,11 +282,15 @@ Deferred to the end: the benchmark-comparison tool.
   Every write of an entry or an ACL inside it must go through `Context`, which forgets the marks the write covers,
   and every relink or ACL change bumps the resolution epoch a `fetch_mut` cursor's key hint is trusted against;
   a write that bypasses them leaves a stale verification, grant or hint, and so a check skipped.
-- **The guest begins no write transaction.**
+- **The guest begins no write transaction, and its reads record no access time.**
   Every call of a `Table` that begins one calls `Table::require_writer` first,
   which refuses the guest of a protected database (`PermissionDenied`), even where the call would change nothing:
   `write`, and the registration or the deletion of indexes (`Table::register_all`, `Table::unregister`).
+  So does `ArborDb::flush_access_times`, through `Principal::require_writer`, which both share,
+  before it drains the access times buffered for the database: those of another handle stay buffered.
   A new one that calls the engine's `begin_write` directly lets the guest write, whatever `is_readonly` reports.
+  A `ReadTxn` of the guest buffers no access time (`ReadTxn::buffer_access`): the guest can persist none,
+  and an authenticated handle that shares its database would persist them, with its own, at its next commit or flush.
 - **A refused mutation leaves the index as it found it; one that a unique index refuses writes nothing.**
   `WriteTxn::reindex_around` takes the affected entities' entries out, applies the mutation,
   then puts back the entries the data implies even when the mutation failed, since the transaction may still commit:

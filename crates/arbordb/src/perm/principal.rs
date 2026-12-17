@@ -1,7 +1,10 @@
 //! The identity a database handle acts as.
 
 use super::constants::{MASTER_UID, MASTER_GID, SUPER_GID};
-use crate::crypto::{Signer, KEY_LEN, PUBKEY_LEN, SEED_LEN};
+use crate::{
+    crypto::{Signer, KEY_LEN, PUBKEY_LEN, SEED_LEN},
+    error::{AdbError, AdbResult},
+};
 
 /// The identity a database handle acts as.
 pub(crate) enum Principal {
@@ -20,6 +23,27 @@ pub(crate) enum Principal {
     /// An authenticated user of a protected database. Boxed because a [`Session`]
     /// (with its expanded signer) is far larger than the other variants.
     User(Box<Session>),
+}
+
+impl Principal {
+    /// Whether this is the guest of a protected database, which is read-only:
+    /// it begins no write transaction ([`require_writer`](Self::require_writer)), and its reads record no access time.
+    pub(crate) fn is_guest(&self) -> bool {
+        matches!(self, Self::Guest { .. })
+    }
+
+    /// Requires a principal that may write: fails with [`PermissionDenied`](AdbError::PermissionDenied)
+    /// for the guest of a protected database, which is read-only.
+    /// Every call that begins a write transaction makes this check first, even where it would change nothing:
+    /// those of a [`Table`](crate::Table), through its own `require_writer`,
+    /// and [`ArborDb::flush_access_times`](crate::ArborDb::flush_access_times).
+    pub(crate) fn require_writer(&self) -> AdbResult<()> {
+        if self.is_guest() {
+            return Err(AdbError::PermissionDenied(String::from("the guest user is read-only")));
+        }
+
+        Ok(())
+    }
 }
 
 /// An authenticated session: who the caller is and the secrets they unlocked — the

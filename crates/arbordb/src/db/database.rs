@@ -83,7 +83,8 @@ impl ArborDb {
     }
 
     /// Whether this handle is read-only: it holds no write key, so every write is refused,
-    /// the registration and the deletion of an index included ([`PermissionDenied`](AdbError::PermissionDenied)).
+    /// the registration and the deletion of an index included, and so is the flush of the access times
+    /// ([`PermissionDenied`](AdbError::PermissionDenied)), which its reads do not record.
     /// True for a guest on a protected database; false for an authenticated user and on an unprotected database
     /// (and always false without the `permissions` feature).
     /// A `false` result does not promise a *given* write will succeed —
@@ -91,7 +92,7 @@ impl ArborDb {
     pub fn is_readonly(&self) -> bool {
         #[cfg(feature = "permissions")]
         {
-            matches!(self.principal.as_ref(), Principal::Guest { .. })
+            self.principal.is_guest()
         }
 
         #[cfg(not(feature = "permissions"))]
@@ -199,8 +200,19 @@ impl ArborDb {
     /// Reads record an a-node's access time in memory; it is otherwise written only on
     /// the next committed write. Call this after a read-only burst to make the
     /// access times durable. A no-op when nothing is buffered.
+    /// The database buffers the access times of every handle that shares it, a clone or a handle authenticated from it:
+    /// a flush, as a commit, persists them all, whichever handle read them.
+    ///
+    /// Under `permissions`, it fails with [`PermissionDenied`](AdbError::PermissionDenied), and persists nothing,
+    /// for the guest of a protected database, which is read-only, as [`Table::write`] refuses it,
+    /// even where nothing is buffered: the reads of the guest record no access time,
+    /// and those that another handle buffered stay buffered, for the next flush or commit of a handle that may write.
     #[cfg(feature = "entry-timestamps")]
     pub fn flush_access_times(&self) -> AdbResult<()> {
+        // Refused before the drain, the guest leaves buffered the access times of the other handles.
+        #[cfg(feature = "permissions")]
+        self.principal.require_writer()?;
+
         let batch = self.inner.drain_access_log();
         if batch.is_empty() {
             return Ok(());
