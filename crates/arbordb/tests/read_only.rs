@@ -6,6 +6,7 @@
 //! but refuses every write, whatever its principal ([`ArborDb::is_readonly`]),
 //! with [`PermissionDenied`](AdbError::PermissionDenied), even where the write would change nothing.
 //! Opening an existing database commits nothing to it, so that the open needs no right to write the file.
+//! [`ArborDb::create`] never opens a file read-only: it fails there.
 //!
 //! The system lets a privileged user write a read-only file all the same:
 //! there, the database opens to be written, and the tests check that instead.
@@ -187,6 +188,25 @@ fn a_database_whose_file_is_read_only_opens_read_only() {
     assert!(table.has_index("by_count").unwrap());
     assert!(!table.has_index("by_other").unwrap());
     read_note(&table);
+}
+
+#[test]
+fn create_never_opens_read_only_a_file_that_the_process_may_not_write() {
+    let (_dir, path) = tmp_db();
+    fill(&ArborDb::create(&path).unwrap());
+
+    let file = ReadOnlyFile::new(&path);
+    if !file.refuses_writes() {
+        // A privileged process writes the file all the same: `create` opens it to be written.
+        assert!(!ArborDb::create(&path).unwrap().is_readonly());
+
+        return;
+    }
+
+    // `create` fails where `open` opens the database read-only.
+    let refused = ArborDb::create(&path).err();
+    assert!(matches!(refused, Some(AdbError::Engine(_))), "{refused:?}");
+    assert!(ArborDb::open(&path).unwrap().is_readonly());
 }
 
 #[cfg(feature = "permissions")]
