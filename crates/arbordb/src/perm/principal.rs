@@ -44,6 +44,23 @@ impl Principal {
 
         Ok(())
     }
+
+    /// Requires a principal that may change the indexes of a table, which span the values of every owner:
+    /// any principal of an unprotected database, the master user, or a member of the master group,
+    /// as the administration of users and groups requires.
+    /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) for any other user, and for the guest,
+    /// which [`require_writer`](Self::require_writer) refuses before.
+    /// A [`Table`](crate::Table) makes this check where a call would register or drop an index, and only there,
+    /// so that any user may make a call that changes no index, such as the creation of an index registered already.
+    pub(crate) fn require_index_manager(&self) -> AdbResult<()> {
+        match self {
+            Self::Unrestricted => Ok(()),
+            Self::User(session) if session.is_master() || session.in_master_group() => Ok(()),
+            _ => Err(AdbError::PermissionDenied(String::from(
+                "managing indexes requires the master user or a master-group member",
+            ))),
+        }
+    }
 }
 
 /// An authenticated session: who the caller is and the secrets they unlocked — the
@@ -117,7 +134,7 @@ impl Session {
     }
 
     /// Whether the user belongs to the master group, which administers users and
-    /// groups (but does not bypass ACLs).
+    /// groups, and manages indexes (but does not bypass ACLs).
     pub(crate) fn in_master_group(&self) -> bool {
         self.gids.contains(&MASTER_GID)
     }
