@@ -198,6 +198,9 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   whether the variant holds it or flattens a struct that does, and an adjacent `content` named like the `tag`.
   An alias of a field fails to compile at the name of another field in the same cases, or at the name of the tag:
   where the field is missing, it would load the value stored there as its own.
+  So does an alias at a name that its field reads before it, where it would read nothing else:
+  the name at which the field is stored — its name, its `rename`, or its name under `rename_all` —,
+  or an alias given to it before.
 - **Distinct tags:** two variants of an enum that take one tag fail to compile, under any tagging but `untagged`,
   whether each takes it as the tag it stores — its name, its `rename`, or its name under `rename_all` — or as an alias,
   the `other` catch-all included: a value holds one tag, which loads one variant alone,
@@ -205,7 +208,7 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 - **Each key once:** a type, a variant, a field, an element and an `index(...)` take each of their keys once,
   a flag included, in one attribute or across several: a key given twice fails to compile, pointing at the second,
   whatever their values. Only `alias` and `index(...)` repeat: each `alias` adds a name to load from,
-  and each `index(...)` an index, under a name of its own (see below).
+  a new one for a field (see above), and each `index(...)` an index, under a name of its own (see below).
 
 ---
 

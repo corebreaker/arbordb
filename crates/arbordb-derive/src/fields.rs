@@ -55,7 +55,7 @@ impl<'a> Field<'a> {
 /// and resolving each field's stored name from its `#[arbor(...)]` attributes and the container's `rename_all`.
 /// A path must carry the `rename` and each alias of a field as one name (see [`names_carried`]),
 /// two fields that the struct stores may not share a name (see [`distinct_names`]),
-/// nor may a field load from an alias at the name of another (see [`aliases_apart`]).
+/// nor may a field take an alias at a name that it reads before, or at the name of another (see [`aliases_apart`]).
 pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttrs) -> SynResult<Vec<Field<'a>>> {
     let Data::Struct(data) = &input.data else {
         // no-coverage:start — dispatch guarantees a struct here (invalid input never compiles)
@@ -82,7 +82,7 @@ pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttr
 /// the container's `rename_all` renames the tags of the variants, and leaves their fields at their identifiers.
 /// A path must carry the `rename` and each alias of a field as one name (see [`names_carried`]),
 /// two fields that the variant stores may not share a name (see [`distinct_names`]),
-/// nor may a field load from an alias at the name of another (see [`aliases_apart`]).
+/// nor may a field take an alias at a name that it reads before, or at the name of another (see [`aliases_apart`]).
 pub(crate) fn variant_fields(named: &FieldsNamed) -> SynResult<Vec<Field<'_>>> {
     resolve(named, RenameRule::None)
 }
@@ -172,32 +172,58 @@ fn distinct_names(fields: &[Field]) -> SynResult<()> {
     Ok(())
 }
 
-/// Rejects an alias from which a field loads at the name of another field that the struct or the variant stores,
-/// all of them at once, each pointing at the alias:
-/// where the field is missing, it would load the other's value, from the object that holds both.
-/// An alias at the field's own name reads nothing else,
-/// and a field that never loads from its vnode (`skip`, `skip_store`, `skip_load`) takes none (`FieldAttrs::unused`).
+/// Rejects an alias at a name that its field reads before it, or at the name of another field
+/// that the struct or the variant stores, all of them at once, each pointing at the alias:
+/// at the name at which the field is stored, or at an alias given to it before,
+/// the alias is tried only where nothing stands at that name, and so reads nothing else;
+/// at the name of another field, it would load the other's value where the field is missing,
+/// from the object that holds both.
+/// A field that never loads from its vnode (`skip`, `skip_store`, `skip_load`) takes none (`FieldAttrs::unused`).
 /// The names and aliases of a flattened field's type are known in a constant only,
 /// where the derive checks the other fields against them (`flatten::alias_checks`).
 fn aliases_apart(fields: &[Field]) -> SynResult<()> {
+    let stored_at = |name: &str| {
+        fields
+            .iter()
+            .find(|stored| stored.is_stored_at_name() && stored.name() == name)
+    };
     let mut refusals = Vec::new();
 
     for field in fields {
-        for alias in field.attrs().aliases() {
-            let name = alias.value();
-            let taken = fields
-                .iter()
-                .find(|other| other.ident() != field.ident() && other.is_stored_at_name() && other.name() == name);
+        let (ident, aliases) = (field.ident(), field.attrs().aliases());
 
-            if let Some(other) = taken {
+        for (position, alias) in aliases.iter().enumerate() {
+            let name = alias.value();
+
+            if name == field.name() {
                 // no-coverage:start — attribute-validation error (invalid input never compiles)
-                let (ident, other) = (field.ident(), other.ident());
+                refusals.push(syn::Error::new(
+                    alias.span(),
+                    format!(
+                        "field `{ident}` has the alias \"{name}\", at which it is stored: \
+                         `{ident}` is read there before any alias, so the alias reads nothing else"
+                    ),
+                ));
+                // no-coverage:stop
+            } else if let Some(other) = stored_at(&name) {
+                // no-coverage:start — attribute-validation error (invalid input never compiles)
+                let other = other.ident();
 
                 refusals.push(syn::Error::new(
                     alias.span(),
                     format!(
                         "field `{ident}` has the alias \"{name}\", at which field `{other}` is stored: \
                          where `{ident}` is missing, it would load the value of `{other}`"
+                    ),
+                ));
+                // no-coverage:stop
+            } else if aliases[..position].iter().any(|earlier| earlier.value() == name) {
+                // no-coverage:start — attribute-validation error (invalid input never compiles)
+                refusals.push(syn::Error::new(
+                    alias.span(),
+                    format!(
+                        "field `{ident}` has the alias \"{name}\" twice: \
+                         `{ident}` is read at the first before the second, so the second reads nothing else"
                     ),
                 ));
                 // no-coverage:stop

@@ -1,0 +1,35 @@
+error: field `total` has the alias "total", at which it is stored: `total` is read there before any alias, so the alias reads nothing else
+  --> tests/ui/names/alias_read_before.rs:10:36
+   |
+10 |     #[arbor(alias = "sum", alias = "total", skip_store_if = "Option::is_none", default)]
+   |                                    ^^^^^^^
+
+error: field `count` has the alias "n", at which it is stored: `count` is read there before any alias, so the alias reads nothing else
+  --> tests/ui/names/alias_read_before.rs:17:35
+   |
+17 |     #[arbor(rename = "n", alias = "n")]
+   |                                   ^^^
+
+error: field `user_name` has the alias "userName", at which it is stored: `user_name` is read there before any alias, so the alias reads nothing else
+  --> tests/ui/names/alias_read_before.rs:26:21
+   |
+26 |     #[arbor(alias = "userName")]
+   |                     ^^^^^^^^^^
+
+error: field `r#type` has the alias "type", at which it is stored: `r#type` is read there before any alias, so the alias reads nothing else
+  --> tests/ui/names/alias_read_before.rs:35:21
+   |
+35 |     #[arbor(alias = "type")]
+   |                     ^^^^^^
+
+error: field `email` has the alias "mail" twice: `email` is read at the first before the second, so the second reads nothing else
+  --> tests/ui/names/alias_read_before.rs:43:37
+   |
+43 |     #[arbor(alias = "mail", alias = "mail")]
+   |                                     ^^^^^^
+
+error: field `phone_number` has the alias "tel" twice: `phone_number` is read at the first before the second, so the second reads nothing else
+  --> tests/ui/names/alias_read_before.rs:46:38
+   |
+46 |     #[arbor(alias = "phone", alias = r"tel")]
+   |                                      ^^^^^^

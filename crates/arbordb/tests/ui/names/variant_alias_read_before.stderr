@@ -1,0 +1,29 @@
+error: field `user_name` has the alias "user_name", at which it is stored: `user_name` is read there before any alias, so the alias reads nothing else
+  --> tests/ui/names/variant_alias_read_before.rs:13:25
+   |
+13 |         #[arbor(alias = "user_name")]
+   |                         ^^^^^^^^^^^
+
+error: field `count` has the alias "n", at which it is stored: `count` is read there before any alias, so the alias reads nothing else
+  --> tests/ui/names/variant_alias_read_before.rs:23:39
+   |
+23 |         #[arbor(rename = "n", alias = "n")]
+   |                                       ^^^
+
+error: field `email` has the alias "mail" twice: `email` is read at the first before the second, so the second reads nothing else
+  --> tests/ui/names/variant_alias_read_before.rs:33:41
+   |
+33 |         #[arbor(alias = "mail", alias = "mail")]
+   |                                         ^^^^^^
+
+error: field `total` has the alias "total", at which it is stored: `total` is read there before any alias, so the alias reads nothing else
+  --> tests/ui/names/variant_alias_read_before.rs:44:25
+   |
+44 |         #[arbor(alias = "total", default)]
+   |                         ^^^^^^^
+
+error: field `count` has the alias "sum" twice: `count` is read at the first before the second, so the second reads nothing else
+  --> tests/ui/names/variant_alias_read_before.rs:46:40
+   |
+46 |         #[arbor(alias = "sum", alias = "sum")]
+   |                                        ^^^^^

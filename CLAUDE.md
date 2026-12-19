@@ -158,6 +158,8 @@ a field or an element of an internally tagged variant stored at the name of the 
 whether the variant holds it or flattens a struct that does, an adjacent `content` named like the `tag`,
 and an alias at the name of another field of its object, or of the tag, through the aliases `AFlatten` declares too:
 where its field is missing, the field would load that value as its own.
+It refuses as well an alias at a name that its field reads before it, which would read nothing else:
+the name at which the field is stored, or an alias given to it before (`fields::aliases_apart`).
 It refuses two variants of an enum that take one tag, as the tag that one stores or as an alias (`enums/tags.rs`),
 under any tagging but `untagged`, the catch-all `other` included: the tag that a value holds loads one variant alone.
 It refuses as well a name that a path cannot carry as one name (`path_name`): the empty name, `.` and `..`,
