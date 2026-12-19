@@ -9,6 +9,7 @@ use syn::{Error, Result as SynResult};
 /// a parser keeps one value per key, and would keep the last one alone, silently.
 /// The site takes each key once, a flag included, but those that add to what it holds:
 /// each `alias` of a field or of a variant adds a name to load from, and each `index(...)` of a type an index.
+/// An alias of a field must add a name that the field reads nowhere before it (`fields::aliases_apart`).
 pub(crate) struct Keys {
     /// The site, as a refusal names it: `type`, `variant`, `field`, `element` or `` `index(...)` ``.
     site:       &'static str,

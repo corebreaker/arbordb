@@ -16,8 +16,10 @@
 //! A field that loads from an alias, where it is missing at its name, would read another field there,
 //! or the tag of an internally tagged variant, as its own: the derive refuses that alias too,
 //! whether the alias or the other field belongs to a struct flattened beside the other, at any depth.
+//! It refuses as well an alias at a name that the field reads before it, which would read nothing else:
+//! the name at which the field is stored, or an alias given to it before.
 //! An alias at which no other field of the object is stored still loads the value found there,
-//! as does one that reads nothing else, at the field's own name.
+//! the identifier of a field that `rename_all` stores at another name included.
 //! A field that is never loaded takes no alias (`tests/skipped_fields.rs`).
 
 #![cfg(feature = "derive")]
@@ -162,11 +164,10 @@ fn is_zero(n: &i64) -> bool {
 }
 
 /// A tally whose `total` is left out of the value when zero, and loads from its old name `sum` where it is missing,
-/// at which no field beside it is stored. Its alias at its own name reads nothing else,
-/// and `audit` is stored, but never loaded.
+/// at which no field beside it is stored, and whose `audit` is stored, but never loaded.
 #[derive(AData, Debug, PartialEq)]
 struct Tally {
-    #[arbor(alias = "sum", alias = "total", skip_store_if = "is_zero", default)]
+    #[arbor(alias = "sum", skip_store_if = "is_zero", default)]
     total: i64,
     count: i64,
     #[arbor(skip_load)]
@@ -203,6 +204,15 @@ enum Entry {
         #[arbor(flatten)]
         titled:   Titled,
     },
+}
+
+/// A contact whose field `rename_all` stores at `userName`, and which loads from its identifier where it is missing,
+/// at which a value stored before `rename_all` holds it.
+#[derive(AData, Debug, PartialEq)]
+#[arbor(rename_all = "camelCase")]
+struct Contact {
+    #[arbor(alias = "user_name")]
+    user_name: String,
 }
 
 /// The value stored at `v` before each refused store, which none may change.
@@ -470,7 +480,37 @@ fn a_field_missing_at_its_name_loads_from_an_alias_at_which_no_other_field_is_st
 }
 
 #[test]
-fn fields_that_a_derived_type_writes_at_one_name_or_reads_at_the_name_of_another_fail_to_compile() {
+fn a_field_that_rename_all_stores_at_another_name_loads_from_an_alias_at_its_identifier() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let w = table.write().unwrap();
+    let text = |text: &str| Value::Leaf(Scalar::Str(text.to_string()));
+
+    // A contact is stored at the name that `rename_all` gives its field, and loads back from there.
+    let contact = Contact {
+        user_name: String::from("Ann"),
+    };
+
+    w.store("contact", &contact).unwrap();
+    assert_eq!(
+        w.load_value("contact").unwrap(),
+        Some(object([("userName", text("Ann"))]))
+    );
+    assert_eq!(w.load::<Contact>("contact").unwrap(), Some(contact));
+
+    // A contact stored before `rename_all`, at the identifier of its field, loads from the alias there.
+    w.store_value("old_contact", &object([("user_name", text("Bob"))]))
+        .unwrap();
+    assert_eq!(
+        w.load::<Contact>("old_contact").unwrap(),
+        Some(Contact {
+            user_name: String::from("Bob"),
+        })
+    );
+}
+
+#[test]
+fn fields_that_a_derived_type_writes_at_one_name_or_reads_at_the_name_of_another_or_twice_fail_to_compile() {
     trybuild::TestCases::new().compile_fail("tests/ui/names/*.rs");
 }
 

@@ -15,7 +15,9 @@ pub(crate) struct FieldAttrs {
     rename:        Option<LitStr>,
     /// Extra names accepted on load, in declaration order. The stored name is
     /// always the primary one; aliases are load-only.
-    /// Each is one that a path carries as one name (see `fields::names_carried`).
+    /// Each is one that a path carries as one name (see `fields::names_carried`),
+    /// and one that the field reads nowhere before it (see `fields::aliases_apart`):
+    /// neither the name at which it is stored, nor an earlier alias.
     aliases:       Vec<LitStr>,
     /// Never store or load this field; load produces the default.
     skip:          bool,
