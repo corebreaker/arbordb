@@ -6,8 +6,8 @@ use crate::{
     index::{column_spec::ColumnSpec, IndexAttr},
     refusal,
 };
-use proc_macro2::TokenStream;
-use quote::quote;
+use proc_macro2::{Group, TokenStream, TokenTree};
+use quote::{quote, quote_spanned};
 use syn::{ext::IdentExt, Error, Ident, Result as SynResult};
 
 /// Generates `impl AIndexed for #name`, turning each `index(...)` declaration into
@@ -17,7 +17,8 @@ use syn::{ext::IdentExt, Error, Ident, Result as SynResult};
 /// Each column reads the field it names at the name at which the struct stores it,
 /// else at the first of the aliases present from which the field loads, as `load` reads it:
 /// so it must name a field that the struct stores at its name ([`check_columns`]),
-/// and one that no other column of its index names ([`distinct_columns`]).
+/// one that no other column of its index names ([`distinct_columns`]),
+/// and one whose type may be stored as a scalar other than `Null` ([`scalar_checks`]).
 /// It never reads the field's default: a value that misses the field, at its name and at each alias,
 /// loads with the default but is indexed under `Null`, so that a unique index whose `Null`s are distinct
 /// holds any number of such values.
@@ -30,6 +31,10 @@ pub(crate) fn indexed_impl(
     distinct_names(name, indexes)?;
     check_columns(name, fields, indexes)?;
     distinct_columns(indexes)?;
+
+    let checks = scalar_checks(fields, indexes);
+    let constants = check_constants(&checks, name, generics);
+    let checked = columns_checked(&checks, generics);
 
     let defs = indexes.iter().map(|index| {
         let index_name = index.name();
@@ -75,10 +80,114 @@ pub(crate) fn indexed_impl(
         #[automatically_derived]
         impl #impl_generics ::arbordb::index::AIndexed for #name #ty_generics #where_clause {
             fn index_defs(pattern: &str) -> ::std::vec::Vec<::arbordb::index::IndexDef> {
+                #checked
                 ::std::vec![ #(#defs),* ]
             }
         }
+
+        #constants
     })
+}
+
+/// The assertions that refuse each column of `indexes` on a field whose type is never stored as a scalar
+/// other than `Null` (`AData::SCALAR`): a struct, a list, a map, an `Option` of one of them,
+/// or an enum, but an untagged one whose newtype variant may store its element as a scalar,
+/// since any other stores an object, or a `Null` leaf, whatever its variant, a unit one included.
+/// The index would read `Null` for every entity, whatever the value of the field.
+/// Each is spanned to the column it refuses, and none is built for a column on a field
+/// that a function of the user's own stores (`store_with`, `with`), which may store anything.
+/// They are held in constants, which the compiler evaluates once it knows the type of each field
+/// ([`check_constants`], [`columns_checked`]).
+fn scalar_checks(fields: &[Field], indexes: &[IndexAttr]) -> Vec<TokenStream> {
+    let mut checks = Vec::new();
+
+    for column in indexes.iter().flat_map(IndexAttr::columns) {
+        let field = column_field(fields, column).expect("column validated above");
+
+        if field.attrs().store_fn().is_some() {
+            continue;
+        }
+
+        let col = column.field();
+        let ty = field.ty();
+        let message = format!(
+            "index column `{col}` names a field whose type is never stored as a scalar other than `Null`: \
+             the index would hold every entity under `Null`"
+        );
+
+        checks.push(quote_spanned! { col.span() =>
+            ::core::assert!(<#ty as ::arbordb::data::AData>::SCALAR, "{}", #message);
+        });
+    }
+
+    checks
+}
+
+/// The constants that hold `checks`, the assertions of [`scalar_checks`], each in a constant of its own,
+/// so that each refused column is reported, where a constant that held them all would stop at the first.
+/// A struct that is not generic has them in free constants, evaluated at once, `cargo check` included,
+/// where its name, `name`, stands for each `Self` that the type of a field holds ([`self_named`]).
+/// A constant outside the impls cannot name the types of a generic struct's fields:
+/// such a struct has none, and its `index_defs` evaluates the assertions instead ([`columns_checked`]).
+fn check_constants(checks: &[TokenStream], name: &Ident, generics: &Generics) -> TokenStream {
+    if generics.is_generic() {
+        return quote! {};
+    }
+
+    let checks = checks.iter().map(|check| self_named(check.clone(), name));
+
+    quote! {
+        #(
+            const _: () = {
+                #checks
+            };
+        )*
+    }
+}
+
+/// `tokens`, an assertion of the struct `name`, which is not generic, with `name` in place of each `Self` in them,
+/// at any depth: the type of a field may name the struct as `Self` (a key of its parent, say),
+/// which a free constant, outside the impls of the struct, cannot.
+/// Each `name` takes the span of the `Self` it replaces, and each group its own, so that an error points there.
+fn self_named(tokens: TokenStream, name: &Ident) -> TokenStream {
+    tokens
+        .into_iter()
+        .map(|token| match token {
+            TokenTree::Group(group) => {
+                let mut named = Group::new(group.delimiter(), self_named(group.stream(), name));
+                named.set_span(group.span());
+
+                TokenTree::Group(named)
+            }
+            TokenTree::Ident(ident) if ident == "Self" => {
+                let mut named = name.clone();
+                named.set_span(ident.span());
+
+                TokenTree::Ident(named)
+            }
+            token => token,
+        })
+        .collect()
+}
+
+/// The statements that have the `index_defs` of a generic struct evaluate `checks` ([`scalar_checks`]),
+/// each in an inline constant of its own, once its type parameters are known:
+/// a refused column then fails `cargo build` where a table takes the indexes of the struct with those parameters,
+/// through `create_indexes`, `ensure_indexes` or `delete_indexes`,
+/// but not `cargo check`, which evaluates no constant of a generic item.
+/// Nothing for a struct that is not generic, whose assertions are free constants ([`check_constants`]).
+fn columns_checked(checks: &[TokenStream], generics: &Generics) -> TokenStream {
+    if !generics.is_generic() {
+        return quote! {};
+    }
+
+    quote! {
+        #(
+            const {
+                #checks
+            }
+        )*
+    }
 }
 
 /// Refuses each of `indexes` named as an earlier one is, whatever their definitions, all of them at once,

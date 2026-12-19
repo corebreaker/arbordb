@@ -32,7 +32,8 @@
 //! # Uniqueness and `Null`
 //!
 //! A column that is missing, at its path and at each of its aliases, holds `None`, or is not a scalar leaf,
-//! reads as `Null`.
+//! reads as `Null`: `#[derive(AData)]` refuses a column on a field whose type is never stored as a scalar
+//! other than `Null` (see [`AIndexed`]).
 //! By default a unique index treats `Null`s as distinct, as SQL does: it rejects a
 //! second entity only when both column tuples are equal and hold no `Null`. An
 //! optional field can therefore carry a unique index, and one can be created over

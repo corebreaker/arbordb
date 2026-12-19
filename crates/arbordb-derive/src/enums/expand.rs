@@ -3,7 +3,7 @@
 //! accessors, and the descriptor.
 
 use super::{
-    element,
+    element::{self, Element},
     shape::Shape,
     variant::VariantInfo,
     load::{load_arm, untagged_arm},
@@ -80,6 +80,7 @@ pub(crate) fn expand_enum(
     let checked = names_checked(&checks, generics);
     let constants = check_constants(name, generics, &where_clause, &checks);
 
+    let scalar = scalar(&variants, &repr);
     let store_arms = variants.iter().map(|info| store::store_arm(info, &repr));
     let vacate = store::vacate();
     let store_prelude = repr.store_prelude();
@@ -95,6 +96,8 @@ pub(crate) fn expand_enum(
         impl #impl_generics ::arbordb::data::AData for #name #ty_generics #where_clause {
             type Ref<'t> = #ref_name #accessor_ty;
             type Mut<'t> = #mut_name #accessor_ty;
+
+            const SCALAR: bool = #scalar;
 
             fn store<__W: ::arbordb::access::Writer>(
                 &self,
@@ -259,6 +262,33 @@ fn payload_beside_tag(variants: &[VariantInfo], repr: &EnumRepr) -> SynResult<()
     }
 
     Ok(())
+}
+
+/// The value of the enum's `AData::SCALAR`, an expression of type `bool`:
+/// whether it may store a scalar other than `Null` at its vnode, which an index column on a field that holds it reads.
+/// A tagged enum never does: it stores an object, whatever its variant, a unit one included,
+/// that holds the payload under the tag (external), or beside a field that holds the tag (internal, adjacent).
+/// An untagged one stores the payload of its variant bare: it may where one of its variants stores its element bare
+/// ([`VariantInfo::bare_element`]), and the element's type may (`AData::SCALAR`),
+/// or a function of the user's own stores it (`store_with`, `with`), which may store anything.
+fn scalar(variants: &[VariantInfo], repr: &EnumRepr) -> TokenStream {
+    if !repr.is_untagged() {
+        return quote! { false };
+    }
+
+    let elements: Vec<&Element> = variants.iter().filter_map(VariantInfo::bare_element).collect();
+
+    if elements.iter().any(|element| element.attrs().store_fn().is_some()) {
+        return quote! { true };
+    }
+
+    if elements.is_empty() {
+        return quote! { false };
+    }
+
+    let types = elements.iter().map(|element| element.ty());
+
+    quote! { #(<#types as ::arbordb::data::AData>::SCALAR)||* }
 }
 
 /// The body of the `load` fn: try-each-in-order for untagged, else a tag match

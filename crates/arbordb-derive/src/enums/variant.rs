@@ -2,7 +2,7 @@
 //! (stored tag, load-only aliases, and the `other` catch-all flag),
 //! and its payload, with the attributes of its elements or fields parsed.
 
-use super::{repr::EnumRepr, shape::Shape};
+use super::{element::Element, repr::EnumRepr, shape::Shape};
 use crate::{
     fields::Field,
     flatten::{alias_checks, flattened_types, shadowing_checks, tag_checks},
@@ -67,6 +67,23 @@ impl<'a> VariantInfo<'a> {
     /// Whether this is the `#[arbor(other)]` catch-all variant.
     pub(super) fn other(&self) -> bool {
         self.other
+    }
+
+    /// The element that the variant stores as its payload, if it is a newtype variant that stores its element:
+    /// an untagged enum stores it bare, at its own vnode.
+    /// None for any other variant, which an untagged enum stores as a `Null` leaf,
+    /// a unit variant and a newtype variant whose element it never stores, stored as a unit variant is,
+    /// or as a list or an object, a tuple variant of another length and a struct variant.
+    pub(super) fn bare_element(&self) -> Option<&Element<'a>> {
+        let Shape::Tuple(elements) = &self.shape else {
+            return None;
+        };
+
+        let [element] = elements.as_slice() else {
+            return None;
+        };
+
+        element.position().map(|_| element)
     }
 
     /// The types of the variant's flattened fields, each of which the enum's impls require to be `AFlatten`.
