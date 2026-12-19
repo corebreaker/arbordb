@@ -284,9 +284,11 @@ Deferred to the end: the benchmark-comparison tool.
   a write that bypasses them leaves a stale verification, grant or hint, and so a check skipped.
 - **A read of an a-node's content is an access of it; a read of its kind, times or ACL is none, nor is a write.**
   Under `entry-timestamps`, each path that reads the value of a file or the children of a directory —
-  `load`, `get`, `fetch`, `ls`, a read through an accessor, each value that an index query recomposes —
-  records the access through `Grab::record_access` (`record_accesses` for a batch), once its principal may read it,
-  through a `WriteTxn` as through a `ReadTxn`; a read of a kind alone records none:
+  `load`, `get`, `fetch`, `ls`, a read through an accessor, each value that an index query recomposes,
+  each a-node of the source of a `cp` — records the access once its principal may read it,
+  through a `WriteTxn` as through a `ReadTxn`: through `Grab::record_access` (`record_accesses` for a batch),
+  or, inside a mutation, through `Context::record_access`, whose accesses `WriteTxn::cp` records once the copy is over,
+  those it read before a failure included; a read of a kind alone records none:
   `kind`, `exists`, each child of an `ls`, a directory that an index query skips.
   A new read path that skips the record leaves `accessed` stale.
 - **A read-only handle begins no write transaction, and its reads record no access time.**

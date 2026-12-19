@@ -684,3 +684,124 @@ fn an_index_query_records_no_access_of_a_value_its_principal_may_not_read() {
         );
     }
 }
+
+/// A way to copy the subtree at `tree/src` onto `tree/<dst>` in a table: the write transaction it runs through
+/// commits before it returns.
+type Cp = fn(&Table, &str);
+
+/// Every way to copy a subtree, each beside its name: through a `WriteTxn`, and through a view rooted at `tree`.
+fn copies() -> [(&'static str, Cp); 2] {
+    [
+        ("WriteTxn::cp", |table, dst| {
+            let w = table.write().unwrap();
+            w.cp("tree/src", format!("tree/{dst}")).unwrap();
+            w.commit().unwrap();
+        }),
+        ("RootedWrite::cp", |table, dst| {
+            let w = table.write().unwrap();
+            w.rooted("tree").unwrap().cp("src", dst).unwrap();
+            w.commit().unwrap();
+        }),
+    ]
+}
+
+#[test]
+fn a_copy_records_an_access_of_each_file_and_directory_of_its_source() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let t = db.open_table("t").unwrap();
+    let times = |path: &str| t.read().unwrap().times(path).unwrap().unwrap();
+
+    {
+        let w = t.write().unwrap();
+        w.store_value("tree/src/note", &leaf(1)).unwrap();
+        w.store_value("tree/src/sub/deep", &leaf(2)).unwrap();
+        w.store_value("tree/other", &leaf(3)).unwrap();
+        w.commit().unwrap();
+    }
+
+    let source = ["tree/src", "tree/src/note", "tree/src/sub", "tree/src/sub/deep"];
+    for (way, copy) in copies() {
+        let before = source.map(times);
+        let [tree, other] = [times("tree"), times("tree/other")];
+        sleep(Duration::from_millis(5));
+
+        // The copy lists each directory of its source, and reads the value of each file: its commit persists the reads.
+        copy(&t, "copy");
+        assert_eq!(
+            t.read().unwrap().load_value("tree/copy/sub/deep").unwrap(),
+            Some(leaf(2)),
+            "{way}"
+        );
+
+        for (path, (before, after)) in source.iter().zip(before.into_iter().zip(source.map(times))) {
+            assert_eq!(
+                after.modified(),
+                before.modified(),
+                "{way}: the copy modifies nothing of `{path}`"
+            );
+            assert!(after.accessed() > before.accessed(), "{way}: the copy reads `{path}`");
+        }
+
+        // The copy walks through `tree`, and links the copy into it, but lists it no more than it reads `other`.
+        assert_eq!(
+            times("tree").accessed(),
+            tree.accessed(),
+            "{way}: the copy lists no directory above its source"
+        );
+        assert_eq!(
+            times("tree/other"),
+            other,
+            "{way}: the copy reads nothing out of its source"
+        );
+    }
+}
+
+#[cfg(feature = "permissions")]
+#[test]
+fn a_copy_refused_midway_records_an_access_of_each_a_node_it_read_before_the_refusal() {
+    use arbordb::{
+        acl::{AclClass, Rights},
+        AdbError,
+    };
+
+    let master = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
+    master.add_user("alice", "a", false).unwrap();
+
+    let t = master.open_table("t").unwrap();
+    let times = |path: &str| t.read().unwrap().times(path).unwrap().unwrap();
+
+    {
+        let w = t.write().unwrap();
+        w.store_value("src/a", &leaf(1)).unwrap();
+        w.store_value("src/hidden", &leaf(2)).unwrap();
+        w.store_value("src/z", &leaf(3)).unwrap();
+
+        // `hidden` is closed to everyone but its owner, the master.
+        w.set_acl("src/hidden", AclClass::Other, Rights::None).unwrap();
+        w.commit().unwrap();
+    }
+
+    let alice = master.clone().with_authentication("alice", "a").unwrap();
+    let by_alice = alice.open_table("t").unwrap();
+
+    let paths = ["src", "src/a", "src/hidden", "src/z"];
+    let before = paths.map(times);
+    sleep(Duration::from_millis(5));
+
+    // The copy lists `src`, then copies its files in name order: it reads `a`, then stops at `hidden`,
+    // which `alice` may not read, before it reaches `z`. Its transaction goes on, and commits.
+    {
+        let w = by_alice.write().unwrap();
+        assert!(matches!(w.cp("src", "dst"), Err(AdbError::PermissionDenied(_))));
+        w.commit().unwrap();
+    }
+
+    let [src, a, hidden, z] = paths.map(times);
+    assert!(src.accessed() > before[0].accessed(), "the copy lists `src`");
+    assert!(
+        a.accessed() > before[1].accessed(),
+        "the copy reads `a` before the refusal"
+    );
+    assert_eq!(hidden, before[2], "the copy reads no a-node its principal may not read");
+    assert_eq!(z, before[3], "the copy reads no a-node past the refusal");
+}
