@@ -56,6 +56,12 @@ pub(in super::super) struct Context<'txn, 'a> {
     #[cfg(feature = "entry-timestamps")]
     now: i64,
 
+    /// The a-nodes whose content this mutation read, the source of a copy, each once its principal may read it:
+    /// accesses of them, which its transaction records once the mutation is over
+    /// (see [`take_accesses`](Self::take_accesses)).
+    #[cfg(feature = "entry-timestamps")]
+    read: Vec<AKey>,
+
     /// The transaction's write-back cache of dirty directories. Directory reads
     /// consult it first and directory writes buffer into it (flushed, and — under
     /// `permissions` — sealed, once at commit), turning a bulk load under one parent
@@ -101,6 +107,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
             inodes,
             table,
             now: timestamp_now(),
+            read: Vec::new(),
             principal,
             dirs,
             checks,
@@ -127,6 +134,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
             inodes,
             table,
             now: timestamp_now(),
+            read: Vec::new(),
             dirs,
             journal: None,
         }
@@ -196,6 +204,23 @@ impl<'txn, 'a> Context<'txn, 'a> {
     /// The data table this context writes, for the index maintenance to read the state a mutation leaves.
     pub(in super::super) fn data(&self) -> &DataTable<'txn> {
         self.data
+    }
+
+    /// Records this mutation's read of the content of a-node `akey`, a file's value or a directory's children,
+    /// as an access of it, as a `load` of the file or an `ls` of the directory records one:
+    /// once its principal may read the a-node, before the read.
+    /// Its transaction records the access once the mutation is over, with the others it read
+    /// (see [`take_accesses`](Self::take_accesses)).
+    #[cfg(feature = "entry-timestamps")]
+    pub(super) fn record_access(&mut self, akey: AKey) {
+        self.read.push(akey);
+    }
+
+    /// Takes the a-nodes whose content this mutation has read, for its transaction to record their accesses,
+    /// all at one time.
+    #[cfg(feature = "entry-timestamps")]
+    pub(in super::super) fn take_accesses(&mut self) -> Vec<AKey> {
+        std::mem::take(&mut self.read)
     }
 
     /// Takes back every write the journal recorded, when one is open, and closes it:

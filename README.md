@@ -399,6 +399,9 @@ so the data-table format is unchanged — a binary built *without* the feature o
 and simply ignores them. Access times are **deferred**: a read buffers the time in memory,
 and it becomes durable on the next committed write or an explicit `flush_access_times()`,
 so a read burst never turns into a write burst.
+A read of a file's value or of a directory's listing is an access, even through `cp`, which reads its source:
+the copy records one of each file and directory it reads, those it read before a failure included.
+A write records none, nor does a read of a kind, of the times or of an ACL.
 A read-only handle — on a database opened read-only, or, under `permissions`, the guest of a protected database —
 records no access time on a read, and `flush_access_times` refuses it (`AdbError::PermissionDenied`),
 as `Table::write` does: it leaves no trace of its reads in the file.

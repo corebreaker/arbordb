@@ -34,10 +34,7 @@ use crate::{
 use redb::{ReadableTable, Table};
 
 #[cfg(feature = "entry-timestamps")]
-use crate::{
-    inode::{read_timestamps, InodeTable, NodeTimestamps, INODES_TABLE},
-    time::timestamp_now,
-};
+use crate::inode::{read_timestamps, InodeTable, NodeTimestamps, INODES_TABLE};
 
 #[cfg(feature = "permissions")]
 use crate::{
@@ -435,15 +432,7 @@ impl Grab for OwnState<'_> {
 
     #[cfg(feature = "entry-timestamps")]
     fn record_accesses(&self, akeys: &[AKey]) {
-        if akeys.is_empty() {
-            return;
-        }
-
-        // A writer deposits directly into the database-wide log; `commit` persists
-        // it in this same transaction.
-        self.writer
-            .inner()
-            .deposit_accesses(self.writer.table(), akeys, timestamp_now());
+        self.writer.record_accesses(akeys);
     }
 
     #[cfg(feature = "entry-timestamps")]

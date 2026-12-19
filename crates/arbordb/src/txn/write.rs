@@ -36,7 +36,10 @@ use std::sync::{
 };
 
 #[cfg(feature = "entry-timestamps")]
-use crate::inode::{self, NodeTimestamps, INODES_TABLE};
+use crate::{
+    inode::{self, NodeTimestamps, INODES_TABLE},
+    time::timestamp_now,
+};
 
 #[cfg(feature = "permissions")]
 use crate::{
@@ -181,10 +184,16 @@ impl WriteTxn {
         &self.checks
     }
 
-    /// The database-wide shared state.
+    /// Records a content read of each of `akeys` as an access of it, all at one time, for the commit to persist them:
+    /// one reading of the clock, and one lock of the database-wide log, for the lot; neither for no a-node.
     #[cfg(feature = "entry-timestamps")]
-    pub(super) fn inner(&self) -> &DbInner {
-        &self.inner
+    pub(super) fn record_accesses(&self, akeys: &[AKey]) {
+        if akeys.is_empty() {
+            return;
+        }
+
+        // A writer deposits directly into the database-wide log; `commit` persists it in this same transaction.
+        self.inner.deposit_accesses(&self.table, akeys, timestamp_now());
     }
 
     /// Resolves `path` and reads the resolved a-node's kind over one opening of this transaction's own state —
@@ -739,6 +748,10 @@ impl WriteTxn {
     /// The copy checks `Access` on, and verifies, each a-node of `src` as it reaches it.
     /// When one fails (a [`PermissionDenied`](AdbError::PermissionDenied) or [`Tampered`](AdbError::Tampered) error),
     /// `dst` is left as it was, and no a-node copied before the failure is left behind.
+    ///
+    /// Under `entry-timestamps`, the copy reads the value of each file of `src` and the children of each directory:
+    /// it records the read as an access of each a-node, as a `load` of the file or an `ls` of the directory does,
+    /// once its principal may read it, and so of each one it read before a failure too.
     pub fn cp(&self, src: impl IntoArborPath, dst: impl IntoArborPath) -> AdbResult<()> {
         let src = src.into_arbor_path()?;
         let dst = dst.into_arbor_path()?;
@@ -768,7 +781,14 @@ impl WriteTxn {
         // A copy creates fresh entities at `dst`; `src` is unchanged, so only `dst`
         // needs re-indexing.
         self.reindex_around(std::slice::from_ref(&dst), Some(&dst), |ctx| {
-            table::cp_into(ctx, &src, &dst)
+            let copied = table::cp_into(ctx, &src, &dst);
+
+            // The copy records its reads of `src` together, once it has read them all,
+            // or as many as it read before a failure.
+            #[cfg(feature = "entry-timestamps")]
+            self.record_accesses(&ctx.take_accesses());
+
+            copied
         })
     }
 

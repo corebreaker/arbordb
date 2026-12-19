@@ -339,6 +339,9 @@ pub(in crate::txn) fn mv_into(ctx: &mut Context, src: &APath, dst: &APath) -> Ad
 }
 
 /// Deep-copies the subtree at `src` to `dst` under fresh identities.
+///
+/// Under `entry-timestamps`, records through `ctx` its read of each a-node of `src`, as an access of it,
+/// as [`deep_copy`] does.
 pub(in crate::txn) fn cp_into(ctx: &mut Context, src: &APath, dst: &APath) -> AdbResult<()> {
     let (dst_parent_path, dst_name) = dst.split_last().expect("a non-root path has a parent and a name");
 
@@ -529,9 +532,16 @@ pub(in crate::txn) fn cascade_delete(ctx: &mut Context, akey: AKey) -> AdbResult
 ///
 /// Pushes each fresh key onto `written` once its a-node is written, the children of a directory before it,
 /// so that a caller can take back a copy that fails midway.
+/// Under `entry-timestamps`, records through `ctx` its read of each a-node it reaches, once its principal may read it,
+/// as an access of it (`Context::record_access`): of each one it read before a failure too.
 pub(in crate::txn) fn deep_copy(ctx: &mut Context, akey: AKey, written: &mut Vec<AKey>) -> AdbResult<AKey> {
     #[cfg(feature = "permissions")]
     ctx.check(akey, Rights::Access)?;
+
+    // The copy reads the a-node's content, the value of a file or the children of a directory: an access of it,
+    // as a `load` of the file or an `ls` of the directory is, recorded as they record it, before the read.
+    #[cfg(feature = "entry-timestamps")]
+    ctx.record_access(akey);
 
     let fresh = AKey::generate();
 
