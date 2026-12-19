@@ -84,6 +84,10 @@ impl<'t> IndexQuery<'t> {
     }
 
     /// Runs the query, recomposing each matched entity as a `T`.
+    ///
+    /// Under `entry-timestamps`, it records the read of each value it recomposes as an access of its file,
+    /// as a `load` does, and records none of an entity it skips: one out of its scope,
+    /// a directory that the pattern of the index matches, or, under `permissions`, a file its principal may not read.
     pub fn run<T: AData>(self) -> AdbResult<Vec<T>> {
         // A writer's own state is opened here, for the span of the run alone,
         // so that the writer stays free to mutate between building the query and running it.

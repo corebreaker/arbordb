@@ -8,7 +8,14 @@
 
 #![cfg(feature = "permissions")]
 
-use arbordb::{data::Map, AdbError, ArborDb, Table};
+use arbordb::{
+    data::Map,
+    index::{IndexColumn, IndexDef},
+    path::VPath,
+    AdbError,
+    ArborDb,
+    Table,
+};
 
 use chrono::{DateTime, Utc};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
@@ -43,11 +50,16 @@ fn tmp_db() -> (tempfile::TempDir, PathBuf) {
     (dir, path)
 }
 
-/// Creates a protected database at `path`, whose master stores the note `notes/a`.
+/// Creates a protected database at `path`, whose master stores the note `notes/a`, which the index `by_count` keys.
 fn protect(path: &Path) {
     let master = ArborDb::create(path).unwrap().change_password("pw").unwrap();
+    let table = master.open_table("t").unwrap();
 
-    let w = master.open_table("t").unwrap().write().unwrap();
+    let columns = vec![IndexColumn::asc(VPath::root().child_name("count"))];
+    let def = IndexDef::new(String::from("by_count"), String::from("notes/*"), columns, false);
+    table.create_index(&def).unwrap();
+
+    let w = table.write().unwrap();
     w.store("notes/a", &note(1)).unwrap();
     w.commit().unwrap();
 }
@@ -76,7 +88,8 @@ fn accessed(table: &Table) -> DateTime<Utc> {
 }
 
 /// Reads the note through `table` in every way that is an access for an authenticated user:
-/// the value, a typed load, a scalar inside it, an accessor over it, and the listing of its directory.
+/// the value, a typed load, a scalar inside it, an accessor over it, an index query that finds it,
+/// and the listing of its directory.
 fn read_note(table: &Table) {
     let r = table.read().unwrap();
 
@@ -87,6 +100,7 @@ fn read_note(table: &Table) {
     let map: Map<'static, i64> = r.fetch("notes/a").unwrap().unwrap();
     assert_eq!(map.keys().unwrap(), ["count"]);
 
+    assert_eq!(r.find::<Note>("by_count", &[]).unwrap(), [note(1)]);
     assert_eq!(r.ls("notes").unwrap().len(), 1);
 }
 

@@ -1025,6 +1025,10 @@ impl WriteTxn {
 
     /// Finds the entities an index points at, recomposing each as a `T`. Sees this
     /// transaction's own uncommitted changes.
+    ///
+    /// Under `entry-timestamps`, it records the read of each value it recomposes as an access of its file,
+    /// as a `load` does, and records none of an entity it skips: a directory that the pattern of the index matches,
+    /// or, under `permissions`, a file its principal may not read.
     pub fn find<T: AData>(&self, index: &str, values: &[Scalar]) -> AdbResult<Vec<T>> {
         grab::find(&self.own_state()?, index, values)
     }
@@ -1084,8 +1088,10 @@ impl WriteTxn {
             let batch = inner.drain_access_log();
             if !batch.is_empty() {
                 let mut inodes = txn.open_table(INODES_TABLE)?;
-                for ((table, akey), when) in batch {
-                    inode::bump_access(&mut inodes, &table, akey, when)?;
+                for (table, times) in batch {
+                    for (akey, when) in times {
+                        inode::bump_access(&mut inodes, &table, akey, when)?;
+                    }
                 }
             }
         }

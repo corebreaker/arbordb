@@ -6,10 +6,12 @@
 use arbordb::{
     access::{self, Reader, Writer},
     data::{AIdentifiable, AMut, LeafMut, MapMut, Scalar},
+    index::{IndexColumn, IndexDef},
     path::VPath,
     AdbResult,
     ArborDb,
     NodeKind,
+    Table,
     Value,
 };
 use std::{collections::BTreeMap, sync::Arc, thread::sleep, time::Duration};
@@ -501,4 +503,184 @@ fn a_value_stored_with_access_store_that_changes_nothing_modifies_nothing() {
         before.modified(),
         "a store that changes nothing modifies nothing"
     );
+}
+
+/// A user: an age, which the index `by_age` keys.
+type User = BTreeMap<String, i64>;
+
+/// A way to run a query of the index `by_age` on a table, for the users whose leading columns equal the values given:
+/// the transaction it runs through ends before it returns, a write transaction by its commit.
+type Query = fn(&Table, &[Scalar]) -> Vec<User>;
+
+fn user(age: i64) -> User {
+    BTreeMap::from([(String::from("age"), age)])
+}
+
+/// Registers on `table` the index `by_age`: the users that `pattern` matches, by their age.
+fn index_by_age(table: &Table, pattern: &str) {
+    let columns = vec![IndexColumn::asc(VPath::root().child_name("age"))];
+    let def = IndexDef::new(String::from("by_age"), String::from(pattern), columns, false);
+
+    table.create_index(&def).unwrap();
+}
+
+/// Every way to run a query of the index `by_age`, each beside its name:
+/// `find` and `query`, through a `ReadTxn` and through a `WriteTxn`.
+fn queries() -> [(&'static str, Query); 4] {
+    [
+        ("ReadTxn::find", |table, values| {
+            table.read().unwrap().find("by_age", values).unwrap()
+        }),
+        ("ReadTxn::query", |table, values| {
+            table.read().unwrap().query("by_age").prefixed(values).run().unwrap()
+        }),
+        ("WriteTxn::find", |table, values| {
+            let w = table.write().unwrap();
+            let found = w.find("by_age", values).unwrap();
+            w.commit().unwrap();
+
+            found
+        }),
+        ("WriteTxn::query", |table, values| {
+            let w = table.write().unwrap();
+            let found = w.query("by_age").prefixed(values).run().unwrap();
+            w.commit().unwrap();
+
+            found
+        }),
+    ]
+}
+
+#[test]
+fn an_index_query_records_an_access_of_each_value_it_returns() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let t = db.open_table("t").unwrap();
+    let times = |path: &str| t.read().unwrap().times(path).unwrap().unwrap();
+
+    index_by_age(&t, "users/*");
+    {
+        let w = t.write().unwrap();
+        w.store("users/ann", &user(30)).unwrap();
+        w.store("users/bob", &user(40)).unwrap();
+        w.commit().unwrap();
+    }
+
+    for (way, query) in queries() {
+        let before = [times("users/ann"), times("users/bob")];
+        sleep(Duration::from_millis(5));
+
+        // The query reads the value of `ann`, whose age the prefix matches, and leaves `bob` out.
+        assert_eq!(query(&t, &[Scalar::I64(30)]), [user(30)], "{way}");
+        db.flush_access_times().unwrap();
+
+        let [ann, bob] = [times("users/ann"), times("users/bob")];
+        assert_eq!(ann.modified(), before[0].modified(), "{way}: a read modifies nothing");
+        assert!(
+            ann.accessed() > before[0].accessed(),
+            "{way}: the query reads the value it returns"
+        );
+        assert_eq!(bob, before[1], "{way}: the query reads no value it leaves out");
+    }
+}
+
+#[test]
+fn an_index_query_records_no_access_of_an_entity_out_of_its_scope_nor_of_a_directory() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let t = db.open_table("t").unwrap();
+    let times = |path: &str| t.read().unwrap().times(path).unwrap().unwrap();
+
+    // The pattern matches the directory `teams/red/sub` too, which the index keys by no age.
+    index_by_age(&t, "teams/*/*");
+    {
+        let w = t.write().unwrap();
+        w.store("teams/red/ann", &user(30)).unwrap();
+        w.store("teams/red/sub/cat", &user(50)).unwrap();
+        w.store("teams/blue/bob", &user(40)).unwrap();
+        w.commit().unwrap();
+    }
+
+    // A rooted view keeps the entities of the index at or under its root alone.
+    let rooted: [(&str, Query); 2] = [
+        ("RootedRead::find", |table, values| {
+            let r = table.read().unwrap();
+
+            r.rooted("teams/red").unwrap().find("by_age", values).unwrap()
+        }),
+        ("RootedWrite::query", |table, values| {
+            let w = table.write().unwrap();
+            let found = w
+                .rooted("teams/red")
+                .unwrap()
+                .query("by_age")
+                .prefixed(values)
+                .run()
+                .unwrap();
+            w.commit().unwrap();
+
+            found
+        }),
+    ];
+
+    let paths = ["teams/red/ann", "teams/red/sub", "teams/blue/bob"];
+    for (way, query) in rooted {
+        let before = paths.map(times);
+        sleep(Duration::from_millis(5));
+
+        // Every entity of the index under the root: `ann`, and `sub`, a directory, which has no value to return.
+        assert_eq!(query(&t, &[]), [user(30)], "{way}");
+        db.flush_access_times().unwrap();
+
+        let [ann, sub, bob] = paths.map(times);
+        assert!(
+            ann.accessed() > before[0].accessed(),
+            "{way}: the query reads the value it returns"
+        );
+        assert_eq!(sub, before[1], "{way}: the query reads no directory");
+        assert_eq!(bob, before[2], "{way}: the query reads no value out of its scope");
+    }
+}
+
+#[cfg(feature = "permissions")]
+#[test]
+fn an_index_query_records_no_access_of_a_value_its_principal_may_not_read() {
+    use arbordb::acl::{AclClass, Rights};
+
+    let master = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
+    master.add_user("alice", "a", false).unwrap();
+
+    let t = master.open_table("t").unwrap();
+    let times = |path: &str| t.read().unwrap().times(path).unwrap().unwrap();
+
+    index_by_age(&t, "users/*");
+    {
+        let w = t.write().unwrap();
+        w.store("users/ann", &user(30)).unwrap();
+        w.store("users/bob", &user(40)).unwrap();
+
+        // `bob` is closed to everyone but its owner, the master.
+        w.set_acl("users/bob", AclClass::Other, Rights::None).unwrap();
+        w.commit().unwrap();
+    }
+
+    let alice = master.clone().with_authentication("alice", "a").unwrap();
+    let by_alice = alice.open_table("t").unwrap();
+
+    for (way, query) in queries() {
+        let before = [times("users/ann"), times("users/bob")];
+        sleep(Duration::from_millis(5));
+
+        // Every entity of the index: the query skips `bob`, which `alice` may not read.
+        assert_eq!(query(&by_alice, &[]), [user(30)], "{way}");
+        alice.flush_access_times().unwrap();
+
+        let [ann, bob] = [times("users/ann"), times("users/bob")];
+        assert!(
+            ann.accessed() > before[0].accessed(),
+            "{way}: the query reads the value it returns"
+        );
+        assert_eq!(
+            bob, before[1],
+            "{way}: the query reads no value its principal may not read"
+        );
+    }
 }
