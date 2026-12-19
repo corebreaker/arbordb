@@ -6,7 +6,7 @@
 //! and their counterparts for the indexes that a type declares, even where the call would change nothing.
 //! It leaves the registry of the indexes, the entries of the index table and the requirements of the file as they were:
 //! an index the guest would drop stays, and a unique index it would register refuses no store of the master.
-//! An authenticated user still manages the indexes of a table.
+//! A user that administers nothing registers and drops no index either (see `user_indexes.rs`).
 
 #![cfg(feature = "permissions")]
 
@@ -192,31 +192,4 @@ fn a_guest_neither_registers_nor_drops_an_index() {
     w.commit().unwrap();
 
     assert_eq!(indexed_ages(&table), [30, 30, 40]);
-}
-
-#[test]
-fn an_authenticated_user_still_registers_and_drops_indexes() {
-    let master = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
-    master.add_user("alice", "a", false).unwrap();
-
-    {
-        let w = master.open_table("t").unwrap().write().unwrap();
-        w.store("users/ann", &user(30)).unwrap();
-        w.store("users/bob", &user(40)).unwrap();
-        w.commit().unwrap();
-    }
-
-    // `alice` administers nothing, and owns none of the users, yet registers and drops the indexes of the table.
-    let alice = master.with_authentication("alice", "a").unwrap();
-    let table = alice.open_table("t").unwrap();
-    assert!(!alice.is_readonly());
-
-    table.create_index(&by_age(USERS)).unwrap();
-    assert_eq!(indexed_ages(&table), [30, 40]);
-
-    table.ensure_indexes::<Aged>(USERS).unwrap();
-    assert!(table.has_index("by_age_strict").unwrap());
-
-    assert_eq!(table.delete_indexes::<Aged>().unwrap(), 2);
-    assert!(!table.delete_index("by_age").unwrap());
 }

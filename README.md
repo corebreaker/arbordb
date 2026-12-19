@@ -244,9 +244,18 @@ fn main() -> arbordb::AdbResult<()> {
 a call that fails on one of them, such as a unique index over duplicate values, registers none of them,
 nor records that the database requires a feature for them (see below).
 
-Under `permissions`, the guest of a protected database, which is read-only, can neither register nor drop an index:
-`create_index`, `ensure_index` and `delete_index` refuse it (`AdbError::PermissionDenied`), as `Table::write` does,
-and so do `create_indexes`, `ensure_indexes` and `delete_indexes`, even where a call would change nothing.
+Under `permissions`, an index spans the values of every owner, whatever their rights,
+so only the master user and the members of the master group register or drop one:
+`create_index`, `ensure_index` and `delete_index` refuse any other user (`AdbError::PermissionDenied`)
+where they would register or drop an index, and so do `create_indexes`, `ensure_indexes` and `delete_indexes`.
+A call that changes no index, such as the creation of indexes registered already, succeeds for any user,
+so that an application may create or ensure its indexes at each start, whoever it authenticates as.
+The guest of a protected database, which is read-only, can neither register nor drop an index:
+each of these calls refuses it, as `Table::write` does, even where the call would change nothing.
+
+A query skips the entities its user may not read, yet a unique index judges every entity its pattern matches:
+a store that it refuses (`AdbError::UniqueViolation`) tells the writer that another entity holds those values.
+Register a unique index only where every user that may write an entity of its pattern may read all of them.
 
 A table registers one index per name, so each index of a type takes a name of its own:
 two `index(...)` of one name fail to compile, whatever their definitions.
@@ -445,6 +454,8 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   Changing an ACL needs `Modify` on the a-node — there is no separate admin right.
   The **master user** bypasses all ACLs;
   the **master group** administers users and groups (without bypassing value ACLs);
+  only the master user and the master group register or drop an index, which spans the values of every owner
+  (see [Secondary indexes](#secondary-indexes));
   the **guest** is strictly read-only (it may only `Access`):
   `Table::write` and the calls that register or drop an index refuse it (`AdbError::PermissionDenied`),
   as `flush_access_times` does, and its reads record no access time.

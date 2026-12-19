@@ -201,6 +201,15 @@ They register every index of the type, then back-fill those they registered, in 
 a failure on one of them registers none, nor records the requirements of any.
 Both refuse a read-only handle (`PermissionDenied`) before anything else, as `Table::write` does
 (`Table::require_writer`): a guest, or any handle on a database opened read-only, registers and drops no index.
+Under `permissions`, only the master user and the members of the master group register or drop an index,
+which spans the values of every owner: `register_all` and `unregister` refuse any other user (`PermissionDenied`)
+at the first index they would register or drop (`Principal::require_index_manager`), before any back-fill or purge,
+and their transaction, dropped, takes back what it wrote.
+A call that changes no index (an identical definition, an index that `ensure` finds, a name that no index takes)
+succeeds for any user, so that an application may create its indexes at each start, whoever it authenticates as.
+A unique index still judges every entity of its pattern, whoever may read it:
+where its pattern spans what a user may write and what it may not read,
+its `UniqueViolation` tells that user which values are taken, as the README and the `index` module docs warn.
 A column of a derived index names a field that the struct stores at its name:
 the derive refuses one that `skip` or `skip_store` never stores, or a flattened one,
 since the index would hold every entity under `Null`.

@@ -136,6 +136,12 @@ impl Table {
     /// It fails with [`PermissionDenied`](AdbError::PermissionDenied), and registers nothing,
     /// for a read-only handle, as [`write`](Self::write) refuses it:
     /// one on a database opened read-only, or, under `permissions`, the guest of a protected database.
+    ///
+    /// Under `permissions`, only the master user and the members of the master group manage the indexes of a table,
+    /// which span the values of every owner (see the [module docs](crate::index)):
+    /// it fails likewise, and registers nothing, for any other user, where it would register `def`.
+    /// Where an identical index is registered already, it changes nothing, and succeeds for any user,
+    /// so that an application may create its indexes at each start, whoever it authenticates as.
     pub fn create_index(&self, def: &IndexDef) -> AdbResult<()> {
         self.register_all(std::slice::from_ref(def), registry::create)
     }
@@ -162,6 +168,9 @@ impl Table {
     ///
     /// It refuses a read-only handle, as `create_index` does ([`PermissionDenied`](AdbError::PermissionDenied)),
     /// even where `T` declares no index.
+    /// Under `permissions`, it refuses a user that is neither the master user nor a member of the master group
+    /// where it would register one of them, and then registers none of them:
+    /// it succeeds for any user where each is registered already, as `T` declares it, or where `T` declares none.
     pub fn create_indexes<T: AIndexed>(&self, pattern: &str) -> AdbResult<()> {
         self.register_all(&declared_indexes::<T>(pattern)?, registry::create)
     }
@@ -176,6 +185,9 @@ impl Table {
     ///
     /// It refuses a read-only handle, as `create_index` does ([`PermissionDenied`](AdbError::PermissionDenied)),
     /// even where an index of that name exists.
+    /// Under `permissions`, it refuses a user that is neither the master user nor a member of the master group
+    /// where no index of that name exists, as `create_index` does:
+    /// any user may ensure an index that an administrator registered, as an application does at each start.
     pub fn ensure_index(&self, def: &IndexDef) -> AdbResult<()> {
         self.register_all(std::slice::from_ref(def), registry::ensure)
     }
@@ -194,6 +206,8 @@ impl Table {
     ///
     /// It refuses a read-only handle, as `ensure_index` does ([`PermissionDenied`](AdbError::PermissionDenied)),
     /// even where `T` declares no index.
+    /// Under `permissions`, it refuses a user that is neither the master user nor a member of the master group
+    /// where the table lacks one of them, as `ensure_index` does, and then registers none of them.
     pub fn ensure_indexes<T: AIndexed>(&self, pattern: &str) -> AdbResult<()> {
         self.register_all(&declared_indexes::<T>(pattern)?, registry::ensure)
     }
@@ -222,6 +236,9 @@ impl Table {
     /// It fails with [`PermissionDenied`](AdbError::PermissionDenied), and drops nothing,
     /// for a read-only handle, as [`write`](Self::write) refuses it, even where no index of that name exists:
     /// one on a database opened read-only, or, under `permissions`, the guest of a protected database.
+    ///
+    /// Under `permissions`, only the master user and the members of the master group drop an index:
+    /// it fails likewise, and drops nothing, for any other user, where an index of that name exists.
     pub fn delete_index(&self, name: &str) -> AdbResult<bool> {
         Ok(self.unregister(&[name])? > 0)
     }
@@ -232,6 +249,8 @@ impl Table {
     ///
     /// It refuses a read-only handle, as `delete_index` does ([`PermissionDenied`](AdbError::PermissionDenied)),
     /// even where `T` declares no index.
+    /// Under `permissions`, it refuses a user that is neither the master user nor a member of the master group
+    /// where one of them is registered, as `delete_index` does, and then drops none of them.
     pub fn delete_indexes<T: AIndexed>(&self) -> AdbResult<usize> {
         let defs = T::index_defs("");
         let names = defs.iter().map(IndexDef::name).collect::<Vec<_>>();
@@ -264,6 +283,10 @@ impl Table {
     ///
     /// It refuses a read-only handle before anything else ([`require_writer`](Self::require_writer)),
     /// even where it would register nothing.
+    /// Under `permissions`, it refuses a user that administers nothing at the first index it would register
+    /// (`Principal::require_index_manager`), before any back-fill: the transaction, dropped,
+    /// takes back the registrations it made, and the requirements they recorded.
+    /// A call that would register no index succeeds for any user.
     fn register_all(
         &self,
         defs: &[IndexDef],
@@ -286,6 +309,10 @@ impl Table {
 
             for def in defs {
                 if register(&mut meta, &self.name, def)? {
+                    // Only an administrator registers an index: the transaction, dropped, takes this one back.
+                    #[cfg(feature = "permissions")]
+                    self.principal.require_index_manager()?;
+
                     fresh.extend(registry::lookup(&meta, &self.name, def.name())?);
                 }
             }
@@ -325,6 +352,9 @@ impl Table {
     ///
     /// It refuses a read-only handle before anything else ([`require_writer`](Self::require_writer)),
     /// even where it would drop nothing.
+    /// Under `permissions`, it refuses a user that administers nothing at the first index it would drop
+    /// (`Principal::require_index_manager`), before it purges any entry: the transaction, dropped,
+    /// keeps every record. A call that would drop no index succeeds for any user.
     fn unregister(&self, names: &[&str]) -> AdbResult<usize> {
         self.require_writer()?;
 
@@ -343,6 +373,10 @@ impl Table {
                 // Drop the registry record first; the recovered entry carries the id the physical purge below needs.
                 // The index table opens only for an index to purge, so that a database with none gains no `$index`.
                 if let Some(entry) = registry::delete(&mut meta, &self.name, name)? {
+                    // Only an administrator drops an index: the transaction, dropped, keeps its record.
+                    #[cfg(feature = "permissions")]
+                    self.principal.require_index_manager()?;
+
                     let mut index = txn.open_table(INDEX_TABLE)?;
                     maintenance::delete_all(&mut index, &entry)?;
                     removed += 1;

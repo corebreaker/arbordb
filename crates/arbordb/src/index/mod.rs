@@ -47,6 +47,25 @@
 //! [`Nulls::NotDistinct`] records `unique-nulls-not-distinct`, since 1.0.0 would drop
 //! that setting whenever it rewrote the index registry. Either way 1.0.0 refuses to
 //! open the database ([`FeatureRequired`](crate::AdbError::FeatureRequired)).
+//!
+//! # Permissions
+//!
+//! Under `permissions`, an index spans the values of every owner, whatever their rights,
+//! so only the master user and the members of the master group register or drop one:
+//! [`Table::create_index`](crate::Table::create_index), [`Table::ensure_index`](crate::Table::ensure_index)
+//! and [`Table::delete_index`](crate::Table::delete_index), and their counterparts for the indexes a type declares,
+//! fail with [`PermissionDenied`](crate::AdbError::PermissionDenied) for any other user,
+//! where they would register or drop an index, and change nothing.
+//! A call that changes no index, such as the creation of an index registered already, succeeds for any user,
+//! so that an application may create or ensure its indexes at each start, whoever it authenticates as.
+//! The guest of a protected database, which is read-only, is refused each of them, even where it changes nothing.
+//!
+//! A query skips the entities its principal may not read, yet a unique index judges every entity its pattern matches,
+//! whoever may read it: a write that it refuses ([`UniqueViolation`](crate::AdbError::UniqueViolation))
+//! tells the writer that another entity holds those values.
+//! A unique index whose pattern spans entities that a user may write, and entities that it may not read,
+//! thus tells that user, one write at a time, which values the latter hold:
+//! register a unique index only where every user that may write an entity of its pattern may read all of them.
 
 mod definitions;
 mod id;
