@@ -61,7 +61,8 @@ impl ArborDbBuilder {
         self
     }
 
-    /// Creates a new database file at `path` (truncating any existing one).
+    /// Opens the database at `path` to be read and written, or creates one where the file is missing or empty:
+    /// a database already there keeps its tables and values — see [`ArborDb::create`].
     pub fn create(&self, path: impl AsRef<Path>) -> AdbResult<ArborDb> {
         ArborDb::wrap(EngineDb::create(path.as_ref())?, self.blob_cache)
     }

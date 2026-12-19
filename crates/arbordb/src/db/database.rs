@@ -49,7 +49,16 @@ impl ArborDb {
         ArborDbBuilder::new()
     }
 
-    /// Creates a new database file at `path` (truncating any existing one).
+    /// Opens the database at `path` to be read and written, or creates one where the file is missing or empty.
+    ///
+    /// A database already there opens as [`open`](Self::open) opens it: with its tables and values,
+    /// with nothing committed to it, and a protected one as its guest (`permissions` feature),
+    /// which writes nothing until it authenticates (`with_authentication`).
+    /// To start from an empty database, remove the file first.
+    ///
+    /// Unlike `open`, it never opens a file read-only: where the system refuses to let this process write the file,
+    /// it fails, as it does on a file that holds no database, which it leaves as it is,
+    /// or on a database that another handle holds open.
     pub fn create(path: impl AsRef<Path>) -> AdbResult<Self> {
         Self::builder().create(path)
     }

@@ -90,9 +90,11 @@ A map (`BTreeMap<String, T>`) takes any key: its accessors, its `store` and its 
 ## Quick start
 
 `create_in_memory()` keeps everything in RAM;
-for a persistent file use `ArborDb::create(path)` (or `ArborDb::open(path)` to reopen one).
-`open` commits nothing to the database it opens, and opens read-only a file that the process may not write,
-such as one on a read-only mount or medium: its handles read, but refuse every write (`is_readonly`).
+for a persistent file use `ArborDb::create(path)`, which opens the database there, or creates one where there is none,
+or `ArborDb::open(path)`, which only opens one.
+Neither commits anything to a database already there, nor empties it: to start afresh, remove the file first.
+`open` also opens read-only a file that the process may not write, such as one on a read-only mount or medium:
+its handles read, but refuse every write (`is_readonly`); `create` fails there.
 `ArborDb::builder()` configures the caches first (see [Warm and cold reads](#warm-and-cold-reads)).
 
 ```rust
@@ -425,7 +427,7 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   under an Argon2id key derived from each user's password; authenticating *is* unwrapping them,
   so a wrong password fails the AEAD tag.
   `open_with_authentication(path, user, password)` opens and authenticates in one step;
-  opening a protected database without credentials yields a read-only **guest**
+  opening a protected database without credentials, through `open` or `create`, yields a read-only **guest**
   (`is_readonly` reports whether a handle can write).
   A file that the process may not write opens read-only, for a user as for the guest,
   so that guests read a database published on a read-only mount or medium.
