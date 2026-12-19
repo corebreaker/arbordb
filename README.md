@@ -165,6 +165,11 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   So does such a `tag` or `content`, and the `rename` or the `alias` of a variant of an externally tagged enum,
   which stores the variant at the name of its tag.
 - **Presence:** `skip`, `skip_store`, `skip_load`, `skip_store_if = "path"`, `default` / `default = "path"`.
+  A field that `skip` or `skip_store` leaves out is never stored, nor loaded;
+  one that `skip_load` leaves out is stored, but never loaded: each loads as its default.
+  An attribute that such a field has no use for fails to compile, rather than be ignored:
+  a `rename`, a `skip_store_if`, a `store_with` or a `with` on a field never stored,
+  an `alias`, a `load_with` or a `with` on a field never loaded.
   Only `load` falls back to a `default`: an index column reads a field missing from the value as `Null`.
 - **Custom (de)serialization:** `with = "module"`, `store_with = "path"`, `load_with = "path"`.
 - **Whole-type conversion:** `from = "T"`, `into = "T"`, `try_from = "T"`.

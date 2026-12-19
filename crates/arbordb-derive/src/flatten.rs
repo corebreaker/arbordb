@@ -35,7 +35,7 @@ pub(crate) fn flatten_impl(name: &Ident, fields: &[Field], generics: &Generics, 
     let where_clause = generics.adata_where_flattening(flattened_types(fields));
 
     let own = fields.iter().filter(|field| field.is_stored_at_name()).map(Field::name);
-    let aliases = fields.iter().flat_map(Field::load_aliases);
+    let aliases = fields.iter().flat_map(|field| field.attrs().aliases());
     let flattened = flattened_types(fields).map(names_of);
     let checked = check_constants(name, generics, &where_clause, checks);
 
@@ -194,7 +194,7 @@ pub(crate) fn alias_checks(fields: &[Field]) -> Vec<TokenStream> {
         let names = names_of(flat.ty());
 
         for field in fields {
-            for alias in field.load_aliases() {
+            for alias in field.attrs().aliases() {
                 let message = format!(
                     "field `{}` has the alias \"{}\", at which a field of the flattened field `{}` is stored: \
                      where `{}` is missing, it would load that field's value",

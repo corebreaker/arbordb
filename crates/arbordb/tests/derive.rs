@@ -1495,14 +1495,14 @@ fn index_column_uses_the_stored_field_name() {
     assert_eq!(defs[0].columns()[0].path().to_string(), "fullName");
 }
 
-// A column reads the aliases from which its field loads, in their order: those of a field never loaded are never read.
+// A column reads the aliases from which its field loads, in their order: a field never loaded takes none.
 #[derive(AData)]
 #[arbor(index(name = "by_total", columns(total desc)))]
 #[arbor(index(name = "by_email", columns(email)))]
 struct Tally {
     #[arbor(rename = "grandTotal", alias = "sum", alias = "amount")]
     total: i64,
-    #[arbor(skip_load, alias = "mail")]
+    #[arbor(skip_load)]
     email: String,
 }
 

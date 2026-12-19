@@ -49,16 +49,6 @@ impl<'a> Field<'a> {
     pub(crate) fn is_stored_at_name(&self) -> bool {
         self.attrs.in_shape() && !self.attrs.is_flatten()
     }
-
-    /// The aliases from which the field loads where it is missing at its name, in declaration order:
-    /// none for a field that never loads from its vnode (`skip`, `skip_store`, `skip_load`), which never reads them.
-    pub(crate) fn load_aliases(&self) -> &[LitStr] {
-        if !self.attrs.loads_from_node() {
-            return &[];
-        }
-
-        self.attrs.aliases()
-    }
 }
 
 /// Extracts the named fields of a struct, rejecting the shapes not yet supported
@@ -186,14 +176,14 @@ fn distinct_names(fields: &[Field]) -> SynResult<()> {
 /// all of them at once, each pointing at the alias:
 /// where the field is missing, it would load the other's value, from the object that holds both.
 /// An alias at the field's own name reads nothing else,
-/// and one of a field that never loads from its vnode (`skip`, `skip_store`, `skip_load`) is never read.
+/// and a field that never loads from its vnode (`skip`, `skip_store`, `skip_load`) takes none (`FieldAttrs::unused`).
 /// The names and aliases of a flattened field's type are known in a constant only,
 /// where the derive checks the other fields against them (`flatten::alias_checks`).
 fn aliases_apart(fields: &[Field]) -> SynResult<()> {
     let mut refusals = Vec::new();
 
     for field in fields {
-        for alias in field.load_aliases() {
+        for alias in field.attrs().aliases() {
             let name = alias.value();
             let taken = fields
                 .iter()

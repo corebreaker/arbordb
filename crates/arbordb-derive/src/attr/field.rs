@@ -1,6 +1,7 @@
 //! Field-level `#[arbor(...)]` attributes: on a field of a struct, or of an enum variant.
 
 use super::{default::FieldDefault, keys::Keys};
+use crate::refusal;
 
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
@@ -132,7 +133,7 @@ impl FieldAttrs {
             })?;
         }
 
-        out.check_conflicts()?;
+        out.check_conflicts(site)?;
 
         Ok(out)
     }
@@ -142,7 +143,8 @@ impl FieldAttrs {
         self.rename.as_ref()
     }
 
-    /// Extra names accepted on load, in declaration order.
+    /// Extra names accepted on load, in declaration order:
+    /// the field loads from each, since one that is never loaded takes none ([`Self::unused`]).
     pub(crate) fn aliases(&self) -> &[LitStr] {
         &self.aliases
     }
@@ -158,12 +160,19 @@ impl FieldAttrs {
     }
 
     /// The attribute that leaves the field out of the value, never stored — `skip`, else `skip_store` —, if any.
+    /// A field never stored is never loaded either.
     pub(crate) fn left_out_by(&self) -> Option<&'static str> {
         if self.skip {
             return Some("skip");
         }
 
         self.skip_store.then_some("skip_store")
+    }
+
+    /// The attribute that leaves the field out of the load, which produces its default instead
+    /// — `skip`, `skip_store`, else `skip_load` —, if any.
+    fn unloaded_by(&self) -> Option<&'static str> {
+        self.left_out_by().or(self.skip_load.then_some("skip_load"))
     }
 
     /// Whether the field has a stored vnode — written on store, navigable by an
@@ -175,7 +184,7 @@ impl FieldAttrs {
     /// Whether the field's value is read from its vnode on load. False for
     /// `skip` / `skip_store` / `skip_load` — those produce the default instead.
     pub(crate) fn loads_from_node(&self) -> bool {
-        self.in_shape() && !self.skip_load
+        self.unloaded_by().is_none()
     }
 
     /// The default-value expression: `path()` for `default = "path"`, else
@@ -245,8 +254,10 @@ impl FieldAttrs {
         Ok(())
     }
 
-    /// Rejects attribute combinations that cannot both hold.
-    fn check_conflicts(&self) -> SynResult<()> {
+    /// Rejects attribute combinations that cannot both hold,
+    /// then each attribute that the field, or the element, as `site` names it, has no use for, all of them at once,
+    /// as `skip`, `skip_store` or `skip_load` leaves it out ([`Self::unused`]).
+    fn check_conflicts(&self, site: &str) -> SynResult<()> {
         // A flattened field has no named vnode of its own, so no other attribute applies.
         if let Some(span) = self.flatten
             && (self.rename.is_some()
@@ -280,30 +291,85 @@ impl FieldAttrs {
             // no-coverage:stop
         }
 
-        // A custom store only runs for a stored field.
-        if let Some(store) = self.store_with.as_ref().or(self.with.as_ref())
-            && (self.skip || self.skip_store)
-        {
-            // no-coverage:start — attribute-validation error (invalid input never compiles)
-            return Err(Error::new_spanned(
-                store,
-                "`store_with`/`with` conflicts with `skip`/`skip_store`: the field is never stored",
-            ));
-            // no-coverage:stop
+        refusal::all(self.unused(site))
+    }
+
+    /// Refuses each attribute that the field, or the element, as `site` names it, has no use for,
+    /// each pointing at its value:
+    /// where `skip` or `skip_store` leaves it out of the value, never stored, nor loaded,
+    /// its `rename`, its `skip_store_if` and its `store_with`;
+    /// where it is never loaded, `skip_load` included, each of its aliases, its `load_with` and its `with`.
+    /// Each would compile and change nothing, though it reads as one that applies:
+    /// the derive never resolves the path that one holds, which would not even have to name a function.
+    /// The field keeps its `default`, which it loads instead.
+    fn unused(&self, site: &str) -> Vec<Error> {
+        let mut refusals = Vec::new();
+
+        if let Some(skip) = self.left_out_by() {
+            if let Some(rename) = &self.rename {
+                // no-coverage:start — attribute-validation error (invalid input never compiles)
+                refusals.push(Error::new_spanned(
+                    rename,
+                    format!("`rename` conflicts with `{skip}`: the {site} is never stored, nor loaded"),
+                ));
+                // no-coverage:stop
+            }
+
+            if let Some(predicate) = &self.skip_store_if {
+                // no-coverage:start — attribute-validation error (invalid input never compiles)
+                refusals.push(Error::new_spanned(
+                    predicate,
+                    format!("`skip_store_if` conflicts with `{skip}`: the {site} is never stored"),
+                ));
+                // no-coverage:stop
+            }
+
+            if let Some(store) = &self.store_with {
+                // no-coverage:start — attribute-validation error (invalid input never compiles)
+                refusals.push(Error::new_spanned(
+                    store,
+                    format!("`store_with` conflicts with `{skip}`: the {site} is never stored"),
+                ));
+                // no-coverage:stop
+            }
         }
 
-        // A custom load only runs for a loaded field.
-        if let Some(load) = self.load_with.as_ref().or(self.with.as_ref())
-            && (self.skip || self.skip_load)
-        {
-            // no-coverage:start — attribute-validation error (invalid input never compiles)
-            return Err(Error::new_spanned(
-                load,
-                "`load_with`/`with` conflicts with `skip`/`skip_load`: the field is never loaded",
-            ));
-            // no-coverage:stop
+        if let Some(skip) = self.unloaded_by() {
+            for alias in &self.aliases {
+                // no-coverage:start — attribute-validation error (invalid input never compiles)
+                refusals.push(Error::new_spanned(
+                    alias,
+                    format!("`alias` conflicts with `{skip}`: the {site} is never loaded"),
+                ));
+                // no-coverage:stop
+            }
+
+            if let Some(load) = &self.load_with {
+                // no-coverage:start — attribute-validation error (invalid input never compiles)
+                refusals.push(Error::new_spanned(
+                    load,
+                    format!("`load_with` conflicts with `{skip}`: the {site} is never loaded"),
+                ));
+                // no-coverage:stop
+            }
+
+            // `with` stores the field as well: beside `skip_load` alone, `store_with` would store it.
+            if let Some(module) = &self.with {
+                // no-coverage:start — attribute-validation error (invalid input never compiles)
+                let never = if self.in_shape() {
+                    "loaded"
+                } else {
+                    "stored, nor loaded"
+                };
+
+                refusals.push(Error::new_spanned(
+                    module,
+                    format!("`with` conflicts with `{skip}`: the {site} is never {never}"),
+                ));
+                // no-coverage:stop
+            }
         }
 
-        Ok(())
+        refusals
     }
 }
