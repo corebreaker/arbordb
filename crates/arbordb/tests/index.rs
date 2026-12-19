@@ -20,11 +20,18 @@
 //! An index has one column at least:
 //! an `index(...)` whose `columns()` names none fails to compile (`tests/ui/index/no_columns.rs`),
 //! and a table refuses an `IndexDef` built by hand with none.
+//!
+//! A column names a field whose type may be stored as a scalar other than `Null`:
+//! one on a struct, a list, a map or a tagged enum fails to compile (`tests/ui/index/scalars.rs`),
+//! and so does one on the type parameter of a generic struct, once it is known (`tests/ui/index/generic`).
+//! An untagged enum, a type stored as a string, a field that a function of its own stores,
+//! and a typed key that names its struct as `Self`, are indexed by the scalar that they store.
 
 #![cfg(feature = "derive")]
 
 use arbordb::{
-    data::Scalar,
+    access::{Reader, Writer},
+    data::{Leaf, LeafMut, Scalar},
     index::{AIndexed, IndexColumn, IndexDef, Nulls},
     path::VPath,
     txn::WriteTxn,
@@ -37,7 +44,7 @@ use arbordb::{
 };
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, marker::PhantomData, path::Path};
 
 #[derive(AData, Debug, Clone, PartialEq)]
 #[arbor(index(name = "by_age", columns(age)))]
@@ -820,9 +827,286 @@ fn a_value_missing_a_field_loads_with_its_default_but_is_indexed_under_null() {
     w.commit().unwrap();
 }
 
+/// A handle stored bare, without a tag: a number or a name as a scalar, a pair as a list.
+#[derive(AData, Debug, PartialEq)]
+#[arbor(untagged)]
+enum Handle {
+    Id(i64),
+    Name(String),
+    Pair(i64, i64),
+}
+
+/// An account indexed by its handle, an untagged enum whose newtype variants store a scalar bare:
+/// a column on it compiles, though a pair, stored as a list, reads as `Null`.
+#[derive(AData, Debug, PartialEq)]
+#[arbor(index(name = "by_handle", columns(handle)))]
+struct Account {
+    owner:  String,
+    handle: Handle,
+}
+
+fn account(owner: &str, handle: Handle) -> Account {
+    Account {
+        owner: owner.into(),
+        handle,
+    }
+}
+
 #[test]
-fn an_index_with_no_column_or_named_as_another_or_a_column_on_a_field_with_no_vnode_or_named_twice_fails_to_compile() {
+fn a_column_on_an_untagged_enum_finds_a_value_by_the_scalar_that_its_variant_stores() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    table.create_indexes::<Account>("accounts/*").unwrap();
+
+    let w = table.write().unwrap();
+    w.store("accounts/ann", &account("ann", Handle::Id(7))).unwrap();
+    w.store("accounts/bob", &account("bob", Handle::Name(String::from("bobby"))))
+        .unwrap();
+    w.store("accounts/cat", &account("cat", Handle::Pair(1, 2))).unwrap();
+
+    // A newtype variant stores its element bare, a scalar here, which the column reads;
+    // a pair is a list, which it reads as `Null`.
+    let found = |value: Scalar| w.find::<Account>("by_handle", &[value]).unwrap();
+
+    assert_eq!(found(Scalar::I64(7)), [account("ann", Handle::Id(7))]);
+    assert_eq!(
+        found(Scalar::Str(String::from("bobby"))),
+        [account("bob", Handle::Name(String::from("bobby")))]
+    );
+    assert_eq!(found(Scalar::Null), [account("cat", Handle::Pair(1, 2))]);
+}
+
+/// A plan, an enum of unit variants alone, stored as its name: `into` and `try_from` take a `String`.
+#[derive(AData, Debug, Clone, PartialEq)]
+#[arbor(into = "String", try_from = "String")]
+enum Plan {
+    Free,
+    Paid,
+}
+
+impl From<Plan> for String {
+    fn from(plan: Plan) -> Self {
+        let name = match plan {
+            Plan::Free => "free",
+            Plan::Paid => "paid",
+        };
+
+        String::from(name)
+    }
+}
+
+impl TryFrom<String> for Plan {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        match name.as_str() {
+            "free" => Ok(Self::Free),
+            "paid" => Ok(Self::Paid),
+            _ => Err(format!("unknown plan: {name}")),
+        }
+    }
+}
+
+/// A tier, an enum of unit variants alone, which a column could not read: external tagging stores it as an object,
+/// `{"Gold": Null}`.
+#[derive(AData, Debug, PartialEq)]
+enum Tier {
+    Gold,
+    Silver,
+}
+
+/// Stores a tier as its name, and loads it from its name: the module of `with`.
+mod tier_name {
+    use super::Tier;
+
+    use arbordb::{
+        access::{Reader, Writer},
+        path::VPath,
+        AData,
+        AdbError,
+        AdbResult,
+    };
+
+    /// Stores the name of `tier`.
+    pub fn store<W: Writer>(tier: &Tier, writer: &W, at: &VPath) -> AdbResult<()> {
+        let name = match tier {
+            Tier::Gold => "gold",
+            Tier::Silver => "silver",
+        };
+
+        String::from(name).store(writer, at)
+    }
+
+    /// Loads a tier from its name.
+    pub fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Tier> {
+        match String::load(reader, at)?.as_str() {
+            "gold" => Ok(Tier::Gold),
+            "silver" => Ok(Tier::Silver),
+            other => Err(AdbError::Conversion(format!("unknown tier: {other}"))),
+        }
+    }
+}
+
+/// A customer indexed by its plan and by its tier, two enums of unit variants alone, each stored as its name:
+/// the plan as the string that its type is stored as, the tier through a function of its own,
+/// which the derive cannot tell what it stores.
+#[derive(AData, Debug, PartialEq)]
+#[arbor(index(name = "by_plan", columns(plan)))]
+#[arbor(index(name = "by_tier", columns(tier)))]
+struct Customer {
+    name: String,
+    plan: Plan,
+    #[arbor(with = "tier_name")]
+    tier: Tier,
+}
+
+fn customer(name: &str, plan: Plan, tier: Tier) -> Customer {
+    Customer {
+        name: name.into(),
+        plan,
+        tier,
+    }
+}
+
+#[test]
+fn a_column_on_an_enum_stored_as_a_string_finds_a_value_by_the_name_of_its_variant() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    table.create_indexes::<Customer>("customers/*").unwrap();
+
+    let w = table.write().unwrap();
+    w.store("customers/ann", &customer("ann", Plan::Paid, Tier::Silver))
+        .unwrap();
+    w.store("customers/bob", &customer("bob", Plan::Free, Tier::Gold))
+        .unwrap();
+
+    let found = |index: &str, name: &str| w.find::<Customer>(index, &[Scalar::Str(String::from(name))]).unwrap();
+
+    assert_eq!(found("by_plan", "paid"), [customer("ann", Plan::Paid, Tier::Silver)]);
+    assert_eq!(found("by_plan", "free"), [customer("bob", Plan::Free, Tier::Gold)]);
+    assert_eq!(found("by_tier", "gold"), [customer("bob", Plan::Free, Tier::Gold)]);
+    assert!(w.find::<Customer>("by_tier", &[Scalar::Null]).unwrap().is_empty());
+}
+
+/// A reading of a sensor, of any type, indexed by its value:
+/// the derive checks the column on the type parameter once the parameter is known.
+#[derive(AData, Debug, PartialEq)]
+#[arbor(index(name = "by_value", columns(value)))]
+struct Reading<T> {
+    sensor: String,
+    value:  T,
+}
+
+#[test]
+fn a_column_on_the_type_parameter_of_a_generic_struct_finds_a_value_by_the_scalar_it_holds() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let counts = db.open_table("counts").unwrap();
+    let labels = db.open_table("labels").unwrap();
+
+    counts.create_indexes::<Reading<i64>>("*").unwrap();
+    labels.create_indexes::<Reading<Option<String>>>("*").unwrap();
+
+    let count = Reading {
+        sensor: String::from("door"),
+        value:  3,
+    };
+    let label = Reading {
+        sensor: String::from("hall"),
+        value:  Some(String::from("open")),
+    };
+
+    let w = counts.write().unwrap();
+    w.store("door", &count).unwrap();
+    assert_eq!(w.find::<Reading<i64>>("by_value", &[Scalar::I64(3)]).unwrap(), [count]);
+    w.commit().unwrap();
+
+    let w = labels.write().unwrap();
+    w.store("hall", &label).unwrap();
+    assert_eq!(
+        w.find::<Reading<Option<String>>>("by_value", &[Scalar::Str(String::from("open"))])
+            .unwrap(),
+        [label]
+    );
+}
+
+/// A typed key, written by hand: the `i64` that names a value of `T`, stored as a scalar, whatever `T`.
+#[derive(Debug, PartialEq)]
+struct Key<T> {
+    id:      i64,
+    _marker: PhantomData<fn() -> T>,
+}
+
+fn key<T>(id: i64) -> Key<T> {
+    Key {
+        id,
+        _marker: PhantomData,
+    }
+}
+
+impl<T> AData for Key<T> {
+    type Mut<'t> = LeafMut<'t, i64>;
+    type Ref<'t> = Leaf<'t, i64>;
+
+    fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+        self.id.store(writer, at)
+    }
+
+    fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
+        Ok(key(i64::load(reader, at)?))
+    }
+}
+
+/// A folder indexed by the key of its parent, a folder too: the type of the column names the struct as `Self`,
+/// which the derive checks in a constant outside the impls of the struct, where its name stands for `Self`.
+#[derive(AData, Debug, PartialEq)]
+#[arbor(index(name = "by_parent", columns(parent)))]
+struct Folder {
+    name:   String,
+    parent: Key<Self>,
+}
+
+fn folder(name: &str, parent: i64) -> Folder {
+    Folder {
+        name:   name.into(),
+        parent: key(parent),
+    }
+}
+
+#[test]
+fn a_column_on_a_field_whose_type_names_its_struct_as_self_finds_a_value_by_the_scalar_it_stores() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    table.create_indexes::<Folder>("folders/*").unwrap();
+
+    let w = table.write().unwrap();
+    w.store("folders/docs", &folder("docs", 1)).unwrap();
+    w.store("folders/music", &folder("music", 2)).unwrap();
+
+    let children = |parent: i64| w.find::<Folder>("by_parent", &[Scalar::I64(parent)]).unwrap();
+
+    assert_eq!(children(1), [folder("docs", 1)]);
+    assert_eq!(children(2), [folder("music", 2)]);
+}
+
+#[test]
+fn each_index_or_column_that_the_derive_refuses_fails_to_compile_where_it_is_written() {
+    // An index with no column, or named as another; a column on a field with no vnode of its own, or named twice,
+    // or on a field whose type is never stored as a scalar other than `Null`.
     trybuild::TestCases::new().compile_fail("tests/ui/index/*.rs");
+}
+
+#[test]
+fn a_generic_struct_whose_column_is_never_stored_as_a_scalar_fails_to_build_where_its_indexes_are_taken() {
+    // A case that must pass has trybuild build the cases, as `cargo build` does, rather than check them:
+    // a column on a field of a generic struct is refused once its type parameter is known,
+    // which `cargo check` never evaluates.
+    let cases = trybuild::TestCases::new();
+
+    cases.pass("tests/ui/index/generic/scalar.rs");
+    cases.compile_fail("tests/ui/index/generic/unscalar.rs");
 }
 
 /// A contact whose `AIndexed` impl, written by hand, declares an index named `by_name`,

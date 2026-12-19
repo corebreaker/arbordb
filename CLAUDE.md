@@ -213,6 +213,13 @@ its `UniqueViolation` tells that user which values are taken, as the README and 
 A column of a derived index names a field that the struct stores at its name:
 the derive refuses one that `skip` or `skip_store` never stores, or a flattened one,
 since the index would hold every entity under `Null`.
+It refuses as well one whose type is never stored as a scalar other than `Null`, which the index would read as `Null`:
+each `AData` type tells whether its `store` may write one (`AData::SCALAR`, hidden, `true` by default):
+not a list, a map, a derived struct, nor a derived enum but an untagged one whose newtype variant may;
+an `Option` and a type stored as another one take that of the type they store.
+Each column is checked in a constant of its own: a free one for a type that is not generic,
+an inline one in `index_defs` for a generic one, evaluated once its parameters are known (`cargo build`);
+a field that `with` or `store_with` stores is not checked, since its function may store anything.
 It reads the field there, else at the first of the aliases present from which the field loads, as `load` does:
 the column carries those aliases (`IndexColumn::with_alias`), and the registry records them,
 which makes the database require `index-column-aliases`, a feature ArborDb 1.0.0 lacks.

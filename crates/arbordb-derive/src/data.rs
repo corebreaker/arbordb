@@ -11,6 +11,8 @@ use quote::quote;
 use syn::Ident;
 
 /// Generates `impl AData for Struct`, storing/loading one child vnode per field.
+/// The struct is stored as an object, whatever its fields: never as a scalar (`SCALAR`),
+/// so that the derive of an index refuses a column on a field that holds one (`index::indexed_impl`).
 /// `checks` are the assertions that no two fields sharing the struct's object are stored at one name
 /// (`flatten::shadowing_checks`), which the `store` and `load` of a generic struct evaluate.
 pub(crate) fn a_data_impl(
@@ -109,6 +111,8 @@ pub(crate) fn a_data_impl(
         impl #impl_generics ::arbordb::data::AData for #name #ty_generics #where_clause {
             type Ref<'t> = #ref_name #accessor_ty;
             type Mut<'t> = #mut_name #accessor_ty;
+
+            const SCALAR: bool = false;
 
             fn store<__W: ::arbordb::access::Writer>(
                 &self,

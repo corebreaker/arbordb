@@ -269,6 +269,17 @@ A column never reads the `default` that `load` falls back to where the value mis
 A field that has no vnode at its name fails to compile as a column:
 one that `skip` or `skip_store` never stores, or a flattened one, whose fields merge into the object of the type,
 since the index would hold every entity under `Null`.
+So does a field whose type is never stored as a scalar other than `Null`:
+a struct, a list, a map, an `Option` of one of them, or an enum, even one of unit variants alone,
+which its tag stores as an object (`{"Gold": Null}` under external tagging), and `untagged` as a `Null` leaf.
+An untagged enum compiles as a column where a newtype variant may hold a scalar, which it stores bare,
+and so does a type stored as another one (`into`) where that one may.
+A generic type is checked where `create_indexes`, `ensure_indexes` or `delete_indexes` takes its indexes,
+once its type parameters are known: `cargo build` refuses such a column there, but `cargo check` does not.
+The derive checks neither a field that a function of its own stores (`with`, `store_with`), which may store anything,
+nor a type whose `AData` impl is written by hand.
+To index a field by the variant of an enum, store the enum as a string, with `into` and `try_from`,
+or the field, with `with`.
 An `IndexDef` built by hand can still index a field of a flattened struct, at the name at which it is stored,
 and gives a column its aliases with `IndexColumn::with_alias`.
 The registry records the path of each column, and each of its aliases, as its text:

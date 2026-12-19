@@ -34,6 +34,17 @@ use std::{any::type_name, collections::BTreeSet};
 /// since the index would hold every entity under `Null`, whatever the value of the field.
 /// An [`IndexDef`] built by hand can still index a field of a flattened struct, at the name at which it is stored.
 ///
+/// It must name as well a field whose type may be stored as a scalar other than `Null`, which the column reads:
+/// one on a struct, a list, a map, an `Option` of one of them, or an enum, even one of unit variants alone,
+/// fails to compile, since the index would hold every entity under `Null` there too:
+/// a tag stores an enum as an object, and `untagged` a unit variant as a `Null` leaf.
+/// An untagged enum compiles where a newtype variant may hold a scalar, which it stores bare,
+/// and so does a type stored as another one (`into`) where that one may.
+/// A generic struct is checked once its type parameters are known, by its [`index_defs`](AIndexed::index_defs):
+/// `cargo build` refuses such a column where a table takes its indexes, but `cargo check` does not.
+/// The derive checks neither a field that a function of its own stores (`with`, `store_with`),
+/// which may store anything, nor a type whose [`AData`](crate::data::AData) impl is written by hand.
+///
 /// Each column of an index names a field of its own:
 /// a field named in two columns of one `index(...)` fails to compile, whatever their directions,
 /// since the entries that the later one compares already share the value of the field:

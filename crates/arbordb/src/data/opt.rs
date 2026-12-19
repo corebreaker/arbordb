@@ -20,6 +20,9 @@ impl<T: AData> AData for Option<T> {
     type Mut<'t> = OptMut<'t, T>;
     type Ref<'t> = Opt<'t, T>;
 
+    // `None` is a `Null` leaf: only a value may be a scalar of another kind.
+    const SCALAR: bool = T::SCALAR;
+
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
         match self {
             None => writer.put_scalar(at, Scalar::Null),

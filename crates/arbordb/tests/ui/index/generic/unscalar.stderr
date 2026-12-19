@@ -1,0 +1,25 @@
+error[E0080]: evaluation panicked: index column `value` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/generic/unscalar.rs:10:42
+   |
+10 | #[arbor(index(name = "by_value", columns(value)))]
+   |                                          ^^^^^ evaluation of `<Tagged<Address> as arbordb::index::AIndexed>::index_defs::{constant#0}` failed here
+
+note: erroneous constant encountered
+ --> tests/ui/index/generic/unscalar.rs:9:10
+  |
+9 | #[derive(AData)]
+  |          ^^^^^
+  |
+  = note: this note originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0080]: evaluation panicked: index column `values` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/generic/unscalar.rs:11:50
+   |
+11 | #[arbor(index(name = "by_values", columns(label, values)))]
+   |                                                  ^^^^^^ evaluation of `<Tagged<Address> as arbordb::index::AIndexed>::index_defs::{constant#2}` failed here
+
+note: the above error was encountered while instantiating `fn <Tagged<Address> as AIndexed>::index_defs`
+ --> src/index/indexed.rs
+  |
+  |     let defs = T::index_defs(pattern);
+  |                ^^^^^^^^^^^^^^^^^^^^^^

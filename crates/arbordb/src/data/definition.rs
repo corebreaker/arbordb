@@ -24,6 +24,20 @@ pub trait AData: Sized {
     /// Read accessor produced by `ReadTxn::fetch` (an `ArborXxx` or [`Leaf`](super::Leaf)).
     type Ref<'t>: ARef<'t>;
 
+    /// Whether [`store`](Self::store) may write a scalar other than `Null` at its vnode,
+    /// the leaf that an index column reads its value from.
+    /// It is `false` for a type stored as a container, or as a `Null` leaf, whatever its value:
+    /// a list, a map, a derived struct, and a derived enum, but for an untagged one,
+    /// which stores the element of a newtype variant bare, as a scalar where the element's type may be one;
+    /// an `Option` and a type stored as another one (`into`) take that of the type they store.
+    /// The derive of an index refuses a column on a field of such a type, which would read `Null` for every value
+    /// (see [`AIndexed`](crate::index::AIndexed)).
+    /// An impl written by hand keeps the default, `true`, which refuses no column.
+    /// Public only so that the code the derive generates can declare and check it from the user's crate;
+    /// it is **not** part of the stable API.
+    #[doc(hidden)]
+    const SCALAR: bool = true;
+
     /// Writes `self` at `at`, through `writer`, in place of the vnode there, if any.
     ///
     /// A scalar, `None` and a derived enum take the place of that vnode whole, and so do a list and a map:

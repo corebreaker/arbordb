@@ -4,7 +4,8 @@
 //! `U` on load (`from`, infallible, or `try_from`, fallible). This bypasses the
 //! usual per-field / per-variant shredding — the shape of the type is never stored,
 //! so structs of any kind, enums and unions are all accepted. No `ArborXxx` /
-//! `ArborXxxDesc` is generated; the accessors ARE `U`'s.
+//! `ArborXxxDesc` is generated; the accessors ARE `U`'s,
+//! and so is `AData::SCALAR`: an index column on a field of the type reads what `U` stores.
 //!
 //! So the type takes no attribute that describes how it would be stored itself ([`refuse_layout`]):
 //! its `rename_all`, `tag`, `content`, `untagged`, `expecting` and `index`,
@@ -87,6 +88,8 @@ pub(crate) fn convert_impl(
         impl #impl_generics ::arbordb::data::AData for #name #ty_generics #where_clause {
             type Ref<'t> = <#into_ty as ::arbordb::data::AData>::Ref<'t>;
             type Mut<'t> = <#into_ty as ::arbordb::data::AData>::Mut<'t>;
+
+            const SCALAR: bool = <#into_ty as ::arbordb::data::AData>::SCALAR;
 
             fn store<__W: ::arbordb::access::Writer>(
                 &self,

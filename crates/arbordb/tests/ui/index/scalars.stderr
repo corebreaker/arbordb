@@ -1,0 +1,71 @@
+error[E0080]: evaluation panicked: index column `address` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/scalars.rs:37:44
+   |
+37 | #[arbor(index(name = "by_address", columns(address)))]
+   |                                            ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `tags` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/scalars.rs:38:41
+   |
+38 | #[arbor(index(name = "by_tags", columns(tags)))]
+   |                                         ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `tier` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/scalars.rs:39:41
+   |
+39 | #[arbor(index(name = "by_tier", columns(tier)))]
+   |                                         ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `home` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/scalars.rs:50:41
+   |
+50 | #[arbor(index(name = "by_home", columns(home), unique(nulls-not-distinct)))]
+   |                                         ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `home` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/scalars.rs:51:52
+   |
+51 | #[arbor(index(name = "by_name_home", columns(name, home desc)))]
+   |                                                    ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `labels` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/scalars.rs:94:43
+   |
+94 | #[arbor(index(name = "by_labels", columns(labels)))]
+   |                                           ^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `home` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/scalars.rs:95:41
+   |
+95 | #[arbor(index(name = "by_home", columns(home)))]
+   |                                         ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `kind` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/scalars.rs:96:41
+   |
+96 | #[arbor(index(name = "by_kind", columns(kind)))]
+   |                                         ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `amount` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/scalars.rs:97:43
+   |
+97 | #[arbor(index(name = "by_amount", columns(amount)))]
+   |                                           ^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `blank` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/scalars.rs:98:42
+   |
+98 | #[arbor(index(name = "by_blank", columns(blank)))]
+   |                                          ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `figure` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/scalars.rs:99:43
+   |
+99 | #[arbor(index(name = "by_figure", columns(figure)))]
+   |                                           ^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `children` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+   --> tests/ui/index/scalars.rs:135:45
+    |
+135 | #[arbor(index(name = "by_children", columns(children)))]
+    |                                             ^^^^^^^^ evaluation of `_` failed here
