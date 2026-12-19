@@ -435,6 +435,10 @@ impl Grab for OwnState<'_> {
 
     #[cfg(feature = "entry-timestamps")]
     fn record_accesses(&self, akeys: &[AKey]) {
+        if akeys.is_empty() {
+            return;
+        }
+
         // A writer deposits directly into the database-wide log; `commit` persists
         // it in this same transaction.
         self.writer

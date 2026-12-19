@@ -190,6 +190,10 @@ impl ReadTxn {
     /// one that may write, persisted them.
     #[cfg(feature = "entry-timestamps")]
     fn buffer_access(&self, akeys: &[AKey]) {
+        if akeys.is_empty() {
+            return;
+        }
+
         if self.inner.db().is_read_only() {
             return;
         }
