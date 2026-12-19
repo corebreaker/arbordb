@@ -46,10 +46,14 @@ pub(crate) struct DbInner {
 
     /// Buffered a-node access times awaiting a flush to `$inodes`: reads record here
     /// (cheap, in memory) and a committed write or an explicit flush persists them.
-    /// Keyed by `(table, a-node)`, valued by the latest access time (epoch millis).
     #[cfg(feature = "entry-timestamps")]
-    access_log: Mutex<HashMap<(String, crate::AKey), i64>>,
+    access_log: Mutex<AccessLog>,
 }
+
+/// Buffered access times, keyed by table, then by a-node, valued by the latest access time (epoch millis):
+/// a deposit looks its table up once, and keys each a-node by its key alone.
+#[cfg(feature = "entry-timestamps")]
+pub(crate) type AccessLog = HashMap<String, HashMap<crate::AKey, i64>>;
 
 impl DbInner {
     /// Bundles a fresh engine handle with its shared coordination state.
@@ -172,12 +176,12 @@ impl DbInner {
         Ok(Arc::clone(cache))
     }
 
-    /// Buffers access times for `table`'s nodes, keeping the latest time per a-node.
+    /// Buffers the access times that a read snapshot recorded in `table`, keeping the latest time per a-node.
     /// Called when a read transaction ends; best-effort (a poisoned lock drops the
     /// batch rather than propagating, since access times are advisory).
     #[cfg(feature = "entry-timestamps")]
-    pub(crate) fn deposit_access(&self, table: &str, entries: Vec<(crate::AKey, i64)>) {
-        if entries.is_empty() {
+    pub(crate) fn deposit_access(&self, table: &str, mut times: HashMap<crate::AKey, i64>) {
+        if times.is_empty() {
             return;
         }
 
@@ -187,21 +191,113 @@ impl DbInner {
             // no-coverage:stop
         };
 
-        for (akey, when) in entries {
-            log.entry((table.to_string(), akey))
-                .and_modify(|current| *current = (*current).max(when))
-                .or_insert(when);
+        // The smaller set merges into the larger one:
+        // where the table has no access time buffered yet, those of the snapshot move in whole.
+        let buffered = table_times(&mut log, table);
+        if buffered.len() < times.len() {
+            std::mem::swap(buffered, &mut times);
         }
+
+        merge_times(buffered, times);
+    }
+
+    /// Buffers an access of each of `akeys` in `table`, all at `when`, keeping the latest time per a-node:
+    /// how a write transaction records its reads, for its commit to persist them.
+    /// Best-effort, as [`deposit_access`](Self::deposit_access) is.
+    #[cfg(feature = "entry-timestamps")]
+    pub(crate) fn deposit_accesses(&self, table: &str, akeys: &[crate::AKey], when: i64) {
+        if akeys.is_empty() {
+            return;
+        }
+
+        let Ok(mut log) = self.access_log.lock() else {
+            // no-coverage:start — only runs if a lock was poisoned by a panicking holder
+            return;
+            // no-coverage:stop
+        };
+
+        merge_times(table_times(&mut log, table), akeys.iter().map(|&akey| (akey, when)));
     }
 
     /// Drains every buffered access time, for a flush into `$inodes`.
     #[cfg(feature = "entry-timestamps")]
-    pub(crate) fn drain_access_log(&self) -> Vec<((String, crate::AKey), i64)> {
+    pub(crate) fn drain_access_log(&self) -> AccessLog {
         match self.access_log.lock() {
-            Ok(mut log) => log.drain().collect(),
+            Ok(mut log) => std::mem::take(&mut *log),
             // no-coverage:start — only runs if a lock was poisoned by a panicking holder
-            Err(_) => Vec::new(),
+            Err(_) => AccessLog::new(),
             // no-coverage:stop
         }
+    }
+}
+
+/// The access times that `log` buffers for `table`, an empty set first where it buffers none.
+#[cfg(feature = "entry-timestamps")]
+fn table_times<'l>(log: &'l mut AccessLog, table: &str) -> &'l mut HashMap<crate::AKey, i64> {
+    // The name of the table is copied once, when its first access time is buffered.
+    if !log.contains_key(table) {
+        log.insert(table.to_string(), HashMap::new());
+    }
+
+    log.get_mut(table)
+        .expect("the access times of the table were just buffered")
+}
+
+/// Merges `times` into `into`, keeping the latest time per a-node.
+#[cfg(feature = "entry-timestamps")]
+fn merge_times(into: &mut HashMap<crate::AKey, i64>, times: impl IntoIterator<Item = (crate::AKey, i64)>) {
+    for (akey, when) in times {
+        into.entry(akey)
+            .and_modify(|current| *current = (*current).max(when))
+            .or_insert(when);
+    }
+}
+
+#[cfg(all(test, feature = "entry-timestamps"))]
+mod tests {
+    use super::*;
+    use crate::AKey;
+
+    /// The shared state of a fresh in-memory database.
+    fn inner() -> DbInner {
+        DbInner::new(
+            EngineDb::create_in_memory().unwrap(),
+            AtomicU64::new(0),
+            RwLock::new(()),
+            Mutex::new(HashMap::new()),
+            BlobCacheLimits::default(),
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+        )
+    }
+
+    #[test]
+    fn the_access_log_keeps_the_latest_time_of_each_a_node() {
+        let inner = inner();
+        let [a, b, c, d] = [1u128, 2, 3, 4].map(AKey::from);
+
+        // A snapshot that read more a-nodes than the log buffers for its table takes the place of the log's set,
+        // which merges into it: the newer of two times wins, whichever set holds it.
+        inner.deposit_access("t", HashMap::from([(a, 5), (b, 5)]));
+        inner.deposit_access("t", HashMap::from([(a, 3), (b, 8), (c, 4)]));
+
+        // A smaller one merges into the log's set.
+        inner.deposit_access("t", HashMap::from([(c, 9)]));
+        inner.deposit_access("t", HashMap::from([(a, 1)]));
+
+        // So do the reads of a writer, table by table; a deposit of nothing buffers no set.
+        inner.deposit_accesses("t", &[b, d], 7);
+        inner.deposit_accesses("u", &[a], 1);
+        inner.deposit_accesses("v", &[], 6);
+        inner.deposit_access("v", HashMap::new());
+
+        let expected = AccessLog::from([
+            (String::from("t"), HashMap::from([(a, 5), (b, 8), (c, 9), (d, 7)])),
+            (String::from("u"), HashMap::from([(a, 1)])),
+        ]);
+        assert_eq!(inner.drain_access_log(), expected);
+
+        // The drain leaves the log empty.
+        assert!(inner.drain_access_log().is_empty());
     }
 }

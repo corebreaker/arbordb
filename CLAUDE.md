@@ -282,6 +282,13 @@ Deferred to the end: the benchmark-comparison tool.
   Every write of an entry or an ACL inside it must go through `Context`, which forgets the marks the write covers,
   and every relink or ACL change bumps the resolution epoch a `fetch_mut` cursor's key hint is trusted against;
   a write that bypasses them leaves a stale verification, grant or hint, and so a check skipped.
+- **A read of an a-node's content is an access of it; a read of its kind, times or ACL is none, nor is a write.**
+  Under `entry-timestamps`, each path that reads the value of a file or the children of a directory —
+  `load`, `get`, `fetch`, `ls`, a read through an accessor, each value that an index query recomposes —
+  records the access through `Grab::record_access` (`record_accesses` for a batch), once its principal may read it,
+  through a `WriteTxn` as through a `ReadTxn`; a read of a kind alone records none:
+  `kind`, `exists`, each child of an `ls`, a directory that an index query skips.
+  A new read path that skips the record leaves `accessed` stale.
 - **A read-only handle begins no write transaction, and its reads record no access time.**
   A handle is read-only (`is_readonly`) as the guest of a protected database,
   or, whatever its principal, on a database that `open` opened read-only,

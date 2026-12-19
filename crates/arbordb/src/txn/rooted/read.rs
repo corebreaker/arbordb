@@ -101,6 +101,10 @@ impl<'a> RootedRead<'a> {
 
     /// Finds the entities an index points at, keeping only those at or under this
     /// view's root, each recomposed as a `T`.
+    ///
+    /// Under `entry-timestamps`, it records the read of each value it recomposes as an access of its file,
+    /// as a `load` does, and records none of an entity it skips: one out of this view's root,
+    /// a directory that the pattern of the index matches, or, under `permissions`, a file its principal may not read.
     pub fn find<T: AData>(&self, index: &str, values: &[Scalar]) -> AdbResult<Vec<T>> {
         self.query(index).prefixed(values).run()
     }

@@ -180,8 +180,8 @@ impl ReadTxn {
         lock(&self.verified).insert(akey);
     }
 
-    /// Buffers a content read of `akey` in this snapshot's access log (persisted
-    /// later by a committed write or an explicit flush).
+    /// Buffers a content read of each of `akeys`, all at one time, in this snapshot's access log,
+    /// persisted later by a committed write or an explicit flush.
     ///
     /// A read-only handle records none: one on a database opened read-only, none of whose handles may commit or flush,
     /// so that its access times would stay buffered for the life of the database;
@@ -189,7 +189,7 @@ impl ReadTxn {
     /// so that its access times would stay buffered as well, unless another handle of the database,
     /// one that may write, persisted them.
     #[cfg(feature = "entry-timestamps")]
-    fn buffer_access(&self, akey: AKey) {
+    fn buffer_access(&self, akeys: &[AKey]) {
         if self.inner.db().is_read_only() {
             return;
         }
@@ -199,7 +199,9 @@ impl ReadTxn {
             return;
         }
 
-        lock(&self.access_log).insert(akey, timestamp_now());
+        let when = timestamp_now();
+
+        lock(&self.access_log).extend(akeys.iter().map(|&akey| (akey, when)));
     }
 
     /// The data table handle, opened lazily on the first cache-missing access and
@@ -585,6 +587,10 @@ impl ReadTxn {
     /// order or a subtree scope use [`query`](Self::query). Errors with
     /// [`IndexNotFound`](crate::AdbError::IndexNotFound) for an unknown index and
     /// [`IndexArity`](crate::AdbError::IndexArity) for more values than the index has columns.
+    ///
+    /// Under `entry-timestamps`, it records the read of each value it recomposes as an access of its file,
+    /// as a `load` does, and records none of an entity it skips: a directory that the pattern of the index matches,
+    /// or, under `permissions`, a file its principal may not read.
     pub fn find<T: AData>(&self, index: &str, values: &[Scalar]) -> AdbResult<Vec<T>> {
         grab::find(self, index, values)
     }
@@ -779,8 +785,8 @@ impl Grab for ReadTxn {
     }
 
     #[cfg(feature = "entry-timestamps")]
-    fn record_access(&self, akey: AKey) {
-        self.buffer_access(akey);
+    fn record_accesses(&self, akeys: &[AKey]) {
+        self.buffer_access(akeys);
     }
 
     #[cfg(feature = "entry-timestamps")]
@@ -802,9 +808,9 @@ impl Drop for ReadTxn {
     /// Deposits this snapshot's buffered access times into the database-wide log,
     /// to be persisted on the next committed write or explicit flush.
     fn drop(&mut self) {
-        let entries: Vec<(AKey, i64)> = lock(&self.access_log).drain().collect();
+        let times = std::mem::take(&mut *lock(&self.access_log));
 
-        self.inner.deposit_access(&self.table, entries);
+        self.inner.deposit_access(&self.table, times);
     }
 }
 

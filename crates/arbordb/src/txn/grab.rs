@@ -110,7 +110,14 @@ pub(crate) trait Grab {
 
     /// Records a content read of `akey`, to be persisted with the access log.
     #[cfg(feature = "entry-timestamps")]
-    fn record_access(&self, akey: AKey);
+    fn record_access(&self, akey: AKey) {
+        self.record_accesses(&[akey]);
+    }
+
+    /// Records a content read of each of `akeys`, all at one time, to be persisted with the access log:
+    /// one reading of the clock, and one lock of the log, for the lot.
+    #[cfg(feature = "entry-timestamps")]
+    fn record_accesses(&self, akeys: &[AKey]);
 
     /// The recorded timestamps of `akey`, or `None` if it has none.
     #[cfg(feature = "entry-timestamps")]
@@ -524,20 +531,43 @@ pub(crate) fn execute_query<T: AData>(
         entities.reverse();
     }
 
-    // Each match is addressed by its stable key; recompose it from its own blob.
-    let mut out = Vec::with_capacity(entities.len());
-    for entity in entities {
-        if let Some(value) = load_entity::<T>(src, entity)? {
-            out.push(value);
-        }
-    }
+    // Under `entry-timestamps`, the read of each file is an access of it, as a `load` is:
+    // the query records them together, once it has read them all, or as many as it read before a failure.
+    #[cfg(feature = "entry-timestamps")]
+    let mut read = Vec::with_capacity(entities.len());
 
-    Ok(out)
+    // Each match is addressed by its stable key; recompose it from its own blob.
+    let recompose = || -> AdbResult<Vec<T>> {
+        let mut out = Vec::with_capacity(entities.len());
+        for entity in entities {
+            let Some(blob) = entity_file(src, entity)? else {
+                continue;
+            };
+
+            #[cfg(feature = "entry-timestamps")]
+            read.push(entity);
+
+            let reader = ArchivedReader::new(blob, 1)?;
+            out.push(T::load(&reader, &VPath::root())?);
+        }
+
+        Ok(out)
+    };
+
+    let recomposed = recompose();
+
+    #[cfg(feature = "entry-timestamps")]
+    src.record_accesses(&read);
+
+    recomposed
 }
 
-/// Recomposes the file stored under `entity` as a `T`, or `None` when the entity
-/// is absent or is a directory (not a decodable value).
-fn load_entity<T: AData>(src: &dyn Grab, entity: AKey) -> AdbResult<Option<T>> {
+/// The verified entry of the file stored under `entity`, borrowed for the read,
+/// or `None` when the entity is absent, is a directory (not a decodable value), or is one its principal may not read.
+///
+/// The query reads the value of a file alone: a directory that the pattern of the index matches
+/// is skipped once its kind is read, as `kind` reads it, which is no access of it.
+fn entity_file(src: &dyn Grab, entity: AKey) -> AdbResult<Option<EntryBlob<'_>>> {
     // An index query silently skips entities the principal may not read.
     #[cfg(feature = "permissions")]
     match src.authorize(entity, Rights::Access) {
@@ -558,11 +588,7 @@ fn load_entity<T: AData>(src: &dyn Grab, entity: AKey) -> AdbResult<Option<T>> {
     src.verify(entity, &blob)?;
 
     match get_entry_kind(&blob)? {
-        EntryKind::File => {
-            let reader = ArchivedReader::new(blob, 1)?;
-
-            Ok(Some(T::load(&reader, &VPath::root())?))
-        }
+        EntryKind::File => Ok(Some(blob)),
         EntryKind::Dir => Ok(None),
     }
 }

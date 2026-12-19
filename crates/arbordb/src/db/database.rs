@@ -241,8 +241,10 @@ impl ArborDb {
         let txn = self.inner.db().begin_write()?;
         {
             let mut inodes = txn.open_table(crate::inode::INODES_TABLE)?;
-            for ((table, akey), when) in batch {
-                crate::inode::bump_access(&mut inodes, &table, akey, when)?;
+            for (table, times) in batch {
+                for (akey, when) in times {
+                    crate::inode::bump_access(&mut inodes, &table, akey, when)?;
+                }
             }
         }
 
