@@ -47,7 +47,7 @@ pub(crate) fn indexed_impl(
             // and its aliases those from which the field loads, in their order.
             let field = column_field(fields, column).expect("column validated above");
             let stored = field.name();
-            let aliases = field.load_aliases();
+            let aliases = field.attrs().aliases();
 
             let path = quote! { ::arbordb::path::VPath::root().child_name(#stored) };
             let column = if column.descending() {

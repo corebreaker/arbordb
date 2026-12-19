@@ -240,7 +240,7 @@ fn payload_beside_tag(variants: &[VariantInfo], repr: &EnumRepr) -> SynResult<()
 
                 let aliased = fields
                     .iter()
-                    .flat_map(|field| field.load_aliases().iter().map(move |alias| (field, alias)))
+                    .flat_map(|field| field.attrs().aliases().iter().map(move |alias| (field, alias)))
                     .find(|(_, alias)| alias.value() == *tag);
 
                 if let Some((field, alias)) = aliased {

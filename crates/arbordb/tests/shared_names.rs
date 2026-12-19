@@ -17,7 +17,8 @@
 //! or the tag of an internally tagged variant, as its own: the derive refuses that alias too,
 //! whether the alias or the other field belongs to a struct flattened beside the other, at any depth.
 //! An alias at which no other field of the object is stored still loads the value found there,
-//! as does one that reads nothing else: the field's own name, or an alias of a field that is never loaded.
+//! as does one that reads nothing else, at the field's own name.
+//! A field that is never loaded takes no alias (`tests/skipped_fields.rs`).
 
 #![cfg(feature = "derive")]
 
@@ -161,14 +162,14 @@ fn is_zero(n: &i64) -> bool {
 }
 
 /// A tally whose `total` is left out of the value when zero, and loads from its old name `sum` where it is missing,
-/// at which no field beside it is stored. Its alias at its own name, and that of `audit`, which is never loaded,
-/// read nothing else.
+/// at which no field beside it is stored. Its alias at its own name reads nothing else,
+/// and `audit` is stored, but never loaded.
 #[derive(AData, Debug, PartialEq)]
 struct Tally {
     #[arbor(alias = "sum", alias = "total", skip_store_if = "is_zero", default)]
     total: i64,
     count: i64,
-    #[arbor(skip_load, alias = "count")]
+    #[arbor(skip_load)]
     audit: i64,
 }
 
