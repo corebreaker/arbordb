@@ -28,6 +28,22 @@ impl UnsealedInode {
         self.inode.acl().map(|acl| acl.encode()).unwrap_or_default()
     }
 
+    /// The keyed MAC the inode holds, if any: the tag an authenticated reader verifies,
+    /// over the entry and the ACL the inode holds.
+    pub(crate) fn mac(&self) -> Option<[u8; 32]> {
+        self.inode.mac()
+    }
+
+    /// Takes group `gid` out of the ACL: its members fall back to the grade of everyone else,
+    /// unless they own the a-node or share another of its groups. An inode with no ACL names no group,
+    /// and keeps none.
+    pub(crate) fn strip_group(&mut self, gid: u32) {
+        if let Some(mut acl) = self.inode.acl() {
+            acl.remove_group(gid);
+            self.inode.set_acl(acl);
+        }
+    }
+
     /// Stores both integrity tags and writes the inode back, every section at once.
     pub(crate) fn seal(mut self, inodes: &mut InodeTable, mac: [u8; 32], sig: [u8; SIG_LEN]) -> AdbResult<()> {
         self.inode.set_mac(mac);
@@ -74,4 +90,21 @@ pub(crate) fn read_for_seal(
         key,
         inode,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stripping_a_group_from_an_inode_with_no_acl_leaves_it_with_none() {
+        let mut unsealed = UnsealedInode {
+            key:   Vec::new(),
+            inode: Inode::default(),
+        };
+
+        unsealed.strip_group(7);
+
+        assert!(unsealed.acl().is_empty());
+    }
 }

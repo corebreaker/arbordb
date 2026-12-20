@@ -11,7 +11,10 @@ use redb::ReadableTable;
 use super::{acl::Acl, unsealed::read_for_seal};
 
 #[cfg(feature = "permissions")]
-use crate::crypto::SIG_LEN;
+use crate::{codec::Reader, crypto::SIG_LEN, error::AdbError};
+
+#[cfg(feature = "permissions")]
+use std::collections::BTreeMap;
 
 /// Encodes the composite `$inodes` key for a-node `akey` in table `table`
 /// (length-prefixed name, then the 16-byte key). Lookups are point-only, so key
@@ -256,28 +259,38 @@ pub(crate) fn seal_sig(
     Ok(())
 }
 
-/// Clears the group of every inode whose ACL names `gid` (used when a group is
-/// deleted). Iterates the whole table, so it is O(number of a-nodes with metadata).
+/// The a-nodes whose ACL names group `gid`, table by table, each table's in the order of their inodes:
+/// those that the removal of the group takes it from, to seal each one again.
+/// Iterates the whole table, so it is O(number of a-nodes with metadata).
 #[cfg(feature = "permissions")]
-pub(crate) fn strip_group(inodes: &mut InodeTable, gid: u32) -> AdbResult<()> {
-    let mut updates: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+pub(crate) fn naming_group(inodes: &InodeTable, gid: u32) -> AdbResult<BTreeMap<String, Vec<AKey>>> {
+    let mut named: BTreeMap<String, Vec<AKey>> = BTreeMap::new();
 
     for entry in inodes.iter()? {
         let (key, value) = entry?;
-        let mut inode = Inode::decode(value.value())?;
 
-        if let Some(mut acl) = inode.acl()
-            && acl.has_group(gid)
+        if Inode::decode(value.value())?
+            .acl()
+            .is_some_and(|acl| acl.has_group(gid))
         {
-            acl.remove_group(gid);
-            inode.set_acl(acl);
-            updates.push((key.value().to_vec(), inode.encode()));
+            let (table, akey) = split_inode_key(key.value())?;
+            named.entry(table).or_default().push(akey);
         }
     }
 
-    for (key, value) in updates {
-        inodes.insert(key.as_slice(), value.as_slice())?;
-    }
+    Ok(named)
+}
 
-    Ok(())
+/// The table and the a-node that the `$inodes` key `key` names: the inverse of [`inode_key`].
+#[cfg(feature = "permissions")]
+fn split_inode_key(key: &[u8]) -> AdbResult<(String, AKey)> {
+    let mut reader = Reader::new(key);
+
+    let table = std::str::from_utf8(reader.bytes()?)
+        .map(str::to_string)
+        // no-coverage:start — only a corrupted store holds a table name that is not UTF-8
+        .map_err(|_| AdbError::Corrupt(String::from("an inode key names a table that is not UTF-8")))?;
+    // no-coverage:stop
+
+    Ok((table, AKey::from_bytes(reader.array()?)))
 }

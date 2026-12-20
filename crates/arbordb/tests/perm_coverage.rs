@@ -221,8 +221,11 @@ fn promoting_a_database_another_handle_protected_is_refused() {
     let stale = db.clone();
     db.change_password("pw").unwrap();
 
-    // The clone still acts as the unrestricted principal, but the database it shares is protected now.
-    assert!(matches!(stale.change_password("other"), Err(AdbError::CannotAccess(_))));
+    // The clone acts as the guest of the database it shares, which is protected now: it has no password to change.
+    assert!(matches!(
+        stale.change_password("other"),
+        Err(AdbError::PermissionDenied(message)) if message == "the guest user has no password to change"
+    ));
 }
 
 #[test]

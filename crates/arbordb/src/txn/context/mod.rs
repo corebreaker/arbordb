@@ -14,6 +14,9 @@ mod write_buffer;
 #[cfg(feature = "permissions")]
 mod check_memo;
 
+#[cfg(feature = "permissions")]
+mod owned;
+
 pub(super) mod table;
 
 pub(super) use ctx::Context;
@@ -21,4 +24,4 @@ pub(super) use journal::Journal;
 pub(super) use write_buffer::WriteBuffer;
 
 #[cfg(feature = "permissions")]
-pub(super) use check_memo::CheckMemo;
+pub(super) use {check_memo::CheckMemo, owned::Owned};

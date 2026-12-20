@@ -16,6 +16,7 @@ use crate::{
 use super::{
     table::{cascade_delete, collect_owned, unlink_child},
     CheckMemo,
+    Owned,
 };
 
 #[cfg(feature = "permissions")]
@@ -903,22 +904,30 @@ impl<'txn, 'a> Context<'txn, 'a> {
             || (self.dirs.dirty() && self.dirs.read(|dirs| dirs.contains_key(&akey)))
     }
 
-    /// Deletes every value owned by `uid` in this table, bypassing ACL checks
+    /// The top-most a-nodes that `uid` owns in this table, which the removal of the user reaps:
+    /// an owned directory stands for its whole subtree, whoever owns what it holds.
+    /// Read bypassing ACL checks (the caller must already be an authorized administrator).
+    #[cfg(feature = "permissions")]
+    pub(in super::super) fn owned_by(&self, uid: u32) -> AdbResult<Vec<Owned>> {
+        let mut owned = Vec::new();
+        collect_owned(self, AKey::ROOT, &APath::root(), uid, &mut owned)?;
+
+        Ok(owned)
+    }
+
+    /// Deletes each a-node of `owned` with its whole subtree, bypassing ACL checks
     /// (the caller must already be an authorized administrator).
     #[cfg(feature = "permissions")]
-    pub(in super::super) fn reap_owned(&mut self, uid: u32) -> AdbResult<()> {
-        let mut victims: Vec<(AKey, SmolStr)> = Vec::new();
-        collect_owned(self, AKey::ROOT, uid, &mut victims)?;
-
-        for (parent, name) in victims {
-            let Some(child) = self.child(parent, &name)? else {
-                // no-coverage:start — each victim is a top-most owned a-node, inside no other one
+    pub(in super::super) fn reap(&mut self, owned: &[Owned]) -> AdbResult<()> {
+        for value in owned {
+            let Some(child) = self.child(value.parent, &value.name)? else {
+                // no-coverage:start — each one is a top-most owned a-node, inside no other one
                 continue;
                 // no-coverage:stop
             };
 
             cascade_delete(self, child)?;
-            unlink_child(self, parent, &name)?;
+            unlink_child(self, value.parent, &value.name)?;
         }
 
         Ok(())

@@ -1,6 +1,6 @@
 //! The identity a database handle acts as.
 
-use super::constants::{MASTER_UID, MASTER_GID, SUPER_GID};
+use super::constants::{GUEST_USER, MASTER_UID, MASTER_GID, SUPER_GID};
 use crate::{
     crypto::{Signer, KEY_LEN, PUBKEY_LEN, SEED_LEN},
     error::{AdbError, AdbResult},
@@ -26,6 +26,18 @@ pub(crate) enum Principal {
 }
 
 impl Principal {
+    /// The name of the user this principal acts as: the authenticated user, `"guest"` for the guest
+    /// of a protected database, or `None` for a database that has no permission system.
+    pub(crate) fn name(&self) -> Option<&str> {
+        match self {
+            Self::Unrestricted => None,
+            Self::Guest {
+                ..
+            } => Some(GUEST_USER),
+            Self::User(session) => Some(session.name()),
+        }
+    }
+
     /// Whether this is the guest of a protected database, which is read-only:
     /// it begins no write transaction ([`require_writer`](Self::require_writer)), and its reads record no access time.
     pub(crate) fn is_guest(&self) -> bool {
@@ -43,6 +55,31 @@ impl Principal {
         }
 
         Ok(())
+    }
+
+    /// The session of a principal that administers users and groups — the master user, or a member of the master
+    /// group —, whose secrets seal each change it makes: [`PermissionDenied`](AdbError::PermissionDenied) for any
+    /// other principal.
+    pub(crate) fn administrator(&self) -> AdbResult<&Session> {
+        match self {
+            Self::User(session) if session.is_master() || session.in_master_group() => Ok(session),
+            _ => Err(AdbError::PermissionDenied(String::from(
+                "administration requires the master user or a master-group member",
+            ))),
+        }
+    }
+
+    /// Requires a principal that may list users and groups — an administrator or a member of the super group:
+    /// [`PermissionDenied`](AdbError::PermissionDenied) for any other principal.
+    pub(crate) fn require_lister(&self) -> AdbResult<()> {
+        match self {
+            Self::User(session) if session.is_master() || session.in_master_group() || session.in_super_group() => {
+                Ok(())
+            }
+            _ => Err(AdbError::PermissionDenied(String::from(
+                "listing users and groups requires an administrator or a super-group member",
+            ))),
+        }
     }
 
     /// Requires a principal that may change the indexes of a table, which span the values of every owner:
