@@ -14,8 +14,12 @@ use crate::perm::{
     constants::{GUEST_USER, MASTER_UID, GUEST_UID},
     Principal,
     PublicKey,
+    Session,
     self,
 };
+
+#[cfg(feature = "permissions")]
+use redb::WriteTransaction;
 
 use redb::TableHandle;
 use std::{
@@ -300,7 +304,15 @@ impl ArborDb {
                 )));
             }
             Principal::Unrestricted => {
-                let session = perm::store::promote_to_master(self.inner.db(), new_password)?;
+                // The secrets are minted, and the key derived from the password, before the transaction begins.
+                let promotion = perm::store::Promotion::new(new_password)?;
+
+                let txn = self.inner.db().begin_write()?;
+                let session = promotion.apply(&txn)?;
+
+                // Through the database, which retires the caches of every table:
+                // each a-node that the promotion sealed is read anew, with its seals and the ACL of the master.
+                self.inner.commit(txn)?;
 
                 return Ok(Self {
                     inner:     Arc::clone(&self.inner),
@@ -308,7 +320,12 @@ impl ArborDb {
                 });
             }
             Principal::User(session) => {
-                perm::store::change_user_password(self.inner.db(), session, new_password)?;
+                // The key is derived from the new password before the transaction begins.
+                let entry = perm::store::KeyringEntry::wrap(new_password, session.key(), session.sign_seed())?;
+
+                let txn = self.inner.db().begin_write()?;
+                perm::store::change_user_password(&txn, session, entry)?;
+                self.inner.commit(txn)?;
             }
         }
 
@@ -413,29 +430,24 @@ impl ArborDb {
         })
     }
 
-    /// The integrity key of an administering session (the master user or a
-    /// master-group member), or [`PermissionDenied`](AdbError::PermissionDenied).
-    fn admin_key(&self) -> AdbResult<&[u8]> {
-        match self.principal.as_ref() {
-            Principal::User(session) if session.is_master() || session.in_master_group() => Ok(session.key()),
-            _ => Err(AdbError::PermissionDenied(String::from(
-                "administration requires the master user or a master-group member",
-            ))),
-        }
-    }
+    /// Makes one change to the users or the groups of the database through `apply`, in one write transaction,
+    /// as the administrator this handle acts as (the master user or a master-group member),
+    /// whose session seals the change: [`PermissionDenied`](AdbError::PermissionDenied) for any other principal.
+    ///
+    /// The transaction commits through the database, which retires the caches of every table,
+    /// so that no copy of an a-node that the change wrote outlives it. A failure of `apply` drops the transaction,
+    /// which then changes nothing.
+    fn administer<T>(
+        &self,
+        apply: impl FnOnce(&WriteTransaction, &Principal, &Session) -> AdbResult<T>,
+    ) -> AdbResult<T> {
+        let session = self.principal.administrator()?;
 
-    /// The integrity key *and* signing seed of an administering session, for the
-    /// operations that write a new keyring entry — they wrap the caller's whole
-    /// secret bundle (`K ‖ sk`) under the new user's password.
-    fn admin_creds(&self) -> AdbResult<(&[u8], &[u8])> {
-        match self.principal.as_ref() {
-            Principal::User(session) if session.is_master() || session.in_master_group() => {
-                Ok((session.key(), session.sign_seed()))
-            }
-            _ => Err(AdbError::PermissionDenied(String::from(
-                "administration requires the master user or a master-group member",
-            ))),
-        }
+        let txn = self.inner.db().begin_write()?;
+        let applied = apply(&txn, &self.principal, session)?;
+        self.inner.commit(txn)?;
+
+        Ok(applied)
     }
 
     /// Requires a session that may *list* users and groups — an administrator or a
@@ -456,47 +468,40 @@ impl ArborDb {
     /// Creates user `name` with `password`. When `create_group`, also creates a
     /// same-named group and adds the user to it. Administrators only.
     pub fn add_user(&self, name: &str, password: &str, create_group: bool) -> AdbResult<()> {
-        let (key, seed) = self.admin_creds()?;
+        let session = self.principal.administrator()?;
 
-        perm::store::add_user(self.inner.db(), key, seed, name, password, create_group)
+        // The key is derived from the password before the transaction begins: it takes a while, on purpose.
+        let entry = perm::store::KeyringEntry::wrap(password, session.key(), session.sign_seed())?;
+
+        self.administer(|txn, _, session| perm::store::add_user(txn, session.key(), entry, name, create_group))
     }
 
     /// Creates an empty group `name`. Administrators only.
     pub fn add_group(&self, name: &str) -> AdbResult<()> {
-        let key = self.admin_key()?;
-
-        perm::store::add_group(self.inner.db(), key, name)
+        self.administer(|txn, _, session| perm::store::add_group(txn, session.key(), name))
     }
 
     /// Renames a user. The built-in master and guest users cannot be renamed.
     /// Administrators only.
     pub fn rename_user(&self, old: &str, new: &str) -> AdbResult<()> {
-        let key = self.admin_key()?;
-
-        perm::store::rename_user(self.inner.db(), key, old, new)
+        self.administer(|txn, _, session| perm::store::rename_user(txn, session.key(), old, new))
     }
 
     /// Renames a group. The built-in master and super groups cannot be renamed.
     /// Administrators only.
     pub fn rename_group(&self, old: &str, new: &str) -> AdbResult<()> {
-        let key = self.admin_key()?;
-
-        perm::store::rename_group(self.inner.db(), key, old, new)
+        self.administer(|txn, _, session| perm::store::rename_group(txn, session.key(), old, new))
     }
 
     /// Adds `user` to `group`. The frozen guest user cannot be assigned to any group.
     /// Administrators only.
     pub fn assign_user_to_group(&self, user: &str, group: &str) -> AdbResult<()> {
-        let key = self.admin_key()?;
-
-        perm::store::assign(self.inner.db(), key, user, group)
+        self.administer(|txn, _, session| perm::store::assign(txn, session.key(), user, group))
     }
 
     /// Removes `user` from `group`. Administrators only.
     pub fn remove_user_from_group(&self, user: &str, group: &str) -> AdbResult<()> {
-        let key = self.admin_key()?;
-
-        perm::store::unassign(self.inner.db(), key, user, group)
+        self.administer(|txn, _, session| perm::store::unassign(txn, session.key(), user, group))
     }
 
     /// The names of every user, sorted. Administrators and super-group members.
@@ -527,53 +532,49 @@ impl ArborDb {
         perm::store::group_members(self.inner.db(), group)
     }
 
-    /// Removes a group: unassigns it from every user and strips it from every a-node
-    /// ACL. The built-in master and super groups cannot be removed. Administrators only.
+    /// Removes a group: unassigns it from every user and takes it out of the ACL of every a-node that names it,
+    /// whose integrity tags it seals again, since they bind the ACL.
+    /// The built-in master and super groups cannot be removed. Administrators only.
+    ///
+    /// It verifies each of those a-nodes before it seals it again, as a change of its ACL through
+    /// [`WriteTxn::del_group`](crate::txn::WriteTxn::del_group) does: where one was altered outside the library,
+    /// it fails with [`Tampered`](AdbError::Tampered), and changes nothing.
     pub fn remove_group(&self, name: &str) -> AdbResult<()> {
-        let key = self.admin_key()?;
-
-        perm::store::remove_group(self.inner.db(), key, name)
+        self.administer(|txn, _, session| perm::store::remove_group(txn, session, name))
     }
 
     /// Removes a user together with **every value it owns**, so nothing is left
     /// orphaned. The built-in master and guest users cannot be removed. Administrators
     /// only (a master-group member may remove their own account).
     pub fn remove_user(&self, name: &str) -> AdbResult<()> {
-        let key = self.admin_key()?;
+        self.administer(|txn, principal, session| {
+            let uid = {
+                let meta = txn.open_table(engine::META_TABLE)?;
+                perm::store::uid_of(&meta, name)?
+            }
+            .ok_or_else(|| AdbError::CannotAccess(format!("no user named '{name}'")))?;
 
-        let uid = {
-            let txn = self.inner.db().begin_read()?;
-            let meta = txn.open_table(engine::META_TABLE)?;
-            perm::store::uid_of(&meta, name)?
-        }
-        .ok_or_else(|| AdbError::CannotAccess(format!("no user named '{name}'")))?;
+            if uid == MASTER_UID || uid == GUEST_UID {
+                return Err(AdbError::PermissionDenied(format!(
+                    "the built-in user '{name}' cannot be removed"
+                )));
+            }
 
-        if uid == MASTER_UID || uid == GUEST_UID {
-            return Err(AdbError::PermissionDenied(format!(
-                "the built-in user '{name}' cannot be removed"
-            )));
-        }
-
-        // The user tables to sweep for values this user owns.
-        let tables: Vec<String> = {
-            let txn = self.inner.db().begin_read()?;
-            txn.list_tables()?
+            // The user tables to sweep for values this user owns, as the transaction sees them.
+            let tables: Vec<String> = txn
+                .list_tables()?
                 .map(|handle| handle.name().to_string())
                 .filter(|table| !is_reserved_table_name(table))
-                .collect()
-        };
+                .collect();
 
-        // One transaction: reap the owned values in every table, then drop the record.
-        let txn = self.inner.db().begin_write()?;
-        for table in &tables {
-            crate::txn::reap_owned_in(&txn, table, uid, self.principal.as_ref())?;
-        }
-        {
+            // Reap the owned values in every table, then drop the record.
+            for table in &tables {
+                crate::txn::reap_owned_in(txn, table, uid, principal)?;
+            }
+
             let mut meta = txn.open_table(engine::META_TABLE)?;
-            perm::store::forget_user(&mut meta, key, uid)?;
-        }
-
-        self.inner.commit(txn)
+            perm::store::forget_user(&mut meta, session.key(), uid)
+        })
     }
 }
 

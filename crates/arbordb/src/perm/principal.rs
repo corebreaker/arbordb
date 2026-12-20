@@ -45,6 +45,18 @@ impl Principal {
         Ok(())
     }
 
+    /// The session of a principal that administers users and groups — the master user, or a member of the master
+    /// group —, whose secrets seal each change it makes: [`PermissionDenied`](AdbError::PermissionDenied) for any
+    /// other principal.
+    pub(crate) fn administrator(&self) -> AdbResult<&Session> {
+        match self {
+            Self::User(session) if session.is_master() || session.in_master_group() => Ok(session),
+            _ => Err(AdbError::PermissionDenied(String::from(
+                "administration requires the master user or a master-group member",
+            ))),
+        }
+    }
+
     /// Requires a principal that may change the indexes of a table, which span the values of every owner:
     /// any principal of an unprotected database, the master user, or a member of the master group,
     /// as the administration of users and groups requires.

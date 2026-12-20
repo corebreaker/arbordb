@@ -37,6 +37,7 @@ pub(crate) use self::{
     acl::Acl,
     functions::{
         decode_meta,
+        naming_group,
         read_acl,
         read_meta,
         seal_mac,
@@ -44,7 +45,6 @@ pub(crate) use self::{
         set_acl,
         set_default_acl,
         stamp,
-        strip_group,
         Meta,
     },
     unsealed::read_for_seal,

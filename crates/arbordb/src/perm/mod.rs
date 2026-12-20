@@ -13,6 +13,7 @@
 
 mod principal;
 mod pubkey;
+mod strip;
 
 pub(crate) mod access;
 pub(crate) mod integrity;

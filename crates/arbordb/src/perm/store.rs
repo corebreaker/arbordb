@@ -11,6 +11,7 @@ use super::{
     principal::Session,
     integrity,
     seal::{seal_all, Sealable},
+    strip::strip_group,
 };
 
 use crate::{
@@ -23,19 +24,39 @@ use crate::{
     AKey,
 };
 
-use redb::{ReadableTable, Table, TableHandle};
+use redb::{ReadableTable, Table, TableHandle, WriteTransaction};
 
 /// The write handle to the metadata table.
 type MetaTable<'txn> = Table<'txn, &'static str, &'static [u8]>;
 
 /// The database secret bundle (`K ‖ sk`) wrapped under one user's password.
-struct KeyringEntry {
+pub(crate) struct KeyringEntry {
     /// The per-user salt fed to the password key-derivation function.
     salt:    [u8; SALT_LEN],
     /// The AEAD nonce used to wrap the secret bundle.
     nonce:   [u8; NONCE_LEN],
     /// The secret bundle (`K ‖ sk`), encrypted under the password-derived key.
     wrapped: Vec<u8>,
+}
+
+impl KeyringEntry {
+    /// Wraps the secret bundle — the integrity key `key`, then the signing `seed` — under `password`.
+    ///
+    /// The key derivation takes a while on purpose: a caller derives the entry before it begins the transaction
+    /// that stores it, which would otherwise hold the write lock of the database meanwhile.
+    pub(crate) fn wrap(password: &str, key: &[u8], seed: &[u8]) -> AdbResult<Self> {
+        let mut secret = [0u8; SECRET_LEN];
+        secret[..KEY_LEN].copy_from_slice(key);
+        secret[KEY_LEN..].copy_from_slice(seed);
+
+        let (salt, nonce, wrapped) = crypto::wrap_key(password, &secret)?;
+
+        Ok(Self {
+            salt,
+            nonce,
+            wrapped,
+        })
+    }
 }
 
 /// A stored user: identity, group memberships, frozen flag, and (unless the user
@@ -231,15 +252,6 @@ fn utf8(bytes: &[u8]) -> AdbResult<String> {
 /// Ed25519 signing seed.
 const SECRET_LEN: usize = KEY_LEN + SEED_LEN;
 
-/// Wraps the secret bundle `K ‖ sk` under `password`, returning `(salt, nonce, ciphertext)`.
-fn wrap_secrets(password: &str, key: &[u8], seed: &[u8]) -> AdbResult<([u8; SALT_LEN], [u8; NONCE_LEN], Vec<u8>)> {
-    let mut secret = [0u8; SECRET_LEN];
-    secret[..KEY_LEN].copy_from_slice(key);
-    secret[KEY_LEN..].copy_from_slice(seed);
-
-    crypto::wrap_key(password, &secret)
-}
-
 /// Splits an unwrapped secret bundle back into the integrity key `K` and the seed.
 fn split_secrets(plaintext: &[u8]) -> AdbResult<([u8; KEY_LEN], [u8; SEED_LEN])> {
     if plaintext.len() != SECRET_LEN {
@@ -384,167 +396,177 @@ pub(crate) fn authenticate(db: &EngineDb, user: &str, password: &str) -> AdbResu
     ))
 }
 
-/// Promotes a non-protected `db` to a protected one: mints a fresh integrity key
-/// and Ed25519 signing keypair (storing the public key in the clear), creates the
-/// master and guest users and the master and super groups, records `permissions` as
-/// required, back-fills an ACL and both tags on every pre-existing a-node — sealing
-/// each table's as one batch, across threads under `parallel` — and returns the
-/// master session.
-pub(crate) fn promote_to_master(db: &EngineDb, password: &str) -> AdbResult<Session> {
-    let key = crypto::random_key()?;
-    let seed = crypto::random_seed()?;
-    let pubkey = crypto::public_key(&seed);
-    let (salt, nonce, wrapped) = wrap_secrets(password, &key, &seed)?;
-
-    // Snapshot the existing user tables so their a-nodes can be back-filled with a
-    // default ACL and an integrity tag below (data written before protection).
-    let tables: Vec<String> = {
-        let read = db.begin_read()?;
-        read.list_tables()?
-            .map(|handle| handle.name().to_string())
-            .filter(|name| !crate::constants::is_reserved_table_name(name))
-            .collect()
-    };
-
-    let txn = db.begin_write()?;
-    {
-        let mut meta = txn.open_table(META_TABLE)?;
-
-        if meta.get(META_USERS_KEY)?.is_some() {
-            return Err(AdbError::CannotAccess("the database is already protected".into()));
-        }
-
-        let users = Users {
-            next_uid: 2,
-            users:    vec![
-                UserRecord {
-                    name:    MASTER_USER.to_string(),
-                    uid:     MASTER_UID,
-                    frozen:  false,
-                    gids:    vec![MASTER_GID],
-                    keyring: Some(KeyringEntry {
-                        salt,
-                        nonce,
-                        wrapped,
-                    }),
-                },
-                UserRecord {
-                    name:    GUEST_USER.to_string(),
-                    uid:     GUEST_UID,
-                    frozen:  true,
-                    gids:    Vec::new(),
-                    keyring: None,
-                },
-            ],
-        };
-
-        let groups = Groups {
-            next_gid: 2,
-            groups:   vec![
-                GroupRecord {
-                    name: MASTER_GROUP.to_string(),
-                    gid:  MASTER_GID,
-                },
-                GroupRecord {
-                    name: SUPER_GROUP.to_string(),
-                    gid:  SUPER_GID,
-                },
-            ],
-        };
-
-        users.store(&mut meta)?;
-        groups.store(&mut meta)?;
-        require_feature(&mut meta, "permissions")?;
-
-        // Store the public verification key in the clear *before* sealing the control
-        // plane, which binds it — a later swap of it then fails verification at auth.
-        meta.insert(META_PUBKEY_KEY, pubkey.as_slice())?;
-        seal_control(&mut meta, &key)?;
-    }
-
-    // Back-fill: stamp a master-owned default ACL and seal both integrity tags on every
-    // pre-existing a-node, so authenticated reads verify and non-root data has an owner.
-    // Each table's a-nodes are sealed as one batch, across threads under `parallel`.
-    {
-        let signer = crypto::Signer::new(&seed);
-        let mut inodes = txn.open_table(INODES_TABLE)?;
-        for table in &tables {
-            let rows: Vec<(AKey, Vec<u8>)> = {
-                let data = txn.open_table(data_def(table))?;
-                data.iter()?
-                    .map(|row| {
-                        let (akey, entry) = row?;
-
-                        Ok((AKey::from(akey.value()), entry.value().to_vec()))
-                    })
-                    // no-coverage:start — only an engine (I/O-level) failure fails this
-                    .collect::<AdbResult<_>>()?
-                // no-coverage:stop
-            };
-
-            let mut pending = Vec::with_capacity(rows.len());
-            let mut batch = Vec::with_capacity(rows.len());
-
-            for (akey, entry) in &rows {
-                // The root carries no ACL; every other a-node is owned by the master.
-                let owner = (*akey != AKey::ROOT).then_some(MASTER_UID);
-                let unsealed = read_for_seal(&inodes, table, *akey, owner)?;
-
-                batch.push(Sealable {
-                    akey: *akey,
-                    entry,
-                    acl: unsealed.acl(),
-                });
-
-                pending.push(unsealed);
-            }
-
-            let seals = seal_all(&key, &signer, table, &batch);
-            for (unsealed, seal) in pending.into_iter().zip(seals) {
-                unsealed.seal(&mut inodes, seal.mac, seal.sig)?;
-            }
-        }
-    }
-
-    txn.commit()?;
-
-    Ok(Session::new(
-        MASTER_USER.to_string(),
-        MASTER_UID,
-        vec![MASTER_GID],
-        key,
-        seed,
-    ))
+/// What the promotion of a database mints before its transaction begins: the integrity key and the signing seed
+/// of the database, and the keyring entry of the master user, which wraps them under its password —
+/// a key derivation that would otherwise hold the write lock of the database meanwhile.
+pub(crate) struct Promotion {
+    /// The integrity key `K` of the database.
+    key:   [u8; KEY_LEN],
+    /// The Ed25519 signing seed of the database.
+    seed:  [u8; SEED_LEN],
+    /// The master's keyring entry: both secrets, wrapped under the master password.
+    entry: KeyringEntry,
 }
 
-/// Re-wraps the current session's integrity key under a new password, replacing
-/// that user's keyring entry.
-pub(crate) fn change_user_password(db: &EngineDb, session: &Session, new_password: &str) -> AdbResult<()> {
-    let (salt, nonce, wrapped) = wrap_secrets(new_password, session.key(), session.sign_seed())?;
+impl Promotion {
+    /// Mints the secrets of a database promoted under the master password `password`.
+    pub(crate) fn new(password: &str) -> AdbResult<Self> {
+        let key = crypto::random_key()?;
+        let seed = crypto::random_seed()?;
+        let entry = KeyringEntry::wrap(password, &key, &seed)?;
 
-    let txn = db.begin_write()?;
-    {
-        let mut meta = txn.open_table(META_TABLE)?;
-        let mut users = Users::load(&meta)?;
-
-        let record = users
-            .users
-            .iter_mut()
-            .find(|candidate| candidate.uid == session.uid())
-            .ok_or_else(|| AdbError::Corrupt("the authenticated user is missing from the store".into()))?;
-
-        record.keyring = Some(KeyringEntry {
-            salt,
-            nonce,
-            wrapped,
-        });
-
-        users.store(&mut meta)?;
-        seal_control(&mut meta, session.key())?;
+        Ok(Self {
+            key,
+            seed,
+            entry,
+        })
     }
-    txn.commit()?;
 
-    Ok(())
+    /// Promotes the non-protected database that `txn` writes to a protected one, and returns the master session.
+    ///
+    /// It stores the public verification key in the clear, creates the master and guest users and the master and
+    /// super groups, records `permissions` as required, then back-fills an ACL and both tags on every a-node
+    /// written before — sealing each table's as one batch, across threads under `parallel`.
+    /// It refuses a database protected already, which a promotion committed since the caller looked.
+    /// The caller commits `txn` through the database, which retires the caches that hold the a-nodes it seals.
+    pub(crate) fn apply(self, txn: &WriteTransaction) -> AdbResult<Session> {
+        let Self {
+            key,
+            seed,
+            entry,
+        } = self;
+
+        let pubkey = crypto::public_key(&seed);
+
+        // The user tables, as this transaction sees them, so their a-nodes can be back-filled with a
+        // default ACL and an integrity tag below (data written before protection).
+        let tables: Vec<String> = txn
+            .list_tables()?
+            .map(|handle| handle.name().to_string())
+            .filter(|name| !crate::constants::is_reserved_table_name(name))
+            .collect();
+
+        {
+            let mut meta = txn.open_table(META_TABLE)?;
+
+            if meta.get(META_USERS_KEY)?.is_some() {
+                return Err(AdbError::CannotAccess("the database is already protected".into()));
+            }
+
+            let users = Users {
+                next_uid: 2,
+                users:    vec![
+                    UserRecord {
+                        name:    MASTER_USER.to_string(),
+                        uid:     MASTER_UID,
+                        frozen:  false,
+                        gids:    vec![MASTER_GID],
+                        keyring: Some(entry),
+                    },
+                    UserRecord {
+                        name:    GUEST_USER.to_string(),
+                        uid:     GUEST_UID,
+                        frozen:  true,
+                        gids:    Vec::new(),
+                        keyring: None,
+                    },
+                ],
+            };
+
+            let groups = Groups {
+                next_gid: 2,
+                groups:   vec![
+                    GroupRecord {
+                        name: MASTER_GROUP.to_string(),
+                        gid:  MASTER_GID,
+                    },
+                    GroupRecord {
+                        name: SUPER_GROUP.to_string(),
+                        gid:  SUPER_GID,
+                    },
+                ],
+            };
+
+            users.store(&mut meta)?;
+            groups.store(&mut meta)?;
+            require_feature(&mut meta, "permissions")?;
+
+            // Store the public verification key in the clear *before* sealing the control
+            // plane, which binds it — a later swap of it then fails verification at auth.
+            meta.insert(META_PUBKEY_KEY, pubkey.as_slice())?;
+            seal_control(&mut meta, &key)?;
+        }
+
+        // Back-fill: stamp a master-owned default ACL and seal both integrity tags on every
+        // pre-existing a-node, so authenticated reads verify and non-root data has an owner.
+        // Each table's a-nodes are sealed as one batch, across threads under `parallel`.
+        {
+            let signer = crypto::Signer::new(&seed);
+            let mut inodes = txn.open_table(INODES_TABLE)?;
+            for table in &tables {
+                let rows: Vec<(AKey, Vec<u8>)> = {
+                    let data = txn.open_table(data_def(table))?;
+                    data.iter()?
+                        .map(|row| {
+                            let (akey, entry) = row?;
+
+                            Ok((AKey::from(akey.value()), entry.value().to_vec()))
+                        })
+                        // no-coverage:start — only an engine (I/O-level) failure fails this
+                        .collect::<AdbResult<_>>()?
+                    // no-coverage:stop
+                };
+
+                let mut pending = Vec::with_capacity(rows.len());
+                let mut batch = Vec::with_capacity(rows.len());
+
+                for (akey, entry) in &rows {
+                    // The root carries no ACL; every other a-node is owned by the master.
+                    let owner = (*akey != AKey::ROOT).then_some(MASTER_UID);
+                    let unsealed = read_for_seal(&inodes, table, *akey, owner)?;
+
+                    batch.push(Sealable {
+                        akey: *akey,
+                        entry,
+                        acl: unsealed.acl(),
+                    });
+
+                    pending.push(unsealed);
+                }
+
+                let seals = seal_all(&key, &signer, table, &batch);
+                for (unsealed, seal) in pending.into_iter().zip(seals) {
+                    unsealed.seal(&mut inodes, seal.mac, seal.sig)?;
+                }
+            }
+        }
+
+        Ok(Session::new(
+            MASTER_USER.to_string(),
+            MASTER_UID,
+            vec![MASTER_GID],
+            key,
+            seed,
+        ))
+    }
+}
+
+/// Replaces the keyring entry of the user of `session` with `entry`, which wraps the secrets under its new password,
+/// within `txn`.
+pub(crate) fn change_user_password(txn: &WriteTransaction, session: &Session, entry: KeyringEntry) -> AdbResult<()> {
+    let mut meta = txn.open_table(META_TABLE)?;
+    let mut users = Users::load(&meta)?;
+
+    let record = users
+        .users
+        .iter_mut()
+        .find(|candidate| candidate.uid == session.uid())
+        .ok_or_else(|| AdbError::Corrupt("the authenticated user is missing from the store".into()))?;
+
+    record.keyring = Some(entry);
+
+    users.store(&mut meta)?;
+    seal_control(&mut meta, session.key())
 }
 
 /// Whether `uid` is a built-in user (master or guest) that cannot be removed or renamed.
@@ -557,74 +579,29 @@ fn is_protected_group(gid: u32) -> bool {
     gid == MASTER_GID || gid == SUPER_GID
 }
 
-/// Adds a user `name` with `password`, wrapping the caller's secret bundle (the
-/// integrity key `key` and signing `seed`) under it. When `create_group`, also
-/// creates a same-named group and puts the user in it.
+/// Adds a user `name` within `txn`, whose keyring `entry` wraps the secret bundle of the database
+/// under its password; `key` seals the change. When `create_group`, also creates a same-named group
+/// and puts the user in it.
 pub(crate) fn add_user(
-    db: &EngineDb,
+    txn: &WriteTransaction,
     key: &[u8],
-    seed: &[u8],
+    entry: KeyringEntry,
     name: &str,
-    password: &str,
     create_group: bool,
 ) -> AdbResult<()> {
-    let (salt, nonce, wrapped) = wrap_secrets(password, key, seed)?;
+    let mut meta = txn.open_table(META_TABLE)?;
+    let mut users = Users::load(&meta)?;
 
-    let txn = db.begin_write()?;
-    {
-        let mut meta = txn.open_table(META_TABLE)?;
-        let mut users = Users::load(&meta)?;
-
-        if users.users.iter().any(|candidate| candidate.name == name) {
-            return Err(AdbError::CannotAccess(format!("a user named '{name}' already exists")));
-        }
-
-        let uid = users.next_uid;
-        users.next_uid += 1;
-
-        let mut gids = Vec::new();
-        if create_group {
-            let mut groups = Groups::load(&meta)?;
-            if groups.groups.iter().any(|group| group.name == name) {
-                return Err(AdbError::CannotAccess(format!("a group named '{name}' already exists")));
-            }
-
-            let gid = groups.next_gid;
-            groups.next_gid += 1;
-            groups.groups.push(GroupRecord {
-                name: name.to_string(),
-                gid,
-            });
-            gids.push(gid);
-            groups.store(&mut meta)?;
-        }
-
-        users.users.push(UserRecord {
-            name: name.to_string(),
-            uid,
-            frozen: false,
-            gids,
-            keyring: Some(KeyringEntry {
-                salt,
-                nonce,
-                wrapped,
-            }),
-        });
-        users.store(&mut meta)?;
-        seal_control(&mut meta, key)?;
+    if users.users.iter().any(|candidate| candidate.name == name) {
+        return Err(AdbError::CannotAccess(format!("a user named '{name}' already exists")));
     }
-    txn.commit()?;
 
-    Ok(())
-}
+    let uid = users.next_uid;
+    users.next_uid += 1;
 
-/// Adds an empty group `name`.
-pub(crate) fn add_group(db: &EngineDb, key: &[u8], name: &str) -> AdbResult<()> {
-    let txn = db.begin_write()?;
-    {
-        let mut meta = txn.open_table(META_TABLE)?;
+    let mut gids = Vec::new();
+    if create_group {
         let mut groups = Groups::load(&meta)?;
-
         if groups.groups.iter().any(|group| group.name == name) {
             return Err(AdbError::CannotAccess(format!("a group named '{name}' already exists")));
         }
@@ -635,142 +612,151 @@ pub(crate) fn add_group(db: &EngineDb, key: &[u8], name: &str) -> AdbResult<()> 
             name: name.to_string(),
             gid,
         });
+        gids.push(gid);
         groups.store(&mut meta)?;
-        seal_control(&mut meta, key)?;
     }
-    txn.commit()?;
 
-    Ok(())
+    users.users.push(UserRecord {
+        name: name.to_string(),
+        uid,
+        frozen: false,
+        gids,
+        keyring: Some(entry),
+    });
+    users.store(&mut meta)?;
+    seal_control(&mut meta, key)
 }
 
-/// Renames user `old` to `new`. The built-in master and guest users cannot be renamed.
-pub(crate) fn rename_user(db: &EngineDb, key: &[u8], old: &str, new: &str) -> AdbResult<()> {
-    let txn = db.begin_write()?;
-    {
-        let mut meta = txn.open_table(META_TABLE)?;
-        let mut users = Users::load(&meta)?;
+/// Adds an empty group `name` within `txn`; `key` seals the change.
+pub(crate) fn add_group(txn: &WriteTransaction, key: &[u8], name: &str) -> AdbResult<()> {
+    let mut meta = txn.open_table(META_TABLE)?;
+    let mut groups = Groups::load(&meta)?;
 
-        if users.users.iter().any(|candidate| candidate.name == new) {
-            return Err(AdbError::CannotAccess(format!("a user named '{new}' already exists")));
-        }
+    if groups.groups.iter().any(|group| group.name == name) {
+        return Err(AdbError::CannotAccess(format!("a group named '{name}' already exists")));
+    }
 
-        let record = users
-            .users
-            .iter_mut()
-            .find(|candidate| candidate.name == old)
-            .ok_or_else(|| AdbError::CannotAccess(format!("no user named '{old}'")))?;
+    let gid = groups.next_gid;
+    groups.next_gid += 1;
+    groups.groups.push(GroupRecord {
+        name: name.to_string(),
+        gid,
+    });
+    groups.store(&mut meta)?;
+    seal_control(&mut meta, key)
+}
 
-        if is_protected_user(record.uid) {
-            return Err(AdbError::PermissionDenied(format!(
-                "the built-in user '{old}' cannot be renamed"
-            )));
-        }
+/// Renames user `old` to `new` within `txn`; `key` seals the change.
+/// The built-in master and guest users cannot be renamed.
+pub(crate) fn rename_user(txn: &WriteTransaction, key: &[u8], old: &str, new: &str) -> AdbResult<()> {
+    let mut meta = txn.open_table(META_TABLE)?;
+    let mut users = Users::load(&meta)?;
 
-        record.name = new.to_string();
+    if users.users.iter().any(|candidate| candidate.name == new) {
+        return Err(AdbError::CannotAccess(format!("a user named '{new}' already exists")));
+    }
+
+    let record = users
+        .users
+        .iter_mut()
+        .find(|candidate| candidate.name == old)
+        .ok_or_else(|| AdbError::CannotAccess(format!("no user named '{old}'")))?;
+
+    if is_protected_user(record.uid) {
+        return Err(AdbError::PermissionDenied(format!(
+            "the built-in user '{old}' cannot be renamed"
+        )));
+    }
+
+    record.name = new.to_string();
+    users.store(&mut meta)?;
+    seal_control(&mut meta, key)
+}
+
+/// Renames group `old` to `new` within `txn`; `key` seals the change.
+/// The built-in master and super groups cannot be renamed.
+pub(crate) fn rename_group(txn: &WriteTransaction, key: &[u8], old: &str, new: &str) -> AdbResult<()> {
+    let mut meta = txn.open_table(META_TABLE)?;
+    let mut groups = Groups::load(&meta)?;
+
+    if groups.groups.iter().any(|group| group.name == new) {
+        return Err(AdbError::CannotAccess(format!("a group named '{new}' already exists")));
+    }
+
+    let record = groups
+        .groups
+        .iter_mut()
+        .find(|group| group.name == old)
+        .ok_or_else(|| AdbError::CannotAccess(format!("no group named '{old}'")))?;
+
+    if is_protected_group(record.gid) {
+        return Err(AdbError::PermissionDenied(format!(
+            "the built-in group '{old}' cannot be renamed"
+        )));
+    }
+
+    record.name = new.to_string();
+    groups.store(&mut meta)?;
+    seal_control(&mut meta, key)
+}
+
+/// Adds `user` to `group` within `txn` (idempotent); `key` seals the change.
+/// A frozen user (the guest) cannot be assigned.
+pub(crate) fn assign(txn: &WriteTransaction, key: &[u8], user: &str, group: &str) -> AdbResult<()> {
+    let mut meta = txn.open_table(META_TABLE)?;
+    let mut users = Users::load(&meta)?;
+    let groups = Groups::load(&meta)?;
+
+    let gid = groups
+        .groups
+        .iter()
+        .find(|candidate| candidate.name == group)
+        .map(|candidate| candidate.gid)
+        .ok_or_else(|| AdbError::CannotAccess(format!("no group named '{group}'")))?;
+
+    let record = users
+        .users
+        .iter_mut()
+        .find(|candidate| candidate.name == user)
+        .ok_or_else(|| AdbError::CannotAccess(format!("no user named '{user}'")))?;
+
+    if record.frozen {
+        return Err(AdbError::Frozen(user.to_string()));
+    }
+
+    if !record.gids.contains(&gid) {
+        record.gids.push(gid);
         users.store(&mut meta)?;
         seal_control(&mut meta, key)?;
     }
-    txn.commit()?;
 
     Ok(())
 }
 
-/// Renames group `old` to `new`. The built-in master and super groups cannot be renamed.
-pub(crate) fn rename_group(db: &EngineDb, key: &[u8], old: &str, new: &str) -> AdbResult<()> {
-    let txn = db.begin_write()?;
-    {
-        let mut meta = txn.open_table(META_TABLE)?;
-        let mut groups = Groups::load(&meta)?;
+/// Removes `user` from `group` within `txn` (idempotent); `key` seals the change.
+pub(crate) fn unassign(txn: &WriteTransaction, key: &[u8], user: &str, group: &str) -> AdbResult<()> {
+    let mut meta = txn.open_table(META_TABLE)?;
+    let mut users = Users::load(&meta)?;
+    let groups = Groups::load(&meta)?;
 
-        if groups.groups.iter().any(|group| group.name == new) {
-            return Err(AdbError::CannotAccess(format!("a group named '{new}' already exists")));
-        }
+    let gid = groups
+        .groups
+        .iter()
+        .find(|candidate| candidate.name == group)
+        .map(|candidate| candidate.gid)
+        .ok_or_else(|| AdbError::CannotAccess(format!("no group named '{group}'")))?;
 
-        let record = groups
-            .groups
-            .iter_mut()
-            .find(|group| group.name == old)
-            .ok_or_else(|| AdbError::CannotAccess(format!("no group named '{old}'")))?;
+    let record = users
+        .users
+        .iter_mut()
+        .find(|candidate| candidate.name == user)
+        .ok_or_else(|| AdbError::CannotAccess(format!("no user named '{user}'")))?;
 
-        if is_protected_group(record.gid) {
-            return Err(AdbError::PermissionDenied(format!(
-                "the built-in group '{old}' cannot be renamed"
-            )));
-        }
-
-        record.name = new.to_string();
-        groups.store(&mut meta)?;
+    if record.gids.contains(&gid) {
+        record.gids.retain(|candidate| *candidate != gid);
+        users.store(&mut meta)?;
         seal_control(&mut meta, key)?;
     }
-    txn.commit()?;
-
-    Ok(())
-}
-
-/// Adds `user` to `group` (idempotent). A frozen user (the guest) cannot be assigned.
-pub(crate) fn assign(db: &EngineDb, key: &[u8], user: &str, group: &str) -> AdbResult<()> {
-    let txn = db.begin_write()?;
-    {
-        let mut meta = txn.open_table(META_TABLE)?;
-        let mut users = Users::load(&meta)?;
-        let groups = Groups::load(&meta)?;
-
-        let gid = groups
-            .groups
-            .iter()
-            .find(|candidate| candidate.name == group)
-            .map(|candidate| candidate.gid)
-            .ok_or_else(|| AdbError::CannotAccess(format!("no group named '{group}'")))?;
-
-        let record = users
-            .users
-            .iter_mut()
-            .find(|candidate| candidate.name == user)
-            .ok_or_else(|| AdbError::CannotAccess(format!("no user named '{user}'")))?;
-
-        if record.frozen {
-            return Err(AdbError::Frozen(user.to_string()));
-        }
-
-        if !record.gids.contains(&gid) {
-            record.gids.push(gid);
-            users.store(&mut meta)?;
-            seal_control(&mut meta, key)?;
-        }
-    }
-    txn.commit()?;
-
-    Ok(())
-}
-
-/// Removes `user` from `group` (idempotent).
-pub(crate) fn unassign(db: &EngineDb, key: &[u8], user: &str, group: &str) -> AdbResult<()> {
-    let txn = db.begin_write()?;
-    {
-        let mut meta = txn.open_table(META_TABLE)?;
-        let mut users = Users::load(&meta)?;
-        let groups = Groups::load(&meta)?;
-
-        let gid = groups
-            .groups
-            .iter()
-            .find(|candidate| candidate.name == group)
-            .map(|candidate| candidate.gid)
-            .ok_or_else(|| AdbError::CannotAccess(format!("no group named '{group}'")))?;
-
-        let record = users
-            .users
-            .iter_mut()
-            .find(|candidate| candidate.name == user)
-            .ok_or_else(|| AdbError::CannotAccess(format!("no user named '{user}'")))?;
-
-        if record.gids.contains(&gid) {
-            record.gids.retain(|candidate| *candidate != gid);
-            users.store(&mut meta)?;
-            seal_control(&mut meta, key)?;
-        }
-    }
-    txn.commit()?;
 
     Ok(())
 }
@@ -892,11 +878,13 @@ pub(crate) fn group_members(db: &EngineDb, group: &str) -> AdbResult<Vec<String>
     Ok(names)
 }
 
-/// Removes group `name`: unassigns it from every user and strips its gid from every
-/// a-node ACL. The built-in master and super groups cannot be removed.
-pub(crate) fn remove_group(db: &EngineDb, key: &[u8], name: &str) -> AdbResult<()> {
-    let txn = db.begin_write()?;
-
+/// Removes group `name` within `txn`: unassigns it from every user, then takes it out of the ACL of every a-node
+/// that names it, and seals each one again with the secrets of `session` (see [`strip_group`]).
+/// The built-in master and super groups cannot be removed.
+///
+/// It fails with [`Tampered`](AdbError::Tampered) where one of those a-nodes was altered outside the library,
+/// which the seal would otherwise make pass for a write of its own: the caller then drops `txn`, which changes nothing.
+pub(crate) fn remove_group(txn: &WriteTransaction, session: &Session, name: &str) -> AdbResult<()> {
     let gid = {
         let mut meta = txn.open_table(META_TABLE)?;
         let mut groups = Groups::load(&meta)?;
@@ -922,19 +910,12 @@ pub(crate) fn remove_group(db: &EngineDb, key: &[u8], name: &str) -> AdbResult<(
 
         groups.groups.retain(|group| group.gid != gid);
         groups.store(&mut meta)?;
-        seal_control(&mut meta, key)?;
+        seal_control(&mut meta, session.key())?;
 
         gid
     };
 
-    {
-        let mut inodes = txn.open_table(crate::inode::INODES_TABLE)?;
-        crate::inode::strip_group(&mut inodes, gid)?;
-    }
-
-    txn.commit()?;
-
-    Ok(())
+    strip_group(txn, session.key(), session.signer(), gid)
 }
 
 /// Removes the user record with `uid` (the caller reaps its owned values first).
