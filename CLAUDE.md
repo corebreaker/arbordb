@@ -97,6 +97,25 @@ Subject line is the first paragraph; optional body follows after a blank line.
 
 ---
 
+## Bug issues
+
+A bug is filed, and fixed, by the rule it breaks, so that a fix leaves no neighbor behind it:
+
+- **One issue per rule, not per case.** Its title states the rule that the defect breaks;
+  its body lists every case (a checklist), the cases left alone on purpose, and the fixes for the whole class.
+- **Sweep before the fix.** A fix starts by listing and reproducing every case of its rule, and completes the issue;
+  one PR then fixes the class, through one central check where it can (a table of attributes × shapes in the derive,
+  one validation of `IndexDef`), which leaves no neighbor.
+- **A case found on the way** goes into the current PR when it breaks the same rule,
+  else into the open issue of its rule (search the open issues, and read their bodies, first):
+  a new issue only for a new rule, swept before it is filed.
+- **What a rule leaves alone is decided once,** and written down (in its issue, the docs or this file),
+  so that no later sweep files it again.
+- **Reproduce every suspicion before judging it,** on `main`, after reading the README and the tests:
+  a suspicion dismissed unchecked once hid a serious bug (#59).
+
+---
+
 ## Architecture — locked decisions
 
 **Storage model — a virtual filesystem of Dir/File nodes.** A table is a tree of **directories** and **files**,
