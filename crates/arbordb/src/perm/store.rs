@@ -426,7 +426,10 @@ where
     match principal {
         Principal::Unrestricted => {
             if !required_features(meta)?.iter().any(|feature| feature == "permissions") {
+                // no-coverage:start — only a promotion moves the principals of an unprotected database on,
+                // and it protects the database: only one whose commit failed leaves it unprotected
                 return Ok(Reloaded::Same);
+                // no-coverage:stop
             }
 
             Ok(Reloaded::Changed(Principal::Guest {
@@ -624,7 +627,10 @@ pub(crate) fn change_user_password(txn: &WriteTransaction, session: &Session, en
         .users
         .iter_mut()
         .find(|candidate| candidate.uid == session.uid())
+        // no-coverage:start — the handle of a removed user is refused before, once its transaction holds the write lock
+        // (`PrincipalCell::within`): only a corrupted store lacks the user of a session
         .ok_or_else(|| AdbError::Corrupt("the authenticated user is missing from the store".into()))?;
+    // no-coverage:stop
 
     record.keyring = Some(entry);
 
