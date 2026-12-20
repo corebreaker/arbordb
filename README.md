@@ -497,8 +497,9 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   Pinning is optional: a database that never exports its key is still fully write-protected (a guest cannot write),
   but its guest reads should be treated as untrusted — reading as a guest is recommended only with a pinned key.
 - **Administration.** `add_user` / `add_group` / `rename_*` / `assign_user_to_group`
-  / `remove_user` (cascades the values it owns) / `remove_group` (unassigns it and strips it from every ACL,
-  then seals again each a-node it strips, which it verifies first);
+  / `remove_user` (cascades the values it owns, which leave the indexes)
+  / `remove_group` (unassigns it and strips it from every ACL, then seals again each a-node it strips,
+  which it verifies first);
   per-a-node `chown` / `set_acl` / `add_group` / `del_group` / `get_acl` / `owner` / `groups`.
 - **Parallel sealing.** A write transaction seals the a-nodes it writes when it commits, not as it writes them:
   the ACL of each lands at once, but both its tags wait for the commit,

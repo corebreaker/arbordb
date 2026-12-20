@@ -16,6 +16,8 @@ use std::{
 };
 
 #[cfg(feature = "permissions")]
+use super::Owned;
+#[cfg(feature = "permissions")]
 use crate::{acl::Rights, inode::Acl, perm};
 
 /// Stores the pre-encoded `value_blob` as a file at `path` (a non-root path),
@@ -636,21 +638,28 @@ pub(in crate::txn) fn set_acl_into(ctx: &mut Context, path: &APath, apply: impl 
     ctx.reseal_integrity(akey)
 }
 
-/// Recursively collects the `(parent, name)` of every top-most a-node owned by
-/// `uid` under directory `dir`. An owned directory is collected whole (and not
-/// descended into); a non-owned directory is descended to find owned a-nodes.
+/// Recursively collects every top-most a-node owned by `uid` under directory `dir`, whose path is `path`.
+/// An owned directory is collected whole (and not descended into);
+/// a non-owned directory is descended to find owned a-nodes.
 #[cfg(feature = "permissions")]
 pub(in crate::txn) fn collect_owned(
     ctx: &Context,
     dir: AKey,
+    path: &APath,
     uid: u32,
-    out: &mut Vec<(AKey, SmolStr)>,
+    out: &mut Vec<Owned>,
 ) -> AdbResult<()> {
     for (name, child) in ctx.dir_children(dir)? {
+        let child_path = path.child_name(&name);
+
         if ctx.acl(child)?.map(|acl| acl.owner_uid()) == Some(uid) {
-            out.push((dir, name));
+            out.push(Owned {
+                parent: dir,
+                name,
+                path: child_path,
+            });
         } else if ctx.kind(child)? == Some(EntryKind::Dir) {
-            collect_owned(ctx, child, uid, out)?;
+            collect_owned(ctx, child, &child_path, uid, out)?;
         }
     }
 

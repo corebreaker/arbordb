@@ -546,6 +546,10 @@ impl ArborDb {
     /// Removes a user together with **every value it owns**, so nothing is left
     /// orphaned. The built-in master and guest users cannot be removed. Administrators
     /// only (a master-group member may remove their own account).
+    ///
+    /// A directory the user owns goes whole, with what others own in it.
+    /// Each value it removes leaves the indexes of its table, as one that [`WriteTxn::rm`](crate::txn::WriteTxn::rm)
+    /// removes does: a unique index no longer holds the values of a removed one taken.
     pub fn remove_user(&self, name: &str) -> AdbResult<()> {
         self.administer(|txn, principal, session| {
             let uid = {
@@ -567,9 +571,9 @@ impl ArborDb {
                 .filter(|table| !is_reserved_table_name(table))
                 .collect();
 
-            // Reap the owned values in every table, then drop the record.
+            // Reap the owned values in every table, taking them out of its indexes, then drop the record.
             for table in &tables {
-                crate::txn::reap_owned_in(txn, table, uid, principal)?;
+                crate::txn::reap_owned_in(txn, &self.inner, table, uid, principal)?;
             }
 
             let mut meta = txn.open_table(engine::META_TABLE)?;

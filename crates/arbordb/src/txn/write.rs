@@ -55,8 +55,27 @@ use super::context::CheckMemo;
 /// Deletes every value owned by `uid` in `table`, within `txn`, bypassing ACL
 /// checks (the caller must already be an authorized administrator). Used by user
 /// removal so that no value is left orphaned.
+///
+/// It keeps the indexes of the table in step, as [`WriteTxn::rm`] does: the entries of every entity on the line
+/// of each a-node it reaps go out before it goes, and those of the entities still there afterwards go back in,
+/// so that no index keeps an entry of a value it removed, nor a unique one the values of such a value taken.
 #[cfg(feature = "permissions")]
-pub(crate) fn reap_owned_in(txn: &WriteTransaction, table: &str, uid: u32, principal: &Principal) -> AdbResult<()> {
+pub(crate) fn reap_owned_in(
+    txn: &WriteTransaction,
+    inner: &DbInner,
+    table: &str,
+    uid: u32,
+    principal: &Principal,
+) -> AdbResult<()> {
+    // An index-free database (the common case) skips the registry read entirely.
+    let indexes = if inner.has_any_index() {
+        let meta = txn.open_table(META_TABLE)?;
+
+        registry::for_table(&meta, table)?
+    } else {
+        Vec::new()
+    };
+
     let mut data = txn.open_table(data_def(table))?;
     let mut inodes = txn.open_table(INODES_TABLE)?;
     // Reaping writes straight through the engine (buffering off), so each unlink lands at once,
@@ -65,7 +84,26 @@ pub(crate) fn reap_owned_in(txn: &WriteTransaction, table: &str, uid: u32, princ
     let checks = CheckMemo::default();
     let mut ctx = Context::new(&mut data, &mut inodes, table, principal, &dirs, &checks);
 
-    ctx.reap_owned(uid)?;
+    let owned = ctx.owned_by(uid)?;
+
+    if indexes.is_empty() {
+        ctx.reap(&owned)?;
+    } else {
+        let mut index = txn.open_table(INDEX_TABLE)?;
+
+        for value in &owned {
+            maintenance::delete(ctx.data(), &mut index, &indexes, &value.path, None)?;
+        }
+
+        ctx.reap(&owned)?;
+
+        // A removal lands no value: what goes back in is what each entity above a reaped a-node held before,
+        // which requires nothing that the database does not record already.
+        for value in &owned {
+            maintenance::insert(ctx.data(), &mut index, &indexes, &value.path, None)?;
+        }
+    }
+
     ctx.seal_unsealed()
 }
 
