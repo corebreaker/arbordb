@@ -11,15 +11,16 @@ use crate::{
 
 #[cfg(feature = "permissions")]
 use crate::perm::{
-    constants::{GUEST_USER, MASTER_UID, GUEST_UID},
+    constants::{MASTER_UID, GUEST_UID},
     Principal,
+    PrincipalCell,
     PublicKey,
     Session,
     self,
 };
 
 #[cfg(feature = "permissions")]
-use redb::WriteTransaction;
+use redb::{ReadOnlyTable, WriteTransaction};
 
 use redb::TableHandle;
 use std::{
@@ -40,10 +41,11 @@ pub struct ArborDb {
     /// The database-wide shared state, shared by every clone of this handle.
     inner: Arc<DbInner>,
 
-    /// The identity this handle acts as. Re-authentication mints a new handle with
-    /// a different principal; clones share it.
+    /// The identity this handle acts as, which follows the changes that the database makes to its users,
+    /// its groups and its protection. Re-authentication mints a new handle with a principal of its own;
+    /// clones share it, as the tables they open do.
     #[cfg(feature = "permissions")]
-    principal: Arc<Principal>,
+    principal: Arc<PrincipalCell>,
 }
 
 impl ArborDb {
@@ -107,14 +109,18 @@ impl ArborDb {
     /// ([`PermissionDenied`](AdbError::PermissionDenied)), which its reads do not record.
     /// True on a database that [`open`](Self::open) opened read-only, since the system refuses to let this process
     /// write its file, whatever the principal of the handle; and for a guest on a protected database,
-    /// which holds no write key. False otherwise: for an authenticated user and on an unprotected database
-    /// (and always, without the `permissions` feature, on a database opened to be written).
+    /// which holds no write key, a handle kept across the promotion of its database included;
+    /// and for a handle whose user was removed. False otherwise: for an authenticated user and on an unprotected
+    /// database (and always, without the `permissions` feature, on a database opened to be written).
     /// A `false` result does not promise a *given* write will succeed —
     /// a non-guest write is still subject to per-a-node ACLs.
     pub fn is_readonly(&self) -> bool {
         #[cfg(feature = "permissions")]
-        if self.principal.is_guest() {
-            return true;
+        {
+            let (principal, removed) = self.principal.latest(&self.inner);
+            if removed || principal.is_guest() {
+                return true;
+            }
         }
 
         self.inner.db().is_read_only()
@@ -141,15 +147,19 @@ impl ArborDb {
             )
         };
 
+        // Current at the first epoch of the principals, from which the database starts.
         #[cfg(feature = "permissions")]
         let principal = if perm::store::is_protected(&db)? {
             // A guest carries the public verification key so its reads still verify
             // each value's signature (it has no private key to seal one).
-            Arc::new(Principal::Guest {
-                pubkey: perm::store::load_pubkey(&db)?,
-            })
+            Arc::new(PrincipalCell::new(
+                Principal::Guest {
+                    pubkey: perm::store::load_pubkey(&db)?,
+                },
+                0,
+            ))
         } else {
-            Arc::new(Principal::Unrestricted)
+            Arc::new(PrincipalCell::new(Principal::Unrestricted, 0))
         };
 
         Ok(Self {
@@ -228,6 +238,7 @@ impl ArborDb {
     /// and, under `permissions`, for the guest of a protected database:
     /// the reads of the guest record no access time,
     /// and those that another handle buffered stay buffered, for the next flush or commit of a handle that may write.
+    /// It fails likewise for a handle whose user was removed.
     #[cfg(feature = "entry-timestamps")]
     pub fn flush_access_times(&self) -> AdbResult<()> {
         // A read-only handle is refused before the drain:
@@ -235,17 +246,24 @@ impl ArborDb {
         self.inner.db().require_writable()?;
 
         #[cfg(feature = "permissions")]
-        self.principal.require_writer()?;
+        self.principal.current(&self.inner)?.require_writer()?;
 
-        let batch = self.inner.drain_access_log();
-        if batch.is_empty() {
+        if !self.inner.buffers_access_times() {
             return Ok(());
         }
 
         let txn = self.inner.db().begin_write()?;
+
+        // Confirmed once the transaction holds the write lock, and before the drain:
+        // a handle that a change committed since the check made read-only leaves the access times buffered.
+        #[cfg(feature = "permissions")]
+        self.principal.within(&self.inner, &txn)?.require_writer()?;
+
+        // A writer that held the write lock before this one may have drained the log meanwhile:
+        // the transaction then commits no change.
         {
             let mut inodes = txn.open_table(crate::inode::INODES_TABLE)?;
-            for (table, times) in batch {
+            for (table, times) in self.inner.drain_access_log() {
                 for (akey, when) in times {
                     crate::inode::bump_access(&mut inodes, &table, akey, when)?;
                 }
@@ -270,16 +288,28 @@ impl ArborDb {
     /// Re-authenticates this handle as `user`, returning a handle that acts as that
     /// user. Errors with [`NoPermissions`](AdbError::NoPermissions) on a database
     /// that has no permission system.
+    ///
+    /// Any handle of a protected database may re-authenticate: its guest, one kept across the promotion of the
+    /// database, which acts as its guest, and one whose user was removed, which is refused every other call.
     pub fn with_authentication(self, user: &str, password: &str) -> AdbResult<Self> {
-        if matches!(self.principal.as_ref(), Principal::Unrestricted) {
+        if matches!(self.principal.latest(&self.inner).0, Principal::Unrestricted) {
             return Err(AdbError::NoPermissions);
         }
 
-        let session = perm::store::authenticate(self.inner.db(), user, password)?;
+        // The session is current at the epoch of the principals of the snapshot it authenticates against.
+        let snapshot = self.inner.begin_read()?;
+        let session = {
+            let meta = snapshot.txn.open_table(engine::META_TABLE)?;
+
+            perm::store::authenticate(&meta, user, password)?
+        };
 
         Ok(Self {
             inner:     self.inner,
-            principal: Arc::new(Principal::User(Box::new(session))),
+            principal: Arc::new(PrincipalCell::new(
+                Principal::User(Box::new(session)),
+                snapshot.principals,
+            )),
         })
     }
 
@@ -287,62 +317,75 @@ impl ArborDb {
     ///
     /// On a database with **no** permission system this *promotes* it: the caller
     /// becomes the master user, `new_password` becomes the master password, and the
-    /// database is henceforth protected. On a protected database it changes the
-    /// **current** user's password. The guest user has no password and is rejected.
+    /// database is henceforth protected. Every other handle of the database, a clone of this one included,
+    /// then acts as its guest (see [`is_readonly`](Self::is_readonly)).
+    /// On a protected database it changes the **current** user's password: the other handles that the user
+    /// authenticated go on as they were, as a process keeps running once its user changed its password,
+    /// until they authenticate again. The guest user has no password and is rejected,
+    /// and so is a handle whose user was removed.
     /// A handle on a database opened read-only is refused too, whatever its principal
     /// ([`PermissionDenied`](AdbError::PermissionDenied)): either change writes the database.
     pub fn change_password(self, new_password: &str) -> AdbResult<Self> {
         // Refused before it derives a key from the password.
         self.inner.db().require_writable()?;
 
-        match self.principal.as_ref() {
+        // So is a principal that may not change a password; each arm checks again once its transaction holds
+        // the write lock, since a change may commit meanwhile.
+        let principal = self.principal.current(&self.inner)?;
+
+        match principal.as_ref() {
             Principal::Guest {
                 ..
-            } => {
-                return Err(AdbError::PermissionDenied(String::from(
-                    "the guest user has no password to change",
-                )));
-            }
+            } => Err(AdbError::PermissionDenied(String::from(
+                "the guest user has no password to change",
+            ))),
             Principal::Unrestricted => {
                 // The secrets are minted, and the key derived from the password, before the transaction begins.
                 let promotion = perm::store::Promotion::new(new_password)?;
 
                 let txn = self.inner.db().begin_write()?;
+
+                // Refused where another promotion protected the database since the check.
                 let session = promotion.apply(&txn)?;
 
-                // Through the database, which retires the caches of every table:
-                // each a-node that the promotion sealed is read anew, with its seals and the ACL of the master.
-                self.inner.commit(txn)?;
+                // Through the database, which retires the caches of every table — each a-node that the promotion
+                // sealed is read anew, with its seals and the ACL of the master —, and moves its principals on
+                // to a new epoch, at which the master is current: every other handle of the database then acts as
+                // its guest.
+                let epoch = self.inner.commit_principals(txn)?;
 
-                return Ok(Self {
+                Ok(Self {
                     inner:     Arc::clone(&self.inner),
-                    principal: Arc::new(Principal::User(Box::new(session))),
-                });
+                    principal: Arc::new(PrincipalCell::new(Principal::User(Box::new(session)), epoch)),
+                })
             }
             Principal::User(session) => {
                 // The key is derived from the new password before the transaction begins.
                 let entry = perm::store::KeyringEntry::wrap(new_password, session.key(), session.sign_seed())?;
 
                 let txn = self.inner.db().begin_write()?;
+
+                // A user removed since the check has no password left to change.
+                self.principal.within(&self.inner, &txn)?;
+
+                // A password changes no principal: the other handles of the user go on as they were.
                 perm::store::change_user_password(&txn, session, entry)?;
                 self.inner.commit(txn)?;
+
+                Ok(self)
             }
         }
-
-        Ok(self)
     }
 
     /// The name of the user this handle acts as: the authenticated user, `"guest"`
     /// on an unauthenticated protected database, or `None` when the database has no
     /// permission system.
+    ///
+    /// It follows the changes that the database makes: a renamed user reports its new name,
+    /// a handle kept across the promotion of its database reports `"guest"`, as the guest it acts as,
+    /// and a handle whose user was removed, the name it had.
     pub fn current_user(&self) -> Option<&str> {
-        match self.principal.as_ref() {
-            Principal::Unrestricted => None,
-            Principal::Guest {
-                ..
-            } => Some(GUEST_USER),
-            Principal::User(session) => Some(session.name()),
-        }
+        self.principal.latest(&self.inner).0.name()
     }
 
     /// The database's public verification key.
@@ -410,7 +453,7 @@ impl ArborDb {
     /// # }
     /// ```
     pub fn with_pubkey(self, pubkey: PublicKey) -> AdbResult<Self> {
-        match self.principal.as_ref() {
+        match self.principal.current(&self.inner)?.as_ref() {
             Principal::Guest {
                 ..
             } => {}
@@ -422,11 +465,14 @@ impl ArborDb {
             Principal::Unrestricted => return Err(AdbError::NoPermissions),
         }
 
+        // A guest follows no change, so it is current at any epoch of the principals.
+        let guest = Principal::Guest {
+            pubkey: *pubkey.as_bytes(),
+        };
+
         Ok(Self {
+            principal: Arc::new(PrincipalCell::new(guest, self.inner.principals())),
             inner:     self.inner,
-            principal: Arc::new(Principal::Guest {
-                pubkey: *pubkey.as_bytes(),
-            }),
         })
     }
 
@@ -434,44 +480,59 @@ impl ArborDb {
     /// as the administrator this handle acts as (the master user or a master-group member),
     /// whose session seals the change: [`PermissionDenied`](AdbError::PermissionDenied) for any other principal.
     ///
+    /// The principal is checked before the transaction begins, so that a refusal never waits for the write lock,
+    /// and confirmed once it holds it: an administrator that a change committed since the check demoted,
+    /// or removed, administers nothing.
+    ///
     /// The transaction commits through the database, which retires the caches of every table,
-    /// so that no copy of an a-node that the change wrote outlives it. A failure of `apply` drops the transaction,
-    /// which then changes nothing.
+    /// so that no copy of an a-node that the change wrote outlives it,
+    /// and moves the principals on to a new epoch, so that the change reaches every handle at its next transaction.
+    /// A failure of `apply` drops the transaction, which then changes nothing.
     fn administer<T>(
         &self,
         apply: impl FnOnce(&WriteTransaction, &Principal, &Session) -> AdbResult<T>,
     ) -> AdbResult<T> {
-        let session = self.principal.administrator()?;
+        self.principal.current(&self.inner)?.administrator()?;
 
         let txn = self.inner.db().begin_write()?;
-        let applied = apply(&txn, &self.principal, session)?;
-        self.inner.commit(txn)?;
+
+        let principal = self.principal.within(&self.inner, &txn)?;
+        let session = principal.administrator()?;
+
+        let applied = apply(&txn, &principal, session)?;
+        self.inner.commit_principals(txn)?;
 
         Ok(applied)
     }
 
-    /// Requires a session that may *list* users and groups — an administrator or a
-    /// super-group member.
-    fn require_lister(&self) -> AdbResult<()> {
-        match self.principal.as_ref() {
-            Principal::User(session)
-                if session.is_master() || session.in_master_group() || session.in_super_group() =>
-            {
-                Ok(())
-            }
-            _ => Err(AdbError::PermissionDenied(String::from(
-                "listing users and groups requires an administrator or a super-group member",
-            ))),
-        }
+    /// Reads the users and the groups of the database through `list`, out of the `$metadata` of one snapshot,
+    /// for a principal that may list them as of that snapshot, loaded again from that table where it must be:
+    /// an administrator or a super-group member, [`PermissionDenied`](AdbError::PermissionDenied) for any other.
+    fn listing<T>(
+        &self,
+        list: impl FnOnce(&ReadOnlyTable<&'static str, &'static [u8]>) -> AdbResult<T>,
+    ) -> AdbResult<T> {
+        let snapshot = self.inner.begin_read()?;
+        let meta = snapshot.txn.open_table(engine::META_TABLE)?;
+
+        self.principal.at(snapshot.principals, &meta)?.require_lister()?;
+
+        list(&meta)
     }
 
     /// Creates user `name` with `password`. When `create_group`, also creates a
     /// same-named group and adds the user to it. Administrators only.
     pub fn add_user(&self, name: &str, password: &str, create_group: bool) -> AdbResult<()> {
-        let session = self.principal.administrator()?;
-
         // The key is derived from the password before the transaction begins: it takes a while, on purpose.
-        let entry = perm::store::KeyringEntry::wrap(password, session.key(), session.sign_seed())?;
+        // It wraps the secrets of the database, which every session holds, and no change to a principal changes.
+        // The administrator is checked before the derivation, so that a refusal never waits for it;
+        // `administer` checks again once its transaction holds the write lock, since a change may commit meanwhile.
+        let entry = {
+            let principal = self.principal.current(&self.inner)?;
+            let session = principal.administrator()?;
+
+            perm::store::KeyringEntry::wrap(password, session.key(), session.sign_seed())?
+        };
 
         self.administer(|txn, _, session| perm::store::add_user(txn, session.key(), entry, name, create_group))
     }
@@ -506,30 +567,22 @@ impl ArborDb {
 
     /// The names of every user, sorted. Administrators and super-group members.
     pub fn list_users(&self) -> AdbResult<Vec<String>> {
-        self.require_lister()?;
-
-        perm::store::list_users(self.inner.db())
+        self.listing(perm::store::list_users)
     }
 
     /// The names of every group, sorted. Administrators and super-group members.
     pub fn list_groups(&self) -> AdbResult<Vec<String>> {
-        self.require_lister()?;
-
-        perm::store::list_groups(self.inner.db())
+        self.listing(perm::store::list_groups)
     }
 
     /// The groups `user` belongs to, sorted. Administrators and super-group members.
     pub fn user_groups(&self, user: &str) -> AdbResult<Vec<String>> {
-        self.require_lister()?;
-
-        perm::store::user_groups(self.inner.db(), user)
+        self.listing(|meta| perm::store::user_groups(meta, user))
     }
 
     /// The members of `group`, sorted. Administrators and super-group members.
     pub fn group_members(&self, group: &str) -> AdbResult<Vec<String>> {
-        self.require_lister()?;
-
-        perm::store::group_members(self.inner.db(), group)
+        self.listing(|meta| perm::store::group_members(meta, group))
     }
 
     /// Removes a group: unassigns it from every user and takes it out of the ACL of every a-node that names it,

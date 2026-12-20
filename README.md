@@ -501,6 +501,15 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   / `remove_group` (unassigns it and strips it from every ACL, then seals again each a-node it strips,
   which it verifies first);
   per-a-node `chown` / `set_acl` / `add_group` / `del_group` / `get_acl` / `owner` / `groups`.
+  Each change reaches the handles already open on the database, and the tables they opened, at their next transaction:
+  a handle loses a group that its user leaves, gains one it joins,
+  and reports the new name of its user (`current_user`). Once its user is removed,
+  each call that acts as that user fails (`AdbError::PermissionDenied`), and the handle is read-only,
+  though it may still authenticate as another user (`with_authentication`).
+  A handle kept across the promotion of its database acts as its guest.
+  A transaction keeps the principal it began with,
+  and a change of password leaves the other handles of the user as they are,
+  as a process keeps running once its user changed its password.
 - **Parallel sealing.** A write transaction seals the a-nodes it writes when it commits, not as it writes them:
   the ACL of each lands at once, but both its tags wait for the commit,
   which seals an a-node written several times only once, over its final value and ACL.

@@ -4,7 +4,7 @@ use crate::{
     cache::PathCache,
     db::DbInner,
     engine::{self, INDEX_TABLE, META_TABLE},
-    error::{AdbError, AdbResult},
+    error::AdbResult,
     index::{
         declared_indexes,
         maintenance,
@@ -21,7 +21,11 @@ use redb::WriteTransaction;
 use std::sync::Arc;
 
 #[cfg(feature = "permissions")]
-use crate::perm::Principal;
+use crate::perm::{Principal, PrincipalCell};
+
+// The errors that the docs name, which no code of this module builds.
+#[cfg(doc)]
+use crate::error::AdbError;
 
 /// A handle to one named table. Cheap to clone; reads are concurrent, writes are
 /// serialized by the engine.
@@ -35,10 +39,10 @@ pub struct Table {
     /// This table's shared path/blob cache.
     cache: Arc<PathCache>,
 
-    /// The identity transactions from this handle act as (carried from the
-    /// [`ArborDb`](crate::ArborDb) that opened it).
+    /// The identity transactions from this handle act as, shared with the [`ArborDb`](crate::ArborDb)
+    /// that opened it: each transaction acts as the principal current when it begins.
     #[cfg(feature = "permissions")]
-    principal: Arc<Principal>,
+    principal: Arc<PrincipalCell>,
 }
 
 impl Table {
@@ -46,7 +50,7 @@ impl Table {
         inner: Arc<DbInner>,
         name: Arc<str>,
         cache: Arc<PathCache>,
-        #[cfg(feature = "permissions")] principal: Arc<Principal>,
+        #[cfg(feature = "permissions")] principal: Arc<PrincipalCell>,
     ) -> Self {
         Self {
             inner,
@@ -64,28 +68,28 @@ impl Table {
 
     /// Begins a read transaction — a consistent snapshot. The snapshot and its
     /// generation are captured atomically against concurrent commits.
+    ///
+    /// Under `permissions`, the transaction acts as the principal of the handle as of its snapshot:
+    /// a change to the users, the groups or the protection of the database that committed before it began
+    /// reaches it, and it fails with [`PermissionDenied`](AdbError::PermissionDenied) once the user of the handle
+    /// was removed (see [`ArborDb::is_readonly`](crate::ArborDb::is_readonly)).
     pub fn read(&self) -> AdbResult<ReadTxn> {
-        let guard = self
-            .inner
-            .version_lock()
-            .read()
-            // no-coverage:start — only runs if the lock was poisoned by a panicking holder
-            .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))?;
-        // no-coverage:stop
+        let snapshot = self.inner.begin_read()?;
 
-        let txn = self.inner.db().begin_read()?;
-        let generation = self.inner.generation();
-        drop(guard);
+        #[cfg(feature = "permissions")]
+        let principal = self
+            .principal
+            .at_with(snapshot.principals, || Ok(snapshot.txn.open_table(META_TABLE)?))?;
 
         ReadTxn::new(
-            txn,
+            snapshot.txn,
             self.name.clone(),
             Arc::clone(&self.cache),
-            generation,
+            snapshot.generation,
             #[cfg(feature = "entry-timestamps")]
             Arc::clone(&self.inner),
             #[cfg(feature = "permissions")]
-            Arc::clone(&self.principal),
+            principal,
         )
     }
 
@@ -93,17 +97,26 @@ impl Table {
     /// A read-only handle cannot obtain one ([`PermissionDenied`](AdbError::PermissionDenied)):
     /// one on a database opened read-only, whatever its principal, or the guest of a protected database
     /// (see [`ArborDb::is_readonly`](crate::ArborDb::is_readonly)).
+    ///
+    /// Under `permissions`, the transaction acts as the principal of the handle as of its beginning:
+    /// a change to the users, the groups or the protection of the database that committed before it began
+    /// reaches it, and none commits before it ends, since it holds the write lock of the database.
+    /// It fails likewise once the user of the handle was removed, or once its database was promoted under it,
+    /// which makes it the guest.
     pub fn write(&self) -> AdbResult<WriteTxn> {
         self.require_writer()?;
 
         let txn = self.inner.db().begin_write()?;
+
+        #[cfg(feature = "permissions")]
+        let principal = self.confirmed_writer(&txn)?;
 
         Ok(WriteTxn::new(
             txn,
             self.name.clone(),
             Arc::clone(&self.inner),
             #[cfg(feature = "permissions")]
-            Arc::clone(&self.principal),
+            principal,
         ))
     }
 
@@ -264,14 +277,30 @@ impl Table {
     /// (`Principal::require_writer`).
     /// Every call that begins a write transaction on this table makes this check first,
     /// whether it writes values ([`write`](Self::write)), or registers or drops indexes
-    /// ([`register_all`](Self::register_all), [`unregister`](Self::unregister)).
+    /// ([`register_all`](Self::register_all), [`unregister`](Self::unregister)),
+    /// so that a refusal never waits for the write lock,
+    /// and confirms the principal once its transaction holds it (`confirmed_writer`, under `permissions`).
+    /// It fails likewise, under `permissions`, for a handle whose user was removed.
     fn require_writer(&self) -> AdbResult<()> {
         self.inner.db().require_writable()?;
 
         #[cfg(feature = "permissions")]
-        self.principal.require_writer()?;
+        self.principal.current(&self.inner)?.require_writer()?;
 
         Ok(())
+    }
+
+    /// The principal that `txn`, a write transaction of this table, acts as: the one current once it holds
+    /// the write lock of the database, so that no change to the users, the groups or the protection of the database
+    /// commits before it ends. It fails with [`PermissionDenied`](AdbError::PermissionDenied)
+    /// where a change committed since [`require_writer`](Self::require_writer) made the handle read-only:
+    /// its user removed, or its database promoted under it, which makes it the guest.
+    #[cfg(feature = "permissions")]
+    fn confirmed_writer(&self, txn: &WriteTransaction) -> AdbResult<Arc<Principal>> {
+        let principal = self.principal.within(&self.inner, txn)?;
+        principal.require_writer()?;
+
+        Ok(principal)
     }
 
     /// Registers each of `defs` through `register`: [`registry::create`] for `create_index`,
@@ -301,6 +330,9 @@ impl Table {
 
         let txn = self.inner.db().begin_write()?;
 
+        #[cfg(feature = "permissions")]
+        let principal = self.confirmed_writer(&txn)?;
+
         // Register each definition; on a fresh creation recover the entry (it carries the new id)
         // so the back-fill below can build its keys.
         let fresh = {
@@ -311,7 +343,7 @@ impl Table {
                 if register(&mut meta, &self.name, def)? {
                     // Only an administrator registers an index: the transaction, dropped, takes this one back.
                     #[cfg(feature = "permissions")]
-                    self.principal.require_index_manager()?;
+                    principal.require_index_manager()?;
 
                     fresh.extend(registry::lookup(&meta, &self.name, def.name())?);
                 }
@@ -365,6 +397,9 @@ impl Table {
 
         let txn = self.inner.db().begin_write()?;
 
+        #[cfg(feature = "permissions")]
+        let principal = self.confirmed_writer(&txn)?;
+
         let removed = {
             let mut meta = txn.open_table(META_TABLE)?;
             let mut removed = 0;
@@ -375,7 +410,7 @@ impl Table {
                 if let Some(entry) = registry::delete(&mut meta, &self.name, name)? {
                     // Only an administrator drops an index: the transaction, dropped, keeps its record.
                     #[cfg(feature = "permissions")]
-                    self.principal.require_index_manager()?;
+                    principal.require_index_manager()?;
 
                     let mut index = txn.open_table(INDEX_TABLE)?;
                     maintenance::delete_all(&mut index, &entry)?;

@@ -8,7 +8,7 @@
 
 use super::{
     constants::{GUEST_UID, GUEST_USER, MASTER_GID, MASTER_GROUP, MASTER_UID, MASTER_USER, SUPER_GID, SUPER_GROUP},
-    principal::Session,
+    principal::{Principal, Session},
     integrity,
     seal::{seal_all, Sealable},
     strip::strip_group,
@@ -281,7 +281,12 @@ pub(crate) fn load_pubkey(db: &EngineDb) -> AdbResult<[u8; PUBKEY_LEN]> {
     let txn = db.begin_read()?;
     let meta = txn.open_table(META_TABLE)?;
 
-    let bytes = read_pubkey_bytes(&meta)?;
+    pubkey_of(&meta)
+}
+
+/// The public verification key that `meta` stores in the clear, which a guest verifies each value's signature with.
+fn pubkey_of<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) -> AdbResult<[u8; PUBKEY_LEN]> {
+    let bytes = read_pubkey_bytes(meta)?;
     bytes
         .as_slice()
         .try_into()
@@ -363,14 +368,14 @@ pub(crate) fn is_protected(db: &EngineDb) -> AdbResult<bool> {
     Ok(required_features(&meta)?.iter().any(|feature| feature == "permissions"))
 }
 
-/// Authenticates `user`/`password` against the stored keyring, returning the
+/// Authenticates `user`/`password` against the keyring that `meta` stores, returning the
 /// session (which holds the unwrapped integrity key and signing seed). Unknown
 /// user, no password, or wrong password all surface as
 /// [`AuthenticationFailed`](AdbError::AuthenticationFailed).
-pub(crate) fn authenticate(db: &EngineDb, user: &str, password: &str) -> AdbResult<Session> {
-    let txn = db.begin_read()?;
-    let meta = txn.open_table(META_TABLE)?;
-    let users = Users::load(&meta)?;
+pub(crate) fn authenticate<R>(meta: &R, user: &str, password: &str) -> AdbResult<Session>
+where
+    R: ReadableTable<&'static str, &'static [u8]>, {
+    let users = Users::load(meta)?;
 
     let record = users
         .users
@@ -385,7 +390,7 @@ pub(crate) fn authenticate(db: &EngineDb, user: &str, password: &str) -> AdbResu
 
     // With `K` in hand, confirm the user/group store and the public verification key
     // have not been altered under us (a swap of the public key is caught here too).
-    verify_control(&meta, &key)?;
+    verify_control(meta, &key)?;
 
     Ok(Session::new(
         record.name.clone(),
@@ -394,6 +399,64 @@ pub(crate) fn authenticate(db: &EngineDb, user: &str, password: &str) -> AdbResu
         key,
         seed,
     ))
+}
+
+/// What the changes committed up to the version that `meta` reads made of a principal, which a handle acts as.
+pub(crate) enum Reloaded {
+    /// The principal is as it was.
+    Same,
+    /// The principal that the changes made of it: the guest of a database promoted since,
+    /// or a user that changed its name or its groups since.
+    Changed(Principal),
+    /// The user of the principal was removed.
+    Removed,
+}
+
+/// Loads `principal`, which a handle acts as, again from `meta`, the `$metadata` of a later version of its database:
+/// what the changes committed up to that version made of it (see [`PrincipalCell`](super::PrincipalCell)).
+///
+/// An unrestricted principal becomes the guest of a database promoted since, with the public key stored there.
+/// A user keeps its secrets, which the database never changes, and takes the name and the groups that `meta` gives
+/// its id, once `meta` verifies under its integrity key, as an authentication verifies it:
+/// a store altered outside the library fails with [`Tampered`](AdbError::Tampered).
+/// The guest has nothing to follow, and keeps a key it pinned.
+pub(crate) fn reload<R>(meta: &R, principal: &Principal) -> AdbResult<Reloaded>
+where
+    R: ReadableTable<&'static str, &'static [u8]>, {
+    match principal {
+        Principal::Unrestricted => {
+            if !required_features(meta)?.iter().any(|feature| feature == "permissions") {
+                return Ok(Reloaded::Same);
+            }
+
+            Ok(Reloaded::Changed(Principal::Guest {
+                pubkey: pubkey_of(meta)?,
+            }))
+        }
+        Principal::Guest {
+            ..
+        } => Ok(Reloaded::Same),
+        Principal::User(session) => {
+            verify_control(meta, session.key())?;
+
+            let users = Users::load(meta)?;
+            let Some(record) = users.users.iter().find(|user| user.uid == session.uid()) else {
+                return Ok(Reloaded::Removed);
+            };
+
+            if record.name == session.name() && record.gids == session.gids() {
+                return Ok(Reloaded::Same);
+            }
+
+            Ok(Reloaded::Changed(Principal::User(Box::new(Session::new(
+                record.name.clone(),
+                record.uid,
+                record.gids.clone(),
+                *session.key(),
+                *session.sign_seed(),
+            )))))
+        }
+    }
 }
 
 /// What the promotion of a database mints before its transaction begins: the integrity key and the signing seed
@@ -761,38 +824,28 @@ pub(crate) fn unassign(txn: &WriteTransaction, key: &[u8], user: &str, group: &s
     Ok(())
 }
 
-/// The names of every user, sorted.
-pub(crate) fn list_users(db: &EngineDb) -> AdbResult<Vec<String>> {
-    let txn = db.begin_read()?;
-    let meta = txn.open_table(META_TABLE)?;
-
-    let mut names: Vec<String> = Users::load(&meta)?.users.into_iter().map(|user| user.name).collect();
+/// The names of every user that `meta` stores, sorted.
+pub(crate) fn list_users<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) -> AdbResult<Vec<String>> {
+    let mut names: Vec<String> = Users::load(meta)?.users.into_iter().map(|user| user.name).collect();
     names.sort();
 
     Ok(names)
 }
 
-/// The names of every group, sorted.
-pub(crate) fn list_groups(db: &EngineDb) -> AdbResult<Vec<String>> {
-    let txn = db.begin_read()?;
-    let meta = txn.open_table(META_TABLE)?;
-
-    let mut names: Vec<String> = Groups::load(&meta)?
-        .groups
-        .into_iter()
-        .map(|group| group.name)
-        .collect();
+/// The names of every group that `meta` stores, sorted.
+pub(crate) fn list_groups<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) -> AdbResult<Vec<String>> {
+    let mut names: Vec<String> = Groups::load(meta)?.groups.into_iter().map(|group| group.name).collect();
     names.sort();
 
     Ok(names)
 }
 
-/// The names of the groups `user` belongs to, sorted.
-pub(crate) fn user_groups(db: &EngineDb, user: &str) -> AdbResult<Vec<String>> {
-    let txn = db.begin_read()?;
-    let meta = txn.open_table(META_TABLE)?;
-    let users = Users::load(&meta)?;
-    let groups = Groups::load(&meta)?;
+/// The names of the groups `user` belongs to, as `meta` stores them, sorted.
+pub(crate) fn user_groups<R>(meta: &R, user: &str) -> AdbResult<Vec<String>>
+where
+    R: ReadableTable<&'static str, &'static [u8]>, {
+    let users = Users::load(meta)?;
+    let groups = Groups::load(meta)?;
 
     let record = users
         .users
@@ -853,12 +906,12 @@ pub(crate) fn name_of_group<R: ReadableTable<&'static str, &'static [u8]>>(
         .map(|group| group.name))
 }
 
-/// The names of the users belonging to `group`, sorted.
-pub(crate) fn group_members(db: &EngineDb, group: &str) -> AdbResult<Vec<String>> {
-    let txn = db.begin_read()?;
-    let meta = txn.open_table(META_TABLE)?;
-    let users = Users::load(&meta)?;
-    let groups = Groups::load(&meta)?;
+/// The names of the users belonging to `group`, as `meta` stores them, sorted.
+pub(crate) fn group_members<R>(meta: &R, group: &str) -> AdbResult<Vec<String>>
+where
+    R: ReadableTable<&'static str, &'static [u8]>, {
+    let users = Users::load(meta)?;
+    let groups = Groups::load(meta)?;
 
     let gid = groups
         .groups
@@ -926,4 +979,30 @@ pub(crate) fn forget_user(meta: &mut MetaTable<'_>, key: &[u8], uid: u32) -> Adb
     seal_control(meta, key)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::bootstrap_metadata;
+
+    #[test]
+    fn a_promotion_refuses_a_database_that_another_one_protected_first() {
+        let db = EngineDb::create_in_memory().unwrap();
+        bootstrap_metadata(&db).unwrap();
+
+        let txn = db.begin_write().unwrap();
+        Promotion::new("pw").unwrap().apply(&txn).unwrap();
+        txn.commit().unwrap();
+
+        // A handle checks that its database is unprotected before it derives a key and begins the transaction:
+        // a promotion that commits meanwhile leaves the second one to find the database protected.
+        let txn = db.begin_write().unwrap();
+        let refused = Promotion::new("other").unwrap().apply(&txn);
+
+        assert!(matches!(
+            refused,
+            Err(AdbError::CannotAccess(message)) if message == "the database is already protected"
+        ));
+    }
 }

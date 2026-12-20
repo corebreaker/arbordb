@@ -1,5 +1,6 @@
 //! The database handle and the database-wide shared state behind it.
 
+use super::Snapshot;
 use crate::{
     error::{AdbError, AdbResult},
     cache::{BlobCacheLimits, PathCache},
@@ -26,7 +27,8 @@ pub(crate) struct DbInner {
     /// The database-wide version counter, bumped on every committed write.
     generation:                     AtomicU64,
     /// Serializes a read's `(snapshot, generation)` capture against a commit's
-    /// `(commit, generation bump)` so a snapshot never borrows another version.
+    /// `(commit, generation bump)` so a snapshot never borrows another version
+    /// (see [`begin_read`](Self::begin_read)).
     version_lock:                   RwLock<()>,
     /// Per-table caches, created lazily on first use.
     caches:                         Mutex<HashMap<String, Arc<PathCache>>>,
@@ -48,6 +50,13 @@ pub(crate) struct DbInner {
     /// (cheap, in memory) and a committed write or an explicit flush persists them.
     #[cfg(feature = "entry-timestamps")]
     access_log: Mutex<AccessLog>,
+
+    /// The epoch of the principals, bumped by each commit that changes the users, the groups or the protection
+    /// of the database ([`commit_principals`](Self::commit_principals)): a handle whose principal predates the epoch
+    /// of a transaction it begins loads its principal again (see [`PrincipalCell`](crate::perm::PrincipalCell)).
+    /// The engine locks a database file for one process, so this count sees every change made to it.
+    #[cfg(feature = "permissions")]
+    principals: AtomicU64,
 }
 
 /// Buffered access times, keyed by table, then by a-node, valued by the latest access time (epoch millis):
@@ -76,6 +85,8 @@ impl DbInner {
             requires_unique_nulls_distinct,
             #[cfg(feature = "entry-timestamps")]
             access_log: Mutex::new(HashMap::new()),
+            #[cfg(feature = "permissions")]
+            principals: AtomicU64::new(0),
         }
     }
 
@@ -89,11 +100,53 @@ impl DbInner {
         self.generation.load(Ordering::Acquire)
     }
 
+    /// The current epoch of the principals (bumped by each commit that changes the users,
+    /// the groups or the protection of the database).
+    #[cfg(feature = "permissions")]
+    pub(crate) fn principals(&self) -> u64 {
+        self.principals.load(Ordering::Acquire)
+    }
+
+    /// Begins a read snapshot, with the generation of the version it reads, and, under `permissions`,
+    /// the epoch of its principals: all captured atomically against a commit's `(commit, bumps)`,
+    /// so a snapshot never borrows another version's resolution, nor acts as another version's principal.
+    pub(crate) fn begin_read(&self) -> AdbResult<Snapshot> {
+        let _guard = self
+            .version_lock
+            .read()
+            // no-coverage:start — only runs if the lock was poisoned by a panicking holder
+            .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))?;
+        // no-coverage:stop
+
+        Ok(Snapshot {
+            txn:                                        self.db.begin_read()?,
+            generation:                                 self.generation(),
+            #[cfg(feature = "permissions")]
+            principals:                                 self.principals(),
+        })
+    }
+
     /// Commits `txn` and moves the database on to a new generation, atomically against
     /// a read's `(snapshot, generation)` capture, then retires every table's cached
     /// entries of the older generations — which no new snapshot reads.
     pub(crate) fn commit(&self, txn: WriteTransaction) -> AdbResult<()> {
-        let generation = {
+        self.commit_bumping(txn, || ())
+    }
+
+    /// Commits `txn`, which changes the users, the groups or the protection of the database, as
+    /// [`commit`](Self::commit) does, and moves the database on to a new epoch of its principals first, under the
+    /// version lock: a snapshot that reads the change reads the new epoch,
+    /// and a writer that begins once the commit releases the write lock finds it.
+    /// Returns the new epoch, at which a principal that the change made is current.
+    #[cfg(feature = "permissions")]
+    pub(crate) fn commit_principals(&self, txn: WriteTransaction) -> AdbResult<u64> {
+        self.commit_bumping(txn, || self.principals.fetch_add(1, Ordering::AcqRel) + 1)
+    }
+
+    /// Commits `txn` under the version lock, after `bump`, whose result it returns,
+    /// then moves the database on to a new generation and retires the caches of the older ones.
+    fn commit_bumping<T>(&self, txn: WriteTransaction, bump: impl FnOnce() -> T) -> AdbResult<T> {
+        let (bumped, generation) = {
             let _guard = self
                 .version_lock
                 .write()
@@ -101,16 +154,19 @@ impl DbInner {
                 .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))?;
             // no-coverage:stop
 
+            // Bumped before the commit, which releases the write lock: a writer that takes it next sees the bump.
+            // A commit that fails leaves it bumped, which costs a principal loaded again, that finds what it held.
+            let bumped = bump();
             txn.commit()?;
 
-            self.generation.fetch_add(1, Ordering::AcqRel) + 1
+            (bumped, self.generation.fetch_add(1, Ordering::AcqRel) + 1)
         };
 
         // Outside the version lock: a reader beginning meanwhile already sees the new
         // generation, and the caches never serve it anything older.
         self.retire_caches(generation);
 
-        Ok(())
+        Ok(bumped)
     }
 
     /// Retires every table's cached entries older than `generation`. Best-effort: a
@@ -152,12 +208,6 @@ impl DbInner {
     /// requirement, so later commits skip the `$metadata` update.
     pub(crate) fn mark_requires_unique_nulls_distinct(&self) {
         self.requires_unique_nulls_distinct.store(true, Ordering::Release);
-    }
-
-    /// The lock serializing a read's `(snapshot, generation)` capture against a
-    /// commit's `(commit, generation bump)`.
-    pub(crate) fn version_lock(&self) -> &RwLock<()> {
-        &self.version_lock
     }
 
     /// The shared cache for table `name`, created on first use.
@@ -217,6 +267,18 @@ impl DbInner {
         };
 
         merge_times(table_times(&mut log, table), akeys.iter().map(|&akey| (akey, when)));
+    }
+
+    /// Whether any access time awaits a flush into `$inodes`. Best-effort, as the log is:
+    /// a poisoned lock reports none.
+    #[cfg(feature = "entry-timestamps")]
+    pub(crate) fn buffers_access_times(&self) -> bool {
+        match self.access_log.lock() {
+            Ok(log) => !log.is_empty(),
+            // no-coverage:start — only runs if a lock was poisoned by a panicking holder
+            Err(_) => false,
+            // no-coverage:stop
+        }
     }
 
     /// Drains every buffered access time, for a flush into `$inodes`.

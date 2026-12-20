@@ -298,6 +298,20 @@ Deferred to the end: the benchmark-comparison tool.
   A commit that changes a data table or `$inodes` must go through `DbInner::commit`,
   which bumps the generation and retires the caches (outside the lock);
   one that skips it leaves the caches serving the pre-commit state.
+- **A change to the users, the groups or the protection reaches what depends on it before it returns.**
+  Each administration commits through `ArborDb::administer`, and the promotion through `change_password`,
+  with `DbInner::commit_principals`, which retires the caches, as `DbInner::commit` does,
+  and first moves the database on to a new epoch of its principals, under the version lock.
+  A handle, its clones and the tables they open share a `PrincipalCell` (`perm/cell.rs`),
+  which loads its principal again from the `$metadata` of the first transaction that begins at a later epoch:
+  a read at the epoch of its snapshot (`DbInner::begin_read`), a write once it holds the write lock
+  (`PrincipalCell::within`). A transaction keeps the principal it began with.
+  A call that checks its principal before `begin_write`, so that a refusal never waits for the lock,
+  confirms it after; one that skips the confirmation acts as a principal that a change may have demoted, or removed.
+  A change that commits through `DbInner::commit` alone reaches no handle already open.
+  An administration that strips an ACL verifies each a-node, then seals it again (`remove_group`),
+  and one that removes values takes them out of the indexes, as `rm` does (`remove_user`).
+  A change of password moves no epoch: the other handles of the user go on as they were.
 - **A protected write transaction remembers its checks; its own writes forget them.**
   A `WriteTxn`'s `CheckMemo` keeps each a-node it verified and the strongest grade granted on each, for its whole life:
   sound because it holds the write lock, so that only its own writes change what a mark covers.

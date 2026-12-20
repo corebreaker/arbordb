@@ -3,7 +3,8 @@
 mod builder;
 mod database;
 mod inner;
+mod snapshot;
 
-pub(crate) use inner::DbInner;
+pub(crate) use self::{inner::DbInner, snapshot::Snapshot};
 
 pub use self::{builder::ArborDbBuilder, database::ArborDb};
