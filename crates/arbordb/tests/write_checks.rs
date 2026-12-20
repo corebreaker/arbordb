@@ -415,7 +415,7 @@ fn a_value_stored_with_access_store_is_refused_before_it_is_stored_without_the_r
         let refused = access::store(&raw.writer, &VPath::root(), &Unreached);
 
         assert!(
-            matches!(&refused, Err(AdbError::PermissionDenied(message)) if message.starts_with("Modify")),
+            matches!(&refused, Err(AdbError::PermissionDenied(message)) if message == "the Modify right is not granted here"),
             "expected `Modify` refused on '{name}', got {refused:?}"
         );
     }

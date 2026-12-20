@@ -91,6 +91,23 @@ pub(crate) fn authorize_chown(principal: &Principal, acl: &Acl) -> AdbResult<()>
     }
 }
 
+/// The refusal of an operation that needs the grade `needed`, which names it.
 fn denied(needed: Rights) -> AdbError {
-    AdbError::PermissionDenied(format!("{needed:?} access is not permitted here"))
+    AdbError::PermissionDenied(format!("the {needed:?} right is not granted here"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_names_the_right_that_the_operation_needs() {
+        for (needed, message) in [
+            (Rights::Access, "the Access right is not granted here"),
+            (Rights::Modify, "the Modify right is not granted here"),
+            (Rights::Delete, "the Delete right is not granted here"),
+        ] {
+            assert!(matches!(denied(needed), AdbError::PermissionDenied(refusal) if refusal == message));
+        }
+    }
 }
