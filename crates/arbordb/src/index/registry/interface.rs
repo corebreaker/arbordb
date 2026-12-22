@@ -13,10 +13,8 @@ use redb::ReadableTable;
 /// Registers `def` for `table`, returning whether a new index was created.
 /// Idempotent (`Ok(false)`) when an identical definition is already registered
 /// under the same name; errors with [`AdbError::SchemaMismatch`](crate::AdbError)
-/// if the name is taken by a different definition, if it has no column ([`IndexDef::check_has_columns`]),
-/// or if two columns read one path ([`IndexDef::check_distinct_columns`]),
-/// and with [`AdbError::InvalidPath`](crate::AdbError)
-/// if a column reads a path that the registry cannot record ([`IndexDef::check_recordable`]).
+/// if the name is taken by a different definition, and refuses first a definition that no table may register
+/// ([`IndexDef::validate`]).
 pub(crate) fn create(meta: &mut MetaTable<'_>, table: &str, def: &IndexDef) -> AdbResult<bool> {
     RegistryRepository::create(meta, table, def)
 }
