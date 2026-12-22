@@ -14,6 +14,8 @@
 //! where a vnode stands, as a derived type loads a field missing at its name from the first of its aliases present:
 //! a column of an index that the type declares takes its field's aliases,
 //! so that a value stored before the field was renamed is indexed under the value it loads with.
+//! A table refuses to create an index with an alias that its column would never read,
+//! such as one given twice, or one below a path that the column reads before it (see [`IndexColumn`]).
 //!
 //! ArborDb 1.0.0 cannot read such a column: a database that registers an index with one
 //! records that it requires the `index-column-aliases` feature, so that release refuses to open it

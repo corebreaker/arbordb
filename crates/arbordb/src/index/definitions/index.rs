@@ -27,9 +27,16 @@ mod uniqueness {
 
 /// A secondary index definition.
 ///
+/// `name` is any text, the empty one included: a table compares it whole, and never reads it as a path.
+///
 /// `pattern` is a path pattern selecting which nodes are indexed *entities*:
 /// a slash-separated access path where `*` matches any single child and every other segment matches literally
-/// (e.g. `users/*` indexes every direct child of `users`; the empty string `""` indexes the table root).
+/// (e.g. `users/*` indexes every direct child of `users`).
+/// A table refuses to create an index whose pattern can select no value ([`InvalidPath`](AdbError::InvalidPath)):
+/// the empty string, which selects the root of the table alone, a directory, where no value is ever stored,
+/// or a pattern with a segment `.` or `..`,
+/// a step that an [`APath`](crate::path::APath) resolves, rather than a name that it holds.
+///
 /// `columns` form the sort key, in priority order: each reads the value at a [`VPath`](crate::path::VPath)
 /// relative to a matched entity, else at the first of its aliases where a vnode stands (see [`IndexColumn`]).
 /// Each reads a path of its own: a table refuses to create an index with two columns at one path,
@@ -37,6 +44,7 @@ mod uniqueness {
 /// since, wherever a vnode stands there, the later one would order nothing, and only key each entry by its value again.
 /// A table refuses as well an index with no column, which would key every entity by no value:
 /// it would order none of them, and a unique one would admit a single entity, whatever its value.
+/// It refuses too an index with an alias that its column would never read (see [`IndexColumn`]).
 /// A `unique` index rejects a second entity that produces the same column tuple.
 ///
 /// A column that finds no vnode, at its path nor at any of its aliases, or that finds a `Null` leaf
@@ -50,7 +58,7 @@ mod uniqueness {
 /// a tuple holding a `Null` collides like any other instead.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct IndexDef {
-    /// The index name (unique per table).
+    /// The index name (any text, unique per table).
     name:    String,
     /// The path pattern selecting indexed entities.
     pattern: String,

@@ -133,7 +133,12 @@ impl Table {
     /// (see [`IndexDef`]).
     ///
     /// It fails with [`InvalidPath`](AdbError::InvalidPath), and registers nothing,
-    /// if a column reads a path, or an alias, that holds a name the text of a path cannot carry:
+    /// if the pattern of `def` can select no value: the empty string, which selects the root of the table alone,
+    /// where no value is ever stored, or a pattern with a segment `.` or `..`,
+    /// a step that an access path resolves, rather than a name that it holds.
+    /// So it does if the pattern has an empty segment, as `users//*` does.
+    ///
+    /// It fails likewise if a column reads a path, or an alias, that holds a name the text of a path cannot carry:
     /// an empty name, or one with a `/`, a `[` or a `]`,
     /// which [`VPath::child_name`](crate::path::VPath::child_name) takes as it comes,
     /// or the name `.` or `..`, which the path of the entry of a [`Map`](crate::data::Map) at such a key holds.
@@ -145,6 +150,10 @@ impl Table {
     /// wherever a vnode stands there, the later one would order nothing, and only key each entry by its value again.
     /// It fails likewise if `def` has no column, since the index would key every entity by no value:
     /// it would order none of them, and a unique one would admit a single entity, whatever its value.
+    /// So it does if a column would never read one of its aliases,
+    /// since a vnode stands at a path that it reads before wherever one stands at the alias:
+    /// that path given again, one below it, or one that goes through a later element of a list
+    /// (see [`IndexColumn`](crate::index::IndexColumn)).
     ///
     /// It fails with [`PermissionDenied`](AdbError::PermissionDenied), and registers nothing,
     /// for a read-only handle, as [`write`](Self::write) refuses it:
@@ -167,7 +176,8 @@ impl Table {
     /// `pattern` selects which nodes are the indexed *entities*: a slash-separated
     /// access path where `*` matches any single child and every other segment
     /// matches literally (`users/*` indexes every direct child of `users`). It is
-    /// not recursive, and the empty string `""` scopes the index to the table root.
+    /// not recursive. It must be able to select a value, as `create_index` requires:
+    /// the empty string `""`, which selects the table root alone, is refused.
     ///
     /// It fails where `create_index` fails on any of them, and then registers none of them,
     /// nor records that the database requires a feature for them (see the [module docs](crate::index)):
@@ -192,9 +202,10 @@ impl Table {
     /// exists** here; otherwise a no-op, leaving the present index untouched (its
     /// definition is *not* reconciled with `def`). The idempotent-by-name
     /// counterpart of [`create_index`](Self::create_index): where it registers `def`,
-    /// it refuses what `create_index` refuses, such as a column that reads a path the registry cannot record
-    /// ([`InvalidPath`](AdbError::InvalidPath)),
-    /// or a definition with no column, or with two columns at one path ([`SchemaMismatch`](AdbError::SchemaMismatch)).
+    /// it refuses what `create_index` refuses, such as a pattern that can select no value,
+    /// or a column that reads a path the registry cannot record ([`InvalidPath`](AdbError::InvalidPath)),
+    /// or a definition with no column, or with two columns at one path,
+    /// or with an alias that its column would never read ([`SchemaMismatch`](AdbError::SchemaMismatch)).
     ///
     /// It refuses a read-only handle, as `create_index` does ([`PermissionDenied`](AdbError::PermissionDenied)),
     /// even where an index of that name exists.

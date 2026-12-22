@@ -6,17 +6,53 @@
 //! its table maintains it as it is, until it is deleted.
 
 use super::{IndexColumn, IndexDef};
-use crate::error::{AdbError, AdbResult};
+use crate::{
+    error::{AdbError, AdbResult},
+    index::Pattern,
+};
 
 impl IndexDef {
     /// Refuses a definition that no table may register, whatever it holds:
-    /// one with no column, then one that the registry could not record, so as to read it back as itself,
-    /// then one with two columns at one path.
+    /// one whose pattern can select no value, then one with no column,
+    /// then one that the registry could not record, so as to read it back as itself,
+    /// then one with two columns at one path, then one with an alias that its column would never read.
+    /// Its name is any text: a table compares it whole, and never reads it as a path.
     pub(crate) fn validate(&self) -> AdbResult<()> {
+        self.check_pattern()?;
         self.check_has_columns()?;
         self.check_recordable()?;
+        self.check_distinct_columns()?;
 
-        self.check_distinct_columns()
+        self.check_aliases()
+    }
+
+    /// Refuses a definition whose pattern can select no value, with [`InvalidPath`](AdbError::InvalidPath):
+    /// the empty pattern, which selects the root of the table alone, a directory, where no value is ever stored,
+    /// or one with a segment `.` or `..`, which an access path takes for a step ([`Pattern::step`]),
+    /// besides one with an empty segment, which [`Pattern::parse`] refuses.
+    /// The index would find no value, and a unique one would refuse none.
+    /// It is most likely a slip: `*` left out, or a path that its text resolves, as a pattern does not.
+    fn check_pattern(&self) -> AdbResult<()> {
+        let pattern = Pattern::parse(self.pattern())?;
+
+        if pattern.depth() == 0 {
+            return Err(AdbError::InvalidPath(format!(
+                "index '{}' has an empty pattern, which selects the root of the table alone, \
+                 where no value is ever stored: '*' selects each of its children",
+                self.name(),
+            )));
+        }
+
+        let Some(step) = pattern.step() else {
+            return Ok(());
+        };
+
+        Err(AdbError::InvalidPath(format!(
+            "index '{}' has the pattern '{}', which selects no value: \
+             its segment '{step}' is a step of a path, which no path holds as a name",
+            self.name(),
+            self.pattern(),
+        )))
     }
 
     /// Refuses a definition with no column, with [`SchemaMismatch`](AdbError::SchemaMismatch).
@@ -78,6 +114,29 @@ impl IndexDef {
             self.name(),
         )))
     }
+
+    /// Refuses a definition with an alias that its column would never read ([`IndexColumn::unread_alias`]),
+    /// with [`SchemaMismatch`](AdbError::SchemaMismatch).
+    /// The column would read as it does without it, though the registry would record it,
+    /// and make the database require a feature that ArborDb 1.0.0 lacks.
+    /// It is most likely a slip, for an alias at another path, whose values the index would then hold under `Null`.
+    fn check_aliases(&self) -> AdbResult<()> {
+        let unread = self.columns().iter().find_map(|column| {
+            column
+                .unread_alias()
+                .map(|(before, alias)| (column.path(), before, alias))
+        });
+
+        let Some((path, before, alias)) = unread else {
+            return Ok(());
+        };
+
+        Err(AdbError::SchemaMismatch(format!(
+            "index '{}' would never read the alias '{alias}' of its column at '{path}': \
+             the column reads '{before}' before it, where a vnode stands wherever one stands at the alias",
+            self.name(),
+        )))
+    }
 }
 
 #[cfg(test)]
@@ -92,6 +151,58 @@ mod tests {
     /// An index over the users, unique or not, with the given `columns`.
     fn over_users(name: &str, columns: Vec<IndexColumn>, unique: bool) -> IndexDef {
         IndexDef::new(String::from(name), String::from("users/*"), columns, unique)
+    }
+
+    /// An index over the values that `pattern` selects, by their email.
+    fn over(name: &str, pattern: &str) -> IndexDef {
+        let columns = vec![IndexColumn::asc(at("email"))];
+
+        IndexDef::new(String::from(name), String::from(pattern), columns, false)
+    }
+
+    #[test]
+    fn a_definition_whose_pattern_can_select_no_value_is_refused() {
+        // A name that merely holds a dot or a bracket, or looks like a wildcard, may be that of an a-node.
+        for pattern in ["*", "users/*", "users/bob", ".hidden/*", "...", "t[0]", "a*", "**"] {
+            assert!(over("by_email", pattern).validate().is_ok(), "'{pattern}'");
+        }
+
+        // Refused with `InvalidPath`, whose text begins with `invalid path`, naming the index.
+        assert_eq!(
+            over("by_email", "").validate().unwrap_err().to_string(),
+            "invalid path: index 'by_email' has an empty pattern, which selects the root of the table alone, \
+             where no value is ever stored: '*' selects each of its children"
+        );
+
+        for (pattern, step) in [
+            (".", "."),
+            ("./users/*", "."),
+            ("staff/../users/*", ".."),
+            ("*/..", ".."),
+        ] {
+            assert_eq!(
+                over("by_email", pattern).validate().unwrap_err().to_string(),
+                format!(
+                    "invalid path: index 'by_email' has the pattern '{pattern}', which selects no value: \
+                     its segment '{step}' is a step of a path, which no path holds as a name"
+                )
+            );
+        }
+
+        // An empty segment is refused where the pattern is parsed.
+        for pattern in ["/", "/users", "users/", "users//bob"] {
+            assert_eq!(
+                over("by_email", pattern).validate().unwrap_err().to_string(),
+                format!("invalid path: empty segment in index pattern '{pattern}'")
+            );
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_definition_is_any_text() {
+        for name in ["", " ", "*", ".", "..", "a/b", "/", "t[0]", "$index", "by email"] {
+            assert!(over(name, "users/*").validate().is_ok(), "{name:?}");
+        }
     }
 
     #[test]
@@ -188,5 +299,45 @@ mod tests {
             "schema mismatch: index 'by_twice' reads the path 'email' in two columns: wherever a vnode stands there, \
              the later one would order nothing, and only key each entry by its value again"
         );
+    }
+
+    #[test]
+    fn a_definition_with_an_alias_that_its_column_would_never_read_is_refused() {
+        // An index on the city, then on the value at `path`, else at one of `aliases`.
+        let by_total = |path: &str, aliases: &[&str]| {
+            let at = |path: &str| VPath::parse(path).unwrap();
+            let total = aliases
+                .iter()
+                .map(|alias| at(alias))
+                .fold(IndexColumn::asc(at(path)), IndexColumn::with_alias);
+
+            over_users("by_total", vec![IndexColumn::desc(at("city")), total], false)
+        };
+
+        // An alias that the column reads in some value passes, the path of another column included.
+        for (path, aliases) in [
+            ("total", &["sum", "city"][..]),
+            ("stats/sum", &["stats"]),
+            ("tags[1]", &["tags[0]"]),
+        ] {
+            assert!(by_total(path, aliases).validate().is_ok(), "'{path}', else {aliases:?}");
+        }
+
+        // Refused with `SchemaMismatch`, whose text begins with `schema mismatch`, naming the index, the column,
+        // the alias, and the path that keeps the column from it: its own, or an alias before it.
+        for (aliases, before, alias) in [
+            (&["total"][..], "total", "total"),
+            (&["sum", "sum"], "sum", "sum"),
+            (&["stats", "stats/sum"], "stats", "stats/sum"),
+            (&["tags[0]", "tags[1]/x"], "tags[0]", "tags[1]/x"),
+        ] {
+            assert_eq!(
+                by_total("total", aliases).validate().unwrap_err().to_string(),
+                format!(
+                    "schema mismatch: index 'by_total' would never read the alias '{alias}' of its column at 'total': \
+                     the column reads '{before}' before it, where a vnode stands wherever one stands at the alias"
+                )
+            );
+        }
     }
 }

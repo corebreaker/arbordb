@@ -263,6 +263,17 @@ The registry records the path of each column, and each of its aliases, as its te
 `create_index` refuses (`InvalidPath`) a column of an `IndexDef` built by hand that would not read back as itself
 (`IndexDef::check_recordable`), as a name that `child_name` keeps whole, or a key `.` or `..` of a map,
 which the path of its entry holds, though its text cannot carry it.
+An index has no part that reads nothing, whatever the values of its table.
+`create_index` refuses (`InvalidPath`, `IndexDef::check_pattern`) a pattern that can select no value:
+the empty one, since no value is ever stored at the root, or one with a segment `.` or `..`,
+which a path resolves, and never holds as a name.
+It refuses (`SchemaMismatch`, `IndexDef::check_aliases`) an alias that its column would never read:
+a vnode stands at a path that the column reads before it wherever one stands at the alias (`VPath::stands_wherever`).
+`Pattern::parse` takes both patterns all the same, since every mutation parses the pattern of each index of its table:
+a refusal there would fail every write on a table that holds such an index, which ArborDb 1.0.0 took.
+The name of an index is any text, which is never read as a path.
+Every check of a definition, a new one included, runs from `IndexDef::validate` (`index/definitions/validation.rs`),
+before the registry registers anything: an index registered already is never validated, and stays until it is deleted.
 
 **Export (JSON/YAML).** A read-only, hand-written renderer (the `export` module — no external JSON/YAML crate,
 mirroring the hand-rolled codec) turns a stored value into text.

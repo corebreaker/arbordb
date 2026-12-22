@@ -17,7 +17,8 @@ pub enum AdbError {
     #[error("storage engine error: {0}")]
     Engine(#[source] Box<dyn Error + Send + Sync + 'static>),
 
-    /// A path string could not be parsed into an [`APath`] or [`VPath`].
+    /// A path string could not be parsed into an [`APath`] or [`VPath`],
+    /// or an index has a pattern that can select no value, or a column at a path that its text cannot carry.
     #[error("invalid path: {0}")]
     InvalidPath(String),
 
@@ -106,7 +107,8 @@ pub enum AdbError {
 
     /// The on-disk format/schema does not match this build,
     /// or an index clashes with another one of its name: one registered on the table, or one that its type declares,
-    /// or an index has no column, or two of its columns clash, at one path.
+    /// or an index has no column, or two of its columns clash, at one path,
+    /// or one of them has an alias that it would never read.
     #[error("schema mismatch: {0}")]
     SchemaMismatch(String),
 

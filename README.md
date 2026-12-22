@@ -269,6 +269,14 @@ A table registers one index per name, so each index of a type takes a name of it
 two `index(...)` of one name fail to compile, whatever their definitions.
 `create_indexes` and `ensure_indexes` refuse a type whose `AIndexed` impl, written by hand, declares two
 (`AdbError::SchemaMismatch`), before they register any of its indexes.
+A name is any text, the empty one included: a table compares it whole, and never reads it as a path.
+
+A pattern is a path in which each segment `*` matches any single child, and any other is a name, matched as it stands.
+A table refuses to create an index whose pattern can select no value (`AdbError::InvalidPath`):
+the empty one, which selects the root of the table alone, where no value is ever stored,
+or one with a segment `.` or `..`, a step that an access path resolves, rather than a name that it holds.
+An index already registered with such a pattern stays as it is, and finds nothing: `ensure_index` keeps it,
+and `create_index` refuses the definition it holds. Delete it, and create it again with another pattern.
 
 A column of a declared index names a field of the type, and reads it at the name at which the type stores it,
 else at the first of its aliases present, as `load` reads it:
@@ -310,6 +318,13 @@ whatever their directions and aliases (`AdbError::SchemaMismatch`).
 An index already registered with two such columns stays as it is: declared again without the repeated one,
 it is another schema, which `create_indexes` refuses and `ensure_indexes` keeps as it is.
 Delete it and create it again.
+
+A column reads an alias only where no vnode stands at any of the paths before it: its own, and the earlier aliases.
+A table refuses to create an index whose `IndexDef`, built by hand, has an alias that its column would never read
+(`AdbError::SchemaMismatch`), since a vnode stands at one of those paths wherever one stands at the alias:
+that path given again, one below it (`stats/sum` after `stats`),
+or one that goes through a later element of a list (`tags[1]` after `tags[0]`).
+The derive refuses such an alias on the field itself.
 
 The encoding is order-preserving across types, byte lengths and sign,
 so a prefix on a composite index returns every match ordered by the trailing columns,
