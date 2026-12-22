@@ -21,6 +21,11 @@
 //! an `index(...)` whose `columns()` names none fails to compile (`tests/ui/index/no_columns.rs`),
 //! and a table refuses an `IndexDef` built by hand with none.
 //!
+//! An index has no part that reads nothing, whatever the values of its table:
+//! a table refuses a pattern that can select no value, the empty one or one with a segment `.` or `..`,
+//! and an `IndexDef` built by hand with an alias that its column would never read.
+//! Its name is any text, which is never read as a path.
+//!
 //! A column names a field whose type may be stored as a scalar other than `Null`:
 //! one on a struct, a list, a map or a tagged enum fails to compile (`tests/ui/index/scalars.rs`),
 //! and so does one on the type parameter of a generic struct, once it is known (`tests/ui/index/generic`).
@@ -33,7 +38,7 @@ use arbordb::{
     access::{Reader, Writer},
     data::{Leaf, LeafMut, Scalar},
     index::{AIndexed, IndexColumn, IndexDef, Nulls},
-    path::VPath,
+    path::{APath, VPath},
     txn::WriteTxn,
     AData,
     AdbError,
@@ -1421,6 +1426,232 @@ fn an_index_with_no_column_is_refused_and_registers_nothing() {
     assert_eq!(table.index_def("by_age").unwrap(), Some(by_age("by_age", true)));
 }
 
+/// An index over the members that `pattern` selects, by age.
+fn by_age_over(name: &str, pattern: &str) -> IndexDef {
+    let age = IndexColumn::asc(VPath::root().child_name("age"));
+
+    IndexDef::new(String::from(name), String::from(pattern), vec![age], false)
+}
+
+#[test]
+fn an_index_whose_pattern_can_select_no_value_is_refused_and_registers_nothing() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    // The empty pattern selects the root of the table alone, and no path holds `.` nor `..` as a name.
+    for pattern in ["", ".", "..", "./members/*", "staff/../members/*", "members/."] {
+        let def = by_age_over("by_age", pattern);
+
+        for refused in [
+            table.create_index(&def),
+            table.ensure_index(&def),
+            table.create_indexes::<Member>(pattern),
+            table.ensure_indexes::<Member>(pattern),
+        ] {
+            let refused = refused.unwrap_err();
+            assert!(
+                matches!(&refused, AdbError::InvalidPath(message) if message.starts_with("index 'by_age' has")),
+                "'{pattern}': {refused}"
+            );
+        }
+
+        assert!(!table.has_index("by_age").unwrap(), "'{pattern}'");
+    }
+
+    // No value is ever stored at the root. Any segment but these two steps may be the name of one,
+    // even one that the text of a path cannot carry, which a path built name by name holds.
+    let names = [".members", "...", "t[0]", "a*", "**"];
+
+    {
+        let w = table.write().unwrap();
+        assert!(matches!(
+            w.store("", &member("ann", 30)),
+            Err(AdbError::CannotAccess(_))
+        ));
+
+        for name in names {
+            w.store(APath::root().child_name(name), &member(name, 30)).unwrap();
+        }
+
+        w.commit().unwrap();
+    }
+
+    for name in names {
+        table.create_index(&by_age_over("by_name", name)).unwrap();
+        assert_eq!(
+            table.read().unwrap().find::<Member>("by_name", &[]).unwrap(),
+            [member(name, 30)]
+        );
+        assert!(table.delete_index("by_name").unwrap());
+    }
+
+    // Under the name of an index already there, such a pattern is refused as such, rather than as another schema;
+    // `ensure_index` leaves the index there as it is, without a look at the definition.
+    table.create_index(&by_age("by_age", true)).unwrap();
+    assert!(matches!(
+        table.create_index(&by_age_over("by_age", "")),
+        Err(AdbError::InvalidPath(_))
+    ));
+
+    table.ensure_index(&by_age_over("by_age", "")).unwrap();
+    assert_eq!(table.index_def("by_age").unwrap(), Some(by_age("by_age", true)));
+}
+
+/// A unique index over the tallies, whose one column reads the first of `paths`, else the others, its aliases, in turn.
+fn by_first_of(paths: &[&str]) -> IndexDef {
+    let mut paths = paths.iter().map(|path| VPath::parse(path).unwrap());
+    let first = IndexColumn::asc(paths.next().unwrap());
+    let column = paths.fold(first, IndexColumn::with_alias);
+
+    IndexDef::new(String::from("by_total"), String::from("tallies/*"), vec![column], true)
+}
+
+#[test]
+fn an_index_with_an_alias_that_its_column_would_never_read_is_refused_and_registers_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.redb");
+    let unread = |message: &str| message.contains("would never read the alias");
+
+    {
+        let db = ArborDb::create(&path).unwrap();
+        let table = db.open_table("t").unwrap();
+
+        // Wherever a vnode stands at the last of these paths, one stands at a path that the column reads before it:
+        // that path itself, one above it, or an earlier element of the same list.
+        for paths in [
+            &["total", "total"][..],
+            &["total", "sum", "sum"],
+            &["total", "stats", "stats/sum"],
+            &["", "total"],
+            &["totals[0]", "totals[1]"],
+        ] {
+            let def = by_first_of(paths);
+
+            for refused in [table.create_index(&def), table.ensure_index(&def)] {
+                let refused = refused.unwrap_err();
+                assert!(
+                    matches!(&refused, AdbError::SchemaMismatch(message) if unread(message)),
+                    "{paths:?}: {refused}"
+                );
+            }
+
+            assert!(!table.has_index("by_total").unwrap(), "{paths:?}");
+        }
+    }
+
+    // Nor does the database require the feature that a column with an alias needs.
+    assert!(required_features(&path).is_empty());
+
+    // Under the name of an index already there, such an alias is refused as such, rather than as another schema;
+    // `ensure_index` leaves the index there as it is, without a look at the definition.
+    let db = ArborDb::open(&path).unwrap();
+    let table = db.open_table("t").unwrap();
+    table.create_index(&by_total_without_alias()).unwrap();
+
+    let refused = table.create_index(&by_first_of(&["total", "total"])).unwrap_err();
+    assert!(
+        matches!(&refused, AdbError::SchemaMismatch(message) if unread(message)),
+        "{refused}"
+    );
+
+    table.ensure_index(&by_first_of(&["total", "total"])).unwrap();
+    assert_eq!(table.index_def("by_total").unwrap(), Some(by_total_without_alias()));
+}
+
+#[test]
+fn a_column_reads_an_alias_above_a_path_before_it_or_at_another_element_in_a_value_that_holds_no_such_path() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    // The path of the column, then its alias, and where a value holds its total, at the alias alone.
+    for (paths, totals) in [
+        (["stats/sum", "stats"], &["stats"][..]),
+        (["totals[1]", "totals[0]"], &["totals[0]"]),
+        (["totals[0]/x", "totals[1]/x"], &["totals[0]/y", "totals[1]/x"]),
+    ] {
+        let mut value = Value::Node(BTreeMap::new());
+        for total in totals {
+            assert!(value.set_value(*total, Value::Leaf(Scalar::I64(7))));
+        }
+
+        assert_eq!(value.get_value(paths[0]), None);
+        table.create_index(&by_first_of(&paths)).unwrap();
+
+        // The unique index reads the total there, rather than `Null`: a second value of the same total is a duplicate.
+        let w = table.write().unwrap();
+        w.store_value("tallies/a", &value).unwrap();
+        assert!(
+            matches!(
+                w.store_value("tallies/b", &value),
+                Err(AdbError::UniqueViolation { .. })
+            ),
+            "{paths:?}"
+        );
+        drop(w);
+
+        assert!(table.delete_index("by_total").unwrap());
+    }
+}
+
+/// A member whose indexes take names that no path has: the empty one, and one that a path would resolve to `by_age`.
+#[derive(AData, Debug, Clone, PartialEq)]
+#[arbor(index(name = "", columns(age)))]
+#[arbor(index(name = "by_name/../by_age", columns(age desc)))]
+struct Guest {
+    handle: String,
+    age:    i64,
+}
+
+#[test]
+fn the_name_of_an_index_is_any_text_which_is_never_read_as_a_path() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let names = ["by_age", "", " ", ".", "..", "*", "/", "a/b", "t[0]", "$index"];
+
+    for name in names {
+        table.create_index(&by_age(name, false)).unwrap();
+    }
+
+    let (ann, bob) = (member("ann", 30), member("bob", 40));
+
+    {
+        let w = table.write().unwrap();
+        w.store("members/bob", &bob).unwrap();
+        w.store("members/ann", &ann).unwrap();
+        w.commit().unwrap();
+    }
+
+    // Each is an index of its own, which its name alone finds, queries and drops.
+    for (at, name) in names.into_iter().enumerate() {
+        assert_eq!(table.index_def(name).unwrap(), Some(by_age(name, false)), "{name:?}");
+        assert_eq!(
+            table.read().unwrap().find::<Member>(name, &[]).unwrap(),
+            [ann.clone(), bob.clone()],
+            "{name:?}"
+        );
+
+        assert!(table.delete_index(name).unwrap(), "{name:?}");
+        for (later, name) in names.into_iter().enumerate() {
+            assert_eq!(table.has_index(name).unwrap(), later > at, "{name:?}");
+        }
+    }
+
+    // So it is for the indexes that a type declares.
+    table.create_indexes::<Guest>("members/*").unwrap();
+    assert!(!table.has_index("by_age").unwrap());
+
+    let r = table.read().unwrap();
+    let handles = |index: &str| {
+        let guests = r.find::<Guest>(index, &[]).unwrap();
+
+        guests.into_iter().map(|guest| guest.handle).collect::<Vec<_>>()
+    };
+
+    assert_eq!(handles(""), ["ann", "bob"]);
+    assert_eq!(handles("by_name/../by_age"), ["bob", "ann"]);
+    assert_eq!(table.delete_indexes::<Guest>().unwrap(), 2);
+}
+
 /// The shared index table, as the raw engine sees it.
 const INDEX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("$index");
 
@@ -1755,10 +1986,10 @@ fn recast_registry(path: &Path, from: &[u8], to: &[u8]) {
     txn.commit().unwrap();
 }
 
-/// Rewrites, in the index registry of the database file at `path`, the path `from` of a column as `to`,
-/// as a release that let two columns of an index read one path would have registered it:
-/// each path is recorded as its text, after its length.
-fn recast_column(path: &Path, from: &str, to: &str) {
+/// Rewrites, in the index registry of the database file at `path`, the text `from` as `to`,
+/// as a release that took a definition this one refuses would have registered it:
+/// the pattern of an index and the path of each of its columns are recorded as their text, after its length.
+fn recast_text(path: &Path, from: &str, to: &str) {
     let recorded = |text: &str| [&(text.len() as u32).to_be_bytes()[..], text.as_bytes()].concat();
 
     recast_registry(path, &recorded(from), &recorded(to));
@@ -1776,7 +2007,7 @@ fn an_index_registered_with_two_columns_at_one_path_stays_as_it_is_until_created
     }
 
     // `by_team_handle` now reads `team` in its two columns, as a release that took `columns(team, team)` registered it.
-    recast_column(&path, "handle", "team");
+    recast_text(&path, "handle", "team");
 
     let db = ArborDb::open(&path).unwrap();
     let table = db.open_table("t").unwrap();
@@ -1908,4 +2139,65 @@ fn an_index_registered_with_no_column_stays_as_it_is_until_deleted() {
         [member("ann", 30), member("bob", 40)],
     );
     w.commit().unwrap();
+}
+
+#[test]
+fn an_index_registered_with_a_pattern_that_can_select_no_value_stays_as_it_is_until_deleted() {
+    for pattern in ["", "staff/../members/*"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.redb");
+
+        {
+            let db = ArborDb::create(&path).unwrap();
+            let table = db.open_table("t").unwrap();
+            table.create_index(&by_age("by_age", true)).unwrap();
+        }
+
+        // `by_age` now has that pattern, as a release that took it registered the index.
+        recast_text(&path, "members/*", pattern);
+
+        let db = ArborDb::open(&path).unwrap();
+        let table = db.open_table("t").unwrap();
+        let recast = table.index_def("by_age").unwrap().unwrap();
+        assert_eq!(recast.pattern(), pattern);
+
+        // Its table still takes every write, each of which parses the pattern:
+        // the index, though unique, refuses none, and finds no member.
+        {
+            let w = table.write().unwrap();
+            w.store("members/ann", &member("ann", 30)).unwrap();
+            w.store("members/bob", &member("bob", 30)).unwrap();
+
+            {
+                let bob: ArborMemberMut<'_> = w.fetch_mut("members/bob").unwrap().unwrap();
+                bob.age_mut().set(&40).unwrap();
+            }
+
+            w.cp("members/bob", "members/dan").unwrap();
+            w.mv("members/dan", "members/eve").unwrap();
+            assert!(w.rm("members/eve").unwrap());
+
+            assert!(w.find::<Member>("by_age", &[]).unwrap().is_empty());
+            w.commit().unwrap();
+        }
+
+        // Given a pattern that selects the members, it is another schema, which `create_index` refuses,
+        // and `ensure_index` keeps as it is; `create_index` refuses the definition it holds as such.
+        assert!(matches!(
+            table.create_index(&by_age("by_age", true)),
+            Err(AdbError::SchemaMismatch(message)) if message.contains("already exists with a different definition"),
+        ));
+
+        table.ensure_index(&by_age("by_age", true)).unwrap();
+        assert_eq!(table.index_def("by_age").unwrap(), Some(recast.clone()));
+        assert!(matches!(table.create_index(&recast), Err(AdbError::InvalidPath(_))));
+
+        // Deleted and created with that pattern, it finds them.
+        assert!(table.delete_index("by_age").unwrap());
+        table.create_index(&by_age("by_age", true)).unwrap();
+        assert_eq!(
+            table.read().unwrap().find::<Member>("by_age", &[]).unwrap(),
+            [member("ann", 30), member("bob", 40)],
+        );
+    }
 }

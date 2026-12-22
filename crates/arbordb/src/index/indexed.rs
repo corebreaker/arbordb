@@ -22,6 +22,7 @@ use std::{any::type_name, collections::BTreeSet};
 ///
 /// Each index takes a name of its own, since a table registers one index per name:
 /// two `index(...)` of one name fail to compile, whatever their definitions.
+/// The name is any text, the empty one included, which is never read as a path.
 /// [`Table::create_indexes`](crate::Table::create_indexes) and [`Table::ensure_indexes`](crate::Table::ensure_indexes)
 /// refuse an impl written by hand that declares two ([`SchemaMismatch`](crate::AdbError::SchemaMismatch)),
 /// before they register any.
@@ -72,9 +73,13 @@ pub trait AIndexed {
     ///
     /// For example `"users/*"` makes every direct child of `users`
     /// (`users/alice`, `users/bob`, …) an entity, so a column `age` indexes each
-    /// `users/<id>`'s `age` leaf. The empty string `""` scopes the index to the
-    /// table root itself (one entity). The same `pattern` scopes every index the
+    /// `users/<id>`'s `age` leaf. The same `pattern` scopes every index the
     /// type declares.
+    ///
+    /// A table refuses to create an index whose pattern can select no value
+    /// ([`InvalidPath`](crate::AdbError::InvalidPath)): the empty string `""`,
+    /// which selects the table root alone, where no value is ever stored,
+    /// or a pattern with a segment `.` or `..` (see [`IndexDef`]).
     ///
     /// The **schema** (names, columns, uniqueness) is fixed by the type's
     /// `#[arbor(index(...))]` attributes; `pattern` is the one thing supplied at

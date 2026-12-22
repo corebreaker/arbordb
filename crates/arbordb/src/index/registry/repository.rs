@@ -192,16 +192,12 @@ impl RegistryRepository {
 
     /// Registers `def`, returning whether a new index was created
     /// (`false` when an identical one already existed — idempotent).
-    /// It refuses, first of all, a definition with no column ([`IndexDef::check_has_columns`]),
-    /// then one that it could not record, so as to read it back as itself ([`IndexDef::check_recordable`]),
-    /// then one with two columns at one path ([`IndexDef::check_distinct_columns`]).
+    /// It refuses, first of all, a definition that no table may register ([`IndexDef::validate`]).
     /// It records the requirements that keep ArborDb 1.0.0 from the database (see [`requirement`]):
     /// a unique index whose `Null`s are not distinct, which that release would rewrite as one whose `Null`s are,
     /// and a column with aliases, which it could not decode.
     pub(super) fn create(meta: &mut MetaTable<'_>, table: &str, def: &IndexDef) -> AdbResult<bool> {
-        def.check_has_columns()?;
-        def.check_recordable()?;
-        def.check_distinct_columns()?;
+        def.validate()?;
 
         let mut registry = Self::load(meta)?;
         let entry = registry

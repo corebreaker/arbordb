@@ -5,6 +5,14 @@
 //! every other segment matches literally. It is not recursive — `*` spans exactly
 //! one level — and the empty pattern matches the table root (one entity).
 //!
+//! A table registers no index whose pattern can select no value
+//! (see [`IndexDef::validate`](super::IndexDef::validate)):
+//! the empty one, since no value is ever stored at the root,
+//! or one with a segment `.` or `..`, which names no a-node ([`Pattern::step`]).
+//! [`Pattern::parse`] takes both all the same: an earlier release may have registered an index with one,
+//! and every mutation parses the pattern of each index of its table,
+//! so that a refusal there would fail every write on that table.
+//!
 //! Given the access path a mutation touched, [`Pattern::affected_entities`]
 //! returns exactly the matching entities on that path's root-to-a-node line — the
 //! only ones whose indexed columns the mutation could have changed. The walk is
@@ -70,6 +78,18 @@ impl Pattern {
     /// root's length.
     pub(crate) fn depth(&self) -> usize {
         self.segs.len()
+    }
+
+    /// The first segment of this pattern that an access path takes for a step, if any:
+    /// `.`, to the a-node itself, or `..`, to its parent.
+    /// No a-node takes such a name, so that the pattern selects none.
+    /// Any other segment may be a name, `t[0]` included, which the text of a path cannot carry,
+    /// but which [`APath::child_name`] takes as it comes.
+    pub(crate) fn step(&self) -> Option<&str> {
+        self.segs.iter().find_map(|seg| match seg {
+            PatternSeg::Lit(name) if matches!(name.as_str(), "." | "..") => Some(name.as_str()),
+            _ => None,
+        })
     }
 
     /// Whether an entity this pattern matches may lie on the root-to-a-node line of `scope`,
@@ -293,6 +313,38 @@ mod tests {
     #[test]
     fn the_empty_pattern_matches_the_root() {
         assert!(Pattern::parse("").unwrap().segs.is_empty());
+    }
+
+    #[test]
+    fn a_segment_is_a_step_where_an_access_path_holds_it_as_no_name() {
+        // The first one is reported, wherever it stands.
+        for (pattern, step) in [
+            (".", "."),
+            ("..", ".."),
+            ("./users", "."),
+            ("users/../staff/*", ".."),
+            ("*/.", "."),
+            ("users/*/../.", ".."),
+        ] {
+            let parsed = Pattern::parse(pattern).unwrap();
+
+            assert_eq!(parsed.step(), Some(step), "'{pattern}'");
+            assert!(APath::root().child_name(step).is_root(), "'{step}'");
+        }
+
+        // Any other segment may be a name, though it holds a dot or a bracket, or looks like a wildcard.
+        for pattern in [
+            "", "*", "users/*", ".hidden", "...", "a.b", "t[0]", "t]", "a*", "**", " ",
+        ] {
+            let parsed = Pattern::parse(pattern).unwrap();
+            assert_eq!(parsed.step(), None, "'{pattern}'");
+
+            for seg in &parsed.segs {
+                if let PatternSeg::Lit(name) = seg {
+                    assert_eq!(APath::root().child_name(name).last(), Some(name.as_str()));
+                }
+            }
+        }
     }
 
     #[test]

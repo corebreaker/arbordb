@@ -27,9 +27,16 @@ mod uniqueness {
 
 /// A secondary index definition.
 ///
+/// `name` is any text, the empty one included: a table compares it whole, and never reads it as a path.
+///
 /// `pattern` is a path pattern selecting which nodes are indexed *entities*:
 /// a slash-separated access path where `*` matches any single child and every other segment matches literally
-/// (e.g. `users/*` indexes every direct child of `users`; the empty string `""` indexes the table root).
+/// (e.g. `users/*` indexes every direct child of `users`).
+/// A table refuses to create an index whose pattern can select no value ([`InvalidPath`](AdbError::InvalidPath)):
+/// the empty string, which selects the root of the table alone, a directory, where no value is ever stored,
+/// or a pattern with a segment `.` or `..`,
+/// a step that an [`APath`](crate::path::APath) resolves, rather than a name that it holds.
+///
 /// `columns` form the sort key, in priority order: each reads the value at a [`VPath`](crate::path::VPath)
 /// relative to a matched entity, else at the first of its aliases where a vnode stands (see [`IndexColumn`]).
 /// Each reads a path of its own: a table refuses to create an index with two columns at one path,
@@ -37,6 +44,7 @@ mod uniqueness {
 /// since, wherever a vnode stands there, the later one would order nothing, and only key each entry by its value again.
 /// A table refuses as well an index with no column, which would key every entity by no value:
 /// it would order none of them, and a unique one would admit a single entity, whatever its value.
+/// It refuses too an index with an alias that its column would never read (see [`IndexColumn`]).
 /// A `unique` index rejects a second entity that produces the same column tuple.
 ///
 /// A column that finds no vnode, at its path nor at any of its aliases, or that finds a `Null` leaf
@@ -50,7 +58,7 @@ mod uniqueness {
 /// a tuple holding a `Null` collides like any other instead.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct IndexDef {
-    /// The index name (unique per table).
+    /// The index name (any text, unique per table).
     name:    String,
     /// The path pattern selecting indexed entities.
     pattern: String,
@@ -88,66 +96,6 @@ impl IndexDef {
             nulls: if self.unique { nulls } else { Nulls::Distinct },
             ..self
         }
-    }
-
-    /// Refuses a definition with no column, with [`SchemaMismatch`](AdbError::SchemaMismatch).
-    /// The index would key every entity of its pattern by no value: it would order none of them,
-    /// a query could give it no value, and a unique one would admit a single entity, whatever its value,
-    /// refusing every other one as a duplicate.
-    /// It is most likely a slip: a list of columns that a filter left empty, say.
-    pub(crate) fn check_has_columns(&self) -> AdbResult<()> {
-        if !self.columns.is_empty() {
-            return Ok(());
-        }
-
-        Err(AdbError::SchemaMismatch(format!(
-            "index '{}' has no column: it would key every entity by no value, ordering none of them, \
-             and a unique one would admit a single entity, whatever its value",
-            self.name,
-        )))
-    }
-
-    /// Refuses a definition that the registry cannot record, with [`InvalidPath`](AdbError::InvalidPath):
-    /// one with a column whose path, or an alias, would not read back as itself from the text it is recorded as
-    /// (see [`IndexColumn`]), so that a definition reads back from the registry as the one registered.
-    pub(crate) fn check_recordable(&self) -> AdbResult<()> {
-        let Some(path) = self.columns.iter().find_map(IndexColumn::unrecordable) else {
-            return Ok(());
-        };
-
-        Err(AdbError::InvalidPath(format!(
-            "index '{}' has a column that reads {:?}, which does not read back as itself from its text '{path}': \
-             the registry records a path as its text, which carries no empty name, nor one holding a '/', '[' or ']', \
-             nor the name '.' or '..'",
-            self.name,
-            path.segments(),
-        )))
-    }
-
-    /// Refuses a definition with two columns at one path, whatever their directions and aliases,
-    /// with [`SchemaMismatch`](AdbError::SchemaMismatch).
-    /// Wherever a vnode stands at that path, the entries that the later column compares already share the value there,
-    /// which the earlier one compares: it would order nothing, and only key each entry by that value again.
-    /// It is most likely a slip, for a column at another path, which the index would then lack.
-    pub(crate) fn check_distinct_columns(&self) -> AdbResult<()> {
-        let repeated = self.columns.iter().enumerate().find_map(|(position, column)| {
-            let path = column.path();
-
-            self.columns[..position]
-                .iter()
-                .any(|earlier| earlier.path() == path)
-                .then_some(path)
-        });
-
-        let Some(path) = repeated else {
-            return Ok(());
-        };
-
-        Err(AdbError::SchemaMismatch(format!(
-            "index '{}' reads the path '{path}' in two columns: wherever a vnode stands there, \
-             the later one would order nothing, and only key each entry by its value again",
-            self.name,
-        )))
     }
 
     /// Appends the registry encoding of this definition to `buf`.
@@ -366,101 +314,6 @@ mod tests {
             IndexDef::decode(&mut Reader::new(&buf)),
             Err(AdbError::Corrupt(_))
         ));
-    }
-
-    #[test]
-    fn a_definition_with_no_column_is_refused_unique_or_not() {
-        let none = |unique| IndexDef::new(String::from("by_nothing"), String::from("users/*"), Vec::new(), unique);
-
-        // A single column is enough.
-        for unique in [false, true] {
-            assert!(by_email(unique).check_has_columns().is_ok());
-
-            let refused = none(unique).check_has_columns().unwrap_err();
-            assert!(matches!(refused, AdbError::SchemaMismatch(_)), "{refused}");
-        }
-
-        // Refused with `SchemaMismatch`, whose text begins with `schema mismatch`, naming the index.
-        assert_eq!(
-            none(true).check_has_columns().unwrap_err().to_string(),
-            "schema mismatch: index 'by_nothing' has no column: it would key every entity by no value, \
-             ordering none of them, and a unique one would admit a single entity, whatever its value"
-        );
-    }
-
-    #[test]
-    fn a_definition_is_recordable_unless_a_column_reads_a_path_that_does_not_read_back_from_its_text() {
-        assert!(by_email(true).check_recordable().is_ok());
-
-        let total = IndexColumn::asc(VPath::root().child_name("total"));
-        let slashed = total.clone().with_alias(VPath::root().child_name("sum/x"));
-        let def = IndexDef::new(
-            String::from("by_total"),
-            String::from("tallies/*"),
-            vec![IndexColumn::desc(VPath::root().child_name("city")), slashed],
-            false,
-        );
-
-        // Refused with `InvalidPath`, whose text begins with `invalid path`.
-        assert_eq!(
-            def.check_recordable().unwrap_err().to_string(),
-            "invalid path: index 'by_total' has a column that reads [Name(\"sum/x\")], which does not read back as \
-             itself from its text 'sum/x': the registry records a path as its text, \
-             which carries no empty name, nor one holding a '/', '[' or ']', nor the name '.' or '..'"
-        );
-    }
-
-    #[test]
-    fn a_definition_with_two_columns_at_one_path_is_refused_whatever_their_directions_and_aliases() {
-        let at = |name: &str| VPath::root().child_name(name);
-        let def = |columns| IndexDef::new(String::from("by_twice"), String::from("users/*"), columns, true);
-
-        // Columns at paths of their own pass, though they share an alias, or one reads the path of another as an alias.
-        let distinct = [
-            vec![IndexColumn::asc(at("city")), IndexColumn::desc(at("age"))],
-            vec![
-                IndexColumn::asc(at("first")).with_alias(at("name")),
-                IndexColumn::asc(at("last")).with_alias(at("name")),
-            ],
-            vec![
-                IndexColumn::asc(at("email")),
-                IndexColumn::asc(at("mail")).with_alias(at("email")),
-            ],
-            vec![IndexColumn::asc(VPath::root()), IndexColumn::asc(at("age"))],
-        ];
-
-        for columns in distinct {
-            assert!(def(columns.clone()).check_distinct_columns().is_ok(), "{columns:?}");
-        }
-
-        // Two columns at one path are refused, whatever their directions and aliases, wherever the second one stands.
-        let repeated = [
-            vec![IndexColumn::asc(at("email")), IndexColumn::desc(at("email"))],
-            vec![IndexColumn::desc(at("email")), IndexColumn::desc(at("email"))],
-            vec![
-                IndexColumn::asc(at("email")),
-                IndexColumn::asc(at("email")).with_alias(at("mail")),
-            ],
-            vec![
-                IndexColumn::asc(at("city")),
-                IndexColumn::asc(at("age")),
-                IndexColumn::desc(at("city")),
-            ],
-            vec![IndexColumn::asc(VPath::parse("stats/sum").unwrap()); 2],
-        ];
-
-        for columns in repeated {
-            let refused = def(columns).check_distinct_columns().unwrap_err();
-            assert!(matches!(refused, AdbError::SchemaMismatch(_)), "{refused}");
-        }
-
-        // Refused with `SchemaMismatch`, whose text begins with `schema mismatch`, naming the index and the path.
-        let columns = vec![IndexColumn::asc(at("email")), IndexColumn::desc(at("email"))];
-        assert_eq!(
-            def(columns).check_distinct_columns().unwrap_err().to_string(),
-            "schema mismatch: index 'by_twice' reads the path 'email' in two columns: wherever a vnode stands there, \
-             the later one would order nothing, and only key each entry by its value again"
-        );
     }
 
     #[test]

@@ -33,6 +33,15 @@ const ALIASED: u8 = 0x80;
 /// holds its key whole, any of them included, but the text of such a path would read back as another path, or as none.
 /// A table refuses to create an index with a column that reads such a path
 /// ([`InvalidPath`](crate::AdbError::InvalidPath)).
+///
+/// The column reads an alias only where no vnode stands at any of the paths before it:
+/// its own, and the earlier aliases.
+/// So it would never read one if a vnode stands at one of those paths wherever one stands at the alias:
+/// that path given again, one below it (`stats/sum` after `stats`, or any path after the root),
+/// or one that goes through a later element of a list (`tags[1]` after `tags[0]`).
+/// A table refuses to create an index with a column that has such an alias
+/// ([`SchemaMismatch`](crate::AdbError::SchemaMismatch)).
+/// It takes any other, which the column reads in some value: `stats` after `stats/sum`, or `tags[0]` after `tags[1]`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct IndexColumn {
     /// Path of the column value, relative to a matched entity.
@@ -65,6 +74,8 @@ impl IndexColumn {
     /// Adds `alias` to the paths the column reads where no vnode stands at its path, nor at an alias added before,
     /// returned for chaining: `IndexColumn::asc(total).with_alias(sum)`.
     /// The first vnode found ends the search, even a `Null` leaf or a container, which reads as `Null`.
+    /// A table refuses to create an index with a column that would never read `alias`,
+    /// such as one at its path already, or added before (see [`IndexColumn`]).
     ///
     /// ArborDb 1.0.0 cannot read a column with aliases:
     /// a database that registers one requires a feature that release lacks, so it refuses to open it
@@ -103,6 +114,20 @@ impl IndexColumn {
     pub(super) fn unrecordable(&self) -> Option<&VPath> {
         self.paths()
             .find(|path| !VPath::parse(&path.to_string()).is_ok_and(|read| read == **path))
+    }
+
+    /// The first of its aliases that the column would never read, if any, preceded by the path that keeps it from it:
+    /// the first of the [`paths`](Self::paths) before the alias at which a vnode stands
+    /// wherever one stands at the alias ([`VPath::stands_wherever`]), so that the search never goes past that path.
+    /// The column reads any other alias in some value: the smallest one with a vnode at the alias
+    /// has none at any of the paths before it.
+    pub(super) fn unread_alias(&self) -> Option<(&VPath, &VPath)> {
+        self.aliases.iter().enumerate().find_map(|(position, alias)| {
+            self.paths()
+                .take(position + 1)
+                .find(|before| before.stands_wherever(alias))
+                .map(|before| (before, alias))
+        })
     }
 
     /// Appends the registry encoding of this column to `buf`:
@@ -259,6 +284,44 @@ mod tests {
         // The first such path is reported: the column's own, then its aliases in order.
         let column = IndexColumn::asc(at("a/b")).with_alias(at("c]"));
         assert_eq!(column.unrecordable(), Some(&at("a/b")));
+    }
+
+    #[test]
+    fn a_column_never_reads_an_alias_where_a_path_before_it_always_ends_its_search() {
+        let column = |paths: &[&str]| {
+            let mut paths = paths.iter().map(|path| VPath::parse(path).unwrap());
+            let first = IndexColumn::asc(paths.next().unwrap());
+
+            paths.fold(first, IndexColumn::with_alias)
+        };
+
+        // The path of the column, then its aliases, of which each is read in some value.
+        for paths in [
+            &["total"][..],
+            &["total", "sum", "amount"],
+            &["stats/sum", "stats", ""],
+            &["tags[2]", "tags[1]", "tags[0]", "tags"],
+            &["tags[0]/x", "tags[1]/x"],
+        ] {
+            assert_eq!(column(paths).unread_alias(), None, "{paths:?}");
+        }
+
+        // The first alias never read is reported, after the first path that keeps the column from it:
+        // its own, or an earlier alias, whatever other aliases stand between the two.
+        for (paths, before, alias) in [
+            (&["total", "total"][..], "total", "total"),
+            (&["total", "sum", "total"], "total", "total"),
+            (&["total", "sum", "amount", "sum"], "sum", "sum"),
+            (&["stats", "total", "stats/sum", "total"], "stats", "stats/sum"),
+            (&["total", "stats", "stats/sum"], "stats", "stats/sum"),
+            (&["", "total"], "", "total"),
+            (&["total", "", "sum", "sum"], "", "sum"),
+            (&["tags[0]", "tags[1]"], "tags[0]", "tags[1]"),
+            (&["tags[1]", "tags[0]", "tags[2]/x"], "tags[1]", "tags[2]/x"),
+        ] {
+            let expected = (&VPath::parse(before).unwrap(), &VPath::parse(alias).unwrap());
+            assert_eq!(column(paths).unread_alias(), Some(expected), "{paths:?}");
+        }
     }
 
     #[test]

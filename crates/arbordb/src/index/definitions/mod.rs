@@ -5,5 +5,6 @@ mod direction;
 mod index;
 mod misc;
 mod nulls;
+mod validation;
 
 pub use self::{column::IndexColumn, direction::Direction, index::IndexDef, nulls::Nulls};

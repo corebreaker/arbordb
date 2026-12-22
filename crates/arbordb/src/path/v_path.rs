@@ -145,6 +145,26 @@ impl VPath {
             segments: self.segments[..len].iter().cloned().collect(),
         }
     }
+
+    /// Whether a vnode stands at this path in every value where one stands at `other`:
+    /// this path is `other` itself, or one above it, as the root is above every path,
+    /// or it leads to an element of a list that comes before the one on the way to `other`.
+    /// For any other path, some value holds a vnode at `other` and none at this one.
+    pub(crate) fn stands_wherever(&self, other: &VPath) -> bool {
+        let Some((last, lead)) = self.segments.split_last() else {
+            return true;
+        };
+
+        let Some(rest) = other.segments.strip_prefix(lead) else {
+            return false;
+        };
+
+        match (last, rest.first()) {
+            // A list that holds an element holds each one before it.
+            (Segment::Index(index), Some(Segment::Index(reached))) => index <= reached,
+            (last, next) => Some(last) == next,
+        }
+    }
 }
 
 /// `a / b` appends `b` to `a` — a path tail joins segment-wise (`a / b`), a string
@@ -240,9 +260,29 @@ impl Debug for VPath {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{data::Scalar, value::Value};
 
     fn segs(path: &VPath) -> &[Segment] {
         path.segments()
+    }
+
+    /// The smallest value with a vnode at the path that `segments` make: each object on the way holds one field,
+    /// and each list ends at the element on the way.
+    /// Every value with a vnode at that path has one wherever this value has one.
+    fn smallest_with(segments: &[Segment]) -> Value {
+        let Some((step, rest)) = segments.split_first() else {
+            return Value::Leaf(Scalar::Null);
+        };
+
+        match step {
+            Segment::Name(name) => Value::Node([(name.to_string(), smallest_with(rest))].into()),
+            Segment::Index(index) => {
+                let mut elements = vec![Value::Leaf(Scalar::Null); *index as usize];
+                elements.push(smallest_with(rest));
+
+                Value::List(elements)
+            }
+        }
     }
 
     #[test]
@@ -344,6 +384,84 @@ mod tests {
         assert_eq!(p.prefix(2).to_string(), "a/b");
         assert_eq!(p.prefix(3).to_string(), "a/b[3]");
         assert_eq!(p.prefix(4), p);
+    }
+
+    #[test]
+    fn a_path_stands_wherever_one_below_it_does_and_an_element_wherever_a_later_one_does() {
+        let stands = |path: &str, other: &str| {
+            VPath::parse(path)
+                .unwrap()
+                .stands_wherever(&VPath::parse(other).unwrap())
+        };
+
+        // The path itself, one above it, the root included, or an element before the one it goes through.
+        for (path, other) in [
+            ("total", "total"),
+            ("stats", "stats/sum"),
+            ("", "total"),
+            ("", ""),
+            ("tags[0]", "tags[1]"),
+            ("tags[0]", "tags[2]/x"),
+            ("t[1][0]", "t[1][3]"),
+        ] {
+            assert!(stands(path, other), "'{path}' and '{other}'");
+        }
+
+        // One below it, beside it, at a later element, below another element, or in a container of the other kind.
+        for (path, other) in [
+            ("stats/sum", "stats"),
+            ("total", ""),
+            ("total", "sum"),
+            ("stats/sum", "stats/total"),
+            ("tags[1]", "tags[0]"),
+            ("tags[0]/x", "tags[1]/x"),
+            ("t[0][0]", "t[1][0]"),
+            ("tags[0]", "tags/x"),
+            ("tags/x", "tags[0]"),
+        ] {
+            assert!(!stands(path, other), "'{path}' and '{other}'");
+        }
+    }
+
+    #[test]
+    fn a_path_stands_wherever_another_does_where_the_smallest_value_with_the_other_has_it() {
+        let steps = [
+            Segment::Name("a".into()),
+            Segment::Name("b".into()),
+            Segment::Index(0),
+            Segment::Index(1),
+            Segment::Index(2),
+        ];
+
+        // Every path of three segments at most.
+        let mut paths = vec![VPath::root()];
+        let mut longest = 0..1;
+
+        for _ in 0..3 {
+            for at in longest.clone() {
+                for step in &steps {
+                    let mut path = paths[at].clone();
+                    path.segments.push(step.clone());
+                    paths.push(path);
+                }
+            }
+
+            longest = longest.end..paths.len();
+        }
+
+        assert_eq!(paths.len(), 1 + 5 + 25 + 125);
+
+        for other in &paths {
+            let smallest = smallest_with(other.segments());
+
+            for path in &paths {
+                assert_eq!(
+                    path.stands_wherever(other),
+                    smallest.subtree(path).is_some(),
+                    "'{path}' and '{other}'"
+                );
+            }
+        }
     }
 
     #[test]
