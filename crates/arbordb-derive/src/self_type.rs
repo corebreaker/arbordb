@@ -10,9 +10,9 @@
 //! The paths that the attributes give (`default = "Self::new"`), and the types of `from`, `into` and `try_from`,
 //! keep theirs: the derive writes them in the impls of the type alone.
 
-use crate::generics::Bounds;
-use proc_macro2::{Group, Span, TokenStream, TokenTree};
-use quote::quote;
+use crate::{generics::Bounds, tokens::map_idents};
+use proc_macro2::{Span, TokenStream};
+use quote::{quote, ToTokens};
 use syn::{
     parse_quote,
     visit_mut::{self, VisitMut},
@@ -67,19 +67,13 @@ impl Naming {
 
     /// `tokens`, the input of a macro, with the name of the type in place of each `Self`, at any depth.
     fn name_in(&self, tokens: TokenStream) -> TokenStream {
-        tokens
-            .into_iter()
-            .flat_map(|token| match token {
-                TokenTree::Group(group) => {
-                    let mut named = Group::new(group.delimiter(), self.name_in(group.stream()));
-                    named.set_span(group.span());
-
-                    TokenStream::from(TokenTree::Group(named))
-                }
-                TokenTree::Ident(ident) if ident == "Self" => self.name_at(ident.span()),
-                token => TokenStream::from(token),
-            })
-            .collect()
+        map_idents(tokens, &|ident| {
+            if ident == "Self" {
+                self.name_at(ident.span())
+            } else {
+                ident.into_token_stream()
+            }
+        })
     }
 }
 

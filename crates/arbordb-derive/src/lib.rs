@@ -4,9 +4,11 @@
 //! the `derive` feature. Generated code is fully `::arbordb::`-qualified.
 
 mod accessors;
+mod allowed_lints;
 mod attr;
 mod convert;
 mod data;
+mod derived_name;
 mod desc;
 mod enums;
 mod expand;
@@ -18,6 +20,7 @@ mod index;
 mod path_name;
 mod refusal;
 mod self_type;
+mod tokens;
 
 use proc_macro::TokenStream;
 use syn::{parse_macro_input, DeriveInput};
@@ -31,6 +34,10 @@ use syn::{parse_macro_input, DeriveInput};
 /// its accessors read it as the type, rather than as themselves.
 /// It may declare any parameter, a lifetime included, which its accessors take after a lifetime of their own, `'__t`:
 /// that name, as any other that starts with `__`, is left to the derive.
+///
+/// The compiler reports nothing about the code that the derive writes, nor does clippy:
+/// a type marked `#[deprecated]` is so for its users alone, and what a public type gets beside it is documented.
+/// A lint that the definition allows, on the type, on a variant or on a field, is allowed on that code too.
 #[proc_macro_derive(AData, attributes(arbor))]
 pub fn derive_adata(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

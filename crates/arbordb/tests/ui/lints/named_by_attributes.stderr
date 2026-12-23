@@ -1,0 +1,23 @@
+error: use of deprecated function `old::one`
+  --> tests/ui/lints/named_by_attributes.rs:37:23
+   |
+37 |     #[arbor(default = "old::one")]
+   |                       ^^^^^^^^^^
+   |
+note: the lint level is defined here
+  --> tests/ui/lints/named_by_attributes.rs:3:9
+   |
+ 3 | #![deny(deprecated)]
+   |         ^^^^^^^^^^
+
+error: use of deprecated struct `old::Config`
+  --> tests/ui/lints/named_by_attributes.rs:43:38
+   |
+43 | #[arbor(from = "old::Config", into = "old::Config")]
+   |                                      ^^^^^^^^^^^^^
+
+error: use of deprecated struct `old::Config`
+  --> tests/ui/lints/named_by_attributes.rs:43:16
+   |
+43 | #[arbor(from = "old::Config", into = "old::Config")]
+   |                ^^^^^^^^^^^^^

@@ -6,13 +6,16 @@
 //! getter, …). This is the ArborDb difference from StratoDb: navigation is by
 //! `VPath`, so no per-vnode key is resolved or stored.
 
-use crate::{fields::Field, generics::Generics};
+use crate::{derived_name::derived, fields::Field, generics::Generics};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Ident, Visibility};
+use syn::{ext::IdentExt, Ident, Visibility};
 
-/// Generates both accessor types, their getters, and their trait impls.
+/// Generates both accessor types of the struct `type_name`, their getters, and their trait impls.
+/// Each type and each getter is documented, since a public struct has public ones,
+/// which a crate that asks for documentation (`missing_docs`) would lack.
 pub(crate) fn accessors(
+    type_name: &str,
     vis: &Visibility,
     ref_name: &Ident,
     mut_name: &Ident,
@@ -20,8 +23,9 @@ pub(crate) fn accessors(
     generics: &Generics,
 ) -> TokenStream {
     let ref_getters = fields.iter().filter(|field| field.attrs().in_shape()).map(|field| {
-        let getter = field.ident();
+        let getter = derived(field.ident());
         let ty = field.ty();
+        let doc = format!("The read accessor of the field `{}`.", field.ident().unraw());
 
         // A flattened field shares the parent's vnode: open the accessor right there.
         let base = if field.attrs().is_flatten() {
@@ -33,6 +37,7 @@ pub(crate) fn accessors(
         };
 
         quote! {
+            #[doc = #doc]
             #vis fn #getter(&self) -> <#ty as ::arbordb::data::AData>::Ref<'__t> {
                 <<#ty as ::arbordb::data::AData>::Ref<'__t> as ::arbordb::data::ARef<'__t>>::open(
                     ::std::sync::Arc::clone(&self.reader),
@@ -43,8 +48,9 @@ pub(crate) fn accessors(
     });
 
     let mut_getters = fields.iter().filter(|field| field.attrs().in_shape()).map(|field| {
-        let getter = format_ident!("{}_mut", field.ident());
+        let getter = format_ident!("{}_mut", derived(field.ident()));
         let ty = field.ty();
+        let doc = format!("The write accessor of the field `{}`.", field.ident().unraw());
 
         // A flattened field shares the parent's vnode: open the accessor right there.
         let base = if field.attrs().is_flatten() {
@@ -56,6 +62,7 @@ pub(crate) fn accessors(
         };
 
         quote! {
+            #[doc = #doc]
             #vis fn #getter(&self) -> <#ty as ::arbordb::data::AData>::Mut<'__t> {
                 <<#ty as ::arbordb::data::AData>::Mut<'__t> as ::arbordb::data::AMut<'__t>>::open(
                     ::std::sync::Arc::clone(&self.writer),
@@ -70,9 +77,11 @@ pub(crate) fn accessors(
     let accessor_where = generics.accessor_where();
     let phantom_field = generics.phantom_field();
     let phantom_init = generics.phantom_init();
+    let ref_doc = format!("The read accessor of `{type_name}`, which opens those of its fields.");
+    let mut_doc = format!("The write accessor of `{type_name}`, which opens those of its fields.");
 
     quote! {
-        #[allow(dead_code)]
+        #[doc = #ref_doc]
         #vis struct #ref_name #accessor_impl #accessor_where {
             reader: ::std::sync::Arc<dyn ::arbordb::access::Reader + '__t>,
             base:   ::arbordb::path::VPath,
@@ -102,7 +111,7 @@ pub(crate) fn accessors(
             }
         }
 
-        #[allow(dead_code)]
+        #[doc = #mut_doc]
         #vis struct #mut_name #accessor_impl #accessor_where {
             writer: ::std::sync::Arc<dyn ::arbordb::access::Writer + '__t>,
             base:   ::arbordb::path::VPath,

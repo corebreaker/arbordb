@@ -21,7 +21,7 @@ use syn::{Ident, LitStr};
 /// No other arm lists any of them, nor is any the tag that the `other` variant stores, which the catch-all loads:
 /// the derive refuses a tag that two variants take (`tags::distinct_tags`).
 pub(super) fn load_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
-    let id = info.ident();
+    let id = info.used_ident();
     let tag = info.tag();
     let aliases: Vec<String> = info.aliases().iter().map(LitStr::value).collect();
 
@@ -40,7 +40,7 @@ pub(super) fn load_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
         Shape::Named(fields) => {
             let object = quote! { __payload };
             let inits = fields.iter().map(|field| {
-                let ident = field.ident();
+                let ident = field.used_ident();
                 let load = load_field(field, &object);
 
                 quote! { #ident: #load }
@@ -68,7 +68,7 @@ pub(super) fn load_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
 /// so that one whose fields or elements are all defaulted, or skipped, does not take a vnode of another kind:
 /// each element or field it loads must then load, at its name, or its position, in the payload at `at`.
 pub(super) fn untagged_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
-    let id = info.ident();
+    let id = info.used_ident();
 
     match info.shape() {
         Shape::Unit => quote! {
@@ -78,7 +78,7 @@ pub(super) fn untagged_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
                 return ::core::result::Result::Ok(Self::#id);
             }
         },
-        Shape::Tuple(elements) if elements.len() == 1 => untagged_newtype(id, &elements[0], repr),
+        Shape::Tuple(elements) if elements.len() == 1 => untagged_newtype(&id, &elements[0], repr),
         Shape::Tuple(elements) => {
             let kind = quote! { ::arbordb::NodeKind::List };
             let lets = elements
@@ -212,7 +212,7 @@ fn element_value(element: &Element) -> TokenStream {
 /// The initializer of the field declared at `index` in an untagged struct variant:
 /// the binding of a field it loads, or the default of one it never loads.
 fn named_init(index: usize, field: &Field) -> TokenStream {
-    let ident = field.ident();
+    let ident = field.used_ident();
 
     if field.attrs().loads_from_node() {
         let bind = binding(index);

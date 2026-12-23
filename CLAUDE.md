@@ -439,6 +439,26 @@ Deferred to the end: the benchmark-comparison tool.
   it could not pick a free name from the definition alone. A definition that takes a `__` name itself is left alone.
   The accessors hold each lifetime and each type parameter of the type in their `__marker`,
   since only their getters name them.
+- **The derive reports nothing in the crate of its user about the code that it writes.**
+  The compiler and clippy tell that code by the context of its spans,
+  so a name that the derive takes from the definition never goes into it as it comes, but through `derived_name.rs`,
+  which gives it the context of the expansion, as the derives of the standard library do:
+  `derived` for a name that the derive declares (an accessor, a getter), at its place in the definition;
+  `used` for a field or a variant in an expression or a pattern, at the place of the derive,
+  where an error about the expression points; `derived_vis` for the visibility, which opens an item;
+  and `derived_everywhere` for the name of a type marked `#[deprecated]`, wherever its definition writes it.
+  The other tokens of the definition keep their own context,
+  since that of the expansion carries the edition of the derive:
+  a field `gen`, a name in the edition 2021, would no longer parse there (`derived_name.rs` writes it raw).
+  What the definition allows on them (`allow`, `expect`, on the type, a variant or a field) is allowed on every item
+  that the derive writes, in one place (`AllowedLints::on_each_item`).
+  The derive writes no `#[allow(...)]` of its own, which fails to compile in a crate that forbids the lint (E0453),
+  and documents each public item that it adds (`missing_docs`).
+  Two reports are left alone: that of a deprecated item that an attribute names (`default`, `with`, `from`),
+  which the definition uses, and nothing else in it would report;
+  and that of a lint off by default other than `missing_docs`, which an `#[allow(...)]` on the type silences.
+  So is a type that a `macro` of `decl_macro`, an unstable feature, writes with names of its caller, which fails
+  to compile: a name of the derive's own resolves where the derive stands, in that macro.
 - **`AData::store` takes the place of what it finds, but a struct writes into it.**
   A scalar, `None` and an enum replace the vnode at their path, and so do a list and a map:
   `ensure_container` keeps a container of their kind, with what it holds,
