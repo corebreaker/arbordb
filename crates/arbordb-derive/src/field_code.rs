@@ -5,7 +5,7 @@
 //! Each takes the object that holds the field as an expression of type `&VPath`,
 //! and leaves the generated code's `writer` or `reader` to the caller's scope.
 
-use crate::fields::Field;
+use crate::{fields::Field, flatten::merge_checked};
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -18,10 +18,14 @@ pub(crate) fn store_field(field: &Field, value: &TokenStream, object: &TokenStre
     }
 
     // Flattened: store the value at the object itself, merging its fields in.
-    // The impl requires its type to be `AFlatten`, stored as an object that merges into the one there.
+    // Its type must be `AFlatten`, stored as an object that merges into the one there.
     if field.attrs().is_flatten() {
+        let ty = field.ty();
+        let checked = merge_checked(ty);
+
         return quote! {
-            ::arbordb::data::AData::store(#value, writer, #object)?;
+            #checked
+            <#ty as ::arbordb::data::AData>::store(#value, writer, #object)?;
         };
     }
 

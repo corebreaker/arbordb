@@ -424,6 +424,21 @@ Deferred to the end: the benchmark-comparison tool.
   whose constants its `store` and `load` evaluate once its parameters are known (`cargo build`, not `cargo check`).
   A hand-written impl declares no name: only the builder's refusals catch a field it shadows,
   and two containers of one kind merge there.
+- **A where-clause that the derive writes asks about the type parameters alone.**
+  A type may hold values of itself, through a list, a map or an option, whether it flattens the field
+  that leads to them or not: a `Doc` may flatten a `History<Doc>`, whose impls ask `Doc` to be `AData`.
+  A where-clause that asked about the type of a field would so ask for the impl it stands on, without end (E0275).
+  One that asks about the parameters alone goes down into the arguments of the type, each smaller than the type.
+  So the impls ask there `AData` of each parameter, or what `bound` says instead,
+  and `AFlatten` of one that is flattened itself (`Generics::adata_where_flattening`).
+  They ask it of any other flattened type in their bodies, where they already hold:
+  in `store` (`flatten::merge_checked`) and in `AFlatten::NAMES`.
+  One that depends on a parameter must then be `AFlatten` by the bounds of the definition alone,
+  or the definition fails to compile, whatever the parameter is where the type is used.
+  Those that the derive adds are enough for a `History<T>`. A type that is `AFlatten` where `T` is needs `T: AFlatten`,
+  as does an alias of `T`, or a macro that writes it, which the derive cannot tell from another type.
+  An associated type needs `type Meta: AFlatten` in its trait: the derive adds no `K::Meta: AFlatten`,
+  which would overflow where that type leads back to the type that flattens it, as it does where the user writes it.
 - **The derive never copies a `Self` out of the impls of the type.**
   `expand` first puts the name of the type, with its parameters, in place of each `Self` of the types of the fields
   and of the bounds, those of `bound` included (`self_type::name_self`), before anything else reads the definition:

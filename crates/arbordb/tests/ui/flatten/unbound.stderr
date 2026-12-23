@@ -1,0 +1,44 @@
+error[E0277]: `T` cannot be flattened: it is not stored as an object that merges into its parent's
+  --> tests/ui/flatten/unbound.rs:36:12
+   |
+36 |     inner: Boxed<T>,
+   |            ^^^^^^^^ flattened here
+   |
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+note: required for `Boxed<T>` to implement `AFlatten`
+  --> tests/ui/flatten/unbound.rs:29:19
+   |
+29 | impl<T: AFlatten> AFlatten for Boxed<T> {}
+   |         --------  ^^^^^^^^     ^^^^^^^^
+   |         |
+   |         unsatisfied trait bound introduced here
+
+error[E0277]: `<K as Kind>::Meta` cannot be flattened: it is not stored as an object that merges into its parent's
+  --> tests/ui/flatten/unbound.rs:51:15
+   |
+51 |         meta: K::Meta,
+   |               ^^^^^^^ flattened here
+   |
+   = help: the trait `AFlatten` is not implemented for `<K as Kind>::Meta`
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+
+error[E0277]: `Vec<T>` cannot be flattened: it is not stored as an object that merges into its parent's
+  --> tests/ui/flatten/unbound.rs:60:12
+   |
+60 |     items: Vec<T>,
+   |            ^^^^^^ flattened here
+   |
+   = help: the trait `AFlatten` is not implemented for `Vec<T>`
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+help: the following other types implement trait `AFlatten`
+  --> tests/ui/flatten/unbound.rs:29:1
+   |
+29 | impl<T: AFlatten> AFlatten for Boxed<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Boxed<T>`
+...
+32 | #[derive(AData)]
+   |          ^^^^^ `Envelope<T>`
+...
+56 | #[derive(AData)]
+   |          ^^^^^ `Listed<T>`
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)

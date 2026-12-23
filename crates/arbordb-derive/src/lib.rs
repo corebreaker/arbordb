@@ -30,6 +30,8 @@ use syn::{parse_macro_input, DeriveInput};
 /// companion. A struct also gets [`AFlatten`](../arbordb/data/trait.AFlatten.html),
 /// which `#[arbor(flatten)]` requires of the type of each field it flattens.
 ///
+/// The type may hold values of itself, through a list, a map or an option,
+/// in a field of its own or in a struct that it flattens.
 /// The definition may name the type itself as `Self`, in the type of a field or in a bound:
 /// its accessors read it as the type, rather than as themselves.
 /// It may declare any parameter, a lifetime included, which its accessors take after a lifetime of their own, `'__t`:

@@ -1,9 +1,18 @@
 //! Propagation of a type's generics and bounds onto the generated `AData` impl
 //! and accessor types.
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Ident, Span, TokenStream};
 use quote::{quote, ToTokens};
-use syn::{spanned::Spanned, parse_quote_spanned, GenericParam, Token, Type, WherePredicate, punctuated::Punctuated};
+use syn::{
+    ext::IdentExt,
+    spanned::Spanned,
+    parse_quote_spanned,
+    punctuated::Punctuated,
+    GenericParam,
+    Token,
+    Type,
+    WherePredicate,
+};
 
 /// A parsed `bound = "..."` predicate list (e.g. `T: AData, U: Clone`).
 pub(crate) type Bounds = Punctuated<WherePredicate, Token![,]>;
@@ -95,15 +104,24 @@ impl Generics {
         }
     }
 
-    /// The where-clause for the `AData` impl of a struct whose `#[arbor(flatten)]` fields have the types `flattened`:
-    /// [`adata_where`](Self::adata_where)'s predicates, and `AFlatten` on each of those types.
-    /// A field whose type is not stored as an object thus fails to compile, with an error pointing at that type;
-    /// one whose type involves a type parameter makes the impl require it of that parameter.
+    /// The where-clause for the impls of a type whose `#[arbor(flatten)]` fields have the types `flattened`:
+    /// [`adata_where`](Self::adata_where)'s predicates, and `AFlatten` on each of those types that is a type parameter,
+    /// so that the impls hold for the parameters that merge alone.
+    ///
+    /// It asks nothing about the other types, which the impls require to be `AFlatten` in their bodies
+    /// (`flatten::merge_checked`, `AFlatten::NAMES`), from what the bounds of the type say.
+    /// One may hold values of the type that flattens it, as the `History<Doc>` that a `Doc` flattens does,
+    /// and so ask for these very impls: a where-clause that asked about it would ask for itself, without end (E0275).
+    /// One that asks about the parameters alone never does, whatever leads back to the type:
+    /// it goes down into the arguments of the type, each of which is smaller than the type.
+    ///
+    /// An alias of a parameter, or a macro that writes one, is one of those other types:
+    /// the derive cannot tell what it stands for, so the bounds of the type must say that the parameter is `AFlatten`.
     pub(crate) fn adata_where_flattening<'a>(&self, flattened: impl IntoIterator<Item = &'a Type>) -> TokenStream {
         let mut generics = self.a_data.clone();
         let where_clause = generics.make_where_clause();
 
-        for ty in flattened {
+        for ty in flattened.into_iter().filter(|ty| self.is_type_param(ty)) {
             let last = end_span(ty);
 
             where_clause
@@ -114,6 +132,21 @@ impl Generics {
         let (_, _, where_clause) = generics.split_for_impl();
 
         quote! { #where_clause }
+    }
+
+    /// Whether `ty`, the type of a field, is a type parameter, written raw or not (`r#T`), in parentheses or not,
+    /// or in the group that a macro makes of a type it captured (`$ty:ty`).
+    fn is_type_param(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Group(group) => self.is_type_param(&group.elem),
+            Type::Paren(paren) => self.is_type_param(&paren.elem),
+            Type::Path(path) => {
+                let name = path.path.get_ident().map(Ident::unraw);
+
+                self.a_data.type_params().any(|param| name == Some(param.ident.unraw()))
+            }
+            _ => false,
+        }
     }
 
     /// Whether the type declares generic parameters: a lifetime, a type or a constant.
