@@ -432,6 +432,13 @@ Deferred to the end: the benchmark-comparison tool.
   A path or a type that an attribute gives (`default`, `with`, `from`) keeps its `Self` too,
   since the derive writes it in the impls of the type alone: name the type there first, to write it anywhere else.
   A `Self` that a macro writes on its own is left alone: a derive never sees what a macro expands to.
+- **The names that the derive adds beside those of a definition start with `__`.**
+  The lifetime of the accessors is `'__t`, as the type parameters of `store` and `load` are `__W` and `__R`:
+  a definition may declare a lifetime `'t`, or bind one (`for<'t>`), wherever the derive copies it,
+  the type of `into` included, and so may a macro there, whose names the derive never sees:
+  it could not pick a free name from the definition alone. A definition that takes a `__` name itself is left alone.
+  The accessors hold each lifetime and each type parameter of the type in their `__marker`,
+  since only their getters name them.
 - **`AData::store` takes the place of what it finds, but a struct writes into it.**
   A scalar, `None` and an enum replace the vnode at their path, and so do a list and a map:
   `ensure_container` keeps a container of their kind, with what it holds,

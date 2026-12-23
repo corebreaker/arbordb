@@ -29,6 +29,8 @@ use syn::{parse_macro_input, DeriveInput};
 ///
 /// The definition may name the type itself as `Self`, in the type of a field or in a bound:
 /// its accessors read it as the type, rather than as themselves.
+/// It may declare any parameter, a lifetime included, which its accessors take after a lifetime of their own, `'__t`:
+/// that name, as any other that starts with `__`, is left to the derive.
 #[proc_macro_derive(AData, attributes(arbor))]
 pub fn derive_adata(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

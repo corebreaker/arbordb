@@ -33,8 +33,8 @@ pub(crate) fn accessors(
         };
 
         quote! {
-            #vis fn #getter(&self) -> <#ty as ::arbordb::data::AData>::Ref<'t> {
-                <<#ty as ::arbordb::data::AData>::Ref<'t> as ::arbordb::data::ARef<'t>>::open(
+            #vis fn #getter(&self) -> <#ty as ::arbordb::data::AData>::Ref<'__t> {
+                <<#ty as ::arbordb::data::AData>::Ref<'__t> as ::arbordb::data::ARef<'__t>>::open(
                     ::std::sync::Arc::clone(&self.reader),
                     #base,
                 )
@@ -56,8 +56,8 @@ pub(crate) fn accessors(
         };
 
         quote! {
-            #vis fn #getter(&self) -> <#ty as ::arbordb::data::AData>::Mut<'t> {
-                <<#ty as ::arbordb::data::AData>::Mut<'t> as ::arbordb::data::AMut<'t>>::open(
+            #vis fn #getter(&self) -> <#ty as ::arbordb::data::AData>::Mut<'__t> {
+                <<#ty as ::arbordb::data::AData>::Mut<'__t> as ::arbordb::data::AMut<'__t>>::open(
                     ::std::sync::Arc::clone(&self.writer),
                     #base,
                 )
@@ -74,7 +74,7 @@ pub(crate) fn accessors(
     quote! {
         #[allow(dead_code)]
         #vis struct #ref_name #accessor_impl #accessor_where {
-            reader: ::std::sync::Arc<dyn ::arbordb::access::Reader + 't>,
+            reader: ::std::sync::Arc<dyn ::arbordb::access::Reader + '__t>,
             base:   ::arbordb::path::VPath,
             #phantom_field
         }
@@ -83,9 +83,9 @@ pub(crate) fn accessors(
             #(#ref_getters)*
         }
 
-        impl #accessor_impl ::arbordb::data::ARef<'t> for #ref_name #accessor_ty #accessor_where {
+        impl #accessor_impl ::arbordb::data::ARef<'__t> for #ref_name #accessor_ty #accessor_where {
             fn open(
-                reader: ::std::sync::Arc<dyn ::arbordb::access::Reader + 't>,
+                reader: ::std::sync::Arc<dyn ::arbordb::access::Reader + '__t>,
                 base: ::arbordb::path::VPath,
             ) -> Self {
                 Self {
@@ -104,7 +104,7 @@ pub(crate) fn accessors(
 
         #[allow(dead_code)]
         #vis struct #mut_name #accessor_impl #accessor_where {
-            writer: ::std::sync::Arc<dyn ::arbordb::access::Writer + 't>,
+            writer: ::std::sync::Arc<dyn ::arbordb::access::Writer + '__t>,
             base:   ::arbordb::path::VPath,
             #phantom_field
         }
@@ -113,9 +113,9 @@ pub(crate) fn accessors(
             #(#mut_getters)*
         }
 
-        impl #accessor_impl ::arbordb::data::AMut<'t> for #mut_name #accessor_ty #accessor_where {
+        impl #accessor_impl ::arbordb::data::AMut<'__t> for #mut_name #accessor_ty #accessor_where {
             fn open(
-                writer: ::std::sync::Arc<dyn ::arbordb::access::Writer + 't>,
+                writer: ::std::sync::Arc<dyn ::arbordb::access::Writer + '__t>,
                 base: ::arbordb::path::VPath,
             ) -> Self {
                 Self {

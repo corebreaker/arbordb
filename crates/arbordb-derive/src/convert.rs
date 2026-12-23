@@ -86,8 +86,8 @@ pub(crate) fn convert_impl(
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics ::arbordb::data::AData for #name #ty_generics #where_clause {
-            type Ref<'t> = <#into_ty as ::arbordb::data::AData>::Ref<'t>;
-            type Mut<'t> = <#into_ty as ::arbordb::data::AData>::Mut<'t>;
+            type Ref<'__t> = <#into_ty as ::arbordb::data::AData>::Ref<'__t>;
+            type Mut<'__t> = <#into_ty as ::arbordb::data::AData>::Mut<'__t>;
 
             const SCALAR: bool = <#into_ty as ::arbordb::data::AData>::SCALAR;
 

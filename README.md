@@ -179,6 +179,8 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 - **Enum representation:** external (default), `tag = "..."` (internal), `tag` + `content` (adjacent), `untagged`, 
   plus a variant `other` catch-all and `expecting = "..."`.
 - **Generics:** supported, with an optional `bound = "..."`.
+  A lifetime parameter is one of them: a type may borrow what it stores, and own what it loads,
+  through a field type of your own around a `Cow<'a, str>`.
 - **`Self`:** the type of a field, or a bound, one of `bound = "..."` included,
   may name the type being defined as `Self`, as Rust allows: `children: Vec<Self>`, `parent: Key<Self>`.
   It stands for that type everywhere, on the accessors too: `folder.parent().get()` reads a `Key<Folder>`.
