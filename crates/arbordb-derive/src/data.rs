@@ -109,8 +109,8 @@ pub(crate) fn a_data_impl(
     quote! {
         #[automatically_derived]
         impl #impl_generics ::arbordb::data::AData for #name #ty_generics #where_clause {
-            type Ref<'t> = #ref_name #accessor_ty;
-            type Mut<'t> = #mut_name #accessor_ty;
+            type Ref<'__t> = #ref_name #accessor_ty;
+            type Mut<'__t> = #mut_name #accessor_ty;
 
             const SCALAR: bool = false;
 

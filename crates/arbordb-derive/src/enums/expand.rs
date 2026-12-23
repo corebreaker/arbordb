@@ -94,8 +94,8 @@ pub(crate) fn expand_enum(
     let adata = quote! {
         #[automatically_derived]
         impl #impl_generics ::arbordb::data::AData for #name #ty_generics #where_clause {
-            type Ref<'t> = #ref_name #accessor_ty;
-            type Mut<'t> = #mut_name #accessor_ty;
+            type Ref<'__t> = #ref_name #accessor_ty;
+            type Mut<'__t> = #mut_name #accessor_ty;
 
             const SCALAR: bool = #scalar;
 
@@ -363,7 +363,7 @@ fn accessors(
     quote! {
         #[allow(dead_code)]
         #vis struct #ref_name #accessor_impl #accessor_where {
-            reader: ::std::sync::Arc<dyn ::arbordb::access::Reader + 't>,
+            reader: ::std::sync::Arc<dyn ::arbordb::access::Reader + '__t>,
             base:   ::arbordb::path::VPath,
             #phantom_field
         }
@@ -375,9 +375,9 @@ fn accessors(
             }
         }
 
-        impl #accessor_impl ::arbordb::data::ARef<'t> for #ref_name #accessor_ty #accessor_where {
+        impl #accessor_impl ::arbordb::data::ARef<'__t> for #ref_name #accessor_ty #accessor_where {
             fn open(
-                reader: ::std::sync::Arc<dyn ::arbordb::access::Reader + 't>,
+                reader: ::std::sync::Arc<dyn ::arbordb::access::Reader + '__t>,
                 base: ::arbordb::path::VPath,
             ) -> Self {
                 Self {
@@ -396,7 +396,7 @@ fn accessors(
 
         #[allow(dead_code)]
         #vis struct #mut_name #accessor_impl #accessor_where {
-            writer: ::std::sync::Arc<dyn ::arbordb::access::Writer + 't>,
+            writer: ::std::sync::Arc<dyn ::arbordb::access::Writer + '__t>,
             base:   ::arbordb::path::VPath,
             #phantom_field
         }
@@ -408,9 +408,9 @@ fn accessors(
             }
         }
 
-        impl #accessor_impl ::arbordb::data::AMut<'t> for #mut_name #accessor_ty #accessor_where {
+        impl #accessor_impl ::arbordb::data::AMut<'__t> for #mut_name #accessor_ty #accessor_where {
             fn open(
-                writer: ::std::sync::Arc<dyn ::arbordb::access::Writer + 't>,
+                writer: ::std::sync::Arc<dyn ::arbordb::access::Writer + '__t>,
                 base: ::arbordb::path::VPath,
             ) -> Self {
                 Self {

@@ -10,7 +10,7 @@ pub(crate) type Bounds = Punctuated<WherePredicate, Token![,]>;
 
 /// Pre-rendered generics fragments for the code generators. Built once per type
 /// by [`Generics::analyze`]; for a non-generic type every fragment is empty (bar
-/// the accessors' `'t`), so the generated code is unchanged.
+/// the accessors' `'__t`), so the generated code is unchanged.
 pub(crate) struct Generics {
     /// The impl generics for the `AData` impl on the original type (`<T>`).
     a_data_impl:    TokenStream,
@@ -18,15 +18,15 @@ pub(crate) struct Generics {
     a_data_ty:      TokenStream,
     /// The where-clause for the `AData` impl (`where T: AData`, or the custom bound).
     a_data_where:   TokenStream,
-    /// The accessor impl generics, including the extra `'t` (`<'t, T>`).
+    /// The accessor impl generics, including the extra `'__t` (`<'__t, T>`).
     accessor_impl:  TokenStream,
-    /// The accessor type generics (`<'t, T>`).
+    /// The accessor type generics (`<'__t, T>`).
     accessor_ty:    TokenStream,
     /// The accessor where-clause (identical to the `AData` one).
     accessor_where: TokenStream,
-    /// A trailing `__marker: PhantomData<…>,` field (empty without type params).
+    /// A trailing `__marker: PhantomData<…>,` field (empty without lifetime or type params).
     phantom_field:  TokenStream,
-    /// The matching `__marker: PhantomData,` initializer (empty without type params).
+    /// The matching `__marker: PhantomData,` initializer (empty without lifetime or type params).
     phantom_init:   TokenStream,
     /// The original type's generics with the `AData` bounds, kept to extend their where-clause.
     a_data:         syn::Generics,
@@ -58,21 +58,26 @@ impl Generics {
             }
         }
 
-        // Accessors carry an extra `'t` for the borrowed reader/writer.
+        // Accessors carry an extra `'__t` for the borrowed reader/writer.
+        // Named as the derive's type parameters are (`__W`), it leaves any other name to the definition,
+        // which may declare a `'t`, or bind one (`for<'t>`), and to a macro in it, whose names the derive never sees.
         let mut accessor = adata.clone();
-        accessor.params.insert(0, syn::parse_quote!('t));
+        accessor.params.insert(0, syn::parse_quote!('__t));
 
         let (adata_impl, adata_ty, adata_where) = adata.split_for_impl();
         let (accessor_impl, accessor_ty, accessor_where) = accessor.split_for_impl();
 
-        // Type parameters appear only in the accessors' getter return types, never
+        // Lifetime and type parameters appear only in the accessors' getter return types, never
         // their fields, so a `PhantomData` keeps each one "used" (avoids E0392).
+        let lifetimes: Vec<&syn::Lifetime> = generics.lifetimes().map(|param| &param.lifetime).collect();
         let type_params: Vec<&syn::Ident> = generics.type_params().map(|param| &param.ident).collect();
-        let (phantom_field, phantom_init) = if type_params.is_empty() {
+        let (phantom_field, phantom_init) = if lifetimes.is_empty() && type_params.is_empty() {
             (quote! {}, quote! {})
         } else {
             (
-                quote! { __marker: ::core::marker::PhantomData<fn() -> ( #(#type_params,)* )>, },
+                quote! {
+                    __marker: ::core::marker::PhantomData<fn() -> ( #(&#lifetimes (),)* #(#type_params,)* )>,
+                },
                 quote! { __marker: ::core::marker::PhantomData, },
             )
         };
@@ -133,12 +138,12 @@ impl Generics {
         &self.a_data_where
     }
 
-    /// The accessor impl generics, including the extra `'t` (`<'t, T>`).
+    /// The accessor impl generics, including the extra `'__t` (`<'__t, T>`).
     pub(crate) fn accessor_impl(&self) -> &TokenStream {
         &self.accessor_impl
     }
 
-    /// The accessor type generics (`<'t, T>`), used at the GAT reference and impl target.
+    /// The accessor type generics (`<'__t, T>`), used at the GAT reference and impl target.
     pub(crate) fn accessor_ty(&self) -> &TokenStream {
         &self.accessor_ty
     }
@@ -148,12 +153,12 @@ impl Generics {
         &self.accessor_where
     }
 
-    /// A trailing `__marker: PhantomData<…>,` field (empty without type params).
+    /// A trailing `__marker: PhantomData<…>,` field (empty without lifetime or type params).
     pub(crate) fn phantom_field(&self) -> &TokenStream {
         &self.phantom_field
     }
 
-    /// The matching `__marker: PhantomData,` initializer (empty without type params).
+    /// The matching `__marker: PhantomData,` initializer (empty without lifetime or type params).
     pub(crate) fn phantom_init(&self) -> &TokenStream {
         &self.phantom_init
     }
