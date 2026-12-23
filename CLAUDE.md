@@ -459,6 +459,9 @@ Deferred to the end: the benchmark-comparison tool.
   and that of a lint off by default other than `missing_docs`, which an `#[allow(...)]` on the type silences.
   So is a type that a `macro` of `decl_macro`, an unstable feature, writes with names of its caller, which fails
   to compile: a name of the derive's own resolves where the derive stands, in that macro.
+  And so is another deprecated type that an attribute of a deprecated one names, where both have one name
+  (`from = "v1::Config"`, on a deprecated `Config`), which nothing reports: `derived_everywhere` tells the type
+  by its name alone, which a derive cannot resolve.
 - **`AData::store` takes the place of what it finds, but a struct writes into it.**
   A scalar, `None` and an enum replace the vnode at their path, and so do a list and a map:
   `ensure_container` keeps a container of their kind, with what it holds,

@@ -293,11 +293,11 @@ fn size_of_one<T>() -> i64 {
 fn a_deprecated_type_may_name_itself() {
     use recursive::{Forest, Tree};
 
-    let leaf = |id: i64| Tree {
-        id,
-        size: 0,
-        named: Vec::new(),
-        whole: Vec::new(),
+    let leaf = |number: i64| Tree {
+        id:     number,
+        size:   0,
+        named:  Vec::new(),
+        whole:  Vec::new(),
         selves: Vec::new(),
     };
     let table = table_of(&Tree {

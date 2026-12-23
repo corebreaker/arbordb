@@ -65,6 +65,10 @@ fn at(ident: &Ident, span: Span) -> Ident {
 /// in its impls, and wherever the definition names the type itself, in the type of a field, in a bound
 /// or in the path that an attribute gives.
 /// The type is deprecated for its users, not for its definition.
+///
+/// A name does not tell what it resolves to: another type of that name, at another path, is taken for this one.
+/// Where the definition itself names it, in the type of a field or in a bound, a deprecated one is still reported;
+/// where an attribute alone does (`from = "v1::Config"`, on a deprecated `Config`), nothing reports it.
 pub(crate) fn derived_everywhere(code: TokenStream, name: &Ident) -> TokenStream {
     map_idents(code, &|ident| {
         if ident == *name {
