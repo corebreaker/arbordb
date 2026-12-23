@@ -192,6 +192,13 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   a deprecated one is reported there, unless the definition allows it.
 - **Flatten:** `flatten` merges the fields of a struct that the derive stores field by field into the parent's object.
   A field of any other type — a scalar, a list, an option, a map, an enum — fails to compile, as it is not `AFlatten`.
+  The struct may hold values of the type that flattens it, through a list, a map or an option:
+  a `Doc` may flatten a `History<Doc>`, which keeps the earlier states of the document in a `Vec<Doc>`.
+  A generic type may flatten its own parameter, which must then be `AFlatten` wherever the type is stored or loaded.
+  Any other type that depends on a parameter must be `AFlatten` by the bounds of the generic type alone,
+  those of its definition or of `bound = "..."`: a `History<T>` is, without one of your own;
+  a struct that flattens a `T` in turn needs `T: AFlatten`,
+  and an associated type `type Meta: AFlatten` in its trait, or else a bound `K::Meta: AFlatten`.
 - **Fields of enum variants:** a field of a struct variant takes the field attributes, `flatten` included,
   with the same effect as on a field of a struct, whatever the representation;
   `rename_all` renames the tags of the variants alone, as Serde's does.

@@ -21,9 +21,22 @@ pub(crate) fn flattened_types<'f>(fields: &'f [Field]) -> impl Iterator<Item = &
         .map(|field| field.ty())
 }
 
+/// The statement that has the `store` of a flattened field require its type, `ty`, to be `AFlatten`:
+/// a type that is not fails to compile, with an error pointing at it.
+/// The `store` asks it, rather than the where-clause of its impl: `ty` may ask for that impl in its turn,
+/// where it holds values of the type that flattens it ([`Generics::adata_where_flattening`]).
+pub(crate) fn merge_checked(ty: &Type) -> TokenStream {
+    let names = names_of(ty);
+
+    quote! {
+        let _ = #names;
+    }
+}
+
 /// Generates `impl AFlatten for Struct`: a struct stored field by field is an object,
 /// whose fields merge into the object of a struct that flattens it.
-/// It is bounded as the `AData` impl is, which requires `AFlatten` of the struct's own flattened fields.
+/// It is bounded as the `AData` impl is, and requires the types of the struct's own flattened fields to be `AFlatten`
+/// where it takes their names.
 ///
 /// It declares the names at which the struct stores its fields, and the aliases from which they load,
 /// those of its flattened fields' types included,
@@ -123,9 +136,9 @@ fn check_ident(index: usize) -> Ident {
     format_ident!("__ARBORDB_SHADOWING_CHECK_{index}")
 }
 
-/// The names that `ty`, the type of a flattened field, declares in its `AFlatten` impl.
-/// The path takes the span of the bound with which the impls of the derived type require `ty` to be `AFlatten`:
-/// a type that is not is then reported once, as the bound reports it.
+/// The names that `ty`, the type of a flattened field, declares in its `AFlatten` impl,
+/// a path that requires `ty` to be `AFlatten`, wherever the code of the derive holds it.
+/// It takes the span of the type, so that one that is not is reported there, once for all of these places.
 fn names_of(ty: &Type) -> TokenStream {
     quote_spanned! { end_span(ty) => <#ty as ::arbordb::data::AFlatten>::NAMES }
 }

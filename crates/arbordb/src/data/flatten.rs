@@ -26,6 +26,20 @@ use super::{AData, FieldNames};
 /// Only a breach that would replace the object, or clear it, is caught, and only by `store`:
 /// the in-memory writer that builds the value refuses a write that would replace a container an earlier write placed.
 ///
+/// The type of a `flatten` field may hold values of the type that flattens it, through a list, a map or an option:
+/// a `Doc` may flatten a `History<Doc>`, which keeps the earlier states of the document in a `Vec<Doc>`.
+///
+/// A generic type may flatten its own parameter, which must then be `AFlatten` wherever the type is stored or loaded.
+/// Any other type that depends on a parameter must be `AFlatten` by the bounds of the generic type alone,
+/// those of its definition or of `#[arbor(bound = "...")]`, or the definition fails to compile:
+///
+/// - A `History<T>` is so by the bound that the derive adds, `T: AData`.
+/// - A struct that flattens a `T` in turn needs `T: AFlatten`.
+/// - An associated type needs `type Meta: AFlatten` in its trait, or a bound `K::Meta: AFlatten`.
+///
+/// That last bound overflows the compiler where the associated type holds values of the type that flattens it:
+/// only its trait can say then that it is `AFlatten`.
+///
 /// The fields of a flattened struct share the object of its parent, which holds one vnode per name:
 /// two fields stored at one name would share a vnode, and `store` keep one of them, or merge them.
 /// So the derive implements this trait with the names at which the struct stores its fields,

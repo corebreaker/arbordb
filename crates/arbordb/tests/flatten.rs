@@ -8,7 +8,12 @@
 //! the in-memory writer that builds the value refuses to replace the object of the parent, and nothing is written.
 //! A field stored at the name of a field of a flattened struct fails to compile, as does an alias at such a name,
 //! on either side (`tests/shared_names.rs`).
-//! A struct variant flattens a struct as a struct does (`tests/variant_fields.rs`).
+//! A struct variant flattens a struct as a struct does (`tests/variant_fields.rs`),
+//! and either may flatten a struct that holds values of it (`tests/recursive_types.rs`).
+//!
+//! A generic type that flattens its parameter asks it to be `AFlatten` wherever the type is stored or loaded.
+//! Any other type that depends on a parameter must be `AFlatten` by the bounds of the type that flattens it,
+//! which the derive checks where the type is defined (`tests/ui/flatten/unbound.rs`).
 
 #![cfg(feature = "derive")]
 
@@ -62,6 +67,122 @@ struct Tagged<T> {
     tag:   String,
     #[arbor(flatten)]
     inner: T,
+}
+
+/// A struct that flattens a type parameter which a macro captured as a type.
+macro_rules! labeled {
+    ($name:ident, $inner:ty) => {
+        #[derive(AData, Debug, Clone, PartialEq)]
+        struct $name<T> {
+            label: String,
+            #[arbor(flatten)]
+            inner: $inner,
+        }
+    };
+}
+
+labeled!(Labeled, T);
+
+/// A struct that flattens its type parameter under a raw identifier, which names it as well.
+#[derive(AData, Debug, Clone, PartialEq)]
+struct Raw<T> {
+    label: String,
+    #[arbor(flatten)]
+    inner: r#T,
+}
+
+/// A struct that flattens its type parameter in parentheses.
+#[derive(AData, Debug, Clone, PartialEq)]
+#[allow(unused_parens)]
+struct Parenthesized<T> {
+    label: String,
+    #[arbor(flatten)]
+    inner: (T),
+}
+
+/// The type `$ty`, as a macro writes it.
+macro_rules! same {
+    ($ty:ty) => {
+        $ty
+    };
+}
+
+/// A struct that flattens a type which a macro writes.
+#[derive(AData, Debug, Clone, PartialEq)]
+struct Expanded {
+    label: String,
+    #[arbor(flatten)]
+    inner: same!(Meta),
+}
+
+/// A box around a `T`, written by hand, stored as the `T` is: it merges where the `T` does.
+#[derive(Debug, Clone, PartialEq)]
+struct Boxed<T>(Box<T>);
+
+impl<T: AData> AData for Boxed<T> {
+    type Mut<'t> = T::Mut<'t>;
+    type Ref<'t> = T::Ref<'t>;
+
+    fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+        self.0.store(writer, at)
+    }
+
+    fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
+        Ok(Self(Box::new(T::load(reader, at)?)))
+    }
+}
+
+impl<T: AFlatten> AFlatten for Boxed<T> {}
+
+/// A struct that flattens its parameter in a box, whose attribute says that the parameter merges.
+#[derive(AData, Debug, Clone, PartialEq)]
+#[arbor(bound = "T: AFlatten")]
+struct Envelope<T> {
+    id:    i64,
+    #[arbor(flatten)]
+    inner: Boxed<T>,
+}
+
+/// The type `T`, under another name.
+type Same<T> = T;
+
+/// A struct that flattens its parameter under another name, which the derive takes for another type.
+#[derive(AData, Debug, Clone, PartialEq)]
+#[arbor(bound = "T: AFlatten")]
+struct Aliased<T> {
+    id:    i64,
+    #[arbor(flatten)]
+    inner: Same<T>,
+}
+
+/// A struct that flattens another one which flattens its parameter, whose definition says that the parameter merges.
+#[derive(AData, Debug, Clone, PartialEq)]
+struct Parcel<T: AFlatten> {
+    id:    i64,
+    #[arbor(flatten)]
+    inner: Tagged<T>,
+}
+
+/// A kind of record, which chooses the struct that its records flatten.
+trait Kind {
+    type Meta: AFlatten;
+}
+
+/// A record that flattens the struct that its kind chooses, which the kind says to merge.
+#[derive(AData, Debug, Clone, PartialEq)]
+#[arbor(bound = "K: Kind")]
+struct Record<K: Kind> {
+    id:   i64,
+    #[arbor(flatten)]
+    meta: K::Meta,
+}
+
+/// The kind of record that flattens a `Meta`.
+#[derive(Debug, Clone, PartialEq)]
+struct Dated;
+
+impl Kind for Dated {
+    type Meta = Meta;
 }
 
 /// A hand-written type that claims to merge into the object of its parent, but stores its `T` as `T` is stored:
@@ -226,6 +347,92 @@ fn a_flattened_struct_may_flatten_another_and_a_type_parameter_may_be_flattened(
         ]))
     );
     assert_eq!(r.load::<Tagged<Meta>>("tagged").unwrap(), Some(tagged));
+}
+
+/// Stores `value` in a table of its own, loads it back, and returns the object that holds it.
+#[track_caller]
+fn stored<T: AData + std::fmt::Debug + PartialEq>(value: &T) -> Value {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let w = table.write().unwrap();
+
+    w.store("v", value).unwrap();
+    assert_eq!(w.load::<T>("v").unwrap().as_ref(), Some(value));
+
+    w.load_value("v").unwrap().unwrap()
+}
+
+/// The object that holds a `meta()` flattened beside the label `L`.
+fn labeled_meta() -> Value {
+    object([
+        ("author", text("Ann")),
+        ("created", Value::Leaf(Scalar::I64(100))),
+        ("label", text("L")),
+    ])
+}
+
+#[test]
+fn a_type_parameter_is_flattened_whether_captured_by_a_macro_written_raw_or_in_parentheses() {
+    let captured = Labeled {
+        label: String::from("L"),
+        inner: meta(),
+    };
+    let raw = Raw {
+        label: String::from("L"),
+        inner: meta(),
+    };
+    let parenthesized = Parenthesized {
+        label: String::from("L"),
+        inner: meta(),
+    };
+
+    assert_eq!(stored(&captured), labeled_meta());
+    assert_eq!(stored(&raw), labeled_meta());
+    assert_eq!(stored(&parenthesized), labeled_meta());
+}
+
+#[test]
+fn a_type_that_a_macro_writes_is_flattened() {
+    let expanded = Expanded {
+        label: String::from("L"),
+        inner: meta(),
+    };
+
+    assert_eq!(stored(&expanded), labeled_meta());
+}
+
+#[test]
+fn a_generic_type_flattens_a_type_that_depends_on_its_parameter_where_its_bounds_say_that_it_merges() {
+    let id = ("id", Value::Leaf(Scalar::I64(1)));
+    let author = ("author", text("Ann"));
+    let created = ("created", Value::Leaf(Scalar::I64(100)));
+
+    let envelope = Envelope {
+        id:    1,
+        inner: Boxed(Box::new(meta())),
+    };
+    let aliased = Aliased {
+        id:    1,
+        inner: meta(),
+    };
+    let parcel = Parcel {
+        id:    1,
+        inner: Tagged {
+            tag:   String::from("G"),
+            inner: meta(),
+        },
+    };
+    let record = Record::<Dated> {
+        id:   1,
+        meta: meta(),
+    };
+
+    let merged = object([author.clone(), created.clone(), id.clone()]);
+
+    assert_eq!(stored(&envelope), merged);
+    assert_eq!(stored(&aliased), merged);
+    assert_eq!(stored(&record), merged);
+    assert_eq!(stored(&parcel), object([author, created, id, ("tag", text("G"))]));
 }
 
 /// Stores at `v` a struct that flattens `Breaks(inner)` before its other field, then one that flattens it after,
