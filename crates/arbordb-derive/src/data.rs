@@ -29,13 +29,13 @@ pub(crate) fn a_data_impl(
     // Only in-shape fields are written; `skip_store_if` makes the write conditional,
     // and `store_with` / `with` replace the field type's `AData::store`.
     let stores = fields.iter().map(|field| {
-        let ident = field.ident();
+        let ident = field.used_ident();
 
         store_field(field, &quote! { &self.#ident }, &object)
     });
 
     let loads = fields.iter().map(|field| {
-        let ident = field.ident();
+        let ident = field.used_ident();
         let load = load_field(field, &object);
 
         quote! {
@@ -65,7 +65,7 @@ pub(crate) fn a_data_impl(
 
             let count = sorted.len();
             let pushes = sorted.iter().map(|field| {
-                let ident = field.ident();
+                let ident = field.used_ident();
                 let stored = field.name();
 
                 let emit = quote! {

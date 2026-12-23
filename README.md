@@ -184,6 +184,12 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 - **`Self`:** the type of a field, or a bound, one of `bound = "..."` included,
   may name the type being defined as `Self`, as Rust allows: `children: Vec<Self>`, `parent: Key<Self>`.
   It stands for that type everywhere, on the accessors too: `folder.parent().get()` reads a `Key<Folder>`.
+- **Lints:** the compiler and clippy report nothing by default about the code that the derive writes,
+  nor does `missing_docs`: a type marked `#[deprecated]` is reported to its users alone.
+  A lint that the definition allows — `#[allow(...)]` or `#[expect(...)]` on the type, a variant or a field —
+  is allowed on that code too.
+  An item that an attribute names (`default = "path"`, `from = "T"`) is one that the definition uses:
+  a deprecated one is reported there, unless the definition allows it.
 - **Flatten:** `flatten` merges the fields of a struct that the derive stores field by field into the parent's object.
   A field of any other type — a scalar, a list, an option, a map, an enum — fails to compile, as it is not `AFlatten`.
 - **Fields of enum variants:** a field of a struct variant takes the field attributes, `flatten` included,

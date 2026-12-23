@@ -3,6 +3,7 @@
 
 use crate::{
     attr::{ContainerAttrs, FieldAttrs, RenameRule},
+    derived_name::used,
     path_name,
     refusal,
 };
@@ -12,7 +13,7 @@ use syn::{ext::IdentExt, Data, DeriveInput, Fields, FieldsNamed, Ident, LitStr, 
 
 /// One named field of the derived struct, or of a struct variant of the derived enum.
 pub(crate) struct Field<'a> {
-    /// The field identifier (also the read getter name).
+    /// The field identifier.
     ident: &'a Ident,
     /// The field type.
     ty:    &'a Type,
@@ -24,9 +25,14 @@ pub(crate) struct Field<'a> {
 }
 
 impl<'a> Field<'a> {
-    /// The field identifier (also the read getter name).
+    /// The field identifier, as the definition writes it: a refusal names it, and points at it.
     pub(crate) fn ident(&self) -> &'a Ident {
         self.ident
+    }
+
+    /// The field identifier, as an expression or a pattern of the derive uses it ([`used`]).
+    pub(crate) fn used_ident(&self) -> Ident {
+        used(self.ident)
     }
 
     /// The field type.

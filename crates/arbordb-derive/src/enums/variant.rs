@@ -4,6 +4,7 @@
 
 use super::{element::Element, repr::EnumRepr, shape::Shape};
 use crate::{
+    derived_name::used,
     fields::Field,
     flatten::{alias_checks, flattened_types, shadowing_checks, tag_checks},
 };
@@ -59,9 +60,14 @@ impl<'a> VariantInfo<'a> {
         &self.aliases
     }
 
-    /// The variant identifier.
+    /// The variant identifier, as the definition writes it: a refusal names it, and points at it.
     pub(super) fn ident(&self) -> &Ident {
         &self.variant.ident
+    }
+
+    /// The variant identifier, as an expression or a pattern of the derive uses it ([`used`]).
+    pub(super) fn used_ident(&self) -> Ident {
+        used(&self.variant.ident)
     }
 
     /// Whether this is the `#[arbor(other)]` catch-all variant.

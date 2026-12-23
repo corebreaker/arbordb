@@ -12,6 +12,7 @@ use super::{
 
 use crate::{
     attr::{ContainerAttrs, VariantAttrs},
+    derived_name::{derived, derived_vis},
     enums::{repr::EnumRepr, store},
     flatten::{check_constants, names_checked},
     generics::Generics,
@@ -22,7 +23,7 @@ use crate::{
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{ext::IdentExt, DataEnum, DeriveInput, Error, Ident, LitStr, Result as SynResult, Variant};
+use syn::{ext::IdentExt, DataEnum, DeriveInput, Error, Ident, LitStr, Result as SynResult, Variant, Visibility};
 
 /// Expands `#[derive(AData)]` for an enum into its impl, accessors, and descriptor.
 pub(crate) fn expand_enum(
@@ -32,10 +33,12 @@ pub(crate) fn expand_enum(
     generics: &Generics,
 ) -> SynResult<TokenStream> {
     let name = &input.ident;
-    let vis = &input.vis;
-    let ref_name = format_ident!("Arbor{}", name);
-    let mut_name = format_ident!("Arbor{}Mut", name);
-    let desc_name = format_ident!("Arbor{}Desc", name);
+    let vis = &derived_vis(&input.vis);
+    let type_name = name.unraw().to_string();
+    let own_name = derived(name);
+    let ref_name = format_ident!("Arbor{}", own_name);
+    let mut_name = format_ident!("Arbor{}Mut", own_name);
+    let desc_name = format_ident!("Arbor{}Desc", own_name);
 
     let repr = EnumRepr::from_container(container, name)?;
 
@@ -84,7 +87,7 @@ pub(crate) fn expand_enum(
     let store_arms = variants.iter().map(|info| store::store_arm(info, &repr));
     let vacate = store::vacate();
     let store_prelude = repr.store_prelude();
-    let load_body = load_body(&variants, &repr, container, other_variant);
+    let load_body = load_body(&variants, &repr, container, other_variant.as_ref());
     let variant_names: Vec<String> = variants.iter().map(|info| info.tag().to_string()).collect();
 
     let impl_generics = generics.adata_impl();
@@ -125,8 +128,8 @@ pub(crate) fn expand_enum(
         }
     };
 
-    let accessors = accessors(input, &ref_name, &mut_name, &repr, generics);
-    let desc = desc_enum(vis, &desc_name, &name.unraw().to_string(), &variant_names);
+    let accessors = accessors(&type_name, vis, &ref_name, &mut_name, &repr, generics);
+    let desc = desc_enum(vis, &desc_name, &type_name, &variant_names);
 
     Ok(quote! {
         #adata
@@ -165,7 +168,7 @@ fn tags_refused(variant: &Variant, attrs: &VariantAttrs) -> Vec<Error> {
 
 /// Validates the `#[arbor(other)]` catch-all — at most one, unit, never untagged —
 /// and returns its identifier if present.
-fn other_variant<'a>(variants: &'a [VariantInfo<'a>], repr: &EnumRepr) -> SynResult<Option<&'a Ident>> {
+fn other_variant(variants: &[VariantInfo], repr: &EnumRepr) -> SynResult<Option<Ident>> {
     let mut others = variants.iter().filter(|info| info.other());
 
     match (others.next(), others.next()) {
@@ -195,7 +198,7 @@ fn other_variant<'a>(variants: &'a [VariantInfo<'a>], repr: &EnumRepr) -> SynRes
                 // no-coverage:stop
             }
 
-            Ok(Some(first.ident()))
+            Ok(Some(first.used_ident()))
         }
     }
 }
@@ -343,14 +346,15 @@ fn load_body(
 
 /// The minimal enum accessors: read and write cursors exposing only `variant()`
 /// (the active tag). The full payload is recomposed with `load::<E>`.
+/// Each is documented, as the accessors of a struct are.
 fn accessors(
-    input: &DeriveInput,
+    type_name: &str,
+    vis: &Visibility,
     ref_name: &Ident,
     mut_name: &Ident,
     repr: &EnumRepr,
     generics: &Generics,
 ) -> TokenStream {
-    let vis = &input.vis;
     let ref_variant = repr.variant_body(quote! { self.reader });
     let mut_variant = repr.variant_body(quote! { self.writer });
 
@@ -359,9 +363,11 @@ fn accessors(
     let accessor_where = generics.accessor_where();
     let phantom_field = generics.phantom_field();
     let phantom_init = generics.phantom_init();
+    let ref_doc = format!("The read accessor of `{type_name}`, which reads the tag of its active variant.");
+    let mut_doc = format!("The write accessor of `{type_name}`, which reads the tag of its active variant.");
 
     quote! {
-        #[allow(dead_code)]
+        #[doc = #ref_doc]
         #vis struct #ref_name #accessor_impl #accessor_where {
             reader: ::std::sync::Arc<dyn ::arbordb::access::Reader + '__t>,
             base:   ::arbordb::path::VPath,
@@ -394,7 +400,7 @@ fn accessors(
             }
         }
 
-        #[allow(dead_code)]
+        #[doc = #mut_doc]
         #vis struct #mut_name #accessor_impl #accessor_where {
             writer: ::std::sync::Arc<dyn ::arbordb::access::Writer + '__t>,
             base:   ::arbordb::path::VPath,

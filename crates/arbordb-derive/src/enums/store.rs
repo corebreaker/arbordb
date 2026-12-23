@@ -44,7 +44,7 @@ pub(super) fn vacate() -> TokenStream {
 
 /// The `match self` store arm for one variant.
 pub(super) fn store_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
-    let id = info.ident();
+    let id = info.used_ident();
     let tag = info.tag();
 
     match info.shape() {
@@ -57,8 +57,8 @@ pub(super) fn store_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
                 }
             }
         }
-        Shape::Tuple(elements) => tuple_store_arm(id, tag, elements, repr),
-        Shape::Named(fields) => named_store_arm(id, tag, fields, repr),
+        Shape::Tuple(elements) => tuple_store_arm(&id, tag, elements, repr),
+        Shape::Named(fields) => named_store_arm(&id, tag, fields, repr),
     }
 }
 
@@ -117,7 +117,7 @@ fn named_store_arm(id: &Ident, tag: &str, fields: &[Field], repr: &EnumRepr) -> 
         .enumerate()
         .filter(|(_, field)| field.attrs().in_shape())
         .map(|(index, field)| {
-            let ident = field.ident();
+            let ident = field.used_ident();
             let bind = binding(index);
 
             quote! { #ident: #bind }
