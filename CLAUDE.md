@@ -424,6 +424,14 @@ Deferred to the end: the benchmark-comparison tool.
   whose constants its `store` and `load` evaluate once its parameters are known (`cargo build`, not `cargo check`).
   A hand-written impl declares no name: only the builder's refusals catch a field it shadows,
   and two containers of one kind merge there.
+- **The derive never copies a `Self` out of the impls of the type.**
+  `expand` first puts the name of the type, with its parameters, in place of each `Self` of the types of the fields
+  and of the bounds, those of `bound` included (`self_type::name_self`), before anything else reads the definition:
+  on an accessor, `Self` would be the accessor, and in a free constant, no type.
+  An item declared in a constant, in the type of a field, keeps its own `Self`.
+  A path or a type that an attribute gives (`default`, `with`, `from`) keeps its `Self` too,
+  since the derive writes it in the impls of the type alone: name the type there first, to write it anywhere else.
+  A `Self` that a macro writes on its own is left alone: a derive never sees what a macro expands to.
 - **`AData::store` takes the place of what it finds, but a struct writes into it.**
   A scalar, `None` and an enum replace the vnode at their path, and so do a list and a map:
   `ensure_container` keeps a container of their kind, with what it holds,

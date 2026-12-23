@@ -1,0 +1,48 @@
+error[E0277]: the trait bound `Folder: Labeled` is not satisfied
+  --> tests/ui/self_types/bound.rs:21:10
+   |
+21 | #[derive(AData)]
+   |          ^^^^^ unsatisfied trait bound
+   |
+help: the trait `Labeled` is not implemented for `Folder`
+  --> tests/ui/self_types/bound.rs:22:1
+   |
+22 | struct Folder {
+   | ^^^^^^^^^^^^^
+help: this trait has no implementations, consider adding one
+  --> tests/ui/self_types/bound.rs:9:1
+   |
+ 9 | trait Labeled {}
+   | ^^^^^^^^^^^^^
+note: required for `Label<Folder>` to implement `AData`
+  --> tests/ui/self_types/bound.rs:14:8
+   |
+13 | #[arbor(bound = "T: Labeled")]
+   |                 ------------ unsatisfied trait bound
+14 | struct Label<T> {
+   |        ^^^^^^^^
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Folder: Labeled` is not satisfied
+  --> tests/ui/self_types/bound.rs:23:12
+   |
+23 |     label: Label<Self>,
+   |            ^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Labeled` is not implemented for `Folder`
+  --> tests/ui/self_types/bound.rs:22:1
+   |
+22 | struct Folder {
+   | ^^^^^^^^^^^^^
+help: this trait has no implementations, consider adding one
+  --> tests/ui/self_types/bound.rs:9:1
+   |
+ 9 | trait Labeled {}
+   | ^^^^^^^^^^^^^
+note: required for `Label<Folder>` to implement `AData`
+  --> tests/ui/self_types/bound.rs:14:8
+   |
+13 | #[arbor(bound = "T: Labeled")]
+   |                 ------------ unsatisfied trait bound
+14 | struct Label<T> {
+   |        ^^^^^^^^

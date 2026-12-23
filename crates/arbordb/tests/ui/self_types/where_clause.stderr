@@ -1,0 +1,16 @@
+error[E0277]: the trait bound `Footer: Listed` is not satisfied
+  --> tests/ui/self_types/where_clause.rs:13:5
+   |
+13 |     Self: Listed, {
+   |     ^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Listed` is not implemented for `Footer`
+  --> tests/ui/self_types/where_clause.rs:11:1
+   |
+11 | struct Footer
+   | ^^^^^^^^^^^^^
+help: this trait has no implementations, consider adding one
+  --> tests/ui/self_types/where_clause.rs:7:1
+   |
+ 7 | trait Listed {}
+   | ^^^^^^^^^^^^

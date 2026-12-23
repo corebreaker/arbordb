@@ -179,6 +179,9 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 - **Enum representation:** external (default), `tag = "..."` (internal), `tag` + `content` (adjacent), `untagged`, 
   plus a variant `other` catch-all and `expecting = "..."`.
 - **Generics:** supported, with an optional `bound = "..."`.
+- **`Self`:** the type of a field, or a bound, one of `bound = "..."` included,
+  may name the type being defined as `Self`, as Rust allows: `children: Vec<Self>`, `parent: Key<Self>`.
+  It stands for that type everywhere, on the accessors too: `folder.parent().get()` reads a `Key<Folder>`.
 - **Flatten:** `flatten` merges the fields of a struct that the derive stores field by field into the parent's object.
   A field of any other type — a scalar, a list, an option, a map, an enum — fails to compile, as it is not `AFlatten`.
 - **Fields of enum variants:** a field of a struct variant takes the field attributes, `flatten` included,

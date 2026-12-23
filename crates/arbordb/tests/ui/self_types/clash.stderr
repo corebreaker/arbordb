@@ -1,0 +1,11 @@
+error[E0080]: evaluation panicked: field `created_by` is stored at the name "created_by", as a field of the flattened field `audit` is: a value holds one vnode per name
+  --> tests/ui/self_types/clash.rs:20:5
+   |
+20 |     created_by: String,
+   |     ^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `created_by` is stored at the name "created_by", as a field of the flattened field `audit` is: a value holds one vnode per name
+  --> tests/ui/self_types/clash.rs:29:9
+   |
+29 |         created_by: String,
+   |         ^^^^^^^^^^ evaluation of `_` failed here
