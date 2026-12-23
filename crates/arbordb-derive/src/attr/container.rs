@@ -188,6 +188,12 @@ impl ContainerAttrs {
         self.bound.as_ref()
     }
 
+    /// The custom `bound` predicates, for the derive to name the type in place of each `Self`
+    /// (`self_type::name_self`).
+    pub(crate) fn bound_mut(&mut self) -> Option<&mut Bounds> {
+        self.bound.as_mut()
+    }
+
     /// The `index(...)` declarations on this type.
     pub(crate) fn indexes(&self) -> &[IndexAttr] {
         &self.indexes

@@ -2,7 +2,19 @@
 //! assemble a struct's `AData` impl, accessors, descriptor, `AFlatten` and `AIndexed` impls.
 //! Enums are handed off to [`enums`]; delegated conversions to [`convert`].
 
-use crate::{attr::ContainerAttrs, generics::Generics, accessors, convert, data, desc, enums, fields, flatten, index};
+use crate::{
+    attr::ContainerAttrs,
+    generics::Generics,
+    self_type::name_self,
+    accessors,
+    convert,
+    data,
+    desc,
+    enums,
+    fields,
+    flatten,
+    index,
+};
 use quote::format_ident;
 use syn::{ext::IdentExt, Data, DeriveInput, Result as SynResult};
 
@@ -10,17 +22,21 @@ use syn::{ext::IdentExt, Data, DeriveInput, Result as SynResult};
 /// A type stored as another one (`from` / `into` / `try_from`) goes to the delegated conversion, whatever its shape;
 /// any other goes to the expansion of a struct or of an enum, and a union is rejected.
 /// Generics are supported via [`Generics`].
-pub(super) fn expand(input: &DeriveInput) -> SynResult<proc_macro2::TokenStream> {
-    let container = ContainerAttrs::parse(&input.attrs)?;
+/// Each of them reads a definition where the name of the type stands for each `Self` ([`name_self`]),
+/// so that it may copy the type of a field, or a bound, out of the impls of the type.
+pub(super) fn expand(mut input: DeriveInput) -> SynResult<proc_macro2::TokenStream> {
+    let mut container = ContainerAttrs::parse(&input.attrs)?;
+    name_self(&mut input, container.bound_mut());
+
     let generics = Generics::analyze(&input.generics, container.bound());
 
     // `from`/`into`/`try_from` store the value AS a target type, bypassing shredding.
     if container.delegates() {
-        return convert::convert_impl(input, &container, &generics);
+        return convert::convert_impl(&input, &container, &generics);
     }
 
     match &input.data {
-        Data::Struct(_) => expand_struct(input, &container, &generics),
+        Data::Struct(_) => expand_struct(&input, &container, &generics),
         Data::Enum(data) => {
             // Index columns name a struct's fields; an enum exposes none.
             if let Some(index) = container.indexes().first() {
@@ -32,7 +48,7 @@ pub(super) fn expand(input: &DeriveInput) -> SynResult<proc_macro2::TokenStream>
                 // no-coverage:stop
             }
 
-            enums::expand_enum(input, data, &container, &generics)
+            enums::expand_enum(&input, data, &container, &generics)
         }
         // no-coverage:start — a union never reaches the value model (invalid input never compiles)
         Data::Union(_) => Err(syn::Error::new_spanned(

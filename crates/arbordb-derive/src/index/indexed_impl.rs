@@ -6,7 +6,7 @@ use crate::{
     index::{column_spec::ColumnSpec, IndexAttr},
     refusal,
 };
-use proc_macro2::{Group, TokenStream, TokenTree};
+use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::{ext::IdentExt, Error, Ident, Result as SynResult};
 
@@ -33,7 +33,7 @@ pub(crate) fn indexed_impl(
     distinct_columns(indexes)?;
 
     let checks = scalar_checks(fields, indexes);
-    let constants = check_constants(&checks, name, generics);
+    let constants = check_constants(&checks, generics);
     let checked = columns_checked(&checks, generics);
 
     let defs = indexes.iter().map(|index| {
@@ -125,16 +125,13 @@ fn scalar_checks(fields: &[Field], indexes: &[IndexAttr]) -> Vec<TokenStream> {
 
 /// The constants that hold `checks`, the assertions of [`scalar_checks`], each in a constant of its own,
 /// so that each refused column is reported, where a constant that held them all would stop at the first.
-/// A struct that is not generic has them in free constants, evaluated at once, `cargo check` included,
-/// where its name, `name`, stands for each `Self` that the type of a field holds ([`self_named`]).
+/// A struct that is not generic has them in free constants, evaluated at once, `cargo check` included.
 /// A constant outside the impls cannot name the types of a generic struct's fields:
 /// such a struct has none, and its `index_defs` evaluates the assertions instead ([`columns_checked`]).
-fn check_constants(checks: &[TokenStream], name: &Ident, generics: &Generics) -> TokenStream {
+fn check_constants(checks: &[TokenStream], generics: &Generics) -> TokenStream {
     if generics.is_generic() {
         return quote! {};
     }
-
-    let checks = checks.iter().map(|check| self_named(check.clone(), name));
 
     quote! {
         #(
@@ -143,31 +140,6 @@ fn check_constants(checks: &[TokenStream], name: &Ident, generics: &Generics) ->
             };
         )*
     }
-}
-
-/// `tokens`, an assertion of the struct `name`, which is not generic, with `name` in place of each `Self` in them,
-/// at any depth: the type of a field may name the struct as `Self` (a key of its parent, say),
-/// which a free constant, outside the impls of the struct, cannot.
-/// Each `name` takes the span of the `Self` it replaces, and each group its own, so that an error points there.
-fn self_named(tokens: TokenStream, name: &Ident) -> TokenStream {
-    tokens
-        .into_iter()
-        .map(|token| match token {
-            TokenTree::Group(group) => {
-                let mut named = Group::new(group.delimiter(), self_named(group.stream(), name));
-                named.set_span(group.span());
-
-                TokenTree::Group(named)
-            }
-            TokenTree::Ident(ident) if ident == "Self" => {
-                let mut named = name.clone();
-                named.set_span(ident.span());
-
-                TokenTree::Ident(named)
-            }
-            token => token,
-        })
-        .collect()
 }
 
 /// The statements that have the `index_defs` of a generic struct evaluate `checks` ([`scalar_checks`]),

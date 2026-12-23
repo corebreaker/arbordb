@@ -17,6 +17,7 @@ mod generics;
 mod index;
 mod path_name;
 mod refusal;
+mod self_type;
 
 use proc_macro::TokenStream;
 use syn::{parse_macro_input, DeriveInput};
@@ -25,11 +26,14 @@ use syn::{parse_macro_input, DeriveInput};
 /// generating its `ArborXxx` / `ArborXxxMut` accessors and an `ArborXxxDesc`
 /// companion. A struct also gets [`AFlatten`](../arbordb/data/trait.AFlatten.html),
 /// which `#[arbor(flatten)]` requires of the type of each field it flattens.
+///
+/// The definition may name the type itself as `Self`, in the type of a field or in a bound:
+/// its accessors read it as the type, rather than as themselves.
 #[proc_macro_derive(AData, attributes(arbor))]
 pub fn derive_adata(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
 
-    expand::expand(&input)
+    expand::expand(input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
