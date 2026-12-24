@@ -9,11 +9,12 @@
 use super::{repr::EnumRepr, tagging::Tagging, variant::binding};
 use crate::{
     attr::{table::FieldSite, FieldAttrs},
+    field_code::{load_value, store_unless, store_value},
     refusal,
 };
 
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{quote, ToTokens};
 use syn::{Error, FieldsUnnamed, Ident, Result as SynResult, Type};
 
 /// One element of a tuple variant, with its `#[arbor(...)]` attributes parsed.
@@ -70,26 +71,11 @@ impl<'a> Element<'a> {
             return quote! {};
         };
 
-        let bind = self.binding();
+        let value = self.binding().into_token_stream();
         let path = repr.element_path(newtype, position);
+        let store = store_value(self.ty, self.attrs.store_fn().as_ref(), &value, &path);
 
-        let store = match self.attrs.store_fn() {
-            Some(store_fn) => quote! {
-                #store_fn(#bind, writer, #path)?;
-            },
-            None => quote! {
-                ::arbordb::data::AData::store(#bind, writer, #path)?;
-            },
-        };
-
-        match self.attrs.skip_store_if() {
-            Some(predicate) => quote! {
-                if !#predicate(#bind) {
-                    #store
-                }
-            },
-            None => store,
-        }
+        store_unless(self.attrs.skip_store_if(), &value, store)
     }
 
     /// The expression of the element's value, loaded from its position in the payload at `__payload`
@@ -99,28 +85,23 @@ impl<'a> Element<'a> {
     /// `load_with` / `with` replace the type's `AData::load`.
     pub(super) fn load(&self, repr: &EnumRepr, newtype: bool) -> TokenStream {
         let Some(position) = self.position.filter(|_| self.attrs.loads_from_node()) else {
-            return self.attrs.default_expr();
+            return self.attrs.default_expr(self.ty);
         };
 
-        let ty = self.ty;
         let path = repr.element_path(newtype, position);
-
-        let load = match self.attrs.load_fn() {
-            Some(load_fn) => quote! { #load_fn(reader, #path)? },
-            None => quote! { <#ty as ::arbordb::data::AData>::load(reader, #path)? },
-        };
+        let load = load_value(self.ty, self.attrs.load_fn().as_ref(), &path);
 
         if self.attrs.field_default().is_none() {
             return load;
         }
 
-        let default = self.attrs.default_expr();
+        let default = self.attrs.default_expr(self.ty);
 
         quote! {
-            if ::arbordb::access::Reader::exists_at(reader, #path)? {
-                #load
-            } else {
+            if !::arbordb::access::Reader::exists_at(__reader, #path)? {
                 #default
+            } else {
+                #load
             }
         }
     }

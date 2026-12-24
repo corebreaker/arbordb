@@ -5,14 +5,17 @@ use super::{
     given::Given,
     keys::Keys,
     table::{unused_on_field, FieldSite},
-    text::text,
+    text::{path, text},
 };
 
-use crate::refusal;
+use crate::{
+    place::{on, on_type, over_type},
+    refusal,
+};
 
 use proc_macro2::TokenStream;
-use quote::quote;
-use syn::{meta::ParseNestedMeta, parse_quote, Attribute, LitStr, Path, Result as SynResult, Token};
+use quote::{quote, quote_spanned};
+use syn::{meta::ParseNestedMeta, parse_quote_spanned, Attribute, LitStr, Path, Type, Result as SynResult, Token};
 
 /// A key of the `#[arbor(...)]` of a field, or of an element of a tuple variant.
 /// The table tells the fields that read it (`table::unused_on_field`).
@@ -128,17 +131,17 @@ impl FieldAttrs {
                     FieldKey::Skip => out.skip = true,
                     FieldKey::SkipStore => out.skip_store = true,
                     FieldKey::SkipLoad => out.skip_load = true,
-                    FieldKey::SkipStoreIf => out.skip_store_if = Some(text(&meta)?.parse()?),
+                    FieldKey::SkipStoreIf => out.skip_store_if = Some(path(&meta)?),
                     FieldKey::Default => {
                         out.field_default = Some(if meta.input.peek(Token![=]) {
-                            FieldDefault::Path(text(&meta)?.parse()?)
+                            FieldDefault::Path(path(&meta)?)
                         } else {
                             FieldDefault::Trait
                         });
                     }
-                    FieldKey::StoreWith => out.store_with = Some(text(&meta)?.parse()?),
-                    FieldKey::LoadWith => out.load_with = Some(text(&meta)?.parse()?),
-                    FieldKey::With => out.with = Some(text(&meta)?.parse()?),
+                    FieldKey::StoreWith => out.store_with = Some(path(&meta)?),
+                    FieldKey::LoadWith => out.load_with = Some(path(&meta)?),
+                    FieldKey::With => out.with = Some(path(&meta)?),
                     FieldKey::Flatten => out.flatten = true,
                 }
 
@@ -206,12 +209,21 @@ impl FieldAttrs {
         self.unloaded_by().is_none()
     }
 
-    /// The default-value expression: `path()` for `default = "path"`, else
+    /// The default-value expression of the field, whose type is `ty`: `path()` for `default = "path"`, else
     /// `Default::default()` (for `default`, `skip`, `skip_store`, or `skip_load`).
-    pub(crate) fn default_expr(&self) -> TokenStream {
+    /// An error about it points at the path, or at the type.
+    ///
+    /// It stands where a value of the type is asked for, and before the load of the field where it stands in for it:
+    /// the compiler then tells a default of another type by the two types,
+    /// where it would tell one that came second as an arm that the first does not match.
+    pub(crate) fn default_expr(&self, ty: &Type) -> TokenStream {
         match &self.field_default {
-            Some(FieldDefault::Path(path)) => quote! { #path() },
-            _ => quote! { ::core::default::Default::default() },
+            Some(FieldDefault::Path(path)) => quote_spanned! { on(path) => #path() },
+            _ => {
+                let default = over_type(quote! { ::core::default::Default::default }, ty);
+
+                quote_spanned! { on_type(ty) => #default() }
+            }
         }
     }
 
@@ -226,7 +238,9 @@ impl FieldAttrs {
             return Some(path.clone());
         }
 
-        self.with.as_ref().map(|module| parse_quote! { #module::store })
+        self.with
+            .as_ref()
+            .map(|module| parse_quote_spanned! { on(module) => #module::store })
     }
 
     /// The custom load function: `load_with`, else `with`'s `::load`, else none.
@@ -235,7 +249,9 @@ impl FieldAttrs {
             return Some(path.clone());
         }
 
-        self.with.as_ref().map(|module| parse_quote! { #module::load })
+        self.with
+            .as_ref()
+            .map(|module| parse_quote_spanned! { on(module) => #module::load })
     }
 
     /// Whether the field is flattened into the parent's vnode (stored and loaded at

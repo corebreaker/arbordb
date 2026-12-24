@@ -1,18 +1,11 @@
 //! Propagation of a type's generics and bounds onto the generated `AData` impl
 //! and accessor types.
 
-use proc_macro2::{Ident, Span, TokenStream};
-use quote::{quote, ToTokens};
-use syn::{
-    ext::IdentExt,
-    spanned::Spanned,
-    parse_quote_spanned,
-    punctuated::Punctuated,
-    GenericParam,
-    Token,
-    Type,
-    WherePredicate,
-};
+use crate::place::end_span;
+
+use proc_macro2::{Ident, TokenStream};
+use quote::quote;
+use syn::{ext::IdentExt, parse_quote_spanned, punctuated::Punctuated, GenericParam, Token, Type, WherePredicate};
 
 /// A parsed `bound = "..."` predicate list (e.g. `T: AData, U: Clone`).
 pub(crate) type Bounds = Punctuated<WherePredicate, Token![,]>;
@@ -45,8 +38,19 @@ impl Generics {
     /// Builds the fragments from a type's declared generics, applying either the
     /// custom `bound` predicates (which replace the synthesized bounds) or the
     /// default `T: AData` on every type parameter.
+    ///
+    /// The parameters lose their attributes, which are for the definition alone: the helper attribute of another derive
+    /// means nothing on an impl. Those that allow a lint are allowed on all of the code (`allowed_lints`).
     pub(crate) fn analyze(generics: &syn::Generics, bound: Option<&Bounds>) -> Self {
         let mut adata = generics.clone();
+
+        for param in &mut adata.params {
+            match param {
+                GenericParam::Lifetime(param) => param.attrs.clear(),
+                GenericParam::Type(param) => param.attrs.clear(),
+                GenericParam::Const(param) => param.attrs.clear(),
+            }
+        }
 
         {
             let where_clause = adata.make_where_clause();
@@ -73,11 +77,13 @@ impl Generics {
         let mut accessor = adata.clone();
         accessor.params.insert(0, syn::parse_quote!('__t));
 
-        let (adata_impl, adata_ty, adata_where) = adata.split_for_impl();
-        let (accessor_impl, accessor_ty, accessor_where) = accessor.split_for_impl();
+        let (adata_impl, _, adata_where) = adata.split_for_impl();
+        let (accessor_impl, _, accessor_where) = accessor.split_for_impl();
+        let (adata_ty, accessor_ty) = (arguments(&adata), arguments(&accessor));
 
         // Lifetime and type parameters appear only in the accessors' getter return types, never
         // their fields, so a `PhantomData` keeps each one "used" (avoids E0392).
+        // Each type has one of its own there, since several may be `?Sized`, and a tuple holds one such type at most.
         let lifetimes: Vec<&syn::Lifetime> = generics.lifetimes().map(|param| &param.lifetime).collect();
         let type_params: Vec<&syn::Ident> = generics.type_params().map(|param| &param.ident).collect();
         let (phantom_field, phantom_init) = if lifetimes.is_empty() && type_params.is_empty() {
@@ -85,7 +91,9 @@ impl Generics {
         } else {
             (
                 quote! {
-                    __marker: ::core::marker::PhantomData<fn() -> ( #(&#lifetimes (),)* #(#type_params,)* )>,
+                    __marker: ::core::marker::PhantomData<
+                        fn() -> ( #(&#lifetimes (),)* #(::core::marker::PhantomData<#type_params>,)* )
+                    >,
                 },
                 quote! { __marker: ::core::marker::PhantomData, },
             )
@@ -93,10 +101,10 @@ impl Generics {
 
         Self {
             a_data_impl: quote! { #adata_impl },
-            a_data_ty: quote! { #adata_ty },
+            a_data_ty: adata_ty,
             a_data_where: quote! { #adata_where },
             accessor_impl: quote! { #accessor_impl },
-            accessor_ty: quote! { #accessor_ty },
+            accessor_ty,
             accessor_where: quote! { #accessor_where },
             phantom_field,
             phantom_init,
@@ -202,11 +210,58 @@ impl Generics {
     }
 }
 
-/// The span of the last token of `ty`, which a bound or a path that names `ty` takes,
-/// so that an error about the type underlines the whole type, as the same error from either does.
-pub(crate) fn end_span(ty: &Type) -> Span {
-    ty.to_token_stream()
-        .into_iter()
-        .last()
-        .map_or_else(|| ty.span(), |token| token.span())
+/// The arguments that give the parameters of `generics` to the type that declares them (`<'a, T, { N }>`),
+/// or nothing for a type that declares none.
+/// A constant stands in a block, where a name is that of a value:
+/// on its own, the compiler would take it for that of a type of its module, if one has it.
+pub(crate) fn arguments(generics: &syn::Generics) -> TokenStream {
+    if generics.params.is_empty() {
+        return quote! {};
+    }
+
+    // Between the brackets of the definition, so that an error about the type underlines it there.
+    let (open, close) = (
+        generics.lt_token.unwrap_or_default(),
+        generics.gt_token.unwrap_or_default(),
+    );
+    let arguments = generics.params.iter().map(|param| match param {
+        GenericParam::Lifetime(param) => {
+            let lifetime = &param.lifetime;
+
+            quote! { #lifetime }
+        }
+        GenericParam::Type(param) => {
+            let ident = &param.ident;
+
+            quote! { #ident }
+        }
+        GenericParam::Const(param) => {
+            let ident = &param.ident;
+
+            quote! { { #ident } }
+        }
+    });
+
+    quote! { #open #(#arguments),* #close }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::parse_quote;
+
+    #[test]
+    fn the_impls_leave_the_attributes_of_a_parameter_to_the_definition() {
+        // Those of another derive, which means nothing out of the definition that it reads.
+        let declared = parse_quote! { <#[of_another] 'a, #[of_another] T, #[of_another] const N: usize> };
+        let generics = Generics::analyze(&declared, None);
+
+        assert_eq!(generics.adata_impl().to_string(), "< 'a , T , const N : usize >");
+        assert_eq!(
+            generics.accessor_impl().to_string(),
+            "< '__t , 'a , T , const N : usize >"
+        );
+        assert_eq!(generics.adata_ty().to_string(), "< 'a , T , { N } >");
+        assert_eq!(generics.accessor_ty().to_string(), "< '__t , 'a , T , { N } >");
+    }
 }

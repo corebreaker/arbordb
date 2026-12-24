@@ -10,7 +10,10 @@
 //! The paths that the attributes give (`default = "Self::new"`), and the types of `from`, `into` and `try_from`,
 //! keep theirs: the derive writes them in the impls of the type alone.
 
-use crate::{generics::Bounds, tokens::map_idents};
+use crate::{
+    generics::{arguments, Bounds},
+    tokens::map_idents,
+};
 use proc_macro2::{Span, TokenStream};
 use quote::{quote, ToTokens};
 use syn::{
@@ -28,11 +31,13 @@ use std::mem;
 /// in the types of its fields, in the bounds that it declares, and in `bound`, those that its attribute gives.
 pub(crate) fn name_self(input: &mut DeriveInput, bound: Option<&mut Bounds>) {
     let ident = &input.ident;
-    let (_, parameters, _) = input.generics.split_for_impl();
-    let parameters = parameters.as_turbofish();
+    let name = match arguments(&input.generics) {
+        arguments if arguments.is_empty() => quote! { #ident },
+        arguments => quote! { #ident :: #arguments },
+    };
 
     let mut naming = Naming {
-        name: quote! { #ident #parameters },
+        name,
     };
 
     naming.visit_generics_mut(&mut input.generics);

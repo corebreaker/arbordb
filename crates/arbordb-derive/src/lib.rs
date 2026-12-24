@@ -6,6 +6,9 @@
 mod accessors;
 mod allowed_lints;
 mod attr;
+#[cfg(test)]
+mod bare_names;
+mod companions;
 mod convert;
 mod data;
 mod derived_name;
@@ -17,25 +20,40 @@ mod fields;
 mod flatten;
 mod generics;
 mod index;
+mod packed;
+mod parameters;
 mod path_name;
+mod place;
 mod refusal;
 mod self_type;
 mod tokens;
+mod vpath;
 
 use proc_macro::TokenStream;
-use syn::{parse_macro_input, DeriveInput};
 
 /// Derives [`AData`](../arbordb/data/trait.AData.html) for a struct or enum,
 /// generating its `ArborXxx` / `ArborXxxMut` accessors and an `ArborXxxDesc`
 /// companion. A struct also gets [`AFlatten`](../arbordb/data/trait.AFlatten.html),
 /// which `#[arbor(flatten)]` requires of the type of each field it flattens.
 ///
+/// An enum may have no variant: it then has no value to store, and no value loads as one.
+/// A struct may be `#[repr(packed)]`: each field that it stores is then copied first, and must be `Copy`,
+/// as the derives of the standard library have it.
+///
 /// The type may hold values of itself, through a list, a map or an option,
 /// in a field of its own or in a struct that it flattens.
 /// The definition may name the type itself as `Self`, in the type of a field or in a bound:
 /// its accessors read it as the type, rather than as themselves.
-/// It may declare any parameter, a lifetime included, which its accessors take after a lifetime of their own, `'__t`:
-/// that name, as any other that starts with `__`, is left to the derive.
+/// It may declare any parameter, a lifetime included, which its accessors take after a lifetime of their own, `'__t`,
+/// but a type parameter with the name of the type, or with that of one of its accessors, which it would hide.
+///
+/// The names in the definition are free, and so are those of the items around it:
+/// the code of the derive names what it uses by its whole path.
+/// It takes for itself those that start with `__` alone, and those of the three types that it declares beside the type.
+///
+/// What a definition gets wrong is reported where it says it. The derive refuses what it can tell from the definition;
+/// the compiler tells the rest, which depends on what a name stands for, at the type of the field that is not `AData`,
+/// or at the path that an attribute gives to a function of another signature.
 ///
 /// An `#[arbor(...)]` attribute that does nothing where it is written fails to compile:
 /// one that the derive never reads there, as the `tag` of a struct,
@@ -43,12 +61,12 @@ use syn::{parse_macro_input, DeriveInput};
 ///
 /// The compiler reports nothing about the code that the derive writes, nor does clippy:
 /// a type marked `#[deprecated]` is so for its users alone, and what a public type gets beside it is documented.
-/// A lint that the definition allows, on the type, on a variant or on a field, is allowed on that code too.
+/// A lint that the definition allows is allowed on that code too, whether on the type, on a parameter, on a variant
+/// or on a field.
 #[proc_macro_derive(AData, attributes(arbor))]
 pub fn derive_adata(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-
-    expand::expand(input)
-        .unwrap_or_else(syn::Error::into_compile_error)
+    syn::parse(input)
+        .and_then(expand::expand)
+        .unwrap_or_else(refusal::reported)
         .into()
 }

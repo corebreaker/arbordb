@@ -462,6 +462,73 @@ mod unused_accessors {
     }
 }
 
+/// Definitions that hold a value of a type that has none, in each place that a value takes:
+/// the compiler tells the code that nothing reaches there, but not that of the derive.
+#[forbid(unused)]
+mod uninhabited {
+    use arbordb::AData;
+
+    #[derive(AData, Debug, PartialEq)]
+    pub enum Never {}
+
+    #[derive(AData, Debug, PartialEq)]
+    pub struct Record {
+        pub never: Never,
+        pub id:    i64,
+    }
+
+    #[derive(AData, Debug, PartialEq)]
+    pub enum Choice {
+        Newtype(Never),
+        Pair(Never, i64),
+        Named { never: Never, id: i64 },
+        Id(i64),
+    }
+
+    #[derive(AData, Debug, PartialEq)]
+    #[arbor(untagged)]
+    pub enum Bare {
+        Newtype(Never),
+        Pair(Never, i64),
+        Named { never: Never, id: i64 },
+        Id(i64),
+    }
+
+    /// A user, whose name has a default that never returns.
+    #[derive(AData, Debug, PartialEq)]
+    pub struct User {
+        #[arbor(alias = "login", default = "super::required")]
+        pub name: String,
+    }
+}
+
+/// The default of a field that no value may miss.
+fn required() -> ! {
+    panic!("a value misses a field")
+}
+
+#[test]
+fn the_code_that_no_value_reaches_is_not_reported() {
+    use uninhabited::{Bare, Choice, Record, User};
+
+    table_of(&Choice::Id(1));
+    table_of(&Bare::Id(1));
+
+    let table = table_of(&User {
+        name: String::from("ann"),
+    });
+
+    assert!(table.read().unwrap().load::<Record>("v").is_err());
+}
+
+#[test]
+#[should_panic(expected = "a value misses a field")]
+fn a_default_that_never_returns_ends_the_load() {
+    let table = table_of(&uninhabited::Choice::Id(1));
+
+    let _ = table.read().unwrap().load::<uninhabited::User>("v");
+}
+
 /// Definitions that allow a lint on what they hold, which the code of the derive holds in its turn.
 mod allowed {
     #[allow(deprecated)]
@@ -511,6 +578,12 @@ mod allowed {
     #[derive(AData, Debug, PartialEq)]
     pub struct snake_case<item, const size: usize> {
         pub ID: item,
+    }
+
+    /// Without another derive: those of the standard library do not take what a parameter allows.
+    #[derive(AData)]
+    pub struct OnParameter<#[allow(non_camel_case_types)] item> {
+        pub id: item,
     }
 
     #[allow(clippy::type_complexity)]
@@ -563,7 +636,7 @@ mod retired {
 #[test]
 #[allow(deprecated)]
 fn a_lint_that_a_definition_allows_is_allowed_on_the_code_of_the_derive() {
-    use allowed::{snake_case, AsOld, Complex, OnField, OnType, OnVariant};
+    use allowed::{snake_case, AsOld, Complex, OnField, OnParameter, OnType, OnVariant};
     use retired::Old;
     use std::collections::BTreeMap;
 
@@ -604,7 +677,18 @@ fn a_lint_that_a_definition_allows_is_allowed_on_the_code_of_the_derive() {
     edit::<snake_case<i64, 1>>(&table, |value| value.ID_mut().set(&2).unwrap());
     assert_eq!(view::<snake_case<i64, 1>>(&table).ID().get().unwrap(), 2);
 
-    table_of(&Complex::Nested(BTreeMap::new()));
+    let table = table_of(&Complex::Nested(BTreeMap::new()));
+    let w = table.write().unwrap();
+
+    w.store(
+        "v",
+        &OnParameter {
+            id: 3_i64,
+        },
+    )
+    .unwrap();
+    w.commit().unwrap();
+    assert_eq!(view::<OnParameter<i64>>(&table).id().get().unwrap(), 3);
 }
 
 /// A function or a type that an attribute names is used by the definition, and reported there:

@@ -6,7 +6,11 @@
 //! payload bare and, on load, tries each variant in declaration order.
 
 use super::tagging::Tagging;
-use crate::{attr::ContainerAttrs, path_name};
+use crate::{
+    attr::ContainerAttrs,
+    vpath::{child_index, child_name},
+    path_name,
+};
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -128,7 +132,7 @@ impl EnumRepr {
         match self {
             Self::Untagged => quote! {},
             _ => quote! {
-                ::arbordb::access::Writer::ensure_container(writer, at, false)?;
+                ::arbordb::access::Writer::ensure_container(__writer, __at, false)?;
             },
         }
     }
@@ -144,13 +148,17 @@ impl EnumRepr {
             }
             | Self::Internal {
                 tag,
-            } => quote! {
-                ::arbordb::data::AData::store(
-                    &::std::string::String::from(#variant_tag),
-                    writer,
-                    &at.child_name(#tag),
-                )?;
-            },
+            } => {
+                let path = child_name(&quote! { __at }, tag);
+
+                quote! {
+                    <::std::string::String as ::arbordb::data::AData>::store(
+                        &::std::borrow::ToOwned::to_owned(#variant_tag),
+                        __writer,
+                        &#path,
+                    )?;
+                }
+            }
         }
     }
 
@@ -158,16 +166,16 @@ impl EnumRepr {
     pub(super) fn unit_store(&self, variant_tag: &str) -> TokenStream {
         match self {
             // External: the tag IS the object key, carrying a `Null` value.
-            Self::External => quote! {
-                ::arbordb::access::Writer::put_scalar(
-                    writer,
-                    &at.child_name(#variant_tag),
-                    ::arbordb::data::Scalar::Null,
-                )?;
-            },
+            Self::External => {
+                let path = child_name(&quote! { __at }, variant_tag);
+
+                quote! {
+                    ::arbordb::access::Writer::put_scalar(__writer, &#path, ::arbordb::data::Scalar::Null)?;
+                }
+            }
             // Untagged: a bare `Null` at the vnode itself.
             Self::Untagged => quote! {
-                ::arbordb::access::Writer::put_scalar(writer, at, ::arbordb::data::Scalar::Null)?;
+                ::arbordb::access::Writer::put_scalar(__writer, __at, ::arbordb::data::Scalar::Null)?;
             },
             // Tagged: just the tag field (a unit variant has no payload).
             Self::Adjacent {
@@ -183,34 +191,34 @@ impl EnumRepr {
     /// under its tag (external), at `content` (adjacent), or at the enum's own vnode,
     /// beside the tag (internal) or bare (untagged).
     pub(super) fn payload_store(&self, variant_tag: &str) -> TokenStream {
-        match self {
-            Self::External => quote! { &at.child_name(#variant_tag) },
-            Self::Adjacent {
-                content,
-                ..
-            } => quote! { &at.child_name(#content) },
-            Self::Internal {
-                ..
-            }
-            | Self::Untagged => quote! { at },
-        }
+        self.payload(quote! { #variant_tag })
     }
 
     /// Where a variant that is not a unit loads its payload from, an expression of type `&VPath`:
     /// under the tag that `tag_load` found (external), at `content` (adjacent), or at the enum's own vnode,
     /// beside the tag (internal) or bare (untagged).
     pub(super) fn payload_load(&self) -> TokenStream {
-        match self {
-            Self::External => quote! { &at.child_name(__tag.as_str()) },
+        self.payload(quote! { ::std::string::String::as_str(&__tag) })
+    }
+
+    /// Where a variant that is not a unit holds its payload, an expression of type `&VPath`,
+    /// `tag` being that of the tag of the variant, a `&str`.
+    fn payload(&self, tag: TokenStream) -> TokenStream {
+        let at = quote! { __at };
+
+        let path = match self {
+            Self::External => child_name(&at, tag),
             Self::Adjacent {
                 content,
                 ..
-            } => quote! { &at.child_name(#content) },
+            } => child_name(&at, content),
             Self::Internal {
                 ..
             }
-            | Self::Untagged => quote! { at },
-        }
+            | Self::Untagged => return at,
+        };
+
+        quote! { &#path }
     }
 
     /// The path of the element of a tuple variant that is stored at `position`,
@@ -218,31 +226,36 @@ impl EnumRepr {
     /// the key named after the position, beside the tag (internal),
     /// else the payload itself for the single element of a `newtype` variant, or the position in its list.
     pub(super) fn element_path(&self, newtype: bool, position: usize) -> TokenStream {
-        if self.is_internal() {
-            let key = position.to_string();
+        let payload = quote! { __payload };
 
-            return quote! { &__payload.child_name(#key) };
+        if newtype && !self.is_internal() {
+            return payload;
         }
 
-        if newtype {
-            return quote! { __payload };
-        }
+        let path = if self.is_internal() {
+            child_name(&payload, position.to_string())
+        } else {
+            child_index(&payload, position as u64)
+        };
 
-        let index = position as u64;
-
-        quote! { &__payload.child_index(#index) }
+        quote! { &#path }
     }
 
-    /// Statements binding `__tag: String` ahead of the load match (tag-based reprs only).
-    pub(super) fn tag_load(&self) -> TokenStream {
+    /// The expression of the tag of the variant that stands at `at`, a `&VPath`, read through `reader`,
+    /// of type `AdbResult<String>`, which returns on an error with `?`:
+    /// the first name of the object there (external), or the text of the field that holds the tag (internal, adjacent).
+    /// An untagged enum stores none, and always fails there.
+    pub(super) fn tag_load(&self, reader: TokenStream, at: TokenStream) -> TokenStream {
         match self {
             Self::External => quote! {
-                let __tag = ::arbordb::access::Reader::keys_at(reader, at)?
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| {
-                        ::arbordb::AdbError::Corrupt(::std::string::String::from("enum vnode has no variant tag"))
-                    })?;
+                ::core::option::Option::ok_or_else(
+                    ::core::iter::Iterator::next(&mut ::core::iter::IntoIterator::into_iter(
+                        ::arbordb::access::Reader::keys_at(#reader, #at)?,
+                    )),
+                    || {
+                        ::arbordb::AdbError::Corrupt(::std::borrow::ToOwned::to_owned("enum vnode has no variant tag"))
+                    },
+                )
             },
             Self::Adjacent {
                 tag,
@@ -250,36 +263,14 @@ impl EnumRepr {
             }
             | Self::Internal {
                 tag,
-            } => quote! {
-                let __tag = <::std::string::String as ::arbordb::data::AData>::load(reader, &at.child_name(#tag))?;
-            },
-            Self::Untagged => unreachable!("untagged enums do not match on a tag"),
-        }
-    }
+            } => {
+                let path = child_name(&at, tag);
 
-    /// The body of the accessor `variant()`; `handle` is `self.reader`/`self.writer`.
-    pub(super) fn variant_body(&self, handle: TokenStream) -> TokenStream {
-        match self {
-            Self::External => quote! {
-                ::arbordb::access::Reader::keys_at(&#handle, &self.base)?
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| {
-                        ::arbordb::AdbError::Corrupt(::std::string::String::from("enum vnode has no variant tag"))
-                    })
-            },
-            Self::Adjacent {
-                tag,
-                ..
+                quote! { <::std::string::String as ::arbordb::data::AData>::load(#reader, &#path) }
             }
-            | Self::Internal {
-                tag,
-            } => quote! {
-                <::std::string::String as ::arbordb::data::AData>::load(&#handle, &self.base.child_name(#tag))
-            },
             Self::Untagged => quote! {
                 ::core::result::Result::Err(::arbordb::AdbError::CannotAccess(
-                    ::std::string::String::from("an untagged enum stores no variant tag"),
+                    ::std::borrow::ToOwned::to_owned("an untagged enum stores no variant tag"),
                 ))
             },
         }

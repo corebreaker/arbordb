@@ -16,7 +16,35 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::Ident;
 
-/// The first statement of `store`: it vacates the place of the vnode at `at`,
+/// The body of `store`, after the checks of the names (`flatten::names_checked`): it vacates the place of the vnode,
+/// gives it the shape that the representation needs ahead of any variant, then stores the variant that `self` is.
+///
+/// An enum with no variant has no value, so that nothing ever calls its `store`: a match with no arm says so.
+/// It matches the enum itself, since the compiler takes a reference to such an enum for one that may point to a value.
+pub(super) fn store_body(variants: &[VariantInfo], repr: &EnumRepr) -> TokenStream {
+    if variants.is_empty() {
+        return quote! {
+            match *self {}
+        };
+    }
+
+    let vacate = vacate();
+    let prelude = repr.store_prelude();
+    let arms = variants.iter().map(|info| store_arm(info, repr));
+
+    quote! {
+        #vacate
+        #prelude
+
+        match self {
+            #(#arms)*
+        }
+
+        ::core::result::Result::Ok(())
+    }
+}
+
+/// The first statement of `store`: it vacates the place of the vnode at `__at`,
 /// so that no field of another variant survives a change.
 ///
 /// The vnode is removed, but an element of a list is replaced by a `Null` leaf instead,
@@ -27,23 +55,23 @@ use syn::Ident;
 /// It is not the `access::replacement::vacate` of `arbordb`, which an accessor operation runs to offer its vnode:
 /// that one writes the `Null` leaf even where no element is yet, since its write carries the vnode on offer,
 /// which a cursor takes there.
-pub(super) fn vacate() -> TokenStream {
+fn vacate() -> TokenStream {
     quote! {
         if ::core::matches!(
-            ::arbordb::path::VPath::last(at),
+            ::arbordb::path::VPath::last(__at),
             ::core::option::Option::Some(::arbordb::path::Segment::Index(_))
         ) {
-            if ::arbordb::access::Reader::exists_at(writer, at)? {
-                ::arbordb::access::Writer::put_scalar(writer, at, ::arbordb::data::Scalar::Null)?;
+            if ::arbordb::access::Reader::exists_at(__writer, __at)? {
+                ::arbordb::access::Writer::put_scalar(__writer, __at, ::arbordb::data::Scalar::Null)?;
             }
         } else {
-            ::arbordb::access::Writer::remove(writer, at)?;
+            ::arbordb::access::Writer::remove(__writer, __at)?;
         }
     }
 }
 
 /// The `match self` store arm for one variant.
-pub(super) fn store_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
+fn store_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
     let id = info.used_ident();
     let tag = info.tag();
 
@@ -90,7 +118,7 @@ fn tuple_store_arm(id: &Ident, tag: &str, elements: &[Element], repr: &EnumRepr)
         quote! {}
     } else {
         quote! {
-            ::arbordb::access::Writer::ensure_container(writer, __payload, true)?;
+            ::arbordb::access::Writer::ensure_container(__writer, __payload, true)?;
         }
     };
 
@@ -134,7 +162,7 @@ fn named_store_arm(id: &Ident, tag: &str, fields: &[Field], repr: &EnumRepr) -> 
         quote! {}
     } else {
         quote! {
-            ::arbordb::access::Writer::ensure_container(writer, __payload, false)?;
+            ::arbordb::access::Writer::ensure_container(__writer, __payload, false)?;
         }
     };
 

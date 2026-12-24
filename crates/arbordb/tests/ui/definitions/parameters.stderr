@@ -1,0 +1,53 @@
+error: `#[arbor(...)]` does not apply to a parameter, which the type neither stores nor loads: a `bound` on the type bounds it
+ --> tests/ui/definitions/parameters.rs:9:15
+  |
+9 | struct Marked<#[arbor(skip)] 'a, #[arbor(default)] T, #[arbor(unknown)] const N: usize> {
+  |               ^^^^^^^^^^^^^^
+
+error: `#[arbor(...)]` does not apply to a parameter, which the type neither stores nor loads: a `bound` on the type bounds it
+ --> tests/ui/definitions/parameters.rs:9:34
+  |
+9 | struct Marked<#[arbor(skip)] 'a, #[arbor(default)] T, #[arbor(unknown)] const N: usize> {
+  |                                  ^^^^^^^^^^^^^^^^^
+
+error: `#[arbor(...)]` does not apply to a parameter, which the type neither stores nor loads: a `bound` on the type bounds it
+ --> tests/ui/definitions/parameters.rs:9:55
+  |
+9 | struct Marked<#[arbor(skip)] 'a, #[arbor(default)] T, #[arbor(unknown)] const N: usize> {
+  |                                                       ^^^^^^^^^^^^^^^^^
+
+error: parameter `Own` has the name of the type itself, which the impls of `Own` could then not name
+  --> tests/ui/definitions/parameters.rs:16:12
+   |
+16 | struct Own<Own> {
+   |            ^^^
+
+error: parameter `ArborChoice` has the name of the read accessor of the type, which the impls of `Choice` could then not name
+  --> tests/ui/definitions/parameters.rs:22:13
+   |
+22 | enum Choice<ArborChoice, ArborChoiceMut> {
+   |             ^^^^^^^^^^^
+
+error: parameter `ArborChoiceMut` has the name of the write accessor of the type, which the impls of `Choice` could then not name
+  --> tests/ui/definitions/parameters.rs:22:26
+   |
+22 | enum Choice<ArborChoice, ArborChoiceMut> {
+   |                          ^^^^^^^^^^^^^^
+
+error: parameter `Stored` has the name of the type itself, which the impls of `Stored` could then not name
+  --> tests/ui/definitions/parameters.rs:30:15
+   |
+30 | struct Stored<Stored, ArborStored>(PhantomData<(Stored, ArborStored)>);
+   |               ^^^^^^
+
+error: `#[arbor(...)]` does not apply to a parameter, which the type neither stores nor loads: a `bound` on the type bounds it
+  --> tests/ui/definitions/parameters.rs:34:13
+   |
+34 | struct Both<#[arbor(skip)] T> {
+   |             ^^^^^^^^^^^^^^
+
+error: unknown arbor field attribute
+  --> tests/ui/definitions/parameters.rs:35:13
+   |
+35 |     #[arbor(renam = "name")]
+   |             ^^^^^

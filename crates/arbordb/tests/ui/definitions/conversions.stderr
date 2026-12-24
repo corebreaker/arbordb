@@ -1,0 +1,120 @@
+error[E0277]: the trait bound `Opaque: Known` is not satisfied
+  --> tests/ui/definitions/conversions.rs:32:43
+   |
+31 | #[derive(AData, Clone)]
+   |          ----- in this derive macro expansion
+32 | #[arbor(try_from = "Cell<Opaque>", into = "Cell<Opaque>")]
+   |                                           ^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Known` is not implemented for `Opaque`
+  --> tests/ui/definitions/conversions.rs:36:1
+   |
+36 | struct Opaque;
+   | ^^^^^^^^^^^^^
+help: this trait has no implementations, consider adding one
+  --> tests/ui/definitions/conversions.rs:8:1
+   |
+ 8 | trait Known {}
+   | ^^^^^^^^^^^
+note: required for `Cell<Opaque>` to implement `AData`
+  --> tests/ui/definitions/conversions.rs:13:8
+   |
+12 | #[arbor(bound = "T: Known")]
+   |                 ---------- unsatisfied trait bound
+13 | struct Cell<T> {
+   |        ^^^^^^^
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Number: Clone` is not satisfied
+  --> tests/ui/definitions/conversions.rs:22:30
+   |
+21 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+22 | #[arbor(from = "Row", into = "Row")]
+   |                              ^^^^^ the trait `Clone` is not implemented for `Number`
+   |
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: consider annotating `Number` with `#[derive(Clone)]`
+   |
+23 + #[derive(Clone)]
+24 | struct Number(i64);
+   |
+
+error[E0277]: the trait bound `Row: From<Number>` is not satisfied
+  --> tests/ui/definitions/conversions.rs:22:30
+   |
+21 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+22 | #[arbor(from = "Row", into = "Row")]
+   |                              ^^^^^ unsatisfied trait bound
+   |
+help: the trait `From<Number>` is not implemented for `Row`
+  --> tests/ui/definitions/conversions.rs:26:1
+   |
+26 | struct Row {
+   | ^^^^^^^^^^
+   = note: required for `Number` to implement `Into<Row>`
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Number: From<Row>` is not satisfied
+  --> tests/ui/definitions/conversions.rs:22:16
+   |
+21 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+22 | #[arbor(from = "Row", into = "Row")]
+   |                ^^^^^ unsatisfied trait bound
+   |
+help: the trait `From<Row>` is not implemented for `Number`
+  --> tests/ui/definitions/conversions.rs:23:1
+   |
+23 | struct Number(i64);
+   | ^^^^^^^^^^^^^
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Opaque: Known` is not satisfied
+  --> tests/ui/definitions/conversions.rs:32:43
+   |
+32 | #[arbor(try_from = "Cell<Opaque>", into = "Cell<Opaque>")]
+   |                                           ^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Known` is not implemented for `Opaque`
+  --> tests/ui/definitions/conversions.rs:36:1
+   |
+36 | struct Opaque;
+   | ^^^^^^^^^^^^^
+help: this trait has no implementations, consider adding one
+  --> tests/ui/definitions/conversions.rs:8:1
+   |
+ 8 | trait Known {}
+   | ^^^^^^^^^^^
+note: required for `Cell<Opaque>` to implement `AData`
+  --> tests/ui/definitions/conversions.rs:13:8
+   |
+12 | #[arbor(bound = "T: Known")]
+   |                 ---------- unsatisfied trait bound
+13 | struct Cell<T> {
+   |        ^^^^^^^
+
+error[E0277]: the trait bound `Opaque: Known` is not satisfied
+  --> tests/ui/definitions/conversions.rs:32:20
+   |
+32 | #[arbor(try_from = "Cell<Opaque>", into = "Cell<Opaque>")]
+   |                    ^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Known` is not implemented for `Opaque`
+  --> tests/ui/definitions/conversions.rs:36:1
+   |
+36 | struct Opaque;
+   | ^^^^^^^^^^^^^
+help: this trait has no implementations, consider adding one
+  --> tests/ui/definitions/conversions.rs:8:1
+   |
+ 8 | trait Known {}
+   | ^^^^^^^^^^^
+note: required for `Cell<Opaque>` to implement `AData`
+  --> tests/ui/definitions/conversions.rs:13:8
+   |
+12 | #[arbor(bound = "T: Known")]
+   |                 ---------- unsatisfied trait bound
+13 | struct Cell<T> {
+   |        ^^^^^^^
