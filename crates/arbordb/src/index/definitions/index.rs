@@ -72,6 +72,10 @@ pub struct IndexDef {
 }
 
 impl IndexDef {
+    /// The fewest bytes that the registry encoding of a definition takes:
+    /// the lengths of its name and of its pattern, its uniqueness, and the count of its columns.
+    pub(crate) const LEAST_LEN: usize = 4 + 4 + 1 + 4;
+
     /// Assembles a definition from its `name`, entity `pattern`, sort `columns`,
     /// and uniqueness flag. A unique index treats `Null`s as distinct unless
     /// [`with_nulls`](Self::with_nulls) says otherwise.
@@ -116,9 +120,7 @@ impl IndexDef {
     /// Returns a borrow into `r`'s buffer — no allocation.
     pub(crate) fn decode_name<'a>(r: &mut Reader<'a>) -> AdbResult<&'a str> {
         let name = std::str::from_utf8(r.bytes()?)
-            // no-coverage:start — only a corrupted definition holds a name that is not UTF-8
             .map_err(|_| AdbError::Corrupt("invalid utf-8 in index definition".into()))?;
-        // no-coverage:stop
 
         let _pattern = r.bytes()?;
         let _unique = r.u8()?;
@@ -136,9 +138,9 @@ impl IndexDef {
         let name = read_string(r)?;
         let pattern = read_string(r)?;
         let (unique, nulls) = Self::uniqueness_from_byte(r.u8()?)?;
-        let count = r.u32()?;
+        let count = r.count(IndexColumn::LEAST_LEN)?;
 
-        let mut columns = Vec::with_capacity(count as usize);
+        let mut columns = Vec::with_capacity(count);
         for _ in 0..count {
             columns.push(IndexColumn::decode(r)?);
         }

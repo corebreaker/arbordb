@@ -11,6 +11,7 @@ use super::{
 
 use crate::{
     access::{append, Reader, Writer},
+    codec::capacity,
     error::AdbResult,
     path::VPath,
 };
@@ -41,6 +42,8 @@ impl<T: AData> AData for Vec<T> {
     }
 
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
+        enc.begin()?;
+
         // Children first: emit each element, collecting its offset, then the list vnode.
         let mut offsets = Vec::with_capacity(self.len());
         for item in self {
@@ -53,7 +56,7 @@ impl<T: AData> AData for Vec<T> {
     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
         let len = reader.len_at(at)?;
 
-        let mut out = Vec::with_capacity(len);
+        let mut out = Vec::with_capacity(capacity::<T>(len));
         for index in 0..len {
             out.push(T::load(reader, &at.child_index(index as u64))?);
         }

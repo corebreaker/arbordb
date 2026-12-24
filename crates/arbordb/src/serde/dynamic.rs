@@ -14,7 +14,7 @@
 //! [`Str`](Scalar::Str). Width-preserving self-describing formats (CBOR, MessagePack)
 //! keep the exact integer width.
 
-use crate::{data::Scalar, value::Value};
+use crate::{codec::capacity, data::Scalar, value::Value};
 use serde::{
     de::{self, MapAccess, SeqAccess, Visitor},
     Deserialize,
@@ -186,7 +186,7 @@ impl<'de> Visitor<'de> for ValueVisitor {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-        let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        let mut items = Vec::with_capacity(capacity::<Value>(seq.size_hint().unwrap_or(0)));
         while let Some(item) = seq.next_element()? {
             items.push(item);
         }

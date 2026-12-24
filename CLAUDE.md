@@ -159,6 +159,9 @@ an object is a count + a name-sorted `(name, offset)` table (O(log n) field look
 An `ArchivedValue<'a>` borrows the entry bytes — the redb page, or the cached copy of a small entry —
 and reads scalars in place — no decode into an owned tree,
 no alignment requirement (all reads are explicit `from_be_bytes` over unaligned slices).
+Every blob is written through one `NodeEncoder`, whatever it comes from (a `Value`, a typed value, a Serde one):
+the children of a container before it, the root last, and no vnode more than 128 steps below the root,
+where no read would reach it (see the invariant on corrupted entries below).
 
 **Flows.** *Read:* APath → (walk dirs, cache-amortized) `AKey` →
 borrowed file blob (the redb page, or the cached copy of a small entry) → `ArchivedValue` →
@@ -441,6 +444,49 @@ Deferred to the end: the benchmark-comparison tool.
   whose constants its `store` and `load` evaluate once its parameters are known (`cargo build`, not `cargo check`).
   A hand-written impl declares no name: only the builder's refusals catch a field it shadows,
   and two containers of one kind merge there.
+- **A read ends with a value or an error, never with the process, whatever the bytes that the entries hold.**
+  `AdbError::Corrupt` stands for those that cannot be decoded: an ordinary open checks none of them,
+  and a file may come from anyone. What a read would trust in them is checked in one place,
+  which each new reader must go through:
+  - a **count** sizes nothing until the bytes after it could hold as many entries (`codec::bounds::room`):
+    `read_table` reads that of an offset table, and `Reader::count` that of records read in order,
+    given the fewest bytes that one of them takes.
+    Where an element takes more room in memory than in its entry, `capacity` makes 1 MiB of it at once at most;
+  - an **offset** leads to a vnode that stands before the one that holds it, as the encoder lays them out,
+    and that is at most `MAX_DEPTH` (128) steps below the root: `ArchivedNode::child` takes every step down a value;
+  - a walk over a whole value reads each byte of its blob **once** (`codec::bounds::Unread`),
+    and so does one over the keys of an object, or the names of a directory:
+    where several offsets lead to one vnode, a few hundred bytes would make billions of them;
+  - a **cursor** (`ArchivedReader`, `MutCursor`), whose reads tell nothing of the `load` that they belong to,
+    counts the bytes that they take (`access::meter::Meter`): once they pass eight times those of the value,
+    and 64 KiB, it checks the value whole, and each of its reads fails from then on where the value is corrupted.
+    Until then, an accessor may read a sound field of it;
+  - a walk down **directories** goes down each of them once (`engine::Reached`), and never calls itself,
+    since nothing limits how deep they are nested (`txn/context/subtree.rs`, `Pattern::affected_entities`).
+    One that removes them reads the whole subtree first: a failure leaves every a-node where it was.
+
+  A store refuses in turn what no read would take, a vnode more than `MAX_DEPTH` steps deep (`CannotAccess`):
+  in `NodeEncoder`, and in `Value::try_set_value` for a write at a path.
+  The code that stores a value, loads it or drops it calls itself at each step down:
+  the limit keeps it within 1 MiB, the stack of a main thread on Windows, in a build that is not optimized.
+  The heaviest shape measured there, the store of a newtype variant around itself, would go 132 steps deep;
+  an optimized build goes six times further.
+  ArborDb 1.0.0 had no limit: a value that it stored deeper is read down to there, moves and goes,
+  but no `load` takes it whole.
+  On the hot reads, a check stands before the bytes that it guards are decoded, and its refusal
+  in a function of its own, `#[cold]`: a check after the decoding of a scalar has it copied,
+  which cost a load through Serde 6 to 15 %.
+  These are left alone:
+  - the pages of redb, and the bytes that still decode once changed, which `permissions` alone detects;
+  - a type of a user whose code takes more stack at each step than those measured,
+    a Serde one that holds itself bare in an untagged enum, which calls itself inside the code of Serde,
+    and an untagged enum whose variants all take the same values, whose `load` takes a time exponential in the depth;
+  - a `Value` in memory deeper than the stack of its thread, which its owner drops, clones, compares or exports;
+  - a name that leads to what another directory holds, where a walk goes down one of the two alone:
+    an `rm` of the one takes what the other holds;
+  - a value whose indexed column cannot be read: no write replaces it, nor removes it, until its index is deleted;
+  - a count that sizes nothing, and ends with the bytes, read as any `u32`
+    (`IndexDef::decode_name`, the aliases of a column, the groups of an ACL).
 - **A `load` never comes back to its own type at the vnode it was given.**
   It goes down into the value, and ends with it, but for what the derive loads at the vnode of the type itself:
   the element of a newtype variant of an untagged enum, a flattened field — of a struct,

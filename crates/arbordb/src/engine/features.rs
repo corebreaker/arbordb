@@ -43,15 +43,14 @@ fn is_supported(name: &str) -> bool {
 /// length-prefixed UTF-8 strings).
 fn decode(bytes: &[u8]) -> AdbResult<Vec<String>> {
     let mut r = Reader::new(bytes);
-    let count = r.u32()?;
+    // A name takes the four bytes of its length at least.
+    let count = r.count(4)?;
 
-    let mut names = Vec::with_capacity(count as usize);
+    let mut names = Vec::with_capacity(count);
     for _ in 0..count {
         let name = std::str::from_utf8(r.bytes()?)
             .map(str::to_string)
-            // no-coverage:start — only a corrupted record holds a name that is not UTF-8
             .map_err(|_| AdbError::Corrupt("invalid utf-8 in the required-features record".into()))?;
-        // no-coverage:stop
 
         names.push(name);
     }
@@ -118,7 +117,7 @@ pub(crate) fn require(meta: &mut Table<'_, &'static str, &'static [u8]>, name: &
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::META_TABLE;
+    use crate::{codec::flipped, engine::META_TABLE};
 
     use redb::{Database, backends::InMemoryBackend};
 
@@ -153,5 +152,21 @@ mod tests {
             check(&meta),
             Err(AdbError::FeatureRequired { feature }) if feature == "some-other-feature"
         ));
+    }
+
+    #[test]
+    fn a_read_of_the_features_ends_whichever_bit_of_their_record_flips() {
+        let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
+        let txn = db.begin_write().unwrap();
+        let mut meta = txn.open_table(META_TABLE).unwrap();
+        require(&mut meta, UNIQUE_NULLS_DISTINCT_FEATURE).unwrap();
+        require(&mut meta, INDEX_COLUMN_ALIASES_FEATURE).unwrap();
+
+        let record = meta.get(META_REQUIRED_FEATURES_KEY).unwrap().unwrap().value().to_vec();
+        for record in flipped(&record) {
+            let names = decode(&record);
+
+            assert!(matches!(names, Ok(_) | Err(AdbError::Corrupt(_))), "{names:?}");
+        }
     }
 }

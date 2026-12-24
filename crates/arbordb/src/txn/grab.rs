@@ -383,13 +383,11 @@ pub(crate) fn ls(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<Vec<Entr
     }
 
     let dir = ArchivedDir::new(payload)?;
-    let mut out = Vec::with_capacity(dir.len()?);
+    let mut out = Vec::with_capacity(dir.len());
     for (name, child) in dir.entries()? {
         let kind = src
             .entry_kind(child)?
-            // no-coverage:start — only a corrupted directory links an a-node with no entry
             .ok_or_else(|| AdbError::Corrupt("a directory entry points at a missing a-node".into()))?;
-        // no-coverage:stop
 
         out.push(Entry::new(name.to_string(), kind));
     }

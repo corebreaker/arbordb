@@ -3,20 +3,40 @@
 //!
 //! Multi-byte integers are written big-endian. Variable-length byte runs are
 //! length-prefixed so the low-level encoders are self-delimiting.
+//!
+//! Whatever the bytes that it is given, a read ends with a value or an error (see [`bounds`]).
 
 mod archived;
+mod bounds;
 mod dir;
+mod encoder;
+mod layout;
 mod putters;
 mod read;
 mod reader;
+mod walk;
+
+#[cfg(test)]
+mod flipped;
 
 pub(crate) use self::{
-    archived::{ArchivedNode, ArchivedValue, decode, encode},
+    archived::{ArchivedNode, ArchivedValue, decode},
+    bounds::{capacity, too_deep_to_store, MAX_DEPTH},
     dir::{ArchivedDir, encode_dir},
+    encoder::encode,
     putters::{put_bytes, put_u32},
     reader::Reader,
 };
 
-// The low-level blob-emission primitives, shared by the value codec, the Serde blob
-// writer, and the typed direct encoder (`AData::encode_node`).
-pub(crate) use self::archived::{begin_blob, patch_root, push_leaf, push_list, push_object, push_value};
+// The walk that Serde drives itself.
+#[cfg(feature = "serde")]
+pub(crate) use self::{
+    bounds::Unread,
+    walk::{Elements, Fields},
+};
+
+// The derive's code drives it from the crate of its user, through `data`.
+pub use self::encoder::NodeEncoder;
+
+#[cfg(test)]
+pub(crate) use self::flipped::flipped;

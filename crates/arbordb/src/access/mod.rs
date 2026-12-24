@@ -9,6 +9,7 @@
 
 mod archived;
 mod mem;
+mod meter;
 mod mut_cursor;
 mod reader;
 mod replacement;

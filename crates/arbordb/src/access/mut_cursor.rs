@@ -41,6 +41,7 @@
 //! and no write is, even a structural one that loads the value to rewrite it.
 
 use super::{
+    meter::Meter,
     replacement,
     store::{self, Errand},
     Reader,
@@ -81,6 +82,8 @@ pub(crate) struct MutCursor<'t> {
     /// each read and each write of the cursor goes to it rather than to the transaction,
     /// until the store has it written in one write, or dropped (see [`Draft`]).
     draft: Mutex<Option<Draft>>,
+    /// What the reads of the file's value have taken of its bytes.
+    meter: Meter,
 }
 
 impl<'t> MutCursor<'t> {
@@ -93,6 +96,7 @@ impl<'t> MutCursor<'t> {
             akey,
             epoch,
             draft: Mutex::new(None),
+            meter: Meter::default(),
         }
     }
 
@@ -115,15 +119,20 @@ impl<'t> MutCursor<'t> {
     /// under `entry-timestamps`, the read is recorded as an access of the file.
     /// While a draft is open, it reads the draft, checked when it was opened, and records no access of the file.
     fn read<R>(&self, at: &VPath, read: impl FnOnce(Option<ArchivedNode<'_>>) -> AdbResult<R>) -> AdbResult<R> {
+        let read = |root: ArchivedNode<'_>| {
+            self.meter.begin(root)?;
+
+            read(root.navigate(at)?)
+        };
+
         let draft = self.draft();
         if let Some(draft) = draft.as_ref() {
-            return draft.read(|root| read(root.navigate(at)?));
+            return draft.read(read);
         }
 
         drop(draft);
 
-        self.txn
-            .read_value_at(&self.apath, self.hint(), |root| read(root.navigate(at)?))
+        self.txn.read_value_at(&self.apath, self.hint(), read)
     }
 
     /// The file's current value, decoded for a structural write that edits it and writes it back whole,
@@ -159,9 +168,7 @@ impl<'t> MutCursor<'t> {
     fn write(&self, value: &Value) -> AdbResult<()> {
         let mut draft = self.draft();
         if let Some(draft) = draft.as_mut() {
-            draft.write(value);
-
-            return Ok(());
+            return draft.write(value);
         }
 
         drop(draft);
@@ -236,7 +243,7 @@ impl<'t> MutCursor<'t> {
 impl Reader for MutCursor<'_> {
     fn scalar_at(&self, at: &VPath) -> AdbResult<Option<Scalar>> {
         self.read(at, |node| match node {
-            Some(node) => node.scalar_if_leaf(),
+            Some(node) => self.meter.scalar(node),
             None => Ok(None),
         })
     }
@@ -258,6 +265,7 @@ impl Reader for MutCursor<'_> {
         self.read(at, |node| match node {
             Some(node) => node
                 .keys_if_object()?
+                .map(|keys| self.meter.names(keys))
                 .ok_or_else(|| AdbError::CannotAccess(format!("'{at}' is not an object"))),
             None => Err(AdbError::PathNotFound(at.clone())),
         })
@@ -575,6 +583,33 @@ mod tests {
             |error| matches!(error, AdbError::CannotAccess(message) if message.contains("is a directory")),
         );
         assert_eq!(w.load_value("d/v/inner").unwrap(), Some(leaf(1)));
+    }
+
+    #[test]
+    fn a_cursor_writes_no_vnode_deeper_than_a_read_goes() {
+        let table = ArborDb::create_in_memory().unwrap().open_table("t").unwrap();
+        let w = table.write().unwrap();
+        w.store_value("v", &Value::new_empty_node()).unwrap();
+
+        let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
+        let cursor = &raw.cursor;
+        let below = |steps: usize| vp(&vec!["k"; steps].join("/"));
+
+        cursor.ensure_container(&below(128), false).unwrap();
+        assert_eq!(cursor.kind_at(&below(128)).unwrap(), Some(NodeKind::Object));
+        let stored = w.load_value("v").unwrap();
+
+        for refused in [
+            cursor.put_scalar(&below(129), Scalar::Null),
+            cursor.ensure_container(&below(129), true),
+        ] {
+            assert!(matches!(refused, Err(AdbError::CannotAccess(_))), "{refused:?}");
+        }
+
+        assert_eq!(w.load_value("v").unwrap(), stored);
+        cursor
+            .put_scalar(&below(127).child_name("other"), Scalar::Null)
+            .unwrap();
     }
 
     #[test]

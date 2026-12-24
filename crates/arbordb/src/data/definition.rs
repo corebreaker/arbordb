@@ -1,8 +1,8 @@
 //! The [`AData`] composite trait.
 
 use super::{
-    encode::NodeEncoder,
     refs::{AMut, ARef},
+    NodeEncoder,
 };
 
 use crate::{
@@ -100,6 +100,6 @@ pub trait AData: Sized {
         let writer = MemWriter::new();
         self.store(&writer, &VPath::root())?;
 
-        Ok(enc.value(&writer.into_value()))
+        enc.value(&writer.into_value())
     }
 }

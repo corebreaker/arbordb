@@ -181,7 +181,10 @@ impl Inode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codec::put_bytes;
+    use crate::{
+        codec::{flipped, put_bytes},
+        error::AdbError,
+    };
 
     /// Builds an inode blob of `[count:u8]` then `[tag:u8][len-prefixed body]` sections.
     fn blob(sections: &[(u8, &[u8])]) -> Vec<u8> {
@@ -202,6 +205,28 @@ mod tests {
         let inode = Inode::decode(&original).unwrap();
 
         assert_eq!(inode.encode(), original);
+    }
+
+    #[test]
+    fn a_read_of_an_inode_ends_whichever_bit_of_it_flips() {
+        let mut inode = Inode::decode(&blob(&[(200, &[1, 2, 3])])).unwrap();
+        inode.record_write(1);
+
+        #[cfg(feature = "permissions")]
+        {
+            let mut acl = Acl::default_for(1);
+            acl.add_group(7);
+
+            inode.set_acl(acl);
+            inode.set_mac([2; 32]);
+            inode.set_sig([3; 64]);
+        }
+
+        for bytes in flipped(&inode.encode()) {
+            let read = Inode::decode(&bytes).map(drop);
+
+            assert!(matches!(read, Ok(()) | Err(AdbError::Corrupt(_))), "{read:?}");
+        }
     }
 
     #[cfg(feature = "permissions")]

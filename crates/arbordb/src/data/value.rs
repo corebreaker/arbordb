@@ -210,7 +210,7 @@ macro_rules! scalar_adata {
             }
 
             fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
-                Ok(enc.leaf(&self.to_scalar()))
+                enc.leaf(&self.to_scalar())
             }
         }
     };

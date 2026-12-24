@@ -55,7 +55,7 @@ impl AData for Bytes {
     }
 
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
-        Ok(enc.leaf(&self.to_scalar()))
+        enc.leaf(&self.to_scalar())
     }
 }
 
@@ -100,7 +100,7 @@ mod tests {
 
     #[test]
     fn load_reports_an_absent_path() {
-        let entry = codec::encode(&Value::Node(BTreeMap::new()));
+        let entry = codec::encode(&Value::Node(BTreeMap::new())).unwrap();
         let reader = ArchivedReader::new(entry, 0).unwrap();
         let missing = VPath::root().child_name("b");
 

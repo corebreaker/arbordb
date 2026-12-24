@@ -20,7 +20,7 @@
 
 use crate::{
     codec::ArchivedDir,
-    engine::{entry_split, EntryBytes, EntryKind},
+    engine::{child_of, entry_split, EntryBytes, EntryKind, Reached},
     error::{AdbError, AdbResult},
     path::APath,
     AKey,
@@ -108,59 +108,47 @@ impl Pattern {
     pub(crate) fn affected_entities<R>(&self, data: &R, scope: &APath) -> AdbResult<Vec<AKey>>
     where
         R: ReadableTable<u128, EntryBytes>, {
-        let mut out = Vec::new();
-        self.walk(data, 0, AKey::ROOT, scope.names(), 0, &mut out)?;
+        let scope = scope.names();
 
-        Ok(out)
-    }
+        let mut entities = Vec::new();
+        let mut reached = Reached::default();
 
-    fn walk<R>(
-        &self,
-        data: &R,
-        si: usize,
-        cur: AKey,
-        scope: &[smol_str::SmolStr],
-        depth: usize,
-        out: &mut Vec<AKey>,
-    ) -> AdbResult<()>
-    where
-        R: ReadableTable<u128, EntryBytes>, {
-        // Every pattern segment consumed: `cur` is a matched entity.
-        if si == self.segs.len() {
-            out.push(cur);
+        // The a-nodes left to visit, each with the number of segments that lead to it: no call for each step down,
+        // since nothing limits how deep a pattern goes, nor how deep directories are nested.
+        let mut left = vec![(AKey::ROOT, 0)];
+        while let Some((akey, depth)) = left.pop() {
+            // Every pattern segment consumed: `akey` is a matched entity.
+            let Some(seg) = self.segs.get(depth) else {
+                entities.push(akey);
 
-            return Ok(());
-        }
+                continue;
+            };
 
-        match &self.segs[si] {
-            PatternSeg::Lit(name) => {
+            let name = match (seg, scope.get(depth)) {
                 // Within `scope`, this segment must equal the path the mutation
                 // took; otherwise the entity is on a different branch.
-                if depth < scope.len() && scope[depth].as_str() != name {
-                    return Ok(());
-                }
+                (PatternSeg::Lit(name), Some(taken)) if taken.as_str() != name => continue,
+                (PatternSeg::Lit(name), _) => name.as_str(),
+                // The wildcard binds to the one child the mutation descended into.
+                (PatternSeg::Star, Some(taken)) => taken.as_str(),
+                // Past the mutation's path: it sits above these entities, so
+                // every child is in scope, the first one next.
+                (PatternSeg::Star, None) => {
+                    let children = Self::children(data, akey)?;
+                    if !children.is_empty() {
+                        reached.enter(akey)?;
+                    }
 
-                if let Some(child) = crate::engine::child_of(data, cur, name)? {
-                    self.walk(data, si + 1, child, scope, depth + 1, out)?;
+                    left.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
+
+                    continue;
                 }
-            }
-            PatternSeg::Star => {
-                if depth < scope.len() {
-                    // The wildcard binds to the one child the mutation descended into.
-                    if let Some(child) = crate::engine::child_of(data, cur, scope[depth].as_str())? {
-                        self.walk(data, si + 1, child, scope, depth + 1, out)?;
-                    }
-                } else {
-                    // Past the mutation's path: it sits above these entities, so
-                    // every child is in scope.
-                    for child in Self::children(data, cur)? {
-                        self.walk(data, si + 1, child, scope, depth + 1, out)?;
-                    }
-                }
-            }
+            };
+
+            left.extend(child_of(data, akey, name)?.map(|child| (child, depth + 1)));
         }
 
-        Ok(())
+        Ok(entities)
     }
 
     /// The child keys of directory `akey` (empty if it is absent or not a directory).
@@ -178,9 +166,7 @@ impl Pattern {
         }
 
         Ok(ArchivedDir::new(payload)?
-            // no-coverage:start — only a corrupted directory blob fails this
             .entries()?
-            // no-coverage:stop
             .into_iter()
             .map(|(_, child)| child)
             .collect())
@@ -251,7 +237,7 @@ mod tests {
 
         // `users/alice`, `users/bob` and `staff/carol`, three files.
         let [alice, bob, carol, users, staff] = [(); 5].map(|()| AKey::generate());
-        let file = file_entry(&encode(&Value::Leaf(Scalar::Null)));
+        let file = file_entry(&encode(&Value::Leaf(Scalar::Null)).unwrap());
         for akey in [alice, bob, carol] {
             data.insert(u128::from(akey), file.as_slice()).unwrap();
         }
@@ -300,6 +286,28 @@ mod tests {
 
         // Entities were found, on the lines of the scopes reached.
         assert!(found > 0);
+    }
+
+    #[test]
+    fn a_wildcard_fails_in_a_directory_that_it_cannot_read_or_goes_down_already() {
+        let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
+        let txn = db.begin_write().unwrap();
+        let mut data = txn.open_table(data_def("t")).unwrap();
+
+        let entities = |data: &redb::Table<'_, u128, EntryBytes>| {
+            Pattern::parse("*/*/*").unwrap().affected_entities(data, &APath::root())
+        };
+
+        // The root in itself, at two names: each of them leads down it again.
+        let root = BTreeMap::from([(SmolStr::from("a"), AKey::ROOT), (SmolStr::from("b"), AKey::ROOT)]);
+        let mut entry = dir_entry(&encode_dir(&root));
+        data.insert(u128::from(AKey::ROOT), entry.as_slice()).unwrap();
+        assert!(matches!(entities(&data), Err(AdbError::Corrupt(_))));
+
+        // The last byte is that of the name `b`.
+        *entry.last_mut().unwrap() = 0xFF;
+        data.insert(u128::from(AKey::ROOT), entry.as_slice()).unwrap();
+        assert!(matches!(entities(&data), Err(AdbError::Corrupt(_))));
     }
 
     #[test]

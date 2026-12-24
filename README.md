@@ -20,7 +20,7 @@ but a different storage strategy — one blob per value, navigated in place,
 rather than shredding every scalar into its own keyed node.
 
 > **Status:** 1.1 — feature-complete, with a stable public API and on-disk format.
-> Not yet published on crates.io; depend on it by git until the release lands.
+> Not yet published: crates.io has 1.0.0. Depend on 1.1 by git until its release lands.
 > See [Project status](#project-status).
 
 ---
@@ -55,7 +55,8 @@ rather than shredding every scalar into its own keyed node.
 
 ## Installation
 
-Not yet on crates.io. Depend on it by git until the 1.1 release is published:
+[crates.io](https://crates.io/crates/arbordb) has 1.0.0.
+This README documents 1.1, not yet published there. Depend on it by git until its release lands:
 
 ```toml
 [dependencies]
@@ -84,6 +85,31 @@ A file's value is **never shredded** — it is one blob. Navigation *inside* a v
 uses a `VPath` (`home/city`, `tags[2]`), read zero-copy over the blob.
 A map (`BTreeMap<String, T>`) takes any key: its accessors, its `store` and its `load` reach an entry at its key whole,
 `.` and `..` included, which the text of a path and `VPath::child_name` take for steps.
+
+A stored value is at most 128 steps deep: no path in it has more than 128 segments.
+A store refuses a deeper one (`AdbError::CannotAccess`), and writes nothing:
+the code that stores a value, loads it or drops it calls itself at each step down,
+and a stack that overflows ends the process.
+A value that an earlier release stored deeper is read down to there, a field at a time;
+it can be moved, copied, replaced and removed, but a `load` of it fails (`AdbError::Corrupt`).
+Nothing limits how deep directories are nested.
+
+The 128 steps of a value fit in 1 MiB, the stack of a main thread on Windows, even in a build that is not optimized.
+A type whose code takes more of it at each step, or a call made from deep in your own code, may need a larger one.
+ArborDb runs on the stack of the thread that calls it, which your application alone can size:
+with `std::thread::Builder::stack_size` for a thread that it starts,
+and with an option of the linker for its main thread on Windows, which its `build.rs` passes:
+
+```rust
+fn main() {
+    // 8 MiB. The linkers of the other targets do not know this option.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
+}
+```
+
+A larger stack leaves the limit where it is: a value deeper than 128 steps is refused all the same.
 
 ---
 
@@ -189,7 +215,8 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 - **`Self`:** the type of a field, or a bound, one of `bound = "..."` included,
   may name the type being defined as `Self`, as Rust allows: `children: Vec<Self>`, `parent: Key<Self>`.
   It stands for that type everywhere, on the accessors too: `folder.parent().get()` reads a `Key<Folder>`.
-- **Recursive types:** a type may hold values of itself, through a list, a map, or a type of your own around a `Box`.
+- **Recursive types:** a type may hold values of itself, through a list, a map, or a type of your own around a `Box`,
+  as deep as [a stored value](#the-data-model) goes.
   An `untagged` enum may hold one bare, in a newtype variant, which is then stored as the value it holds is:
   `Neg(Number(3))` as `3`, which loads as `Number(3)`. A struct variant, which names its field, tells the two apart.
   A `load` that comes back to its type, at the vnode that it is loading, fails rather than never end:
@@ -625,6 +652,28 @@ See [`examples/permissions.rs`](crates/arbordb/examples/permissions.rs).
 
 ---
 
+## Corrupted files
+
+A read ends with a value or an error, never with the process, whatever the bytes that the entries of a file hold:
+a disk may have changed them, and an application may open a file that anyone made.
+`AdbError::Corrupt` stands for those that cannot be decoded.
+
+- **Checked as they are read.** An ordinary open checks no entry.
+  A read trusts no count and no offset that it finds in one: the memory that it takes, and the time,
+  keep to the size of the entries that it reads.
+- **An accessor checks what it reads.** It may read a sound field of a value that is corrupted elsewhere.
+  Once its reads have taken several times the bytes of the value, it checks the whole of it,
+  and each of its reads fails from then on where the value is corrupted.
+- **Directories that make no tree** — one that holds itself, or two that hold the same one —
+  are listed and read a step at a time, but nothing goes down the whole of them:
+  an `rm`, a `cp`, or the creation of an index whose pattern does fails, and changes nothing.
+- **What still decodes goes unnoticed:** another letter in a text, or another number.
+  Under `permissions`, each a-node is sealed, and any change of it is detected (`AdbError::Tampered`).
+
+This holds for the entries of ArborDb. The pages in which the storage engine keeps them are the engine's to check.
+
+---
+
 ## Big numbers
 
 The optional `bignum` features add arbitrary-precision `BigInt`, fixed-precision `BigFloat`,
@@ -873,7 +922,7 @@ the full reverse scan.
 
 ArborDb has reached its 1.0 milestone:
 every capability marked ✅ is implemented and tested, and the public API and on-disk format are stable.
-The crate is not yet published on crates.io — depend on it by git until the release lands.
+Release 1.0.0 is on crates.io. Release 1.1 is not there yet: depend on it by git until it lands.
 
 ---
 

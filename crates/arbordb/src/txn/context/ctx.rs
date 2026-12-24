@@ -14,7 +14,8 @@ use crate::{
 
 #[cfg(feature = "permissions")]
 use super::{
-    table::{cascade_delete, collect_owned, unlink_child},
+    subtree::{owned_by, remove_all, whole},
+    table::unlink_child,
     CheckMemo,
     Owned,
 };
@@ -608,9 +609,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
             }
 
             Ok(ArchivedDir::new(payload)?
-                // no-coverage:start — only a corrupted directory blob fails this
                 .entries()?
-                // no-coverage:stop
                 .into_iter()
                 .map(|(name, child)| (SmolStr::from(name), child))
                 .collect())
@@ -619,7 +618,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
         Ok(children.unwrap_or_default())
     }
 
-    /// The child keys to recurse into when cascade-deleting `akey`, read borrowed
+    /// The child keys that a removal of `akey` goes down to, read borrowed
     /// (and verified) in one shot: `None` if the a-node is absent, an empty vec for a
     /// file, and its children for a directory. Deleting a file therefore never copies
     /// its (possibly large) blob just to learn it has no children.
@@ -638,9 +637,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
             match kind {
                 EntryKind::File => Ok(Vec::new()),
                 EntryKind::Dir => Ok(ArchivedDir::new(payload)?
-                    // no-coverage:start — only a corrupted directory blob fails this
                     .entries()?
-                    // no-coverage:stop
                     .into_iter()
                     .map(|(_, child)| child)
                     .collect()),
@@ -796,22 +793,6 @@ impl<'txn, 'a> Context<'txn, 'a> {
         Ok(())
     }
 
-    /// Checks the principal may delete `akey` and, if it is a directory, every
-    /// a-node beneath it — a cascade delete removes the whole subtree, so each
-    /// node in it must be deletable.
-    #[cfg(feature = "permissions")]
-    pub(super) fn check_deletable(&self, akey: AKey) -> AdbResult<()> {
-        self.check(akey, Rights::Delete)?;
-
-        if self.kind(akey)? == Some(EntryKind::Dir) {
-            for (_, child) in self.dir_children(akey)? {
-                self.check_deletable(child)?;
-            }
-        }
-
-        Ok(())
-    }
-
     /// Resolves `path` to an a-node key, checking `Access` on every directory
     /// traversed. `None` if a component along the way is missing.
     #[cfg(feature = "permissions")]
@@ -909,10 +890,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
     /// Read bypassing ACL checks (the caller must already be an authorized administrator).
     #[cfg(feature = "permissions")]
     pub(in super::super) fn owned_by(&self, uid: u32) -> AdbResult<Vec<Owned>> {
-        let mut owned = Vec::new();
-        collect_owned(self, AKey::ROOT, &APath::root(), uid, &mut owned)?;
-
-        Ok(owned)
+        owned_by(self, uid)
     }
 
     /// Deletes each a-node of `owned` with its whole subtree, bypassing ACL checks
@@ -926,7 +904,9 @@ impl<'txn, 'a> Context<'txn, 'a> {
                 // no-coverage:stop
             };
 
-            cascade_delete(self, child)?;
+            let reaped = whole(self, child)?;
+
+            remove_all(self, reaped)?;
             unlink_child(self, value.parent, &value.name)?;
         }
 

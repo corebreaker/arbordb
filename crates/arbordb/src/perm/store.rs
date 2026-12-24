@@ -97,16 +97,18 @@ impl Users {
     fn decode(bytes: &[u8]) -> AdbResult<Self> {
         let mut r = Reader::new(bytes);
         let next_uid = r.u32()?;
-        let count = r.u32()?;
+        // A user takes at least the length of its name, its id, the frozen flag, the count of its groups,
+        // and the flag of its keyring entry.
+        let count = r.count(4 + 4 + 1 + 4 + 1)?;
 
-        let mut users = Vec::with_capacity(count as usize);
+        let mut users = Vec::with_capacity(count);
         for _ in 0..count {
             let name = utf8(r.bytes()?)?;
             let uid = r.u32()?;
             let frozen = r.u8()? != 0;
 
-            let gid_count = r.u32()?;
-            let mut gids = Vec::with_capacity(gid_count as usize);
+            let gid_count = r.count(4)?;
+            let mut gids = Vec::with_capacity(gid_count);
             for _ in 0..gid_count {
                 gids.push(r.u32()?);
             }
@@ -201,9 +203,10 @@ impl Groups {
     fn decode(bytes: &[u8]) -> AdbResult<Self> {
         let mut r = Reader::new(bytes);
         let next_gid = r.u32()?;
-        let count = r.u32()?;
+        // A group takes at least the length of its name, and its id.
+        let count = r.count(4 + 4)?;
 
-        let mut groups = Vec::with_capacity(count as usize);
+        let mut groups = Vec::with_capacity(count);
         for _ in 0..count {
             let name = utf8(r.bytes()?)?;
             let gid = r.u32()?;
@@ -243,9 +246,7 @@ impl Groups {
 fn utf8(bytes: &[u8]) -> AdbResult<String> {
     std::str::from_utf8(bytes)
         .map(str::to_string)
-        // no-coverage:start — only a corrupted store holds a name that is not UTF-8
         .map_err(|_| AdbError::Corrupt("invalid utf-8 in the permission store".into()))
-    // no-coverage:stop
 }
 
 /// The length of the wrapped secret bundle: the integrity key `K` followed by the
@@ -990,7 +991,48 @@ pub(crate) fn forget_user(meta: &mut MetaTable<'_>, key: &[u8], uid: u32) -> Adb
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::bootstrap_metadata;
+    use crate::{codec::flipped, engine::bootstrap_metadata};
+
+    #[test]
+    fn a_read_of_the_users_or_of_the_groups_ends_whichever_bit_of_them_flips() {
+        let user = |name: &str, keyring| UserRecord {
+            name: String::from(name),
+            uid: 1,
+            frozen: false,
+            gids: vec![0, 1],
+            keyring,
+        };
+
+        let keyring = KeyringEntry {
+            salt:    [1; SALT_LEN],
+            nonce:   [2; NONCE_LEN],
+            wrapped: vec![3; 16],
+        };
+
+        let users = Users {
+            next_uid: 3,
+            users:    vec![user("master", Some(keyring)), user("guest", None)],
+        };
+
+        let group = |name: &str| GroupRecord {
+            name: String::from(name),
+            gid:  1,
+        };
+
+        let groups = Groups {
+            next_gid: 3,
+            groups:   vec![group("master"), group("super")],
+        };
+
+        let reads = flipped(&users.encode())
+            .map(|bytes| Users::decode(&bytes).map(drop))
+            .chain(flipped(&groups.encode()).map(|bytes| Groups::decode(&bytes).map(drop)))
+            .collect::<Vec<_>>();
+
+        for read in reads {
+            assert!(matches!(read, Ok(()) | Err(AdbError::Corrupt(_))), "{read:?}");
+        }
+    }
 
     #[test]
     fn a_promotion_refuses_a_database_that_another_one_protected_first() {

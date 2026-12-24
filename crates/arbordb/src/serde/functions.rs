@@ -23,7 +23,7 @@ pub(crate) fn to_value<T: Serialize + ?Sized>(value: &T) -> AdbResult<Value> {
 
 /// Reconstructs a `T` from an owned [`Value`] tree (through the blob codec).
 pub(crate) fn from_value<T: DeserializeOwned>(value: &Value) -> AdbResult<T> {
-    from_blob(&codec::encode(value))
+    from_blob(&codec::encode(value)?)
 }
 
 #[cfg(test)]

@@ -46,6 +46,8 @@ impl<T: AData> AData for BTreeMap<String, T> {
     }
 
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
+        enc.begin()?;
+
         // A `BTreeMap` iterates name-sorted, exactly what `object` requires; emit each
         // value (children first), recording its offset, then the object vnode.
         let mut entries = Vec::with_capacity(self.len());
