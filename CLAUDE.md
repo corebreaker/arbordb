@@ -510,8 +510,10 @@ Deferred to the end: the benchmark-comparison tool.
   The compiler and clippy tell that code by the context of its spans,
   so a name that the derive takes from the definition never goes into it as it comes, but through `derived_name.rs`,
   which gives it the context of the expansion, as the derives of the standard library do:
-  `derived` for a name that the derive declares (an accessor, a getter), at its place in the definition;
-  `used` for a field or a variant in an expression or a pattern, at the place of the derive,
+  `derived` for a name at its place in the definition, where an error then points:
+  one that the derive declares (an accessor, a getter),
+  or a field in an expression that stands there as a whole (`data::borrowed`);
+  `used` for a field or a variant in any other expression, or in a pattern, at the place of the derive,
   where an error about the expression points; `derived_vis` for the visibility, which opens an item;
   and `derived_everywhere` for the name of a type marked `#[deprecated]`, wherever its definition writes it.
   The other tokens of the definition keep their own context,

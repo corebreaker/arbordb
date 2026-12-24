@@ -18,13 +18,14 @@ use quote::ToTokens;
 use syn::Visibility;
 
 /// `ident`, a name of the definition, as a name that the derive writes at the same place, where an error then points:
-/// that of the type, or one that the derive declares, of an accessor or of a getter.
+/// that of the type, one that the derive declares, of an accessor or of a getter,
+/// or a field in an expression that stands there as a whole (`data::borrowed`).
 pub(crate) fn derived(ident: &Ident) -> Ident {
     at(ident, placed(ident.span()))
 }
 
 /// `ident`, a field or a variant of the definition, as a name that an expression or a pattern of the derive uses,
-/// at the place of the derive: an error about the expression points there,
+/// at the place of the derive, where the rest of it stands: an error about the expression points there,
 /// rather than at all that stands between the derive and the field.
 pub(crate) fn used(ident: &Ident) -> Ident {
     at(ident, Span::call_site())

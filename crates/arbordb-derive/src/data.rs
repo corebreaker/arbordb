@@ -137,9 +137,13 @@ pub(crate) fn a_data_impl(
     }
 }
 
-/// The expression that borrows the value of `field` from the struct, at its place in the definition.
+/// The expression that borrows the value of `field` from the struct.
 /// A `packed` struct may hold a field at an address that no reference takes: it is copied out first,
 /// as the derives of the standard library do, and Serde's, which refuses a field whose type is not `Copy`.
+///
+/// The whole expression stands at the field in the definition, and so does the name of the field in it
+/// (`derived`, where an expression at the place of the derive has `used`):
+/// the error about a field that cannot be copied out points at the field.
 fn borrowed(field: &Field, packed: bool) -> TokenStream {
     let ident = derived(field.ident());
 
