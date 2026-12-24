@@ -108,24 +108,23 @@ impl Drop for Loading {
 /// Notes `load`, or returns `None` where the same one runs already.
 /// One that a destructor of the thread runs, once the notes are gone, goes unnoted.
 fn note(load: Load) -> Option<Loading> {
-    let noted = RUNNING.try_with(|running| {
-        let mut running = running.borrow_mut();
+    RUNNING
+        .try_with(|running| {
+            let mut running = running.borrow_mut();
 
-        if running.contains(&load) {
-            return false;
-        }
+            if running.contains(&load) {
+                return None;
+            }
 
-        running.push(load);
+            running.push(load);
 
-        true
-    });
-
-    match noted {
-        Ok(false) => None,
-        noted => Some(Loading {
-            noted: noted.is_ok(),
-        }),
-    }
+            Some(Loading {
+                noted: true,
+            })
+        })
+        .unwrap_or(Some(Loading {
+            noted: false,
+        }))
 }
 
 #[cfg(test)]
