@@ -14,10 +14,10 @@ pub(crate) fn desc_struct(vis: &Visibility, desc_name: &Ident, type_name: &str, 
 
         impl #desc_name {
             /// The Rust type name.
-            #vis const TYPE_NAME: &'static str = #type_name;
+            #vis const TYPE_NAME: &'static ::core::primitive::str = #type_name;
 
             /// The stored field names, in declaration order.
-            #vis const FIELDS: &'static [&'static str] = &[#(#field_names),*];
+            #vis const FIELDS: &'static [&'static ::core::primitive::str] = &[#(#field_names),*];
         }
     }
 }
@@ -32,10 +32,10 @@ pub(crate) fn desc_enum(vis: &Visibility, desc_name: &Ident, type_name: &str, va
 
         impl #desc_name {
             /// The Rust type name.
-            #vis const TYPE_NAME: &'static str = #type_name;
+            #vis const TYPE_NAME: &'static ::core::primitive::str = #type_name;
 
             /// The variant tag names, in declaration order.
-            #vis const VARIANTS: &'static [&'static str] = &[#(#variant_names),*];
+            #vis const VARIANTS: &'static [&'static ::core::primitive::str] = &[#(#variant_names),*];
         }
     }
 }

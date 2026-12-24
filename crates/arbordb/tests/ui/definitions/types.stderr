@@ -1,0 +1,131 @@
+error[E0277]: the trait bound `Opaque: Known` is not satisfied
+  --> tests/ui/definitions/types.rs:24:13
+   |
+22 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+23 | struct Record {
+24 |     stored: Cell<Opaque>,
+   |             ^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Known` is not implemented for `Opaque`
+  --> tests/ui/definitions/types.rs:19:1
+   |
+19 | struct Opaque;
+   | ^^^^^^^^^^^^^
+help: this trait has no implementations, consider adding one
+  --> tests/ui/definitions/types.rs:7:1
+   |
+ 7 | trait Known {}
+   | ^^^^^^^^^^^
+note: required for `Cell<Opaque>` to implement `AData`
+  --> tests/ui/definitions/types.rs:12:8
+   |
+11 | #[arbor(bound = "T: Known")]
+   |                 ---------- unsatisfied trait bound
+12 | struct Cell<T> {
+   |        ^^^^^^^
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Opaque: Known` is not satisfied
+  --> tests/ui/definitions/types.rs:24:13
+   |
+24 |     stored: Cell<Opaque>,
+   |             ^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Known` is not implemented for `Opaque`
+  --> tests/ui/definitions/types.rs:19:1
+   |
+19 | struct Opaque;
+   | ^^^^^^^^^^^^^
+help: this trait has no implementations, consider adding one
+  --> tests/ui/definitions/types.rs:7:1
+   |
+ 7 | trait Known {}
+   | ^^^^^^^^^^^
+note: required for `Cell<Opaque>` to implement `AData`
+  --> tests/ui/definitions/types.rs:12:8
+   |
+11 | #[arbor(bound = "T: Known")]
+   |                 ---------- unsatisfied trait bound
+12 | struct Cell<T> {
+   |        ^^^^^^^
+
+error[E0277]: the trait bound `Opaque: Default` is not satisfied
+  --> tests/ui/definitions/types.rs:26:13
+   |
+22 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+...
+26 |     kept:   Opaque,
+   |             ^^^^^^ the trait `Default` is not implemented for `Opaque`
+   |
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: consider annotating `Opaque` with `#[derive(Default)]`
+   |
+19 + #[derive(Default)]
+20 | struct Opaque;
+   |
+
+error[E0277]: the trait bound `Opaque: Known` is not satisfied
+  --> tests/ui/definitions/types.rs:33:18
+   |
+33 |     Element(i64, Cell<Opaque>),
+   |                  ^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Known` is not implemented for `Opaque`
+  --> tests/ui/definitions/types.rs:19:1
+   |
+19 | struct Opaque;
+   | ^^^^^^^^^^^^^
+help: this trait has no implementations, consider adding one
+  --> tests/ui/definitions/types.rs:7:1
+   |
+ 7 | trait Known {}
+   | ^^^^^^^^^^^
+note: required for `Cell<Opaque>` to implement `AData`
+  --> tests/ui/definitions/types.rs:12:8
+   |
+11 | #[arbor(bound = "T: Known")]
+   |                 ---------- unsatisfied trait bound
+12 | struct Cell<T> {
+   |        ^^^^^^^
+
+error[E0277]: the trait bound `Opaque: Known` is not satisfied
+  --> tests/ui/definitions/types.rs:35:21
+   |
+35 |     Field { stored: Cell<Opaque> },
+   |                     ^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Known` is not implemented for `Opaque`
+  --> tests/ui/definitions/types.rs:19:1
+   |
+19 | struct Opaque;
+   | ^^^^^^^^^^^^^
+help: this trait has no implementations, consider adding one
+  --> tests/ui/definitions/types.rs:7:1
+   |
+ 7 | trait Known {}
+   | ^^^^^^^^^^^
+note: required for `Cell<Opaque>` to implement `AData`
+  --> tests/ui/definitions/types.rs:12:8
+   |
+11 | #[arbor(bound = "T: Known")]
+   |                 ---------- unsatisfied trait bound
+12 | struct Cell<T> {
+   |        ^^^^^^^
+
+error[E0277]: the trait bound `Opaque: Default` is not satisfied
+  --> tests/ui/definitions/types.rs:34:25
+   |
+30 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+...
+34 |     Kept(#[arbor(skip)] Opaque, i64),
+   |                         ^^^^^^ the trait `Default` is not implemented for `Opaque`
+   |
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: consider annotating `Opaque` with `#[derive(Default)]`
+   |
+19 + #[derive(Default)]
+20 | struct Opaque;
+   |

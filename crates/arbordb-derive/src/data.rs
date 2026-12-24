@@ -1,38 +1,40 @@
 //! Codegen for the struct's `AData` impl (store / load).
 
 use crate::{
+    companions::Companions,
+    derived_name::derived,
     fields::Field,
-    field_code::{load_field, store_field},
+    field_code::{data, load_field, store_field, store_unless},
     flatten::{flattened_types, names_checked},
     generics::Generics,
+    place::on_type,
 };
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::Ident;
 
 /// Generates `impl AData for Struct`, storing/loading one child vnode per field.
 /// The struct is stored as an object, whatever its fields: never as a scalar (`SCALAR`),
 /// so that the derive of an index refuses a column on a field that holds one (`index::indexed_impl`).
+/// `packed` says whether the struct is (`packed::is_packed`), which has each of its fields read through a copy.
 /// `checks` are the assertions that no two fields sharing the struct's object are stored at one name
 /// (`flatten::shadowing_checks`), which the `store` and `load` of a generic struct evaluate.
 pub(crate) fn a_data_impl(
     name: &Ident,
-    ref_name: &Ident,
-    mut_name: &Ident,
+    companions: &Companions,
     fields: &[Field],
+    packed: bool,
     generics: &Generics,
     checks: &[TokenStream],
 ) -> TokenStream {
-    // Each field is stored into, and loaded from, the struct's own object, at `at`.
-    let object = quote! { at };
+    // Each field is stored into, and loaded from, the struct's own object, at `__at`.
+    let object = quote! { __at };
 
     // Only in-shape fields are written; `skip_store_if` makes the write conditional,
     // and `store_with` / `with` replace the field type's `AData::store`.
-    let stores = fields.iter().map(|field| {
-        let ident = field.used_ident();
-
-        store_field(field, &quote! { &self.#ident }, &object)
-    });
+    let stores = fields
+        .iter()
+        .map(|field| store_field(field, &borrowed(field, packed), &object));
 
     let loads = fields.iter().map(|field| {
         let ident = field.used_ident();
@@ -65,34 +67,27 @@ pub(crate) fn a_data_impl(
 
             let count = sorted.len();
             let pushes = sorted.iter().map(|field| {
-                let ident = field.used_ident();
-                let stored = field.name();
+                let (ty, stored) = (field.ty(), field.name());
+                let (data, value) = (data(ty), borrowed(field, packed));
 
-                let emit = quote! {
-                    let __off = ::arbordb::data::AData::encode_node(&self.#ident, __enc)?;
-                    __entries.push((#stored, __off));
+                let emit = quote_spanned! { on_type(ty) =>
+                    let __off = #data::encode_node(#value, __enc)?;
+                    ::std::vec::Vec::push(&mut __entries, (#stored, __off));
                 };
 
-                match field.attrs().skip_store_if() {
-                    Some(predicate) => quote! {
-                        if !#predicate(&self.#ident) {
-                            #emit
-                        }
-                    },
-                    None => emit,
-                }
+                store_unless(field.attrs().skip_store_if(), &value, emit)
             });
 
             quote! {
                 fn encode_node(
                     &self,
                     __enc: &mut ::arbordb::data::NodeEncoder,
-                ) -> ::arbordb::AdbResult<u32> {
-                    let mut __entries: ::std::vec::Vec<(&str, u32)> =
+                ) -> ::arbordb::AdbResult<::core::primitive::u32> {
+                    let mut __entries: ::std::vec::Vec<(&::core::primitive::str, ::core::primitive::u32)> =
                         ::std::vec::Vec::with_capacity(#count);
                     #(#pushes)*
 
-                    ::core::result::Result::Ok(__enc.object(&__entries))
+                    ::core::result::Result::Ok(::arbordb::data::NodeEncoder::object(__enc, &__entries))
                 }
             }
         } else {
@@ -100,6 +95,7 @@ pub(crate) fn a_data_impl(
         }
     };
 
+    let (ref_name, mut_name) = (companions.ref_name(), companions.mut_name());
     let impl_generics = generics.adata_impl();
     let ty_generics = generics.adata_ty();
     let where_clause = generics.adata_where_flattening(flattened_types(fields));
@@ -112,23 +108,23 @@ pub(crate) fn a_data_impl(
             type Ref<'__t> = #ref_name #accessor_ty;
             type Mut<'__t> = #mut_name #accessor_ty;
 
-            const SCALAR: bool = false;
+            const SCALAR: ::core::primitive::bool = false;
 
             fn store<__W: ::arbordb::access::Writer>(
                 &self,
-                writer: &__W,
-                at: &::arbordb::path::VPath,
+                __writer: &__W,
+                __at: &::arbordb::path::VPath,
             ) -> ::arbordb::AdbResult<()> {
                 #checked
-                ::arbordb::access::Writer::ensure_container(writer, at, false)?;
+                ::arbordb::access::Writer::ensure_container(__writer, __at, false)?;
                 #(#stores)*
 
                 ::core::result::Result::Ok(())
             }
 
             fn load<__R: ::arbordb::access::Reader>(
-                reader: &__R,
-                at: &::arbordb::path::VPath,
+                __reader: &__R,
+                __at: &::arbordb::path::VPath,
             ) -> ::arbordb::AdbResult<Self> {
                 #checked
                 ::core::result::Result::Ok(Self {
@@ -139,4 +135,17 @@ pub(crate) fn a_data_impl(
             #encode_node
         }
     }
+}
+
+/// The expression that borrows the value of `field` from the struct, at its place in the definition.
+/// A `packed` struct may hold a field at an address that no reference takes: it is copied out first,
+/// as the derives of the standard library do, and Serde's, which refuses a field whose type is not `Copy`.
+fn borrowed(field: &Field, packed: bool) -> TokenStream {
+    let ident = derived(field.ident());
+
+    if packed {
+        return quote_spanned! { ident.span() => &{ self.#ident } };
+    }
+
+    quote_spanned! { ident.span() => &self.#ident }
 }

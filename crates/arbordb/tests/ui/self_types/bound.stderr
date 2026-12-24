@@ -1,8 +1,11 @@
 error[E0277]: the trait bound `Folder: Labeled` is not satisfied
-  --> tests/ui/self_types/bound.rs:21:10
+  --> tests/ui/self_types/bound.rs:23:12
    |
 21 | #[derive(AData)]
-   |          ^^^^^ unsatisfied trait bound
+   |          ----- in this derive macro expansion
+22 | struct Folder {
+23 |     label: Label<Self>,
+   |            ^^^^^^^^^^^ unsatisfied trait bound
    |
 help: the trait `Labeled` is not implemented for `Folder`
   --> tests/ui/self_types/bound.rs:22:1

@@ -1,13 +1,15 @@
 //! Codegen for the `AIndexed` impl from the `#[arbor(index(...))]` attributes.
 
 use crate::{
+    field_code::data,
     fields::Field,
     generics::Generics,
     index::{column_spec::ColumnSpec, IndexAttr},
-    refusal,
+    refusal::{self, refused_unless},
+    vpath::child_of_root,
 };
 use proc_macro2::TokenStream;
-use quote::{quote, quote_spanned};
+use quote::quote;
 use syn::{ext::IdentExt, Error, Ident, Result as SynResult};
 
 /// Generates `impl AIndexed for #name`, turning each `index(...)` declaration into
@@ -39,36 +41,37 @@ pub(crate) fn indexed_impl(
     let defs = indexes.iter().map(|index| {
         let index_name = index.name();
         let unique = index.unique();
-        let nulls = index
-            .nulls_not_distinct()
-            .then(|| quote! { .with_nulls(::arbordb::index::Nulls::NotDistinct) });
         let columns = index.columns().iter().map(|column| {
             // The column path uses the field's STORED vnode name (rename-aware),
             // and its aliases those from which the field loads, in their order.
             let field = column_field(fields, column).expect("column validated above");
-            let stored = field.name();
-            let aliases = field.attrs().aliases();
-
-            let path = quote! { ::arbordb::path::VPath::root().child_name(#stored) };
+            let path = child_of_root(field.name());
             let column = if column.descending() {
                 quote! { ::arbordb::index::IndexColumn::desc(#path) }
             } else {
                 quote! { ::arbordb::index::IndexColumn::asc(#path) }
             };
 
-            quote! {
-                #column #(.with_alias(::arbordb::path::VPath::root().child_name(#aliases)))*
-            }
+            field.attrs().aliases().iter().fold(column, |column, alias| {
+                let alias = child_of_root(alias);
+
+                quote! { ::arbordb::index::IndexColumn::with_alias(#column, #alias) }
+            })
         });
 
-        quote! {
+        let def = quote! {
             ::arbordb::index::IndexDef::new(
-                ::std::string::String::from(#index_name),
-                ::std::string::String::from(pattern),
+                ::std::borrow::ToOwned::to_owned(#index_name),
+                ::std::borrow::ToOwned::to_owned(__pattern),
                 ::std::vec![ #(#columns),* ],
                 #unique,
             )
-            #nulls
+        };
+
+        if index.nulls_not_distinct() {
+            quote! { ::arbordb::index::IndexDef::with_nulls(#def, ::arbordb::index::Nulls::NotDistinct) }
+        } else {
+            def
         }
     });
 
@@ -79,7 +82,7 @@ pub(crate) fn indexed_impl(
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics ::arbordb::index::AIndexed for #name #ty_generics #where_clause {
-            fn index_defs(pattern: &str) -> ::std::vec::Vec<::arbordb::index::IndexDef> {
+            fn index_defs(__pattern: &::core::primitive::str) -> ::std::vec::Vec<::arbordb::index::IndexDef> {
                 #checked
                 ::std::vec![ #(#defs),* ]
             }
@@ -109,15 +112,13 @@ fn scalar_checks(fields: &[Field], indexes: &[IndexAttr]) -> Vec<TokenStream> {
         }
 
         let col = column.field();
-        let ty = field.ty();
+        let data = data(field.ty());
         let message = format!(
             "index column `{col}` names a field whose type is never stored as a scalar other than `Null`: \
              the index would hold every entity under `Null`"
         );
 
-        checks.push(quote_spanned! { col.span() =>
-            ::core::assert!(<#ty as ::arbordb::data::AData>::SCALAR, "{}", #message);
-        });
+        checks.push(refused_unless(&quote! { #data::SCALAR }, col.span(), &message));
     }
 
     checks

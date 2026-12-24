@@ -12,7 +12,7 @@
 //! the type of a field means what it means in the edition of its crate.
 //! What the definition allows on it is allowed on the code of the derive instead (`allowed_lints`).
 
-use crate::tokens::map_idents;
+use crate::{place::placed, tokens::map_idents};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::ToTokens;
 use syn::Visibility;
@@ -20,7 +20,7 @@ use syn::Visibility;
 /// `ident`, a name of the definition, as a name that the derive writes at the same place, where an error then points:
 /// that of the type, or one that the derive declares, of an accessor or of a getter.
 pub(crate) fn derived(ident: &Ident) -> Ident {
-    at(ident, Span::call_site().located_at(ident.span()))
+    at(ident, placed(ident.span()))
 }
 
 /// `ident`, a field or a variant of the definition, as a name that an expression or a pattern of the derive uses,
@@ -43,7 +43,7 @@ pub(crate) fn derived_vis(vis: &Visibility) -> Visibility {
         Visibility::Inherited => return vis,
     };
 
-    token.span = Span::call_site().located_at(token.span);
+    token.span = placed(token.span);
 
     vis
 }

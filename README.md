@@ -180,16 +180,35 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   as any attribute does on one of its variants or fields, a misspelled one included.
 - **Enum representation:** external (default), `tag = "..."` (internal), `tag` + `content` (adjacent), `untagged`, 
   plus a variant `other` catch-all and `expecting = "..."`.
+  An enum with no variant takes any of them, as Serde's does: it has no value to store, and no value loads as one.
 - **Generics:** supported, with an optional `bound = "..."`.
   A lifetime parameter is one of them: a type may borrow what it stores, and own what it loads,
   through a field type of your own around a `Cow<'a, str>`.
+  A parameter takes no `#[arbor(...)]`, which would do nothing there, and a type parameter fails to compile
+  under the name of the type, or of one of its accessors, which it would hide.
 - **`Self`:** the type of a field, or a bound, one of `bound = "..."` included,
   may name the type being defined as `Self`, as Rust allows: `children: Vec<Self>`, `parent: Key<Self>`.
   It stands for that type everywhere, on the accessors too: `folder.parent().get()` reads a `Key<Folder>`.
+- **Names:** those of your definition are free, and so are those of what stands around it:
+  a constant, a function, a trait or a type of yours may have any name, that of a standard one included.
+  The derive takes those that start with `__`, and declares three types beside an `Xxx`,
+  `ArborXxx`, `ArborXxxMut` and `ArborXxxDesc`:
+  so a `Foo` and a `FooMut` that both derive `AData` clash in one module, as an `ArborFoo` of your own would.
+  It names the two crates that it uses `::arbordb` and `::std`:
+  a crate that takes ArborDb under another name declares it, as in `extern crate db as arbordb;`,
+  and a `#![no_std]` one declares `extern crate std;`.
+- **Packed structs:** a struct marked `#[repr(packed)]` may hold a field where no reference to it may point,
+  so each field that it stores is copied first, and must be `Copy`:
+  the derives of the standard library ask as much, and so do Serde's.
+- **Errors:** a definition that cannot be stored as it is written fails to compile, with an error that points at it.
+  The derive refuses what the definition alone tells. The compiler tells the rest:
+  at the type of a field that is not `AData`, or at the path or the type that an attribute gives,
+  for a function that takes or returns something else, a conversion that is missing,
+  or an `into` type less visible than the type itself.
 - **Lints:** the compiler and clippy report nothing by default about the code that the derive writes,
   nor does `missing_docs`: a type marked `#[deprecated]` is reported to its users alone.
-  A lint that the definition allows — `#[allow(...)]` or `#[expect(...)]` on the type, a variant or a field —
-  is allowed on that code too.
+  A lint that the definition allows — `#[allow(...)]` or `#[expect(...)]` on the type, a parameter, a variant
+  or a field — is allowed on that code too.
   An item that an attribute names (`default = "path"`, `from = "T"`) is one that the definition uses:
   a deprecated one is reported there, unless the definition allows it.
 - **Flatten:** `flatten` merges the fields of a struct that the derive stores field by field into the parent's object.

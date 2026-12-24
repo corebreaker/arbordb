@@ -1,0 +1,11 @@
+error[E0507]: cannot move out of a shared reference
+  --> tests/ui/definitions/packed.rs:10:5
+   |
+ 6 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+...
+10 |     name: String,
+   |     ^^^^ move occurs because value has type `String`, which does not implement the `Copy` trait
+   |
+   = note: `#[derive(AData)]` triggers a move because taking references to the fields of a packed struct is undefined behaviour
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)

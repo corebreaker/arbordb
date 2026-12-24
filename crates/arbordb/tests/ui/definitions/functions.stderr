@@ -1,0 +1,68 @@
+error[E0425]: cannot find function `load` in module `halves`
+  --> tests/ui/definitions/functions.rs:30:20
+   |
+24 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+...
+30 |     #[arbor(with = "halves")]
+   |                    ^^^^^^^^ not found in `halves`
+   |
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0308]: mismatched types
+  --> tests/ui/definitions/functions.rs:28:29
+   |
+24 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+...
+28 |     #[arbor(skip_store_if = "rest", default)]
+   |                             ^^^^^^ expected `bool`, found `i64`
+   |
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0308]: mismatched types
+  --> tests/ui/definitions/functions.rs:26:23
+   |
+24 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+25 | struct Record {
+26 |     #[arbor(default = "text")]
+   |                       ^^^^^^ expected `i64`, found `String`
+   |
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0425]: cannot find function `missing` in this scope
+  --> tests/ui/definitions/functions.rs:32:29
+   |
+32 |     #[arbor(skip, default = "missing")]
+   |                             ^^^^^^^^^ not found in this scope
+
+error[E0308]: mismatched types
+  --> tests/ui/definitions/functions.rs:39:35
+   |
+37 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+38 | enum Choice {
+39 |     Loaded(i64, #[arbor(default = "text")] i64),
+   |                                   ^^^^^^ expected `i64`, found `String`
+   |
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0308]: mismatched types
+  --> tests/ui/definitions/functions.rs:40:39
+   |
+37 | #[derive(AData)]
+   |          -----
+   |          |
+   |          arguments to this enum variant are incorrect
+   |          in this derive macro expansion
+...
+40 |     Left(i64, #[arbor(skip, default = "text")] i64),
+   |                                       ^^^^^^ expected `i64`, found `String`
+   |
+note: tuple variant defined here
+  --> tests/ui/definitions/functions.rs:40:5
+   |
+40 |     Left(i64, #[arbor(skip, default = "text")] i64),
+   |     ^^^^
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)

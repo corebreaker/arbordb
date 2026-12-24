@@ -9,6 +9,8 @@
 //! The derive allows nothing by itself: an `#[allow(...)]` fails to compile in a crate that forbids the lint,
 //! where the definition holds none.
 
+use crate::parameters::attributes;
+
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Attribute, Data, DeriveInput, Field, File, Meta, Result as SynResult};
@@ -20,14 +22,18 @@ pub(crate) struct AllowedLints {
 }
 
 impl AllowedLints {
-    /// Reads the levels that `input` sets on the type, on its variants, and on their fields or its own.
-    /// All of them apply to all of the code: the type of one field is in that of the whole type.
+    /// Reads the levels that `input` sets on the type, on its parameters, on its variants, and on their fields or its
+    /// own. All of them apply to all of the code: the type of one field is in that of the whole type.
     pub(crate) fn of(input: &DeriveInput) -> Self {
         let mut allowed = Self {
             attributes: Vec::new(),
         };
 
         allowed.read(&input.attrs);
+
+        for param in &input.generics.params {
+            allowed.read(attributes(param));
+        }
 
         match &input.data {
             Data::Struct(data) => allowed.read_fields(&data.fields),

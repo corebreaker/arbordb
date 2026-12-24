@@ -6,11 +6,13 @@
 
 use crate::{
     fields::Field,
-    generics::{end_span, Generics},
+    generics::Generics,
+    place::{as_trait, on_type},
+    refusal::refused_unless,
 };
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
-use syn::{Ident, Type};
+use syn::{Ident, LitStr, Type};
 
 /// The types of the `#[arbor(flatten)]` fields among `fields`, of a struct or of a struct variant of an enum,
 /// each of which the type's impls require to be `AFlatten`.
@@ -47,9 +49,22 @@ pub(crate) fn flatten_impl(name: &Ident, fields: &[Field], generics: &Generics, 
     let ty_generics = generics.adata_ty();
     let where_clause = generics.adata_where_flattening(flattened_types(fields));
 
-    let own = fields.iter().filter(|field| field.is_stored_at_name()).map(Field::name);
-    let aliases = fields.iter().flat_map(|field| field.attrs().aliases());
+    let mut own: Vec<&str> = fields
+        .iter()
+        .filter(|field| field.is_stored_at_name())
+        .map(Field::name)
+        .collect();
+    let mut aliases: Vec<String> = fields
+        .iter()
+        .flat_map(|field| field.attrs().aliases())
+        .map(LitStr::value)
+        .collect();
     let flattened = flattened_types(fields).map(names_of);
+
+    // `FieldNames` compares two lists of names in one pass over both, in their order.
+    own.sort_unstable();
+    aliases.sort_unstable();
+
     let checked = check_constants(name, generics, &where_clause, checks);
 
     quote! {
@@ -140,7 +155,9 @@ fn check_ident(index: usize) -> Ident {
 /// a path that requires `ty` to be `AFlatten`, wherever the code of the derive holds it.
 /// It takes the span of the type, so that one that is not is reported there, once for all of these places.
 fn names_of(ty: &Type) -> TokenStream {
-    quote_spanned! { end_span(ty) => <#ty as ::arbordb::data::AFlatten>::NAMES }
+    let flatten = as_trait(ty, quote! { ::arbordb::data::AFlatten }, ty);
+
+    quote_spanned! { on_type(ty) => #flatten::NAMES }
 }
 
 /// The assertions that refuse two fields that share an object and are stored at one name, among `fields`,
@@ -167,9 +184,9 @@ pub(crate) fn shadowing_checks(fields: &[Field]) -> Vec<TokenStream> {
                 flat.ident(),
             );
 
-            checks.push(quote_spanned! { field.ident().span() =>
-                ::core::assert!(!#names.holds(#stored), "{}", #message);
-            });
+            let apart = quote! { !::arbordb::data::FieldNames::holds(#names, #stored) };
+
+            checks.push(refused_unless(&apart, field.ident().span(), &message));
         }
 
         for earlier in &flattened[..position] {
@@ -180,9 +197,9 @@ pub(crate) fn shadowing_checks(fields: &[Field]) -> Vec<TokenStream> {
                 flat.ident(),
             );
 
-            checks.push(quote_spanned! { flat.ident().span() =>
-                ::core::assert!(!#names.meets(#earlier_names), "{}", #message);
-            });
+            let apart = quote! { !::arbordb::data::FieldNames::meets(#names, #earlier_names) };
+
+            checks.push(refused_unless(&apart, flat.ident().span(), &message));
         }
     }
 
@@ -217,9 +234,9 @@ pub(crate) fn alias_checks(fields: &[Field]) -> Vec<TokenStream> {
                     field.ident(),
                 );
 
-                checks.push(quote_spanned! { alias.span() =>
-                    ::core::assert!(!#names.holds(#alias), "{}", #message);
-                });
+                let apart = quote! { !::arbordb::data::FieldNames::holds(#names, #alias) };
+
+                checks.push(refused_unless(&apart, alias.span(), &message));
             }
         }
 
@@ -233,9 +250,9 @@ pub(crate) fn alias_checks(fields: &[Field]) -> Vec<TokenStream> {
                 field.ident(),
             );
 
-            checks.push(quote_spanned! { flat.ident().span() =>
-                ::core::assert!(!#names.has_alias(#stored), "{}", #message);
-            });
+            let apart = quote! { !::arbordb::data::FieldNames::has_alias(#names, #stored) };
+
+            checks.push(refused_unless(&apart, flat.ident().span(), &message));
         }
 
         for earlier in &flattened[..position] {
@@ -260,9 +277,9 @@ fn reads_check(reader: &Field, read: &Field) -> TokenStream {
         read.ident(),
     );
 
-    quote_spanned! { reader.ident().span() =>
-        ::core::assert!(!#reader_names.reads(#read_names), "{}", #message);
-    }
+    let apart = quote! { !::arbordb::data::FieldNames::reads(#reader_names, #read_names) };
+
+    refused_unless(&apart, reader.ident().span(), &message)
 }
 
 /// The assertions that refuse, among `fields`, those of the struct variant `variant` of an internally tagged enum,
@@ -283,9 +300,9 @@ pub(crate) fn tag_checks(fields: &[Field], variant: &Ident, tag: &str) -> Vec<To
             flat.ident(),
         );
 
-        quote_spanned! { flat.ident().span() =>
-            ::core::assert!(!#names.holds(#tag), "{}", #message);
-        }
+        let apart = quote! { !::arbordb::data::FieldNames::holds(#names, #tag) };
+
+        refused_unless(&apart, flat.ident().span(), &message)
     });
 
     let aliased = flattened.iter().map(|flat| {
@@ -296,9 +313,9 @@ pub(crate) fn tag_checks(fields: &[Field], variant: &Ident, tag: &str) -> Vec<To
             flat.ident(),
         );
 
-        quote_spanned! { flat.ident().span() =>
-            ::core::assert!(!#names.has_alias(#tag), "{}", #message);
-        }
+        let apart = quote! { !::arbordb::data::FieldNames::has_alias(#names, #tag) };
+
+        refused_unless(&apart, flat.ident().span(), &message)
     });
 
     held.chain(aliased).collect()

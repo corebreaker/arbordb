@@ -176,7 +176,7 @@ impl ContainerAttrs {
     /// message if set, otherwise `default`.
     pub(crate) fn no_match_error(&self, default: TokenStream) -> TokenStream {
         match &self.expecting {
-            Some(message) => quote! { ::arbordb::AdbError::Corrupt(::std::string::String::from(#message)) },
+            Some(message) => quote! { ::arbordb::AdbError::Corrupt(::std::borrow::ToOwned::to_owned(#message)) },
             None => quote! { ::arbordb::AdbError::Corrupt(#default) },
         }
     }

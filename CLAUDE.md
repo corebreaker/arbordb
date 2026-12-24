@@ -429,12 +429,42 @@ Deferred to the end: the benchmark-comparison tool.
   would let `store` drop the parent's other fields again.
   The derived impl declares the names at which the struct stores its fields, and the aliases from which they load,
   those of its flattened fields included (`AFlatten::NAMES`, hidden, a tree of `FieldNames`),
-  and the derive checks that no two names clash, nor an alias meets a name,
+  each list sorted, so that a constant compares two of them in one pass:
+  the compiler refuses one that takes too many steps (`long_running_const_eval`),
+  as one that compared each name of a struct with each of another did for two wide structs.
+  The derive checks that no two names clash, nor an alias meets a name,
   each check in a constant of its own, so that every clash is reported: beside the impl, evaluated at once,
   or, for a generic struct, hidden in an impl of its own,
   whose constants its `store` and `load` evaluate once its parameters are known (`cargo build`, not `cargo check`).
   A hand-written impl declares no name: only the builder's refusals catch a field it shadows,
   and two containers of one kind merge there.
+- **A definition compiles under the derive, or fails with an error about the definition.**
+  An error about the code that the derive writes tells its user nothing: an enum with no variant once failed
+  at a `match self {}`, which its definition does not hold.
+  What the derive can tell, it refuses with an error of its own, which points at it (`refusal.rs`).
+  What depends on what a name stands for, the compiler alone can tell — a type that is not `AData`,
+  or has no `Default`, a function of an attribute with another signature, a conversion that `from` or `into` lacks —,
+  so the derive places the code that asks for it at the part of the definition that it is about,
+  the type of the field, or the path or the type that the attribute gives (`place.rs`):
+  a new use of either goes through `as_trait`, `over_type`, `on_type` or `on`,
+  and takes a case under `tests/ui/definitions`.
+  A default stands before the load that it stands in for: as a second arm, one of another type would be reported
+  as an arm that the first does not match.
+  Code that stands in the definition as if its user had written it, as an assertion that refuses it does,
+  calls the macros of `::std`, never those of `::core`, which the edition 2015 looks for at the root of the crate.
+  An enum with no variant has no value: its `store` matches `*self` with no arm, which a reference would not take,
+  and its `load` fails, whatever the value found.
+  A packed struct has each field that it stores read through a copy (`packed.rs`), as the derives of `std` and Serde do:
+  each must be `Copy`, even one that stands where a reference may point, which the derive cannot tell.
+  A parameter takes no `#[arbor(...)]`, and a type parameter has neither the name of the type,
+  nor that of one of its accessors, which it would hide in their impls (`parameters.rs`).
+  These are left to the compiler, or to `syn`:
+  two items of one name in a module, as the accessors of a `Foo` and of a `FooMut` are (E0428);
+  an `into` type less visible than the type, whose accessors are its own (E0446); an `unsafe` function (E0133);
+  a name that `syn` reads as a keyword, where the edition of the crate does not (`async` in 2015), to write raw;
+  a path that starts with a type (`default = "<T as Make>::make"`); an `#[arbor(...)]` inside a type;
+  a last field with no size; and a crate where `::arbordb` or `::std` is not found:
+  one that renames the dependency declares `extern crate db as arbordb`, and a `#![no_std]` one, `extern crate std`.
 - **A where-clause that the derive writes asks about the type parameters alone.**
   A type may hold values of itself, through a list, a map or an option, whether it flattens the field
   that leads to them or not: a `Doc` may flatten a `History<Doc>`, whose impls ask `Doc` to be `AData`.
@@ -458,11 +488,22 @@ Deferred to the end: the benchmark-comparison tool.
   A path or a type that an attribute gives (`default`, `with`, `from`) keeps its `Self` too,
   since the derive writes it in the impls of the type alone: name the type there first, to write it anywhere else.
   A `Self` that a macro writes on its own is left alone: a derive never sees what a macro expands to.
-- **The names that the derive adds beside those of a definition start with `__`.**
+- **The names that the derive adds beside those of a definition start with `__`, and it takes none from around it.**
   The lifetime of the accessors is `'__t`, as the type parameters of `store` and `load` are `__W` and `__R`:
   a definition may declare a lifetime `'t`, or bind one (`for<'t>`), wherever the derive copies it,
   the type of `into` included, and so may a macro there, whose names the derive never sees:
   it could not pick a free name from the definition alone. A definition that takes a `__` name itself is left alone.
+  The parameters of its functions, its locals and its labels are named so too (`__writer`, `__at`):
+  where the crate has a constant, a static or a unit struct `at`, or the type a constant parameter of that name,
+  a `let at` binds nothing, but matches that value.
+  It names all else by its whole path, from `::core`, `::std` or `::arbordb` — a primitive type
+  from `::core::primitive` —, and calls a method by the path of its trait, or of its type:
+  the crate may have a type `str` or `Option`, a module that leaves the prelude out,
+  or a trait that gives every type a method of the same name.
+  A constant parameter stands in a block among the arguments of the type (`{ N }`),
+  where a type `N` of the module would take its place.
+  `bare_names.rs` expands definitions of every shape, with every attribute, and refuses a name that breaks this:
+  a new shape, or a new attribute, goes into its `DEFINITIONS`.
   The accessors hold each lifetime and each type parameter of the type in their `__marker`,
   since only their getters name them.
 - **The derive reports nothing in the crate of its user about the code that it writes.**
@@ -476,8 +517,8 @@ Deferred to the end: the benchmark-comparison tool.
   The other tokens of the definition keep their own context,
   since that of the expansion carries the edition of the derive:
   a field `gen`, a name in the edition 2021, would no longer parse there (`derived_name.rs` writes it raw).
-  What the definition allows on them (`allow`, `expect`, on the type, a variant or a field) is allowed on every item
-  that the derive writes, in one place (`AllowedLints::on_each_item`).
+  What the definition allows on them (`allow`, `expect`, on the type, a parameter, a variant or a field)
+  is allowed on every item that the derive writes, in one place (`AllowedLints::on_each_item`).
   The derive writes no `#[allow(...)]` of its own, which fails to compile in a crate that forbids the lint (E0453),
   and documents each public item that it adds (`missing_docs`).
   Two reports are left alone: that of a deprecated item that an attribute names (`default`, `with`, `from`),

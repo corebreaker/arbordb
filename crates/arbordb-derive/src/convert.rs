@@ -11,6 +11,9 @@
 //! its `rename_all`, `tag`, `content`, `untagged`, `expecting` and `index`,
 //! and any `#[arbor(...)]` on one of its variants or fields, fail to compile, each where it is written.
 //! Its `bound` still bounds the impl of a generic type.
+//!
+//! The code that asks something of the other type, or a conversion between the two,
+//! stands at the attribute that names it, where the compiler then reports what is missing (`place`).
 
 use crate::{
     attr::{
@@ -18,11 +21,12 @@ use crate::{
         ContainerAttrs,
     },
     generics::Generics,
+    place::on,
     refusal,
 };
 
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::{Attribute, Data, DeriveInput, Error, Field, Result as SynResult};
 
 /// Expands a delegated `AData` impl for a container carrying `from`/`into`/`try_from`.
@@ -59,17 +63,19 @@ pub(crate) fn convert_impl(
             // no-coverage:stop
         }
 
-        (Some(from_ty), None) => quote! {
-            let value: #from_ty = <#from_ty as ::arbordb::data::AData>::load(reader, at)?;
+        (Some(from_ty), None) => quote_spanned! { on(from_ty) =>
+            let __value: #from_ty = <#from_ty as ::arbordb::data::AData>::load(__reader, __at)?;
 
-            ::core::result::Result::Ok(::core::convert::From::from(value))
+            ::core::result::Result::Ok(::core::convert::From::from(__value))
         },
 
-        (None, Some(try_ty)) => quote! {
-            let value: #try_ty = <#try_ty as ::arbordb::data::AData>::load(reader, at)?;
+        (None, Some(try_ty)) => quote_spanned! { on(try_ty) =>
+            let __value: #try_ty = <#try_ty as ::arbordb::data::AData>::load(__reader, __at)?;
 
-            <Self as ::core::convert::TryFrom<#try_ty>>::try_from(value)
-                .map_err(|e| ::arbordb::AdbError::Conversion(::std::string::ToString::to_string(&e)))
+            ::core::result::Result::map_err(
+                <Self as ::core::convert::TryFrom<#try_ty>>::try_from(__value),
+                |__error| ::arbordb::AdbError::Conversion(::std::string::ToString::to_string(&__error)),
+            )
         },
 
         (None, None) => {
@@ -86,27 +92,34 @@ pub(crate) fn convert_impl(
     let ty_generics = generics.adata_ty();
     let where_clause = generics.adata_where();
 
+    let accessors = quote_spanned! { on(into_ty) =>
+        type Ref<'__t> = <#into_ty as ::arbordb::data::AData>::Ref<'__t>;
+        type Mut<'__t> = <#into_ty as ::arbordb::data::AData>::Mut<'__t>;
+
+        const SCALAR: ::core::primitive::bool = <#into_ty as ::arbordb::data::AData>::SCALAR;
+    };
+    let store_body = quote_spanned! { on(into_ty) =>
+        let __target: #into_ty = ::core::convert::Into::into(::core::clone::Clone::clone(self));
+
+        <#into_ty as ::arbordb::data::AData>::store(&__target, __writer, __at)
+    };
+
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics ::arbordb::data::AData for #name #ty_generics #where_clause {
-            type Ref<'__t> = <#into_ty as ::arbordb::data::AData>::Ref<'__t>;
-            type Mut<'__t> = <#into_ty as ::arbordb::data::AData>::Mut<'__t>;
-
-            const SCALAR: bool = <#into_ty as ::arbordb::data::AData>::SCALAR;
+            #accessors
 
             fn store<__W: ::arbordb::access::Writer>(
                 &self,
-                writer: &__W,
-                at: &::arbordb::path::VPath,
+                __writer: &__W,
+                __at: &::arbordb::path::VPath,
             ) -> ::arbordb::AdbResult<()> {
-                let target: #into_ty = ::core::convert::Into::into(::core::clone::Clone::clone(self));
-
-                ::arbordb::data::AData::store(&target, writer, at)
+                #store_body
             }
 
             fn load<__R: ::arbordb::access::Reader>(
-                reader: &__R,
-                at: &::arbordb::path::VPath,
+                __reader: &__R,
+                __at: &::arbordb::path::VPath,
             ) -> ::arbordb::AdbResult<Self> {
                 #load_body
             }

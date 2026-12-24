@@ -66,14 +66,14 @@ pub(super) fn load_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
 ///
 /// A struct variant is tried on an object alone, and a tuple variant of two elements or more on a list alone,
 /// so that one whose fields or elements are all defaulted, or skipped, does not take a vnode of another kind:
-/// each element or field it loads must then load, at its name, or its position, in the payload at `at`.
+/// each element or field it loads must then load, at its name, or its position, in the payload at `__at`.
 pub(super) fn untagged_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
     let id = info.used_ident();
 
     match info.shape() {
         Shape::Unit => quote! {
             if let ::core::result::Result::Ok(::core::option::Option::Some(::arbordb::data::Scalar::Null)) =
-                ::arbordb::access::Reader::scalar_at(reader, at)
+                ::arbordb::access::Reader::scalar_at(__reader, __at)
             {
                 return ::core::result::Result::Ok(Self::#id);
             }
@@ -104,16 +104,16 @@ pub(super) fn untagged_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
     }
 }
 
-/// The attempt of an untagged newtype variant, whose element is its payload, at `at`.
+/// The attempt of an untagged newtype variant, whose element is its payload, at `__at`.
 /// One whose element it never stores is stored as a unit variant is, a `Null` leaf, which it is tried on;
 /// one whose element it stores but never loads (`skip_load`) takes whatever vnode is there.
 fn untagged_newtype(id: &Ident, element: &Element, repr: &EnumRepr) -> TokenStream {
     if element.position().is_none() {
-        let default = element.attrs().default_expr();
+        let default = element.attrs().default_expr(element.ty());
 
         return quote! {
             if let ::core::result::Result::Ok(::core::option::Option::Some(::arbordb::data::Scalar::Null)) =
-                ::arbordb::access::Reader::scalar_at(reader, at)
+                ::arbordb::access::Reader::scalar_at(__reader, __at)
             {
                 return ::core::result::Result::Ok(Self::#id(#default));
             }
@@ -121,10 +121,10 @@ fn untagged_newtype(id: &Ident, element: &Element, repr: &EnumRepr) -> TokenStre
     }
 
     if !element.attrs().loads_from_node() {
-        let default = element.attrs().default_expr();
+        let default = element.attrs().default_expr(element.ty());
 
         return quote! {
-            if let ::core::result::Result::Ok(true) = ::arbordb::access::Reader::exists_at(reader, at) {
+            if let ::core::result::Result::Ok(true) = ::arbordb::access::Reader::exists_at(__reader, __at) {
                 return ::core::result::Result::Ok(Self::#id(#default));
             }
         };
@@ -158,7 +158,7 @@ fn untagged_attempt(
     quote! {
         '__attempt: {
             if !::core::matches!(
-                ::arbordb::access::Reader::kind_at(reader, at),
+                ::arbordb::access::Reader::kind_at(__reader, __at),
                 ::core::result::Result::Ok(::core::option::Option::Some(#kind))
             ) {
                 break '__attempt;
@@ -206,7 +206,7 @@ fn element_value(element: &Element) -> TokenStream {
         return quote! { #bind };
     }
 
-    element.attrs().default_expr()
+    element.attrs().default_expr(element.ty())
 }
 
 /// The initializer of the field declared at `index` in an untagged struct variant:
@@ -220,7 +220,7 @@ fn named_init(index: usize, field: &Field) -> TokenStream {
         return quote! { #ident: #bind };
     }
 
-    let default = field.attrs().default_expr();
+    let default = field.attrs().default_expr(field.ty());
 
     quote! { #ident: #default }
 }

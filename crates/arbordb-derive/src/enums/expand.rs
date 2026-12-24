@@ -16,8 +16,10 @@ use crate::{
         ContainerAttrs,
         VariantAttrs,
     },
-    derived_name::{derived, derived_vis},
-    enums::{repr::EnumRepr, store},
+    companions::Companions,
+    derived_name::derived_vis,
+    enums::{repr::EnumRepr, store::store_body},
+    field_code::data,
     flatten::{check_constants, names_checked},
     generics::Generics,
     desc::desc_enum,
@@ -26,7 +28,7 @@ use crate::{
 };
 
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::quote;
 use syn::{ext::IdentExt, DataEnum, DeriveInput, Error, Ident, LitStr, Result as SynResult, Variant, Visibility};
 
 /// Expands `#[derive(AData)]` for an enum into its impl, accessors, and descriptor.
@@ -39,10 +41,8 @@ pub(crate) fn expand_enum(
     let name = &input.ident;
     let vis = &derived_vis(&input.vis);
     let type_name = name.unraw().to_string();
-    let own_name = derived(name);
-    let ref_name = format_ident!("Arbor{}", own_name);
-    let mut_name = format_ident!("Arbor{}Mut", own_name);
-    let desc_name = format_ident!("Arbor{}Desc", own_name);
+    let companions = Companions::of(name);
+    let (ref_name, mut_name) = (companions.ref_name(), companions.mut_name());
 
     let repr = EnumRepr::from_container(container);
     let variants = variants(input, data, container, generics, &repr)?;
@@ -58,9 +58,7 @@ pub(crate) fn expand_enum(
     let constants = check_constants(name, generics, &where_clause, &checks);
 
     let scalar = scalar(&variants, &repr);
-    let store_arms = variants.iter().map(|info| store::store_arm(info, &repr));
-    let vacate = store::vacate();
-    let store_prelude = repr.store_prelude();
+    let store_body = store_body(&variants, &repr);
     let load_body = load_body(&variants, &repr, container, other_variant.as_ref());
     let variant_names: Vec<String> = variants.iter().map(|info| info.tag().to_string()).collect();
 
@@ -74,27 +72,20 @@ pub(crate) fn expand_enum(
             type Ref<'__t> = #ref_name #accessor_ty;
             type Mut<'__t> = #mut_name #accessor_ty;
 
-            const SCALAR: bool = #scalar;
+            const SCALAR: ::core::primitive::bool = #scalar;
 
             fn store<__W: ::arbordb::access::Writer>(
                 &self,
-                writer: &__W,
-                at: &::arbordb::path::VPath,
+                __writer: &__W,
+                __at: &::arbordb::path::VPath,
             ) -> ::arbordb::AdbResult<()> {
                 #checked
-                #vacate
-                #store_prelude
-
-                match self {
-                    #(#store_arms)*
-                }
-
-                ::core::result::Result::Ok(())
+                #store_body
             }
 
             fn load<__R: ::arbordb::access::Reader>(
-                reader: &__R,
-                at: &::arbordb::path::VPath,
+                __reader: &__R,
+                __at: &::arbordb::path::VPath,
             ) -> ::arbordb::AdbResult<Self> {
                 #checked
                 #load_body
@@ -102,8 +93,8 @@ pub(crate) fn expand_enum(
         }
     };
 
-    let accessors = accessors(&type_name, vis, &ref_name, &mut_name, &repr, generics);
-    let desc = desc_enum(vis, &desc_name, &type_name, &variant_names);
+    let accessors = accessors(&type_name, vis, &companions, &repr, generics);
+    let desc = desc_enum(vis, companions.desc_name(), &type_name, &variant_names);
 
     Ok(quote! {
         #adata
@@ -293,9 +284,13 @@ fn scalar(variants: &[VariantInfo], repr: &EnumRepr) -> TokenStream {
         return quote! { false };
     }
 
-    let types = elements.iter().map(|element| element.ty());
+    let scalars = elements.iter().map(|element| {
+        let data = data(element.ty());
 
-    quote! { #(<#types as ::arbordb::data::AData>::SCALAR)||* }
+        quote! { #data::SCALAR }
+    });
+
+    quote! { #(#scalars)||* }
 }
 
 /// The body of the `load` fn: try-each-in-order for untagged, else a tag match
@@ -308,7 +303,7 @@ fn load_body(
 ) -> TokenStream {
     if repr.is_untagged() {
         let attempts = variants.iter().map(|info| untagged_arm(info, repr));
-        let error = container.no_match_error(quote! { ::std::format!("no untagged variant matched at '{at}'") });
+        let error = container.no_match_error(quote! { ::std::format!("no untagged variant matched at '{__at}'") });
 
         return quote! {
             #(#attempts)*
@@ -317,7 +312,7 @@ fn load_body(
         };
     }
 
-    let tag_load = repr.tag_load();
+    let tag_load = repr.tag_load(quote! { __reader }, quote! { __at });
 
     // The `other` variant is the match's catch-all, so it gets no arm of its own.
     let load_arms = variants
@@ -339,9 +334,9 @@ fn load_body(
     };
 
     quote! {
-        #tag_load
+        let __tag = #tag_load?;
 
-        match __tag.as_str() {
+        match ::std::string::String::as_str(&__tag) {
             #(#load_arms)*
             #catch_all
         }
@@ -354,14 +349,14 @@ fn load_body(
 fn accessors(
     type_name: &str,
     vis: &Visibility,
-    ref_name: &Ident,
-    mut_name: &Ident,
+    companions: &Companions,
     repr: &EnumRepr,
     generics: &Generics,
 ) -> TokenStream {
-    let ref_variant = repr.variant_body(quote! { self.reader });
-    let mut_variant = repr.variant_body(quote! { self.writer });
+    let ref_variant = repr.tag_load(quote! { &self.reader }, quote! { &self.base });
+    let mut_variant = repr.tag_load(quote! { &self.writer }, quote! { &self.base });
 
+    let (ref_name, mut_name) = (companions.ref_name(), companions.mut_name());
     let accessor_impl = generics.accessor_impl();
     let accessor_ty = generics.accessor_ty();
     let accessor_where = generics.accessor_where();
@@ -387,12 +382,12 @@ fn accessors(
 
         impl #accessor_impl ::arbordb::data::ARef<'__t> for #ref_name #accessor_ty #accessor_where {
             fn open(
-                reader: ::std::sync::Arc<dyn ::arbordb::access::Reader + '__t>,
-                base: ::arbordb::path::VPath,
+                __reader: ::std::sync::Arc<dyn ::arbordb::access::Reader + '__t>,
+                __base: ::arbordb::path::VPath,
             ) -> Self {
                 Self {
-                    reader,
-                    base,
+                    reader: __reader,
+                    base: __base,
                     #phantom_init
                 }
             }
@@ -420,12 +415,12 @@ fn accessors(
 
         impl #accessor_impl ::arbordb::data::AMut<'__t> for #mut_name #accessor_ty #accessor_where {
             fn open(
-                writer: ::std::sync::Arc<dyn ::arbordb::access::Writer + '__t>,
-                base: ::arbordb::path::VPath,
+                __writer: ::std::sync::Arc<dyn ::arbordb::access::Writer + '__t>,
+                __base: ::arbordb::path::VPath,
             ) -> Self {
                 Self {
-                    writer,
-                    base,
+                    writer: __writer,
+                    base: __base,
                     #phantom_init
                 }
             }

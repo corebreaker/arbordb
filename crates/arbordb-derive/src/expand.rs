@@ -8,8 +8,10 @@ use crate::{
         table::{unused_on_type, TypeShape},
         ContainerAttrs,
     },
-    derived_name::{derived, derived_everywhere, derived_vis},
+    companions::Companions,
+    derived_name::{derived_everywhere, derived_vis},
     generics::Generics,
+    packed::is_packed,
     self_type::name_self,
     accessors,
     convert,
@@ -19,10 +21,10 @@ use crate::{
     fields,
     flatten,
     index,
+    parameters,
     refusal,
 };
 
-use quote::format_ident;
 use syn::{ext::IdentExt, Data, DeriveInput, Result as SynResult};
 
 /// Expands the input into code that the compiler and clippy do not report in the crate of its user,
@@ -51,16 +53,14 @@ pub(super) fn expand(input: DeriveInput) -> SynResult<proc_macro2::TokenStream> 
 /// so that it may copy the type of a field, or a bound, out of the impls of the type.
 fn expand_shape(mut input: DeriveInput) -> SynResult<proc_macro2::TokenStream> {
     let mut container = ContainerAttrs::parse(&input.attrs)?;
+    let parameters = refusal::all(parameters::refusals(&input, container.delegates()));
     name_self(&mut input, container.bound_mut());
 
     let generics = Generics::analyze(&input.generics, container.bound());
 
-    // `from`/`into`/`try_from` store the value AS a target type, bypassing shredding.
-    if container.delegates() {
-        return convert::convert_impl(&input, &container, &generics);
-    }
-
-    match &input.data {
+    let code = match &input.data {
+        // `from`/`into`/`try_from` store the value AS a target type, bypassing shredding.
+        _ if container.delegates() => convert::convert_impl(&input, &container, &generics),
         Data::Struct(_) => expand_struct(&input, &container, &generics),
         Data::Enum(data) => enums::expand_enum(&input, data, &container, &generics),
         // no-coverage:start — a union never reaches the value model (invalid input never compiles)
@@ -69,7 +69,11 @@ fn expand_shape(mut input: DeriveInput) -> SynResult<proc_macro2::TokenStream> {
             "#[derive(AData)] does not support unions",
         )),
         // no-coverage:stop
-    }
+    };
+
+    let ((), code) = refusal::both(parameters, code)?;
+
+    Ok(code)
 }
 
 /// Expands `#[derive(AData)]` for a struct into its impls, accessors, and descriptor.
@@ -84,10 +88,7 @@ fn expand_struct(
     let name = &input.ident;
     let vis = &derived_vis(&input.vis);
     let type_name = name.unraw().to_string();
-    let own_name = derived(name);
-    let ref_name = format_ident!("Arbor{}", own_name);
-    let mut_name = format_ident!("Arbor{}Mut", own_name);
-    let desc_name = format_ident!("Arbor{}Desc", own_name);
+    let companions = Companions::of(name);
     let field_names: Vec<String> = fields
         .iter()
         .filter(|field| field.is_stored_at_name())
@@ -98,9 +99,10 @@ fn expand_struct(
     let mut checks = flatten::shadowing_checks(&fields);
     checks.extend(flatten::alias_checks(&fields));
 
-    let adata = data::a_data_impl(name, &ref_name, &mut_name, &fields, generics, &checks);
-    let accessors = accessors::accessors(&type_name, vis, &ref_name, &mut_name, &fields, generics);
-    let desc = desc::desc_struct(vis, &desc_name, &type_name, &field_names);
+    let packed = is_packed(&input.attrs);
+    let adata = data::a_data_impl(name, &companions, &fields, packed, generics, &checks);
+    let accessors = accessors::accessors(&type_name, vis, &companions, &fields, generics);
+    let desc = desc::desc_struct(vis, companions.desc_name(), &type_name, &field_names);
     let flatten = flatten::flatten_impl(name, &fields, generics, &checks);
     let indexed = index::indexed_impl(name, &fields, container.indexes(), generics)?;
 

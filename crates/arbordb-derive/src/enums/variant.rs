@@ -124,7 +124,7 @@ impl<'a> VariantInfo<'a> {
 }
 
 /// The name that binds, in the generated code, the value of the element or field of a variant declared at `index`:
-/// a name of its own, which shadows neither a name of the generated code (`writer`, `at`, ...) nor a user's path.
+/// a name of its own, which shadows neither a name of the generated code (`__writer`, `__at`, ...) nor a user's path.
 pub(super) fn binding(index: usize) -> Ident {
     format_ident!("__field{index}")
 }
