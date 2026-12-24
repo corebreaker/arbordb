@@ -20,7 +20,7 @@ but a different storage strategy — one blob per value, navigated in place,
 rather than shredding every scalar into its own keyed node.
 
 > **Status:** 1.1 — feature-complete, with a stable public API and on-disk format.
-> Not yet published on crates.io; depend on it by git until the release lands.
+> Not yet published: crates.io has 1.0.0. Depend on 1.1 by git until its release lands.
 > See [Project status](#project-status).
 
 ---
@@ -55,7 +55,8 @@ rather than shredding every scalar into its own keyed node.
 
 ## Installation
 
-Not yet on crates.io. Depend on it by git until the 1.1 release is published:
+[crates.io](https://crates.io/crates/arbordb) has 1.0.0.
+This README documents 1.1, not yet published there. Depend on it by git until its release lands:
 
 ```toml
 [dependencies]
@@ -921,7 +922,7 @@ the full reverse scan.
 
 ArborDb has reached its 1.0 milestone:
 every capability marked ✅ is implemented and tested, and the public API and on-disk format are stable.
-The crate is not yet published on crates.io — depend on it by git until the release lands.
+Release 1.0.0 is on crates.io. Release 1.1 is not there yet: depend on it by git until it lands.
 
 ---
 
