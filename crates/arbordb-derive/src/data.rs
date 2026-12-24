@@ -4,9 +4,10 @@ use crate::{
     companions::Companions,
     derived_name::derived,
     fields::Field,
-    field_code::{data, load_field, store_field, store_unless},
+    field_code::{any, data, load_field, store_field, store_unless},
     flatten::{flattened_types, names_checked},
     generics::Generics,
+    loading,
     place::on_type,
 };
 use proc_macro2::TokenStream;
@@ -16,6 +17,7 @@ use syn::Ident;
 /// Generates `impl AData for Struct`, storing/loading one child vnode per field.
 /// The struct is stored as an object, whatever its fields: never as a scalar (`SCALAR`),
 /// so that the derive of an index refuses a column on a field that holds one (`index::indexed_impl`).
+/// Its flattened fields alone are loaded from its own vnode, by types that may lead back to it (`loading`).
 /// `packed` says whether the struct is (`packed::is_packed`), which has each of its fields read through a copy.
 /// `checks` are the assertions that no two fields sharing the struct's object are stored at one name
 /// (`flatten::shadowing_checks`), which the `store` and `load` of a generic struct evaluate.
@@ -102,6 +104,13 @@ pub(crate) fn a_data_impl(
     let accessor_ty = generics.accessor_ty();
     let checked = names_checked(checks, generics);
 
+    // Without a flattened field, the `load` goes down into the value: it has nothing to note.
+    let comes_back = any(flattened_types(fields), &quote! { COMES_BACK });
+    let noted = comes_back
+        .is_some()
+        .then(|| loading::noted_or_failed(&loading::own_constant()));
+    let comes_back = comes_back.unwrap_or_else(|| quote! { false });
+
     quote! {
         #[automatically_derived]
         impl #impl_generics ::arbordb::data::AData for #name #ty_generics #where_clause {
@@ -109,6 +118,7 @@ pub(crate) fn a_data_impl(
             type Mut<'__t> = #mut_name #accessor_ty;
 
             const SCALAR: ::core::primitive::bool = false;
+            const COMES_BACK: ::core::primitive::bool = #comes_back;
 
             fn store<__W: ::arbordb::access::Writer>(
                 &self,
@@ -127,6 +137,7 @@ pub(crate) fn a_data_impl(
                 __at: &::arbordb::path::VPath,
             ) -> ::arbordb::AdbResult<Self> {
                 #checked
+                #noted
                 ::core::result::Result::Ok(Self {
                     #(#loads)*
                 })

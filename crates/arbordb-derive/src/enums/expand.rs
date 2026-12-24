@@ -19,10 +19,11 @@ use crate::{
     companions::Companions,
     derived_name::derived_vis,
     enums::{repr::EnumRepr, store::store_body},
-    field_code::data,
+    field_code::any,
     flatten::{check_constants, names_checked},
     generics::Generics,
     desc::desc_enum,
+    loading,
     path_name,
     refusal,
 };
@@ -57,9 +58,19 @@ pub(crate) fn expand_enum(
     let checked = names_checked(&checks, generics);
     let constants = check_constants(name, generics, &where_clause, &checks);
 
-    let scalar = scalar(&variants, &repr);
+    let scalar = |constant| scalar(&variants, &repr, &constant);
+    let (scalar, scalar_or_delegated) = (scalar(quote! { SCALAR }), scalar(quote! { SCALAR_OR_DELEGATED }));
+    let comes_back = comes_back(&variants, &repr);
+
     let store_body = store_body(&variants, &repr);
-    let load_body = load_body(&variants, &repr, container, other_variant.as_ref());
+    let load_body = load_body(
+        &variants,
+        &repr,
+        container,
+        other_variant.as_ref(),
+        comes_back.is_some(),
+    );
+    let comes_back = comes_back.unwrap_or_else(|| quote! { false });
     let variant_names: Vec<String> = variants.iter().map(|info| info.tag().to_string()).collect();
 
     let impl_generics = generics.adata_impl();
@@ -73,6 +84,8 @@ pub(crate) fn expand_enum(
             type Mut<'__t> = #mut_name #accessor_ty;
 
             const SCALAR: ::core::primitive::bool = #scalar;
+            const SCALAR_OR_DELEGATED: ::core::primitive::bool = #scalar_or_delegated;
+            const COMES_BACK: ::core::primitive::bool = #comes_back;
 
             fn store<__W: ::arbordb::access::Writer>(
                 &self,
@@ -262,14 +275,14 @@ fn payload_beside_tag(variants: &[VariantInfo], repr: &EnumRepr) -> SynResult<()
     Ok(())
 }
 
-/// The value of the enum's `AData::SCALAR`, an expression of type `bool`:
+/// The value of `constant`, the enum's `AData::SCALAR` or `AData::SCALAR_OR_DELEGATED`, an expression of type `bool`:
 /// whether it may store a scalar other than `Null` at its vnode, which an index column on a field that holds it reads.
 /// A tagged enum never does: it stores an object, whatever its variant, a unit one included,
 /// that holds the payload under the tag (external), or beside a field that holds the tag (internal, adjacent).
 /// An untagged one stores the payload of its variant bare: it may where one of its variants stores its element bare
-/// ([`VariantInfo::bare_element`]), and the element's type may (`AData::SCALAR`),
+/// ([`VariantInfo::bare_element`]), and the element's type may, by the same constant,
 /// or a function of the user's own stores it (`store_with`, `with`), which may store anything.
-fn scalar(variants: &[VariantInfo], repr: &EnumRepr) -> TokenStream {
+fn scalar(variants: &[VariantInfo], repr: &EnumRepr, constant: &TokenStream) -> TokenStream {
     if !repr.is_untagged() {
         return quote! { false };
     }
@@ -280,38 +293,75 @@ fn scalar(variants: &[VariantInfo], repr: &EnumRepr) -> TokenStream {
         return quote! { true };
     }
 
-    if elements.is_empty() {
-        return quote! { false };
+    any(elements.iter().map(|element| element.ty()), constant).unwrap_or_else(|| quote! { false })
+}
+
+/// The value of the enum's `AData::COMES_BACK`, an expression of type `bool`:
+/// whether its `load` may come back to it, at the vnode that it was given, through a type that it loads there.
+/// `None` where it loads none there, but goes down into the value ([`loading`]).
+///
+/// An untagged enum loads there the element that a newtype variant stores bare ([`VariantInfo::bare_element`]),
+/// by the `load` of its type, or by a function of the user's own (`load_with`, `with`), which may lead anywhere.
+/// It loads there as well each flattened field of a struct variant, as an internally tagged one does.
+/// Any other enum holds the payload of its variants at a child of its vnode.
+fn comes_back(variants: &[VariantInfo], repr: &EnumRepr) -> Option<TokenStream> {
+    if !repr.is_in_place() {
+        return None;
     }
 
-    let scalars = elements.iter().map(|element| {
-        let data = data(element.ty());
+    let bare: Vec<&Element> = variants
+        .iter()
+        .filter(|_| repr.is_untagged())
+        .filter_map(VariantInfo::bare_element)
+        .filter(|element| element.attrs().loads_from_node())
+        .collect();
 
-        quote! { #data::SCALAR }
-    });
+    if bare.iter().any(|element| element.attrs().load_fn().is_some()) {
+        return Some(quote! { true });
+    }
 
-    quote! { #(#scalars)||* }
+    let types = bare
+        .iter()
+        .map(|element| element.ty())
+        .chain(variants.iter().flat_map(VariantInfo::flattened_types));
+
+    any(types, &quote! { COMES_BACK })
 }
 
 /// The body of the `load` fn: try-each-in-order for untagged, else a tag match
 /// with a catch-all (the `other` variant or a "no match" error).
+/// Where it `may_come_back`, it notes itself first ([`loading`]):
+/// where it runs already, an untagged enum tries no variant, and any other fails.
 fn load_body(
     variants: &[VariantInfo],
     repr: &EnumRepr,
     container: &ContainerAttrs,
     other_variant: Option<&Ident>,
+    may_come_back: bool,
 ) -> TokenStream {
     if repr.is_untagged() {
         let attempts = variants.iter().map(|info| untagged_arm(info, repr));
+        let mut attempts = quote! { #(#attempts)* };
         let error = container.no_match_error(quote! { ::std::format!("no untagged variant matched at '{__at}'") });
 
+        if may_come_back {
+            let noted = loading::noted(&loading::own_constant());
+
+            attempts = quote! {
+                if let ::core::option::Option::Some(__loading) = #noted {
+                    #attempts
+                }
+            };
+        }
+
         return quote! {
-            #(#attempts)*
+            #attempts
 
             ::core::result::Result::Err(#error)
         };
     }
 
+    let noted = may_come_back.then(|| loading::noted_or_failed(&loading::own_constant()));
     let tag_load = repr.tag_load(quote! { __reader }, quote! { __at });
 
     // The `other` variant is the match's catch-all, so it gets no arm of its own.
@@ -334,6 +384,7 @@ fn load_body(
     };
 
     quote! {
+        #noted
         let __tag = #tag_load?;
 
         match ::std::string::String::as_str(&__tag) {

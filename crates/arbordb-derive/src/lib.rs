@@ -20,6 +20,7 @@ mod fields;
 mod flatten;
 mod generics;
 mod index;
+mod loading;
 mod packed;
 mod parameters;
 mod path_name;
@@ -42,6 +43,10 @@ use proc_macro::TokenStream;
 ///
 /// The type may hold values of itself, through a list, a map or an option,
 /// in a field of its own or in a struct that it flattens.
+/// An untagged enum may hold one bare, in a newtype variant around a box written by hand:
+/// the variant is stored as the value that it holds is, and so loads as it, where a struct variant tells the two apart.
+/// A `load` that comes back to the type, at the vnode that it was given, fails rather than never end:
+/// such an enum then tries its next variant, and a struct that flattens itself, which has no value, loads none.
 /// The definition may name the type itself as `Self`, in the type of a field or in a bound:
 /// its accessors read it as the type, rather than as themselves.
 /// It may declare any parameter, a lifetime included, which its accessors take after a lifetime of their own, `'__t`,

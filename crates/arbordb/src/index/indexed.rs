@@ -41,6 +41,8 @@ use std::{any::type_name, collections::BTreeSet};
 /// a tag stores an enum as an object, and `untagged` a unit variant as a `Null` leaf.
 /// An untagged enum compiles where a newtype variant may hold a scalar, which it stores bare,
 /// and so does a type stored as another one (`into`) where that one may.
+/// The derive looks no further than that one: where it is an untagged enum that holds bare, in its turn,
+/// a type stored as another one, the column compiles, whatever that type is stored as.
 /// A generic struct is checked once its type parameters are known, by its [`index_defs`](AIndexed::index_defs):
 /// `cargo build` refuses such a column where a table takes its indexes, but `cargo check` does not.
 /// The derive checks neither a field that a function of its own stores (`with`, `store_with`),

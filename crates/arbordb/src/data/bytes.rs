@@ -41,6 +41,8 @@ impl AData for Bytes {
     type Mut<'t> = LeafMut<'t, Bytes>;
     type Ref<'t> = Leaf<'t, Bytes>;
 
+    const COMES_BACK: bool = false;
+
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
         writer.put_scalar(at, self.to_scalar())
     }

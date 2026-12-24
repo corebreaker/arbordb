@@ -253,6 +253,9 @@ It refuses as well one whose type is never stored as a scalar other than `Null`,
 each `AData` type tells whether its `store` may write one (`AData::SCALAR`, hidden, `true` by default):
 not a list, a map, a derived struct, nor a derived enum but an untagged one whose newtype variant may;
 an `Option` and a type stored as another one take that of the type they store.
+The latter takes it through `AData::SCALAR_OR_DELEGATED` (hidden), which looks into no type stored as another one:
+the type it is stored as may hold it in turn, bare in an untagged enum,
+and two constants that read each other fail to compile (E0391).
 Each column is checked in a constant of its own: a free one for a type that is not generic,
 an inline one in `index_defs` for a generic one, evaluated once its parameters are known (`cargo build`);
 a field that `with` or `store_with` stores is not checked, since its function may store anything.
@@ -438,6 +441,27 @@ Deferred to the end: the benchmark-comparison tool.
   whose constants its `store` and `load` evaluate once its parameters are known (`cargo build`, not `cargo check`).
   A hand-written impl declares no name: only the builder's refusals catch a field it shadows,
   and two containers of one kind merge there.
+- **A `load` never comes back to its own type at the vnode it was given.**
+  It goes down into the value, and ends with it, but for what the derive loads at the vnode of the type itself:
+  the element of a newtype variant of an untagged enum, a flattened field — of a struct,
+  or of a struct variant under internal tagging or under none —, and the type that another one is stored as (`from`).
+  Each may lead back to the type there, through a box written by hand, or a type stored as another one:
+  the `load` would overflow the stack, which ends the process, where its caller expects an error.
+  So the derive notes such a `load` for as long as it runs (`data::Loading`, hidden: its type, its reader and its path),
+  and the same one, asked for meanwhile, fails at once: an untagged enum then tries its next variant,
+  and any other type fails with `CannotAccess`.
+  A variant that holds its enum bare so never loads: its value is stored as the one it holds, and loads as it.
+  `AData::COMES_BACK` (hidden) spares any other type the note, which costs about 15 ns:
+  it is `false` for a type that reads a leaf, or that goes down into the value,
+  and a derived type takes that of each type it loads at its own vnode.
+  It stays `true`, its default, for a type written by hand, and for one stored as another one, whatever the other is:
+  the other may hold it in turn, and two constants that read each other fail to compile (E0391).
+  An impl for a pointer (`Box<T>`) must keep it so, rather than take that of `T`.
+  A new place where the derive loads a type at its own vnode goes into that constant, and through `loading.rs`.
+  These are left to their author: a `load` written by hand that comes back to itself through no derived type,
+  that reads through a new reader at each turn, or that leaves its vnode for one above it, or beside it;
+  and an `into` that yields a value holding the same one again, whose `store` never ends.
+  The compiler refuses two types stored as each other, and one stored as itself (E0275).
 - **A definition compiles under the derive, or fails with an error about the definition.**
   An error about the code that the derive writes tells its user nothing: an enum with no variant once failed
   at a `match self {}`, which its definition does not hold.

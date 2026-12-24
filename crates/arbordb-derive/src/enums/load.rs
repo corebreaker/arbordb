@@ -105,6 +105,7 @@ pub(super) fn untagged_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
 }
 
 /// The attempt of an untagged newtype variant, whose element is its payload, at `__at`.
+/// The `load` of an element that leads back to the enum fails there, where that of the enum runs already (`loading`).
 /// One whose element it never stores is stored as a unit variant is, a `Null` leaf, which it is tried on;
 /// one whose element it stores but never loads (`skip_load`) takes whatever vnode is there.
 fn untagged_newtype(id: &Ident, element: &Element, repr: &EnumRepr) -> TokenStream {

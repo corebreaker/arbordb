@@ -189,6 +189,12 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 - **`Self`:** the type of a field, or a bound, one of `bound = "..."` included,
   may name the type being defined as `Self`, as Rust allows: `children: Vec<Self>`, `parent: Key<Self>`.
   It stands for that type everywhere, on the accessors too: `folder.parent().get()` reads a `Key<Folder>`.
+- **Recursive types:** a type may hold values of itself, through a list, a map, or a type of your own around a `Box`.
+  An `untagged` enum may hold one bare, in a newtype variant, which is then stored as the value it holds is:
+  `Neg(Number(3))` as `3`, which loads as `Number(3)`. A struct variant, which names its field, tells the two apart.
+  A `load` that comes back to its type, at the vnode that it is loading, fails rather than never end:
+  the enum then tries its next variant, and a value that none matches is an error, as for any other enum.
+  So is the `load` of a struct that flattens itself, which has no value.
 - **Names:** those of your definition are free, and so are those of what stands around it:
   a constant, a function, a trait or a type of yours may have any name, that of a standard one included.
   The derive takes those that start with `__`, and declares three types beside an `Xxx`,
@@ -351,6 +357,8 @@ a struct, a list, a map, an `Option` of one of them, or an enum, even one of uni
 which its tag stores as an object (`{"Gold": Null}` under external tagging), and `untagged` as a `Null` leaf.
 An untagged enum compiles as a column where a newtype variant may hold a scalar, which it stores bare,
 and so does a type stored as another one (`into`) where that one may.
+The derive looks no further than that one: where it is an untagged enum that holds bare, in its turn,
+a type stored as another one, the column compiles, whatever that type is stored as.
 A generic type is checked where `create_indexes`, `ensure_indexes` or `delete_indexes` takes its indexes,
 once its type parameters are known: `cargo build` refuses such a column there, but `cargo check` does not.
 The derive checks neither a field that a function of its own stores (`with`, `store_with`), which may store anything,

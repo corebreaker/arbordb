@@ -29,7 +29,8 @@ pub trait AData: Sized {
     /// It is `false` for a type stored as a container, or as a `Null` leaf, whatever its value:
     /// a list, a map, a derived struct, and a derived enum, but for an untagged one,
     /// which stores the element of a newtype variant bare, as a scalar where the element's type may be one;
-    /// an `Option` and a type stored as another one (`into`) take that of the type they store.
+    /// an `Option` and a type stored as another one (`into`) take that of the type they store
+    /// ([`SCALAR_OR_DELEGATED`](Self::SCALAR_OR_DELEGATED), for the latter).
     /// The derive of an index refuses a column on a field of such a type, which would read `Null` for every value
     /// (see [`AIndexed`](crate::index::AIndexed)).
     /// An impl written by hand keeps the default, `true`, which refuses no column.
@@ -37,6 +38,34 @@ pub trait AData: Sized {
     /// it is **not** part of the stable API.
     #[doc(hidden)]
     const SCALAR: bool = true;
+
+    /// [`SCALAR`](Self::SCALAR), told without a look into the type that another one is stored as (`into`):
+    /// `true` for a type stored as another one, and for one that may store such a type at its own vnode.
+    /// A type stored as this one takes it for its own `SCALAR`: this one may hold it in turn,
+    /// as an untagged enum does in a newtype variant,
+    /// and two constants that read each other fail to compile, by an error about neither definition (E0391).
+    /// So a column on a type stored as an untagged enum, which holds bare another type stored as another one,
+    /// compiles even where none of them is ever stored as a scalar.
+    /// Public only so that the code the derive generates can declare and read it from the user's crate;
+    /// it is **not** part of the stable API.
+    #[doc(hidden)]
+    const SCALAR_OR_DELEGATED: bool = Self::SCALAR;
+
+    /// Whether [`load`](Self::load) may come back to this type, at the vnode that it was given,
+    /// through another type that it loads there: the derive then notes it, so that it fails rather than never end
+    /// ([`Loading`](super::Loading)).
+    /// It is `false` for a type that reads a leaf, or that goes down into the value: a scalar, a list, a map,
+    /// and a derived struct or enum, but for what they load at their own vnode, whose constant they take:
+    /// a flattened field, and the element of a newtype variant of an untagged enum.
+    /// An `Option` takes that of the type it holds.
+    /// A type stored as another one (`from`) keeps the default, `true`, whatever that other type is:
+    /// the other may hold it in turn, and two constants that read each other fail to compile (E0391).
+    /// So does an impl written by hand, whose `load` the derive does not see:
+    /// one that holds a value behind a pointer must keep it for the same reason.
+    /// Public only so that the code the derive generates can declare and read it from the user's crate;
+    /// it is **not** part of the stable API.
+    #[doc(hidden)]
+    const COMES_BACK: bool = true;
 
     /// Writes `self` at `at`, through `writer`, in place of the vnode there, if any.
     ///

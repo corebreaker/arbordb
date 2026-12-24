@@ -196,6 +196,8 @@ macro_rules! scalar_adata {
             type Mut<'t> = LeafMut<'t, $t>;
             type Ref<'t> = Leaf<'t, $t>;
 
+            const COMES_BACK: bool = false;
+
             fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
                 writer.put_scalar(at, self.to_scalar())
             }

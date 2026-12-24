@@ -1,12 +1,15 @@
 //! Index columns on fields whose types are never stored as a scalar other than `Null`:
 //! a struct, a list, a map, an option of a struct, and an enum, of unit variants alone included,
 //! which a tag stores as an object (`{"Gold": Null}` under external tagging), and no tag as a `Null` leaf.
+//! Nor is a type stored as one of them, or an untagged enum that holds such a type bare.
 //! An index would read `Null` there for every entity: each such column is refused where it is written,
 //! all of them at once, one whose type names its struct as `Self` included.
 //! A column on a field that may hold a scalar compiles: an option of a scalar,
 //! an untagged enum whose newtype variant stores a scalar bare, a type stored as a string,
 //! a type whose `AData` impl is written by hand, and a field that a function of its own stores,
 //! which may store anything.
+//! So does one on a type stored as an untagged enum that holds bare, in its turn, a type stored as another one:
+//! the derive looks no further.
 
 use arbordb::{
     access::{Reader, Writer},
@@ -89,7 +92,39 @@ enum Figure {
     Hidden(#[arbor(skip)] i64),
 }
 
-/// The other types never stored as a scalar: a map, an option of a struct, and enums under each other tagging.
+/// Stored as an address, and so as an object.
+#[derive(AData, Clone)]
+#[arbor(from = "Address", into = "Address")]
+struct Place {
+    city: String,
+}
+
+impl From<Address> for Place {
+    fn from(address: Address) -> Self {
+        Self {
+            city: address.city,
+        }
+    }
+}
+
+impl From<Place> for Address {
+    fn from(place: Place) -> Self {
+        Self {
+            city: place.city,
+        }
+    }
+}
+
+/// Untagged, with a newtype variant that holds bare a type stored as an object.
+#[derive(AData)]
+#[arbor(untagged)]
+enum Spot {
+    At(Place),
+    Nowhere,
+}
+
+/// The other types never stored as a scalar: a map, an option of a struct, enums under each other tagging,
+/// a type stored as a struct, and an untagged enum that holds that type bare.
 #[derive(AData)]
 #[arbor(index(name = "by_labels", columns(labels)))]
 #[arbor(index(name = "by_home", columns(home)))]
@@ -97,6 +132,8 @@ enum Figure {
 #[arbor(index(name = "by_amount", columns(amount)))]
 #[arbor(index(name = "by_blank", columns(blank)))]
 #[arbor(index(name = "by_figure", columns(figure)))]
+#[arbor(index(name = "by_place", columns(place)))]
+#[arbor(index(name = "by_spot", columns(spot)))]
 struct Holder {
     labels: BTreeMap<String, String>,
     home:   Option<Address>,
@@ -104,6 +141,8 @@ struct Holder {
     amount: Amount,
     blank:  Blank,
     figure: Figure,
+    place:  Place,
+    spot:   Spot,
 }
 
 /// A typed key, written by hand: an `i64` that names a value of `T`, stored as a scalar, whatever `T`.
@@ -207,16 +246,42 @@ mod tier_name {
     }
 }
 
-/// Columns on fields that may hold a scalar: none is refused,
+/// Stored as a spot, and so never as a scalar, which the derive does not tell:
+/// it stops at the type stored as another one that the spot holds bare.
+#[derive(AData, Clone)]
+#[arbor(from = "Spot", into = "Spot")]
+struct Trip {
+    to: Option<Place>,
+}
+
+impl From<Spot> for Trip {
+    fn from(spot: Spot) -> Self {
+        Self {
+            to: match spot {
+                Spot::At(place) => Some(place),
+                Spot::Nowhere => None,
+            },
+        }
+    }
+}
+
+impl From<Trip> for Spot {
+    fn from(trip: Trip) -> Self {
+        trip.to.map_or(Self::Nowhere, Self::At)
+    }
+}
+
+/// Columns on fields that may hold a scalar, or that the derive takes for such: none is refused,
 /// though the type of `rank` is never stored as one, since a function of its own stores it, as a string.
 #[derive(AData)]
-#[arbor(index(name = "by_scalars", columns(nick, handle, level, rank)))]
+#[arbor(index(name = "by_scalars", columns(nick, handle, level, rank, trip)))]
 struct Accepted {
     nick:   Option<String>,
     handle: Handle,
     level:  Level,
     #[arbor(with = "tier_name")]
     rank:   Tier,
+    trip:   Trip,
 }
 
 fn main() {}

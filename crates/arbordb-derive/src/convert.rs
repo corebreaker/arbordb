@@ -7,6 +7,12 @@
 //! `ArborXxxDesc` is generated; the accessors ARE `U`'s,
 //! and so is `AData::SCALAR`: an index column on a field of the type reads what `U` stores.
 //!
+//! `U` may hold the type in its turn, at its own vnode: an untagged enum does in a newtype variant.
+//! So the constants of the type read none of `U` that may read them back, which the compiler refuses (E0391):
+//! `SCALAR` takes the one of `U` that stops at a type stored as another one (`AData::SCALAR_OR_DELEGATED`),
+//! and `AData::COMES_BACK` is `true`, whatever `U` is.
+//! The `load` of the type notes itself where that of `U` may lead back to it (`loading`).
+//!
 //! So the type takes no attribute that describes how it would be stored itself ([`refuse_layout`]):
 //! its `rename_all`, `tag`, `content`, `untagged`, `expecting` and `index`,
 //! and any `#[arbor(...)]` on one of its variants or fields, fail to compile, each where it is written.
@@ -21,6 +27,7 @@ use crate::{
         ContainerAttrs,
     },
     generics::Generics,
+    loading,
     place::on,
     refusal,
 };
@@ -53,7 +60,7 @@ pub(crate) fn convert_impl(
     };
 
     // The load source is exactly one of `from` / `try_from`.
-    let load_body = match (container.load_from(), container.try_load_from()) {
+    let (source, load_body) = match (container.load_from(), container.try_load_from()) {
         (Some(_), Some(try_ty)) => {
             // no-coverage:start — attribute-validation error (invalid input never compiles)
             return Err(Error::new_spanned(
@@ -63,20 +70,26 @@ pub(crate) fn convert_impl(
             // no-coverage:stop
         }
 
-        (Some(from_ty), None) => quote_spanned! { on(from_ty) =>
-            let __value: #from_ty = <#from_ty as ::arbordb::data::AData>::load(__reader, __at)?;
+        (Some(from_ty), None) => (
+            from_ty,
+            quote_spanned! { on(from_ty) =>
+                let __value: #from_ty = <#from_ty as ::arbordb::data::AData>::load(__reader, __at)?;
 
-            ::core::result::Result::Ok(::core::convert::From::from(__value))
-        },
+                ::core::result::Result::Ok(::core::convert::From::from(__value))
+            },
+        ),
 
-        (None, Some(try_ty)) => quote_spanned! { on(try_ty) =>
-            let __value: #try_ty = <#try_ty as ::arbordb::data::AData>::load(__reader, __at)?;
+        (None, Some(try_ty)) => (
+            try_ty,
+            quote_spanned! { on(try_ty) =>
+                let __value: #try_ty = <#try_ty as ::arbordb::data::AData>::load(__reader, __at)?;
 
-            ::core::result::Result::map_err(
-                <Self as ::core::convert::TryFrom<#try_ty>>::try_from(__value),
-                |__error| ::arbordb::AdbError::Conversion(::std::string::ToString::to_string(&__error)),
-            )
-        },
+                ::core::result::Result::map_err(
+                    <Self as ::core::convert::TryFrom<#try_ty>>::try_from(__value),
+                    |__error| ::arbordb::AdbError::Conversion(::std::string::ToString::to_string(&__error)),
+                )
+            },
+        ),
 
         (None, None) => {
             // no-coverage:start — attribute-validation error (invalid input never compiles)
@@ -96,13 +109,17 @@ pub(crate) fn convert_impl(
         type Ref<'__t> = <#into_ty as ::arbordb::data::AData>::Ref<'__t>;
         type Mut<'__t> = <#into_ty as ::arbordb::data::AData>::Mut<'__t>;
 
-        const SCALAR: ::core::primitive::bool = <#into_ty as ::arbordb::data::AData>::SCALAR;
+        const SCALAR: ::core::primitive::bool = <#into_ty as ::arbordb::data::AData>::SCALAR_OR_DELEGATED;
+        const SCALAR_OR_DELEGATED: ::core::primitive::bool = true;
     };
     let store_body = quote_spanned! { on(into_ty) =>
         let __target: #into_ty = ::core::convert::Into::into(::core::clone::Clone::clone(self));
 
         <#into_ty as ::arbordb::data::AData>::store(&__target, __writer, __at)
     };
+
+    let may_come_back = quote_spanned! { on(source) => <#source as ::arbordb::data::AData>::COMES_BACK };
+    let noted = loading::noted_or_failed(&may_come_back);
 
     Ok(quote! {
         #[automatically_derived]
@@ -121,6 +138,7 @@ pub(crate) fn convert_impl(
                 __reader: &__R,
                 __at: &::arbordb::path::VPath,
             ) -> ::arbordb::AdbResult<Self> {
+                #noted
                 #load_body
             }
         }
