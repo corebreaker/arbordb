@@ -70,8 +70,11 @@ pub(super) fn find<'a, const N: usize>(
     mut table: &'a [[u8; N]],
     name: &str,
 ) -> AdbResult<Option<&'a [u8; N]>> {
-    while let Some(entry) = table.get(table.len() / 2) {
+    loop {
         let middle = table.len() / 2;
+        let Some(entry) = table.get(middle) else {
+            return Ok(None);
+        };
 
         // Compare the raw name bytes: the table is byte-sorted and names were
         // validated as UTF-8 at write time, so skipping the per-comparison
@@ -82,8 +85,6 @@ pub(super) fn find<'a, const N: usize>(
             Ordering::Equal => return Ok(Some(entry)),
         }
     }
-
-    Ok(None)
 }
 
 #[cfg(test)]
