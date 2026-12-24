@@ -11,7 +11,11 @@ use super::{
 };
 
 use crate::{
-    attr::{ContainerAttrs, VariantAttrs},
+    attr::{
+        table::{unused_on_type, unused_on_variant, TypeShape},
+        ContainerAttrs,
+        VariantAttrs,
+    },
     derived_name::{derived, derived_vis},
     enums::{repr::EnumRepr, store},
     flatten::{check_constants, names_checked},
@@ -40,39 +44,9 @@ pub(crate) fn expand_enum(
     let mut_name = format_ident!("Arbor{}Mut", own_name);
     let desc_name = format_ident!("Arbor{}Desc", own_name);
 
-    let repr = EnumRepr::from_container(container, name)?;
-
-    let mut refusals = Vec::new();
-    let variants = data
-        .variants
-        .iter()
-        .map(|variant| {
-            let attrs = VariantAttrs::parse(&variant.attrs)?;
-            let shape = Shape::parse(&variant.fields)?;
-
-            if repr.is_external() {
-                refusals.extend(tags_refused(variant, &attrs));
-            }
-
-            let tag = attrs.rename().map(LitStr::value).unwrap_or_else(|| {
-                container
-                    .rename_all
-                    .apply_to_variant(&variant.ident.unraw().to_string())
-            });
-
-            Ok(VariantInfo::new(
-                variant,
-                tag,
-                attrs.aliases().to_vec(),
-                attrs.other(),
-                shape,
-            ))
-        })
-        .collect::<SynResult<Vec<_>>>()?;
-
-    refusal::all(refusals)?;
-
-    let other_variant = other_variant(&variants, &repr)?;
+    let repr = EnumRepr::from_container(container);
+    let variants = variants(input, data, container, generics, &repr)?;
+    let other_variant = other_variant(&variants)?;
     distinct_tags(&variants, &repr)?;
     payload_beside_tag(&variants, &repr)?;
 
@@ -139,6 +113,56 @@ pub(crate) fn expand_enum(
     })
 }
 
+/// The variants of the enum `input`, each with its attributes, and those of its payload, parsed,
+/// unless the enum holds an attribute that does nothing where it is written (`attr::table`),
+/// or a name that no path carries: every such one is then refused, at once.
+fn variants<'a>(
+    input: &DeriveInput,
+    data: &'a DataEnum,
+    container: &ContainerAttrs,
+    generics: &Generics,
+    repr: &EnumRepr,
+) -> SynResult<Vec<VariantInfo<'a>>> {
+    let tagging = repr.tagging();
+    let attrs = refusal::gather(data.variants.iter().map(|variant| VariantAttrs::parse(&variant.attrs)))?;
+    let shape = TypeShape::Enum(tagging, attrs.iter().any(VariantAttrs::other));
+
+    let mut refusals = unused_on_type(container, shape, generics);
+    refusals.extend(repr.names_refused(container, &input.ident));
+
+    for (variant, attrs) in data.variants.iter().zip(&attrs) {
+        refusals.extend(unused_on_variant(attrs, tagging, &variant.fields));
+
+        if repr.is_external() {
+            refusals.extend(tags_refused(variant, attrs));
+        }
+    }
+
+    let payloads = refusal::gather(
+        data.variants
+            .iter()
+            .map(|variant| Shape::parse(&variant.fields, tagging)),
+    );
+    let ((), payloads) = refusal::both(refusal::all(refusals), payloads)?;
+
+    let variants = data
+        .variants
+        .iter()
+        .zip(attrs)
+        .zip(payloads)
+        .map(|((variant, attrs), payload)| {
+            let tag = attrs.rename().map(LitStr::value).unwrap_or_else(|| {
+                container
+                    .rename_all
+                    .apply_to_variant(&variant.ident.unraw().to_string())
+            });
+
+            VariantInfo::new(variant, tag, attrs.aliases().to_vec(), attrs.other(), payload)
+        });
+
+    Ok(variants.collect())
+}
+
 /// The refusals of the `rename` and of each alias of `variant`, whose attributes are `attrs`,
 /// that a path cannot carry as one name, each pointing at the name (see [`path_name`]):
 /// external tagging stores the payload of a variant at the name of its tag, and loads it from the name it finds,
@@ -166,9 +190,9 @@ fn tags_refused(variant: &Variant, attrs: &VariantAttrs) -> Vec<Error> {
     refusals
 }
 
-/// Validates the `#[arbor(other)]` catch-all — at most one, unit, never untagged —
-/// and returns its identifier if present.
-fn other_variant(variants: &[VariantInfo], repr: &EnumRepr) -> SynResult<Option<Ident>> {
+/// The identifier of the `#[arbor(other)]` catch-all, if one of `variants` is, or the refusal of a second one.
+/// It is a unit variant of a tagged enum, since the table of attributes refuses `other` on any other.
+fn other_variant(variants: &[VariantInfo]) -> SynResult<Option<Ident>> {
     let mut others = variants.iter().filter(|info| info.other());
 
     match (others.next(), others.next()) {
@@ -179,27 +203,7 @@ fn other_variant(variants: &[VariantInfo], repr: &EnumRepr) -> SynResult<Option<
             "at most one variant may be `#[arbor(other)]`",
         )),
         // no-coverage:stop
-        (Some(first), None) => {
-            if repr.is_untagged() {
-                // no-coverage:start — attribute-validation error (invalid input never compiles)
-                return Err(Error::new(
-                    first.ident().span(),
-                    "`#[arbor(other)]` is not supported on untagged enums",
-                ));
-                // no-coverage:stop
-            }
-
-            if !first.is_unit() {
-                // no-coverage:start — attribute-validation error (invalid input never compiles)
-                return Err(Error::new(
-                    first.ident().span(),
-                    "an `#[arbor(other)]` variant must be a unit variant",
-                ));
-                // no-coverage:stop
-            }
-
-            Ok(Some(first.used_ident()))
-        }
+        (Some(first), None) => Ok(Some(first.used_ident())),
     }
 }
 

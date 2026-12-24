@@ -1,0 +1,23 @@
+error: `tag` does not apply to a struct, which has no variant to tag
+ --> tests/ui/unused/structs.rs:8:9
+  |
+8 | #[arbor(tag = "kind", rename_all = "camelCase")]
+  |         ^^^
+
+error: `content` does not apply to a struct, which has no variant to tag
+ --> tests/ui/unused/structs.rs:9:9
+  |
+9 | #[arbor(content = "body")]
+  |         ^^^^^^^
+
+error: `untagged` does not apply to a struct, which has no variant to tag
+  --> tests/ui/unused/structs.rs:16:9
+   |
+16 | #[arbor(untagged, expecting = "a point")]
+   |         ^^^^^^^^
+
+error: `expecting` does not apply to a struct, which has no variant for a value to match
+  --> tests/ui/unused/structs.rs:16:19
+   |
+16 | #[arbor(untagged, expecting = "a point")]
+   |                   ^^^^^^^^^

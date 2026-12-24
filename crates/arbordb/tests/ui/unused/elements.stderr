@@ -1,0 +1,11 @@
+error: `default` does not apply to the element of a newtype variant under external tagging, which stands at the name of the tag: a value with the tag never misses it
+ --> tests/ui/unused/elements.rs:9:19
+  |
+9 |     Count(#[arbor(default)] i64),
+  |                   ^^^^^^^
+
+error: `default` does not apply to the element of a newtype variant under external tagging, which stands at the name of the tag: a value with the tag never misses it
+  --> tests/ui/unused/elements.rs:10:18
+   |
+10 |     Size(#[arbor(default = "no_such_fn")] i64),
+   |                  ^^^^^^^

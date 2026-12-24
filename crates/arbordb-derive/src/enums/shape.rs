@@ -1,7 +1,11 @@
 //! The payload of an enum variant: none, the elements of a tuple variant, or the fields of a struct variant,
 //! each with its `#[arbor(...)]` attributes parsed.
 
-use super::element::{elements, Element};
+use super::{
+    element::{elements, Element},
+    tagging::Tagging,
+};
+
 use crate::fields::{variant_fields, Field};
 use syn::{Fields, Result as SynResult};
 
@@ -17,11 +21,11 @@ pub(super) enum Shape<'a> {
 }
 
 impl<'a> Shape<'a> {
-    /// Parses the payload of a variant whose fields are `fields`.
-    pub(super) fn parse(fields: &'a Fields) -> SynResult<Self> {
+    /// Parses the payload of a variant whose fields are `fields`, in an enum tagged by `tagging`.
+    pub(super) fn parse(fields: &'a Fields, tagging: Tagging) -> SynResult<Self> {
         match fields {
             Fields::Unit => Ok(Self::Unit),
-            Fields::Unnamed(unnamed) => Ok(Self::Tuple(elements(unnamed)?)),
+            Fields::Unnamed(unnamed) => Ok(Self::Tuple(elements(unnamed, tagging)?)),
             Fields::Named(named) => Ok(Self::Named(variant_fields(named)?)),
         }
     }

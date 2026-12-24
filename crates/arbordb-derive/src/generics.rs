@@ -156,6 +156,11 @@ impl Generics {
         !self.a_data.params.is_empty()
     }
 
+    /// Whether the type declares a type parameter, which the derive bounds by itself unless `bound` does.
+    pub(crate) fn has_type_param(&self) -> bool {
+        self.a_data.type_params().next().is_some()
+    }
+
     /// The impl generics for the `AData` impl on the original type (`<T>`).
     pub(crate) fn adata_impl(&self) -> &TokenStream {
         &self.a_data_impl

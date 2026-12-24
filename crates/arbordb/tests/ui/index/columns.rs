@@ -22,7 +22,7 @@ struct Account {
     name:     String,
     #[arbor(skip)]
     sessions: u32,
-    #[arbor(skip_store, default)]
+    #[arbor(skip_store)]
     cache:    u32,
     #[arbor(flatten)]
     audit:    Audit,

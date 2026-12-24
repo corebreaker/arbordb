@@ -5,11 +5,12 @@
 //! stores the tag and the payload in two named fields; `Untagged` stores the
 //! payload bare and, on load, tries each variant in declaration order.
 
-use crate::{attr::ContainerAttrs, path_name, refusal};
+use super::tagging::Tagging;
+use crate::{attr::ContainerAttrs, path_name};
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, Ident, LitStr, Result as SynResult};
+use syn::{Error, Ident, LitStr};
 
 /// How an enum maps onto the tree; `External` is the default.
 pub(super) enum EnumRepr {
@@ -33,52 +34,76 @@ pub(super) enum EnumRepr {
 }
 
 impl EnumRepr {
-    /// Derives the representation from the container attributes, rejecting the
-    /// combinations that cannot hold: `content` without `tag`, `untagged` with either,
+    /// The representation that the container attributes select.
+    /// The table of attributes refuses those that it leaves out (`attr::table`):
+    /// a `tag` or a `content` beside `untagged`, and a `content` without a `tag`.
+    pub(super) fn from_container(container: &ContainerAttrs) -> Self {
+        if container.untagged() {
+            return Self::Untagged;
+        }
+
+        let Some(tag) = container.tag().map(LitStr::value) else {
+            return Self::External;
+        };
+
+        match container.content().map(LitStr::value) {
+            Some(content) => Self::Adjacent {
+                tag,
+                content,
+            },
+            None => Self::Internal {
+                tag,
+            },
+        }
+    }
+
+    /// How the enum tells which of its variants a value holds, which the table of attributes judges them by.
+    pub(super) fn tagging(&self) -> Tagging {
+        match self {
+            Self::External => Tagging::External,
+            Self::Adjacent {
+                ..
+            } => Tagging::Adjacent,
+            Self::Internal {
+                ..
+            } => Tagging::Internal,
+            Self::Untagged => Tagging::Untagged,
+        }
+    }
+
+    /// The refusals of the names at which the enum `name` stores its tag and the payload of its variants,
+    /// the `tag` and the `content` of `container`:
+    /// one that a path cannot carry as one name, pointing at it (see [`path_name`]),
     /// and a `content` named like the `tag`, which shares its object.
-    /// Before them, it rejects a `tag` or a `content` that a path cannot carry as one name, both at once,
-    /// each pointing at its name (see [`path_name`]): the enum stores the tag, or the payload, at that name.
-    pub(super) fn from_container(container: &ContainerAttrs, name: &Ident) -> SynResult<Self> {
+    pub(super) fn names_refused(&self, container: &ContainerAttrs, name: &Ident) -> Vec<Error> {
+        if self.is_external() || self.is_untagged() {
+            return Vec::new();
+        }
+
         let names = [
             (container.tag(), "the tag is stored at"),
             (container.content(), "the content is stored at"),
         ];
-        let refusals = names
+        let mut refusals: Vec<Error> = names
             .into_iter()
             .filter_map(|(lit, subject)| lit.and_then(|lit| path_name::refusal(lit, subject)))
             .collect();
 
-        refusal::all(refusals)?;
-
-        let tag = container.tag().map(LitStr::value);
-        let content = container.content().map(LitStr::value);
-
-        match (tag, content, container.untagged()) {
-            (None, None, false) => Ok(Self::External),
+        if let Self::Adjacent {
+            tag,
+            content,
+        } = self
+            && tag == content
+        {
             // no-coverage:start — attribute-validation error (invalid input never compiles)
-            (Some(tag), Some(content), false) if tag == content => Err(Error::new(
+            refusals.push(Error::new(
                 name.span(),
                 format!("`tag` and `content` are both \"{tag}\": the payload would replace the tag"),
-            )),
-            // no-coverage:stop
-            (Some(tag), Some(content), false) => Ok(Self::Adjacent {
-                tag,
-                content,
-            }),
-            (Some(tag), None, false) => Ok(Self::Internal {
-                tag,
-            }),
-            // no-coverage:start — attribute-validation error (invalid input never compiles)
-            (None, Some(_), false) => Err(Error::new(name.span(), "`content` requires `tag`")),
-            // no-coverage:stop
-            (None, None, true) => Ok(Self::Untagged),
-            // no-coverage:start — attribute-validation error (invalid input never compiles)
-            (_, _, true) => Err(Error::new(
-                name.span(),
-                "`untagged` cannot be combined with `tag`/`content`",
-            )),
+            ));
             // no-coverage:stop
         }
+
+        refusals
     }
 
     /// Whether the enum stores the payload of a variant at the name of its tag (external tagging),

@@ -45,11 +45,6 @@ impl<'a> VariantInfo<'a> {
         &self.tag
     }
 
-    /// Whether the variant carries no payload.
-    pub(super) fn is_unit(&self) -> bool {
-        matches!(self.shape, Shape::Unit)
-    }
-
     /// The variant's payload: none, its elements, or its fields.
     pub(super) fn shape(&self) -> &Shape<'a> {
         &self.shape

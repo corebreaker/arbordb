@@ -1,0 +1,35 @@
+error: unknown arbor container attribute
+ --> tests/ui/unused/unknown.rs:8:9
+  |
+8 | #[arbor(rename_al = "camelCase")]
+  |         ^^^^^^^^^
+
+error: unknown arbor container attribute
+  --> tests/ui/unused/unknown.rs:15:9
+   |
+15 | #[arbor(rename = "account")]
+   |         ^^^^^^
+
+error: unknown arbor field attribute
+  --> tests/ui/unused/unknown.rs:23:13
+   |
+23 |     #[arbor(bound = "")]
+   |             ^^^^^
+
+error: unknown arbor variant attribute
+  --> tests/ui/unused/unknown.rs:30:13
+   |
+30 |     #[arbor(skip)]
+   |             ^^^^
+
+error: unknown arbor variant attribute
+  --> tests/ui/unused/unknown.rs:32:13
+   |
+32 |     #[arbor(untagged)]
+   |             ^^^^^^^^
+
+error: unknown arbor field attribute
+  --> tests/ui/unused/unknown.rs:39:17
+   |
+39 |     Any(#[arbor(other)] i64),
+   |                 ^^^^^

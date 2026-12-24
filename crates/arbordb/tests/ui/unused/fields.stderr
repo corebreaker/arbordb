@@ -1,0 +1,131 @@
+error: `skip_store` repeats `skip`: the field is never stored, nor loaded
+  --> tests/ui/unused/fields.rs:11:19
+   |
+11 |     #[arbor(skip, skip_store)]
+   |                   ^^^^^^^^^^
+
+error: `skip_load` repeats `skip`: the field is never stored, nor loaded
+  --> tests/ui/unused/fields.rs:13:13
+   |
+13 |     #[arbor(skip_load, skip)]
+   |             ^^^^^^^^^
+
+error: `skip_load` repeats `skip`: the field is never stored, nor loaded
+  --> tests/ui/unused/fields.rs:15:13
+   |
+15 |     #[arbor(skip_load, skip_store, skip)]
+   |             ^^^^^^^^^
+
+error: `skip_store` repeats `skip`: the field is never stored, nor loaded
+  --> tests/ui/unused/fields.rs:15:24
+   |
+15 |     #[arbor(skip_load, skip_store, skip)]
+   |                        ^^^^^^^^^^
+
+error: `skip_load` repeats `skip_store`: the field is never stored, nor loaded
+  --> tests/ui/unused/fields.rs:22:13
+   |
+22 |     #[arbor(skip_load)]
+   |             ^^^^^^^^^
+
+error: `default` repeats `skip`: the field is never loaded, and takes its default without it
+  --> tests/ui/unused/fields.rs:30:19
+   |
+30 |     #[arbor(skip, default)]
+   |                   ^^^^^^^
+
+error: `default` repeats `skip_store`: the field is never loaded, and takes its default without it
+  --> tests/ui/unused/fields.rs:32:13
+   |
+32 |     #[arbor(default, skip_store)]
+   |             ^^^^^^^
+
+error: `default` repeats `skip_load`: the field is never loaded, and takes its default without it
+  --> tests/ui/unused/fields.rs:34:24
+   |
+34 |     #[arbor(skip_load, default)]
+   |                        ^^^^^^^
+
+error: `default` repeats `skip`: the element is never loaded, and takes its default without it
+  --> tests/ui/unused/fields.rs:41:23
+   |
+41 |     One(#[arbor(skip, default)] i64),
+   |                       ^^^^^^^
+
+error: `skip_load` repeats `skip_store`: the element is never stored, nor loaded
+  --> tests/ui/unused/fields.rs:42:34
+   |
+42 |     Two(i64, #[arbor(skip_store, skip_load)] i64),
+   |                                  ^^^^^^^^^
+
+error: `store_with` cannot be combined with `with`, whose module stores the field
+  --> tests/ui/unused/fields.rs:48:38
+   |
+48 |     #[arbor(with = "no_such_module", store_with = "no_such_fn")]
+   |                                      ^^^^^^^^^^
+
+error: `load_with` cannot be combined with `with`, whose module loads the field
+  --> tests/ui/unused/fields.rs:50:13
+   |
+50 |     #[arbor(load_with = "no_such_fn", with = "no_such_module")]
+   |             ^^^^^^^^^
+
+error: `rename` cannot be combined with `flatten`: the field has no vnode of its own
+  --> tests/ui/unused/fields.rs:64:22
+   |
+64 |     #[arbor(flatten, rename = "log", alias = "history", skip_store_if = "no_such_fn", default)]
+   |                      ^^^^^^
+
+error: `alias` cannot be combined with `flatten`: the field has no vnode of its own
+  --> tests/ui/unused/fields.rs:64:38
+   |
+64 |     #[arbor(flatten, rename = "log", alias = "history", skip_store_if = "no_such_fn", default)]
+   |                                      ^^^^^
+
+error: `skip_store_if` cannot be combined with `flatten`: the field has no vnode of its own
+  --> tests/ui/unused/fields.rs:64:57
+   |
+64 |     #[arbor(flatten, rename = "log", alias = "history", skip_store_if = "no_such_fn", default)]
+   |                                                         ^^^^^^^^^^^^^
+
+error: `default` cannot be combined with `flatten`: the field has no vnode of its own
+  --> tests/ui/unused/fields.rs:64:87
+   |
+64 |     #[arbor(flatten, rename = "log", alias = "history", skip_store_if = "no_such_fn", default)]
+   |                                                                                       ^^^^^^^
+
+error: `skip` cannot be combined with `flatten`: the field has no vnode of its own
+  --> tests/ui/unused/fields.rs:66:13
+   |
+66 |     #[arbor(skip, skip_store, skip_load, flatten)]
+   |             ^^^^
+
+error: `skip_store` cannot be combined with `flatten`: the field has no vnode of its own
+  --> tests/ui/unused/fields.rs:66:19
+   |
+66 |     #[arbor(skip, skip_store, skip_load, flatten)]
+   |                   ^^^^^^^^^^
+
+error: `skip_load` cannot be combined with `flatten`: the field has no vnode of its own
+  --> tests/ui/unused/fields.rs:66:31
+   |
+66 |     #[arbor(skip, skip_store, skip_load, flatten)]
+   |                               ^^^^^^^^^
+
+error: `store_with` cannot be combined with `flatten`: the field has no vnode of its own
+  --> tests/ui/unused/fields.rs:68:13
+   |
+68 |     #[arbor(store_with = "no_such_fn", load_with = "no_such_fn", with = "no_such_module", flatten)]
+   |             ^^^^^^^^^^
+
+error: `load_with` cannot be combined with `flatten`: the field has no vnode of its own
+  --> tests/ui/unused/fields.rs:68:40
+   |
+68 |     #[arbor(store_with = "no_such_fn", load_with = "no_such_fn", with = "no_such_module", flatten)]
+   |                                        ^^^^^^^^^
+
+error: `with` cannot be combined with `flatten`: the field has no vnode of its own
+  --> tests/ui/unused/fields.rs:68:66
+   |
+68 |     #[arbor(store_with = "no_such_fn", load_with = "no_such_fn", with = "no_such_module", flatten)]
+   |                                                                  ^^^^

@@ -1,77 +1,83 @@
 error: `rename` conflicts with `skip`: the field is never stored, nor loaded
-  --> tests/ui/skipped/fields.rs:11:28
+  --> tests/ui/skipped/fields.rs:11:19
    |
 11 |     #[arbor(skip, rename = "sessionCount", skip_store_if = "no_such_fn")]
-   |                            ^^^^^^^^^^^^^^
+   |                   ^^^^^^
 
 error: `skip_store_if` conflicts with `skip`: the field is never stored
-  --> tests/ui/skipped/fields.rs:11:60
+  --> tests/ui/skipped/fields.rs:11:44
    |
 11 |     #[arbor(skip, rename = "sessionCount", skip_store_if = "no_such_fn")]
-   |                                                            ^^^^^^^^^^^^
+   |                                            ^^^^^^^^^^^^^
 
 error: `rename` conflicts with `skip_store`: the field is never stored, nor loaded
-  --> tests/ui/skipped/fields.rs:19:34
+  --> tests/ui/skipped/fields.rs:19:25
    |
 19 |     #[arbor(skip_store, rename = "c", alias = "old", skip_store_if = "no_such_fn")]
-   |                                  ^^^
+   |                         ^^^^^^
+
+error: `alias` conflicts with `skip_store`: the field is never loaded
+  --> tests/ui/skipped/fields.rs:19:39
+   |
+19 |     #[arbor(skip_store, rename = "c", alias = "old", skip_store_if = "no_such_fn")]
+   |                                       ^^^^^
 
 error: `skip_store_if` conflicts with `skip_store`: the field is never stored
-  --> tests/ui/skipped/fields.rs:19:70
+  --> tests/ui/skipped/fields.rs:19:54
    |
 19 |     #[arbor(skip_store, rename = "c", alias = "old", skip_store_if = "no_such_fn")]
-   |                                                                      ^^^^^^^^^^^^
+   |                                                      ^^^^^^^^^^^^^
 
 error: `store_with` conflicts with `skip_store`: the field is never stored
-  --> tests/ui/skipped/fields.rs:20:26
+  --> tests/ui/skipped/fields.rs:20:13
    |
 20 |     #[arbor(store_with = "no_such_fn", load_with = "no_such_fn")]
-   |                          ^^^^^^^^^^^^
-
-error: `alias` conflicts with `skip_store`: the field is never loaded
-  --> tests/ui/skipped/fields.rs:19:47
-   |
-19 |     #[arbor(skip_store, rename = "c", alias = "old", skip_store_if = "no_such_fn")]
-   |                                               ^^^^^
+   |             ^^^^^^^^^^
 
 error: `load_with` conflicts with `skip_store`: the field is never loaded
-  --> tests/ui/skipped/fields.rs:20:52
+  --> tests/ui/skipped/fields.rs:20:40
    |
 20 |     #[arbor(store_with = "no_such_fn", load_with = "no_such_fn")]
-   |                                                    ^^^^^^^^^^^^
+   |                                        ^^^^^^^^^
 
 error: `with` conflicts with `skip`: the field is never stored, nor loaded
-  --> tests/ui/skipped/fields.rs:27:26
+  --> tests/ui/skipped/fields.rs:27:19
    |
 27 |     #[arbor(skip, with = "no_such_module")]
-   |                          ^^^^^^^^^^^^^^^^
+   |                   ^^^^
 
 error: `alias` conflicts with `skip_load`: the field is never loaded
-  --> tests/ui/skipped/fields.rs:34:32
+  --> tests/ui/skipped/fields.rs:34:24
    |
 34 |     #[arbor(skip_load, alias = "lastSeen", alias = "seenAt", load_with = "no_such_fn")]
-   |                                ^^^^^^^^^^
+   |                        ^^^^^
 
 error: `alias` conflicts with `skip_load`: the field is never loaded
-  --> tests/ui/skipped/fields.rs:34:52
+  --> tests/ui/skipped/fields.rs:34:44
    |
 34 |     #[arbor(skip_load, alias = "lastSeen", alias = "seenAt", load_with = "no_such_fn")]
-   |                                                    ^^^^^^^^
+   |                                            ^^^^^
 
 error: `load_with` conflicts with `skip_load`: the field is never loaded
-  --> tests/ui/skipped/fields.rs:34:74
+  --> tests/ui/skipped/fields.rs:34:62
    |
 34 |     #[arbor(skip_load, alias = "lastSeen", alias = "seenAt", load_with = "no_such_fn")]
-   |                                                                          ^^^^^^^^^^^^
+   |                                                              ^^^^^^^^^
 
 error: `with` conflicts with `skip_load`: the field is never loaded
-  --> tests/ui/skipped/fields.rs:41:31
+  --> tests/ui/skipped/fields.rs:41:24
    |
 41 |     #[arbor(skip_load, with = "no_such_module")]
-   |                               ^^^^^^^^^^^^^^^^
+   |                        ^^^^
 
-error: `alias` conflicts with `skip_store`: the field is never loaded
-  --> tests/ui/skipped/fields.rs:49:44
+error: `skip_load` repeats `skip_store`: the field is never stored, nor loaded
+  --> tests/ui/skipped/fields.rs:49:25
    |
 49 |     #[arbor(skip_store, skip_load, alias = "old")]
-   |                                            ^^^^^
+   |                         ^^^^^^^^^
+
+error: `alias` conflicts with `skip_store`: the field is never loaded
+  --> tests/ui/skipped/fields.rs:49:36
+   |
+49 |     #[arbor(skip_store, skip_load, alias = "old")]
+   |                                    ^^^^^

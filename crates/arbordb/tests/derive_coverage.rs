@@ -163,11 +163,11 @@ fn untagged_multi_element_and_struct_variants_round_trip() {
 
 // ---- reachable attribute-parsing paths not otherwise exercised ----
 
-/// A `skip_store` field: not written, and restored from its `default` on load.
+/// A `skip_store` field: not written, and restored from the default of its type on load.
 #[derive(AData, Debug, PartialEq)]
 struct SkipStore {
     kept:      i64,
-    #[arbor(skip_store, default)]
+    #[arbor(skip_store)]
     ephemeral: i64,
 }
 

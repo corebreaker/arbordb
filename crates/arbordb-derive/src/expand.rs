@@ -4,7 +4,10 @@
 
 use crate::{
     allowed_lints::AllowedLints,
-    attr::ContainerAttrs,
+    attr::{
+        table::{unused_on_type, TypeShape},
+        ContainerAttrs,
+    },
     derived_name::{derived, derived_everywhere, derived_vis},
     generics::Generics,
     self_type::name_self,
@@ -16,7 +19,9 @@ use crate::{
     fields,
     flatten,
     index,
+    refusal,
 };
+
 use quote::format_ident;
 use syn::{ext::IdentExt, Data, DeriveInput, Result as SynResult};
 
@@ -57,19 +62,7 @@ fn expand_shape(mut input: DeriveInput) -> SynResult<proc_macro2::TokenStream> {
 
     match &input.data {
         Data::Struct(_) => expand_struct(&input, &container, &generics),
-        Data::Enum(data) => {
-            // Index columns name a struct's fields; an enum exposes none.
-            if let Some(index) = container.indexes().first() {
-                // no-coverage:start — attribute-validation error (invalid input never compiles)
-                return Err(syn::Error::new_spanned(
-                    index.name(),
-                    "`#[arbor(index(...))]` is not supported on enums",
-                ));
-                // no-coverage:stop
-            }
-
-            enums::expand_enum(&input, data, &container, &generics)
-        }
+        Data::Enum(data) => enums::expand_enum(&input, data, &container, &generics),
         // no-coverage:start — a union never reaches the value model (invalid input never compiles)
         Data::Union(_) => Err(syn::Error::new_spanned(
             &input.ident,
@@ -85,7 +78,8 @@ fn expand_struct(
     container: &ContainerAttrs,
     generics: &Generics,
 ) -> SynResult<proc_macro2::TokenStream> {
-    let fields = fields::named_fields(input, container)?;
+    let unused = refusal::all(unused_on_type(container, TypeShape::Struct, generics));
+    let ((), fields) = refusal::both(unused, fields::named_fields(input, container))?;
 
     let name = &input.ident;
     let vis = &derived_vis(&input.vis);

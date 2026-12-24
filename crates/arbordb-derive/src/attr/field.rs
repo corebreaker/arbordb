@@ -1,11 +1,70 @@
 //! Field-level `#[arbor(...)]` attributes: on a field of a struct, or of an enum variant.
 
-use super::{default::FieldDefault, keys::Keys};
+use super::{
+    default::FieldDefault,
+    given::Given,
+    keys::Keys,
+    table::{unused_on_field, FieldSite},
+    text::text,
+};
+
 use crate::refusal;
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{spanned::Spanned, parse_quote, Attribute, Error, LitStr, Path, Result as SynResult, Token};
+use syn::{meta::ParseNestedMeta, parse_quote, Attribute, LitStr, Path, Result as SynResult, Token};
+
+/// A key of the `#[arbor(...)]` of a field, or of an element of a tuple variant.
+/// The table tells the fields that read it (`table::unused_on_field`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FieldKey {
+    /// `rename = "..."`.
+    Rename,
+    /// `alias = "..."`.
+    Alias,
+    /// `skip`.
+    Skip,
+    /// `skip_store`.
+    SkipStore,
+    /// `skip_load`.
+    SkipLoad,
+    /// `skip_store_if = "path"`.
+    SkipStoreIf,
+    /// `default`, or `default = "path"`.
+    Default,
+    /// `store_with = "path"`.
+    StoreWith,
+    /// `load_with = "path"`.
+    LoadWith,
+    /// `with = "module"`.
+    With,
+    /// `flatten`.
+    Flatten,
+}
+
+impl FieldKey {
+    /// The key of `meta`, unless a field takes none of that name.
+    fn of(meta: &ParseNestedMeta) -> SynResult<Self> {
+        let name = meta.path.get_ident().map(ToString::to_string).unwrap_or_default();
+
+        match name.as_str() {
+            "rename" => Ok(Self::Rename),
+            "alias" => Ok(Self::Alias),
+            "skip" => Ok(Self::Skip),
+            "skip_store" => Ok(Self::SkipStore),
+            "skip_load" => Ok(Self::SkipLoad),
+            "skip_store_if" => Ok(Self::SkipStoreIf),
+            "default" => Ok(Self::Default),
+            "store_with" => Ok(Self::StoreWith),
+            "load_with" => Ok(Self::LoadWith),
+            "with" => Ok(Self::With),
+            "flatten" => Ok(Self::Flatten),
+            // no-coverage:start — attribute-validation error (invalid input never compiles)
+            _ => Err(meta.error("unknown arbor field attribute")),
+            // no-coverage:stop
+        }
+    }
+}
 
 /// Parsed field attributes.
 #[derive(Default)]
@@ -40,16 +99,19 @@ pub(crate) struct FieldAttrs {
     with:          Option<Path>,
     /// Flatten the field's value into the parent's vnode — stored and loaded at the parent's path
     /// rather than a named child. Its type must be `AFlatten`, stored as an object that merges into the parent's.
-    flatten:       Option<Span>,
+    flatten:       bool,
+    /// The keys of the attributes above, in declaration order, each where the definition writes it.
+    given:         Vec<Given<FieldKey>>,
 }
 
 impl FieldAttrs {
-    /// Parses the `#[arbor(...)]` attributes attached to a field, or to an element of a tuple variant,
-    /// as `site` names it: `field` or `element`.
+    /// Parses the `#[arbor(...)]` attributes attached to a field, or to an element of a tuple variant, at `site`.
     /// It takes each key once, but `alias`: one given twice is refused, pointing at the second ([`Keys`]).
-    pub(crate) fn parse(attrs: &[Attribute], site: &'static str) -> SynResult<Self> {
+    /// It refuses as well, all of them at once, each that does nothing there, as the table judges it
+    /// ([`unused_on_field`]): the field reads every attribute that it keeps.
+    pub(crate) fn parse(attrs: &[Attribute], site: FieldSite) -> SynResult<Self> {
         let mut out = Self::default();
-        let mut keys = Keys::new(site, &["alias"]);
+        let mut keys = Keys::new(site.noun(), &[FieldKey::Alias]);
 
         for attr in attrs {
             if !attr.path().is_ident("arbor") {
@@ -57,87 +119,42 @@ impl FieldAttrs {
             }
 
             attr.parse_nested_meta(|meta| {
-                keys.give(&meta.path)?;
+                let key = FieldKey::of(&meta)?;
+                keys.give(key, &meta.path)?;
 
-                if meta.path.is_ident("rename") {
-                    out.rename = Some(meta.value()?.parse::<LitStr>()?);
-
-                    return Ok(());
+                match key {
+                    FieldKey::Rename => out.rename = Some(text(&meta)?),
+                    FieldKey::Alias => out.aliases.push(text(&meta)?),
+                    FieldKey::Skip => out.skip = true,
+                    FieldKey::SkipStore => out.skip_store = true,
+                    FieldKey::SkipLoad => out.skip_load = true,
+                    FieldKey::SkipStoreIf => out.skip_store_if = Some(text(&meta)?.parse()?),
+                    FieldKey::Default => {
+                        out.field_default = Some(if meta.input.peek(Token![=]) {
+                            FieldDefault::Path(text(&meta)?.parse()?)
+                        } else {
+                            FieldDefault::Trait
+                        });
+                    }
+                    FieldKey::StoreWith => out.store_with = Some(text(&meta)?.parse()?),
+                    FieldKey::LoadWith => out.load_with = Some(text(&meta)?.parse()?),
+                    FieldKey::With => out.with = Some(text(&meta)?.parse()?),
+                    FieldKey::Flatten => out.flatten = true,
                 }
 
-                if meta.path.is_ident("alias") {
-                    out.aliases.push(meta.value()?.parse::<LitStr>()?);
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("skip") {
-                    out.skip = true;
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("skip_store") {
-                    out.skip_store = true;
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("skip_load") {
-                    out.skip_load = true;
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("skip_store_if") {
-                    out.skip_store_if = Some(meta.value()?.parse::<LitStr>()?.parse()?);
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("default") {
-                    out.field_default = Some(if meta.input.peek(Token![=]) {
-                        FieldDefault::Path(meta.value()?.parse::<LitStr>()?.parse()?)
-                    } else {
-                        FieldDefault::Trait
-                    });
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("store_with") {
-                    out.store_with = Some(meta.value()?.parse::<LitStr>()?.parse()?);
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("load_with") {
-                    out.load_with = Some(meta.value()?.parse::<LitStr>()?.parse()?);
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("with") {
-                    out.with = Some(meta.value()?.parse::<LitStr>()?.parse()?);
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("flatten") {
-                    out.flatten = Some(meta.path.span());
-
-                    return Ok(());
-                }
-
-                // no-coverage:start — attribute-validation error (invalid input never compiles)
-                Err(meta.error("unknown arbor field attribute"))
-                // no-coverage:stop
+                Ok(())
             })?;
         }
 
-        out.check_conflicts(site)?;
+        out.given = keys.into_given();
+        refusal::all(unused_on_field(&out, site))?;
 
         Ok(out)
+    }
+
+    /// The keys given to the field, in declaration order.
+    pub(super) fn given(&self) -> &[Given<FieldKey>] {
+        &self.given
     }
 
     /// The explicit stored name (`rename = "..."`), if set.
@@ -146,7 +163,7 @@ impl FieldAttrs {
     }
 
     /// Extra names accepted on load, in declaration order:
-    /// the field loads from each, since one that is never loaded takes none ([`Self::unused`]).
+    /// the field loads from each, since one that is never loaded takes none ([`unused_on_field`]).
     pub(crate) fn aliases(&self) -> &[LitStr] {
         &self.aliases
     }
@@ -173,7 +190,7 @@ impl FieldAttrs {
 
     /// The attribute that leaves the field out of the load, which produces its default instead
     /// — `skip`, `skip_store`, else `skip_load` —, if any.
-    fn unloaded_by(&self) -> Option<&'static str> {
+    pub(super) fn unloaded_by(&self) -> Option<&'static str> {
         self.left_out_by().or(self.skip_load.then_some("skip_load"))
     }
 
@@ -198,6 +215,11 @@ impl FieldAttrs {
         }
     }
 
+    /// Whether `with` names a module that both stores and loads the field.
+    pub(super) fn has_with(&self) -> bool {
+        self.with.is_some()
+    }
+
     /// The custom store function: `store_with`, else `with`'s `::store`, else none.
     pub(crate) fn store_fn(&self) -> Option<Path> {
         if let Some(path) = &self.store_with {
@@ -219,159 +241,6 @@ impl FieldAttrs {
     /// Whether the field is flattened into the parent's vnode (stored and loaded at
     /// the parent's path rather than a named child).
     pub(crate) fn is_flatten(&self) -> bool {
-        self.flatten.is_some()
-    }
-
-    /// Rejects, on an element of a tuple variant, the attributes that only a named field takes:
-    /// the element is stored at its position, rather than at a name, and in no object of its own.
-    pub(crate) fn check_positional(&self) -> SynResult<()> {
-        if let Some(rename) = &self.rename {
-            // no-coverage:start — attribute-validation error (invalid input never compiles)
-            return Err(Error::new_spanned(
-                rename,
-                "`rename` does not apply to an element of a tuple variant, which is stored at its position",
-            ));
-            // no-coverage:stop
-        }
-
-        if let Some(alias) = self.aliases.first() {
-            // no-coverage:start — attribute-validation error (invalid input never compiles)
-            return Err(Error::new_spanned(
-                alias,
-                "`alias` does not apply to an element of a tuple variant, which is loaded from its position",
-            ));
-            // no-coverage:stop
-        }
-
-        if let Some(span) = self.flatten {
-            // no-coverage:start — attribute-validation error (invalid input never compiles)
-            return Err(Error::new(
-                span,
-                "`flatten` does not apply to an element of a tuple variant, which is stored at its position: \
-                 only a named field merges into the object that holds it",
-            ));
-            // no-coverage:stop
-        }
-
-        Ok(())
-    }
-
-    /// Rejects attribute combinations that cannot both hold,
-    /// then each attribute that the field, or the element, as `site` names it, has no use for, all of them at once,
-    /// as `skip`, `skip_store` or `skip_load` leaves it out ([`Self::unused`]).
-    fn check_conflicts(&self, site: &str) -> SynResult<()> {
-        // A flattened field has no named vnode of its own, so no other attribute applies.
-        if let Some(span) = self.flatten
-            && (self.rename.is_some()
-                || !self.aliases.is_empty()
-                || self.skip
-                || self.skip_store
-                || self.skip_load
-                || self.skip_store_if.is_some()
-                || self.field_default.is_some()
-                || self.with.is_some()
-                || self.store_with.is_some()
-                || self.load_with.is_some())
-        {
-            // no-coverage:start — attribute-validation error (invalid input never compiles)
-            return Err(Error::new(
-                span,
-                "`flatten` cannot be combined with other field attributes",
-            ));
-            // no-coverage:stop
-        }
-
-        // `with` already sets both sides; an explicit `store_with`/`load_with` is redundant.
-        if self.with.is_some()
-            && let Some(dup) = self.store_with.as_ref().or(self.load_with.as_ref())
-        {
-            // no-coverage:start — attribute-validation error (invalid input never compiles)
-            return Err(Error::new_spanned(
-                dup,
-                "`store_with`/`load_with` cannot be combined with `with`",
-            ));
-            // no-coverage:stop
-        }
-
-        refusal::all(self.unused(site))
-    }
-
-    /// Refuses each attribute that the field, or the element, as `site` names it, has no use for,
-    /// each pointing at its value:
-    /// where `skip` or `skip_store` leaves it out of the value, never stored, nor loaded,
-    /// its `rename`, its `skip_store_if` and its `store_with`;
-    /// where it is never loaded, `skip_load` included, each of its aliases, its `load_with` and its `with`.
-    /// Each would compile and change nothing, though it reads as one that applies:
-    /// the derive never resolves the path that one holds, which would not even have to name a function.
-    /// The field keeps its `default`, which it loads instead.
-    fn unused(&self, site: &str) -> Vec<Error> {
-        let mut refusals = Vec::new();
-
-        if let Some(skip) = self.left_out_by() {
-            if let Some(rename) = &self.rename {
-                // no-coverage:start — attribute-validation error (invalid input never compiles)
-                refusals.push(Error::new_spanned(
-                    rename,
-                    format!("`rename` conflicts with `{skip}`: the {site} is never stored, nor loaded"),
-                ));
-                // no-coverage:stop
-            }
-
-            if let Some(predicate) = &self.skip_store_if {
-                // no-coverage:start — attribute-validation error (invalid input never compiles)
-                refusals.push(Error::new_spanned(
-                    predicate,
-                    format!("`skip_store_if` conflicts with `{skip}`: the {site} is never stored"),
-                ));
-                // no-coverage:stop
-            }
-
-            if let Some(store) = &self.store_with {
-                // no-coverage:start — attribute-validation error (invalid input never compiles)
-                refusals.push(Error::new_spanned(
-                    store,
-                    format!("`store_with` conflicts with `{skip}`: the {site} is never stored"),
-                ));
-                // no-coverage:stop
-            }
-        }
-
-        if let Some(skip) = self.unloaded_by() {
-            for alias in &self.aliases {
-                // no-coverage:start — attribute-validation error (invalid input never compiles)
-                refusals.push(Error::new_spanned(
-                    alias,
-                    format!("`alias` conflicts with `{skip}`: the {site} is never loaded"),
-                ));
-                // no-coverage:stop
-            }
-
-            if let Some(load) = &self.load_with {
-                // no-coverage:start — attribute-validation error (invalid input never compiles)
-                refusals.push(Error::new_spanned(
-                    load,
-                    format!("`load_with` conflicts with `{skip}`: the {site} is never loaded"),
-                ));
-                // no-coverage:stop
-            }
-
-            // `with` stores the field as well: beside `skip_load` alone, `store_with` would store it.
-            if let Some(module) = &self.with {
-                // no-coverage:start — attribute-validation error (invalid input never compiles)
-                let never = if self.in_shape() {
-                    "loaded"
-                } else {
-                    "stored, nor loaded"
-                };
-
-                refusals.push(Error::new_spanned(
-                    module,
-                    format!("`with` conflicts with `{skip}`: the {site} is never {never}"),
-                ));
-                // no-coverage:stop
-            }
-        }
-
-        refusals
+        self.flatten
     }
 }

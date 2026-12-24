@@ -169,7 +169,9 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   one that `skip_load` leaves out is stored, but never loaded: each loads as its default.
   An attribute that such a field has no use for fails to compile, rather than be ignored:
   a `rename`, a `skip_store_if`, a `store_with` or a `with` on a field never stored,
-  an `alias`, a `load_with` or a `with` on a field never loaded.
+  an `alias`, a `load_with` or a `with` on a field never loaded,
+  a bare `default` on either, since each loads as the default of its type without it,
+  and a flag beside one that does as much: `skip_store` or `skip_load` beside `skip`, `skip_load` beside `skip_store`.
   Only `load` falls back to a `default`: an index column reads a field missing from the value as `Null`.
 - **Custom (de)serialization:** `with = "module"`, `store_with = "path"`, `load_with = "path"`.
 - **Whole-type conversion:** `from = "T"`, `into = "T"`, `try_from = "T"`.
@@ -207,6 +209,8 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   a newtype variant whose element is left out is stored as a unit variant.
   An element takes no attribute that names a field (`rename`, `alias`, `flatten`),
   and takes `skip_store_if` only as the last element that the variant stores, whose omission shifts no other.
+  The element of a newtype variant, which is the payload itself, takes no `skip_store_if`,
+  nor a `default` under external tagging, unless it is never loaded: a value that holds the tag holds the element.
   An untagged struct variant is tried on an object alone, and an untagged tuple variant on a list alone.
 - **Distinct names:** two fields stored at one name fail to compile, whatever their kinds:
   two fields of a struct or of a struct variant, a field and a field of a struct flattened beside it, at any depth,
@@ -223,10 +227,30 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   whether each takes it as the tag it stores — its name, its `rename`, or its name under `rename_all` — or as an alias,
   the `other` catch-all included: a value holds one tag, which loads one variant alone,
   so a value of the other would be read as it, or an alias of the other would never load it.
+  So does an alias at a tag that its own variant takes already, where it would load nothing else:
+  the tag that the variant stores, or an alias given to it before.
 - **Each key once:** a type, a variant, a field, an element and an `index(...)` take each of their keys once,
   a flag included, in one attribute or across several: a key given twice fails to compile, pointing at the second,
   whatever their values. Only `alias` and `index(...)` repeat: each `alias` adds a name to load from,
-  a new one for a field (see above), and each `index(...)` an index, under a name of its own (see below).
+  a new one for a field or a variant (see above), and each `index(...)` an index, under a name of its own (see below).
+- **No idle attribute:** an attribute that does nothing where it is written fails to compile, pointing at it,
+  rather than read as one that applies: one that the derive never reads there,
+  or one that only repeats what another one there already does. Beside those above:
+  - on a struct: `tag`, `content`, `untagged` and `expecting`, which tell the variants of an enum apart;
+  - on an enum: `index(...)`, a `content` without a `tag`,
+    and an `expecting` beside an `other` variant, which loads any tag that no other variant takes;
+  - on an untagged enum, which stores no tag: `tag`, `content` and `rename_all`,
+    and on each of its variants, `rename`, `alias` and `other`;
+  - on a variant: an `other` where it has a payload, and an `alias` beside `other`;
+  - on a field: any other attribute beside `flatten`, and a `store_with` or a `load_with` beside `with`;
+  - on a type of any kind: a `bound` where it has no generic parameter, or an empty one where it has no type parameter.
+
+  The derive takes an attribute that it reads, though it may change nothing:
+  one that states what the derive does without it, as a `rename` at the name that the field has,
+  or a `bound = "T: AData"`; one that waits for what it applies to, as a `content` where no variant has a payload yet;
+  and a bare `default` on an `Option`, which loads as `None` without it.
+  It takes as well an alias that two fields share, for a field that the two replace,
+  and a variant of an untagged enum after one that takes its values: the first that loads wins, as with Serde.
 
 ---
 

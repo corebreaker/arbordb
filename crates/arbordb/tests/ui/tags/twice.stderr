@@ -1,0 +1,47 @@
+error: variant `Low` has the alias "Low", the tag that it stores: a value so tagged loads as `Low` without it, so the alias loads nothing else
+ --> tests/ui/tags/twice.rs:9:21
+  |
+9 |     #[arbor(alias = "Low")]
+  |                     ^^^^^
+
+error: variant `High` has the alias "high", the tag that it stores: a value so tagged loads as `High` without it, so the alias loads nothing else
+  --> tests/ui/tags/twice.rs:11:21
+   |
+11 |     #[arbor(alias = "high", rename = "high")]
+   |                     ^^^^^^
+
+error: variant `InStock` has the alias "in_stock", the tag that it stores: a value so tagged loads as `InStock` without it, so the alias loads nothing else
+  --> tests/ui/tags/twice.rs:19:40
+   |
+19 |     #[arbor(alias = "InStock", alias = "in_stock")]
+   |                                        ^^^^^^^^^^
+
+error: variant `A` has the alias "legacy" twice: a value so tagged loads as `A` by the first, so the second loads nothing else
+  --> tests/ui/tags/twice.rs:28:21
+   |
+28 |     #[arbor(alias = "legacy")]
+   |                     ^^^^^^^^
+
+error: variant `B` has the alias "b" twice: a value so tagged loads as `B` by the first, so the second loads nothing else
+  --> tests/ui/tags/twice.rs:30:34
+   |
+30 |     #[arbor(alias = "b", alias = "b", alias = "b")]
+   |                                  ^^^
+
+error: variant `B` has the alias "b" twice: a value so tagged loads as `B` by the first, so the second loads nothing else
+  --> tests/ui/tags/twice.rs:30:47
+   |
+30 |     #[arbor(alias = "b", alias = "b", alias = "b")]
+   |                                               ^^^
+
+error: variant `B` is tagged "B", which variant `A` takes as an alias: a value of `B` would be read as `A`
+  --> tests/ui/tags/twice.rs:41:5
+   |
+41 |     B,
+   |     ^
+
+error: variant `B` has the alias "B", which variant `A` takes as an alias: a value tagged "B" would be read as `A`, never as `B`
+  --> tests/ui/tags/twice.rs:40:21
+   |
+40 |     #[arbor(alias = "B")]
+   |                     ^^^

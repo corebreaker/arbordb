@@ -38,7 +38,7 @@ impl IndexAttr {
         let mut nulls_not_distinct = false;
 
         for item in items {
-            keys.give(item.key())?;
+            keys.give(item.key().clone(), item.key())?;
 
             match item {
                 Item::Name {

@@ -12,15 +12,18 @@
 //! and any `#[arbor(...)]` on one of its variants or fields, fail to compile, each where it is written.
 //! Its `bound` still bounds the impl of a generic type.
 
-use crate::{attr::ContainerAttrs, generics::Generics, refusal};
+use crate::{
+    attr::{
+        table::{unused_on_type, TypeShape, STORED_AS_ANOTHER},
+        ContainerAttrs,
+    },
+    generics::Generics,
+    refusal,
+};
+
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Attribute, Data, DeriveInput, Error, Field, Result as SynResult};
-
-/// The end of the message of each refusal of [`refuse_layout`]: the type, stored as another one,
-/// and why no attribute that describes how it would be stored itself applies to it.
-const STORED_AS_ANOTHER: &str =
-    "stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place";
 
 /// Expands a delegated `AData` impl for a container carrying `from`/`into`/`try_from`.
 pub(crate) fn convert_impl(
@@ -31,7 +34,7 @@ pub(crate) fn convert_impl(
     let name = &input.ident;
 
     // Another type is stored in place of this one: no attribute that describes how this one would be stored applies.
-    refuse_layout(input, container)?;
+    refuse_layout(input, container, generics)?;
 
     // The on-disk form is the `into` target — required so the value can be stored.
     let Some(into_ty) = container.store_as() else {
@@ -112,20 +115,11 @@ pub(crate) fn convert_impl(
 }
 
 /// Refuses each attribute that a type stored as another one has no use for, all of them at once:
-/// a key of the container's that describes how the type itself is stored, or indexed ([`ContainerAttrs::layout`]),
+/// a key of the container's that describes how the type itself is stored, or indexed ([`unused_on_type`]),
 /// and any `#[arbor(...)]` on one of its variants or fields, a known attribute and an unknown one alike,
 /// since none of them would apply.
-fn refuse_layout(input: &DeriveInput, container: &ContainerAttrs) -> SynResult<()> {
-    let mut refusals = Vec::new();
-
-    for key in container.layout() {
-        // no-coverage:start — attribute-validation error (invalid input never compiles)
-        refusals.push(Error::new_spanned(
-            key,
-            format!("`{key}` does not apply to a type {STORED_AS_ANOTHER}"),
-        ));
-        // no-coverage:stop
-    }
+fn refuse_layout(input: &DeriveInput, container: &ContainerAttrs, generics: &Generics) -> SynResult<()> {
+    let mut refusals = unused_on_type(container, TypeShape::Delegated, generics);
 
     match &input.data {
         Data::Struct(data) => refuse_on_fields(&data.fields, &mut refusals),
@@ -154,7 +148,7 @@ fn refuse_on(attrs: &[Attribute], site: &str, refusals: &mut Vec<Error>) {
         // no-coverage:start — attribute-validation error (invalid input never compiles)
         refusals.push(Error::new_spanned(
             attr,
-            format!("`#[arbor(...)]` does not apply to {site} of a type {STORED_AS_ANOTHER}"),
+            format!("`#[arbor(...)]` does not apply to {site} of {STORED_AS_ANOTHER}"),
         ));
         // no-coverage:stop
     }

@@ -181,6 +181,7 @@ It refuses as well an alias at a name that its field reads before it, which woul
 the name at which the field is stored, or an alias given to it before (`fields::aliases_apart`).
 It refuses two variants of an enum that take one tag, as the tag that one stores or as an alias (`enums/tags.rs`),
 under any tagging but `untagged`, the catch-all `other` included: the tag that a value holds loads one variant alone.
+It refuses there as well an alias at a tag that its own variant takes already, which would load nothing else.
 It refuses as well a name that a path cannot carry as one name (`path_name`): the empty name, `.` and `..`,
 or one with a `/`, a `[` or a `]`, given to a field (`rename`, `alias`), as a `tag` or a `content`,
 or to a variant under external tagging, which stores the variant at the name of its tag:
@@ -189,10 +190,20 @@ reads the others as no name, as two names, or as a list index.
 A field of a struct variant takes the attributes of a field of a struct; an element of a tuple variant,
 stored at its position among those the variant stores, takes all but `rename`, `alias` and `flatten`,
 and `skip_store_if` only as the last element the variant stores.
-A field or an element that `skip` or `skip_store` leaves out, never stored, nor loaded,
-takes no `rename`, `skip_store_if` nor `store_with`, and one never loaded, `skip_load` included,
-no `alias`, `load_with` nor `with` (`FieldAttrs::unused`):
-each would compile and change nothing, a path to no function included.
+An attribute that does nothing where it is written fails to compile, pointing at its key (`attr::table`):
+one that the expansion of that shape never reads, as the `tag` of a struct, the `rename_all` of an untagged enum,
+or the `alias` of a field that `skip` leaves out, or one that only repeats what another one there already does,
+as `skip_load` beside `skip`. It would compile, and read as one that applies, a path to no function included.
+The table is a `match` on the key and on the shape of each site: a type, a variant, a field or an element.
+No arm catches a key, or a shape, that it does not name, but those that hold whatever the other is:
+a new attribute, or a new shape, needs its cells before the derive compiles, and a UI case of each refusal
+(under `tests/ui/unused`, but for those that `delegated`, `elements` and `skipped` hold).
+It leaves alone what the expansion reads, though it may change nothing (listed in `attr::table`,
+with a test of each in `tests/unused_attributes.rs`): an attribute that states what the derive does without it,
+one that waits for what it applies to (a `content` where every variant is a unit),
+a `default` that the type of its field makes useless (a bare one on an `Option`), and an empty `#[arbor()]`.
+Two fields may share an alias, for a field that the two replace, and a variant of an untagged enum may stand
+after one that takes its values: the first that loads wins, as in Serde.
 A type stored as another one (`from` / `into` / `try_from`) takes no other attribute but `bound`,
 and its variants and fields take none: the other type is stored and loaded in its place.
 A type, a variant, a field, an element and an `index(...)` take each key once, a flag included,
