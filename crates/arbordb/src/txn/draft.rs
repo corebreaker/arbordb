@@ -57,8 +57,11 @@ impl Draft {
     }
 
     /// Replaces the value the draft holds with `value`, encoded.
-    pub(crate) fn write(&mut self, value: &Value) {
-        self.edited = Some(file_entry(&encode(value)));
+    /// One that no read would take, nested too deep, is refused, and the value the draft holds is left as it was.
+    pub(crate) fn write(&mut self, value: &Value) -> AdbResult<()> {
+        self.edited = Some(file_entry(&encode(value)?));
+
+        Ok(())
     }
 
     /// Sets `scalar` at `at` in the value the draft holds, the value of the file at `path`:

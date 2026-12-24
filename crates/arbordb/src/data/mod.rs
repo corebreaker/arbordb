@@ -30,10 +30,11 @@ pub mod rational;
 
 pub(crate) use self::encode::encode_data;
 
+pub use crate::codec::NodeEncoder;
+
 pub use self::{
     bytes::Bytes,
     definition::AData,
-    encode::NodeEncoder,
     field_names::FieldNames,
     flatten::AFlatten,
     leaf::{Leaf, LeafMut},

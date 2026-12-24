@@ -255,6 +255,8 @@ impl WriteTxn {
     /// Stores a typed value as a file at `path`, creating parent directories as
     /// needed and replacing whatever was there. The value is decomposed into an
     /// in-memory tree, then encoded to one blob.
+    /// One deeper than a read goes, 128 steps, is refused ([`AdbError::CannotAccess`]), and nothing is written
+    /// (see [`Value`]).
     pub fn store<T: AData>(&self, path: impl IntoArborPath, value: &T) -> AdbResult<()> {
         // Encode straight into the value blob through the typed direct encoder,
         // bypassing the intermediate `Value` tree and its second walk.
@@ -267,7 +269,7 @@ impl WriteTxn {
     /// Stores any [`serde::Serialize`] value as a file at `path`, encoding it
     /// **straight into the value blob** — no intermediate [`Value`] tree. It is stored
     /// natively (indexable and navigable by `VPath`, exactly like a value built through
-    /// [`store`](Self::store)). Read it back with
+    /// [`store`](Self::store)), and no deeper. Read it back with
     /// [`ReadTxn::load_serde_value`](crate::txn::ReadTxn::load_serde_value).
     #[cfg(feature = "serde")]
     pub fn store_serde_value<T: serde::Serialize + ?Sized>(
@@ -284,6 +286,7 @@ impl WriteTxn {
     /// Stores a dynamic [`Value`] as a file at `path`, creating parent directories
     /// as needed. Replaces whatever was there: a file overwrite keeps the a-node's
     /// identity; a directory is removed with its whole subtree first.
+    /// One deeper than a read goes is refused, as [`store`](Self::store) refuses it.
     pub fn store_value(&self, path: impl IntoArborPath, value: &Value) -> AdbResult<()> {
         self.store_value_at(&path.into_arbor_path()?, value)
     }
@@ -399,7 +402,8 @@ impl WriteTxn {
     /// with [`AdbError::ValueNotFound`], as `fetch_mut` answers `None` for a missing file: none recreates the file.
     /// A write the value has no room for — through a leaf, or a container of the other kind,
     /// or past the end of a list — fails with [`AdbError::UnexpectedNode`] or [`AdbError::IndexOutOfRange`],
-    /// and writes nothing.
+    /// and writes nothing. So does one that would nest the value deeper than a read goes,
+    /// with [`AdbError::CannotAccess`] (see [`Value`]).
     /// A write that a unique index refuses fails with [`AdbError::UniqueViolation`], and writes nothing either.
     /// Each operation of the accessor is one mutation of the transaction, whatever the shape of the value it stores:
     /// [`MapMut::insert`](crate::data::MapMut::insert), [`OptMut::set`](crate::data::OptMut::set)
@@ -1279,7 +1283,7 @@ mod tests {
 
     #[test]
     fn patch_scalar_replaces_a_same_width_leaf_in_place() {
-        let mut entry = file_entry(&encode(&user(30)));
+        let mut entry = file_entry(&encode(&user(30)).unwrap());
         let len_before = entry.len();
         let age = VPath::root().child_name("age");
 
@@ -1294,7 +1298,7 @@ mod tests {
 
     #[test]
     fn patch_scalar_declines_a_width_change_or_non_leaf() {
-        let mut entry = file_entry(&encode(&user(30)));
+        let mut entry = file_entry(&encode(&user(30)).unwrap());
 
         // A width change (I64 → Str), a non-leaf path (the object root), and an absent
         // field all decline, leaving the caller to re-encode.

@@ -2,21 +2,21 @@
 
 use crate::{
     codec::{self, Reader},
-    time::decode_time,
+    time::{decode_duration, decode_time},
     error::{AdbError, AdbResult},
 };
 
 use uuid::Uuid;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike, Utc};
 
-#[cfg(any(feature = "bigint-as-scalar", feature = "rational-as-scalar"))]
+#[cfg(feature = "bigint-as-scalar")]
 use num_bigint::BigInt;
 
 #[cfg(feature = "bigfloat-as-scalar")]
 use num_bigfloat::{BigFloat, INF_NEG, INF_POS, NAN as FLOAT_NAN, ZERO as FLOAT_ZERO};
 
 #[cfg(feature = "rational-as-scalar")]
-use super::rational::BigRational;
+use super::rational::{decode_rational, BigRational};
 
 mod tag {
     pub(super) const NULL: u8 = 0;
@@ -282,6 +282,12 @@ impl Scalar {
         }
     }
 
+    /// Whether `encoded` starts with the encoding of [`Null`](Scalar::Null).
+    #[cfg(feature = "serde")]
+    pub(crate) fn is_encoded_null(encoded: &[u8]) -> bool {
+        encoded.first() == Some(&tag::NULL)
+    }
+
     /// Decodes a scalar previously written by [`Scalar::encode`].
     pub(crate) fn decode(r: &mut Reader<'_>) -> AdbResult<Scalar> {
         let tag = r.u8()?;
@@ -312,9 +318,7 @@ impl Scalar {
             tag::DATE => {
                 let days = i32::from_be_bytes(r.array()?);
                 let date = NaiveDate::from_num_days_from_ce_opt(days)
-                    // no-coverage:start — an encoded date is in range: only a corrupted blob fails this
                     .ok_or_else(|| AdbError::Corrupt("out-of-range date scalar".into()))?;
-                // no-coverage:stop
 
                 Scalar::Date(date)
             }
@@ -322,19 +326,12 @@ impl Scalar {
             tag::DATETIME => {
                 let days = i32::from_be_bytes(r.array()?);
                 let date = NaiveDate::from_num_days_from_ce_opt(days)
-                    // no-coverage:start — an encoded date is in range: only a corrupted blob fails this
                     .ok_or_else(|| AdbError::Corrupt("out-of-range datetime scalar".into()))?;
-                // no-coverage:stop
                 let time = decode_time(r)?;
 
                 Scalar::DateTime(NaiveDateTime::new(date, time).and_utc())
             }
-            tag::DURATION => {
-                let secs = i64::from_be_bytes(r.array()?);
-                let nanos = i32::from_be_bytes(r.array()?);
-
-                Scalar::Duration(TimeDelta::seconds(secs) + TimeDelta::nanoseconds(i64::from(nanos)))
-            }
+            tag::DURATION => Scalar::Duration(decode_duration(r)?),
             #[cfg(feature = "bigint-as-scalar")]
             tag::BIG_INT => Scalar::BigInt(BigInt::from_signed_bytes_be(r.bytes()?)),
             #[cfg(feature = "bigfloat-as-scalar")]
@@ -360,12 +357,7 @@ impl Scalar {
                 Scalar::BigFloat(BigFloat::from_bytes(mantissa, -1, exponent))
             }
             #[cfg(feature = "rational-as-scalar")]
-            tag::BIG_RATIONAL => {
-                let num = BigInt::from_signed_bytes_be(r.bytes()?);
-                let den = BigInt::from_signed_bytes_be(r.bytes()?);
-
-                Scalar::Rational(BigRational::new(num, den))
-            }
+            tag::BIG_RATIONAL => Scalar::Rational(decode_rational(r)?),
             other => return Err(AdbError::Corrupt(format!("unknown scalar tag {other}"))),
         };
 
@@ -527,6 +519,60 @@ mod tests {
         assert!(matches!(err, AdbError::Corrupt(_)));
     }
 
+    /// The encoding of a scalar, from its tag and the parts of its body.
+    fn encoded(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+        let mut buf = vec![tag];
+        for part in parts {
+            buf.extend_from_slice(part);
+        }
+
+        buf
+    }
+
+    #[test]
+    fn decode_rejects_a_date_a_time_or_a_duration_out_of_its_range() {
+        let day = 1_i32.to_be_bytes();
+        let zero = [0; 4];
+
+        let cases = [
+            // A day before the first one, or after the last one.
+            encoded(tag::DATE, &[&i32::MIN.to_be_bytes()]),
+            encoded(tag::DATE, &[&i32::MAX.to_be_bytes()]),
+            encoded(tag::DATETIME, &[&i32::MAX.to_be_bytes(), &zero, &zero]),
+            // A second, or a nanosecond, past the end of the day.
+            encoded(tag::DATETIME, &[&day, &86_400_u32.to_be_bytes(), &zero]),
+            encoded(tag::TIME, &[&86_400_u32.to_be_bytes(), &zero]),
+            encoded(tag::TIME, &[&zero, &2_000_000_000_u32.to_be_bytes()]),
+            // More seconds than a duration holds, or as many, then a few nanoseconds more.
+            encoded(tag::DURATION, &[&i64::MAX.to_be_bytes(), &zero]),
+            encoded(tag::DURATION, &[&i64::MIN.to_be_bytes(), &zero]),
+            encoded(
+                tag::DURATION,
+                &[
+                    &TimeDelta::MAX.num_seconds().to_be_bytes(),
+                    &999_999_999_i32.to_be_bytes(),
+                ],
+            ),
+            encoded(
+                tag::DURATION,
+                &[
+                    &TimeDelta::MIN.num_seconds().to_be_bytes(),
+                    &(-999_999_999_i32).to_be_bytes(),
+                ],
+            ),
+        ];
+
+        for bytes in cases {
+            let refused = Scalar::decode(&mut Reader::new(&bytes));
+
+            assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{bytes:?}: {refused:?}");
+        }
+
+        // The longest durations are read back.
+        roundtrip(Scalar::Duration(TimeDelta::MAX));
+        roundtrip(Scalar::Duration(TimeDelta::MIN));
+    }
+
     #[cfg(feature = "bigint-as-scalar")]
     #[test]
     fn bigint_scalar_roundtrips() {
@@ -544,6 +590,8 @@ mod tests {
     #[cfg(feature = "rational-as-scalar")]
     #[test]
     fn rational_scalar_roundtrips() {
+        use num_bigint::BigInt;
+
         roundtrip(Scalar::Rational(BigRational::new(BigInt::from(0), BigInt::from(1))));
         roundtrip(Scalar::Rational(BigRational::new(BigInt::from(1), BigInt::from(3))));
         roundtrip(Scalar::Rational(BigRational::new(BigInt::from(-7), BigInt::from(2))));
@@ -551,6 +599,20 @@ mod tests {
             Scalar::Rational(BigRational::new(BigInt::from(0), BigInt::from(1))).type_str(),
             "rational"
         );
+    }
+
+    #[cfg(feature = "rational-as-scalar")]
+    #[test]
+    fn decode_rejects_a_rational_over_zero() {
+        // One over zero, then one whose parts have no byte: zero over zero.
+        for bytes in [
+            encoded(tag::BIG_RATIONAL, &[&[0, 0, 0, 1, 1], &[0, 0, 0, 1, 0]]),
+            encoded(tag::BIG_RATIONAL, &[&[0; 4], &[0; 4]]),
+        ] {
+            let refused = Scalar::decode(&mut Reader::new(&bytes));
+
+            assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{bytes:?}: {refused:?}");
+        }
     }
 
     #[cfg(feature = "bigfloat-as-scalar")]

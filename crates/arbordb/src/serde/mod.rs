@@ -20,6 +20,10 @@
 //! `{ variant: payload }` (the payload being the newtype value, a list for a tuple
 //! variant, or an object for a struct variant).
 //!
+//! Serde calls itself at each step down a value, as `AData` does, both ways: the codec refuses to write, or to read,
+//! a value deeper than any stack takes. An option and a newtype take no step down:
+//! a type that holds itself through them alone reads the same vnode for ever, and is refused in turn.
+//!
 //! Separately, [`dynamic`] implements [`Serialize`](serde::Serialize) /
 //! [`Deserialize`](serde::Deserialize) for [`Value`] and [`Scalar`](crate::data::Scalar)
 //! themselves, so a `Value` can be exported to any Serde format (JSON, …).

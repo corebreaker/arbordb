@@ -28,7 +28,7 @@ use num_bigint::BigInt;
 use num_bigfloat::{BigFloat, INF_NEG, INF_POS, NAN, ZERO};
 
 #[cfg(all(not(feature = "rational-as-scalar"), feature = "rational-as-data"))]
-use super::rational::BigRational;
+use super::rational::{decode_rational, BigRational};
 
 /// Reads the single `Bytes` leaf a big-number value was stored as.
 fn load_leaf_bytes<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Vec<u8>> {
@@ -77,10 +77,7 @@ impl AData for BigRational {
         let bytes = load_leaf_bytes(reader, at)?;
         let mut reader = crate::codec::Reader::new(&bytes);
 
-        let numer = num_bigint::BigInt::from_signed_bytes_be(reader.bytes()?);
-        let denom = num_bigint::BigInt::from_signed_bytes_be(reader.bytes()?);
-
-        Ok(BigRational::new(numer, denom))
+        decode_rational(&mut reader)
     }
 }
 
@@ -213,6 +210,23 @@ mod tests {
             num_bigint::BigInt::from(-7),
             num_bigint::BigInt::from(2),
         ));
+    }
+
+    #[cfg(all(not(feature = "rational-as-scalar"), feature = "rational-as-data"))]
+    #[test]
+    fn a_rational_over_zero_is_corrupt() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+
+        // One over zero, as no rational is stored.
+        {
+            let w = table.write().unwrap();
+            w.store("x", &Bytes(vec![0, 0, 0, 1, 1, 0, 0, 0, 1, 0])).unwrap();
+            w.commit().unwrap();
+        }
+
+        let refused = table.read().unwrap().load::<BigRational>("x");
+        assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{refused:?}");
     }
 
     #[cfg(all(not(feature = "bigfloat-as-scalar"), feature = "bigfloat-as-data"))]

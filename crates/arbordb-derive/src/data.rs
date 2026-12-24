@@ -85,6 +85,8 @@ pub(crate) fn a_data_impl(
                     &self,
                     __enc: &mut ::arbordb::data::NodeEncoder,
                 ) -> ::arbordb::AdbResult<::core::primitive::u32> {
+                    ::arbordb::data::NodeEncoder::begin(__enc)?;
+
                     let mut __entries: ::std::vec::Vec<(&::core::primitive::str, ::core::primitive::u32)> =
                         ::std::vec::Vec::with_capacity(#count);
                     #(#pushes)*

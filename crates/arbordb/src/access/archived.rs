@@ -5,9 +5,9 @@
 //! (just past the entry tag), and re-wraps that payload as an [`ArchivedValue`] per
 //! call, reading a field straight out of the bytes without materializing the rest.
 
-use super::Reader;
+use super::{meter::Meter, Reader};
 use crate::{
-    codec::ArchivedValue,
+    codec::{ArchivedNode, ArchivedValue},
     data::Scalar,
     error::{AdbError, AdbResult},
     vnode::NodeKind,
@@ -27,6 +27,8 @@ pub(crate) struct ArchivedReader<B> {
     /// The value's root-vnode offset, captured once at construction so each field
     /// read re-views the blob without re-validating its header.
     root:   u32,
+    /// What the reads of the value have taken of its bytes.
+    meter:  Meter,
 }
 
 impl<B: Deref<Target = [u8]>> ArchivedReader<B> {
@@ -44,12 +46,13 @@ impl<B: Deref<Target = [u8]>> ArchivedReader<B> {
             entry,
             offset,
             root,
+            meter: Meter::default(),
         })
     }
 
-    /// The value payload as an [`ArchivedValue`], rebuilt from the root offset
+    /// The root vnode of the value payload, rebuilt from the root offset
     /// captured at construction (the header was validated there, so this skips it).
-    fn view(&self) -> AdbResult<ArchivedValue<'_>> {
+    fn root(&self) -> AdbResult<ArchivedNode<'_>> {
         let payload = self
             .entry
             .get(self.offset..)
@@ -57,47 +60,50 @@ impl<B: Deref<Target = [u8]>> ArchivedReader<B> {
             .ok_or_else(|| AdbError::Corrupt("truncated file entry".into()))?;
         // no-coverage:stop
 
-        Ok(ArchivedValue::with_root(payload, self.root))
+        Ok(ArchivedValue::with_root(payload, self.root).root())
+    }
+
+    /// The vnode at `at`, or `None` if nothing is there.
+    #[inline]
+    fn node(&self, at: &VPath) -> AdbResult<Option<ArchivedNode<'_>>> {
+        let root = self.root()?;
+        self.meter.begin(root)?;
+
+        root.navigate(at)
     }
 }
 
 impl<B: Deref<Target = [u8]>> Reader for ArchivedReader<B> {
     fn scalar_at(&self, at: &VPath) -> AdbResult<Option<Scalar>> {
-        let view = self.view()?;
-        match view.root().navigate(at)? {
-            Some(node) => node.scalar_if_leaf(),
+        match self.node(at)? {
+            Some(node) => self.meter.scalar(node),
             None => Ok(None),
         }
     }
 
     fn kind_at(&self, at: &VPath) -> AdbResult<Option<NodeKind>> {
-        let view = self.view()?;
-        match view.root().navigate(at)? {
+        match self.node(at)? {
             Some(node) => Ok(Some(node.kind()?)),
             None => Ok(None),
         }
     }
 
     fn len_at(&self, at: &VPath) -> AdbResult<usize> {
-        let view = self.view()?;
-        match view.root().navigate(at)? {
+        match self.node(at)? {
             Some(node) => node.len(),
             None => Err(AdbError::PathNotFound(at.clone())),
         }
     }
 
     fn keys_at(&self, at: &VPath) -> AdbResult<Vec<String>> {
-        let view = self.view()?;
-        match view.root().navigate(at)? {
-            Some(node) => node.object_keys(),
+        match self.node(at)? {
+            Some(node) => Ok(self.meter.names(node.object_keys()?)),
             None => Err(AdbError::PathNotFound(at.clone())),
         }
     }
 
     fn exists_at(&self, at: &VPath) -> AdbResult<bool> {
-        let view = self.view()?;
-
-        Ok(view.root().navigate(at)?.is_some())
+        Ok(self.node(at)?.is_some())
     }
 }
 
@@ -113,7 +119,7 @@ mod tests {
     }
 
     fn reader(value: &Value) -> ArchivedReader<Vec<u8>> {
-        ArchivedReader::new(codec::encode(value), 0).unwrap()
+        ArchivedReader::new(codec::encode(value).unwrap(), 0).unwrap()
     }
 
     #[test]
@@ -148,13 +154,13 @@ mod tests {
         assert!(r.keys_at(&missing).is_err());
 
         // A truncated offset past the entry is rejected at construction.
-        assert!(ArchivedReader::new(codec::encode(&value), 9999).is_err());
+        assert!(ArchivedReader::new(codec::encode(&value).unwrap(), 9999).is_err());
     }
 
     #[test]
     fn archived_reader_reads_borrowed_and_shared_bytes_alike() {
         let value = Value::Node(BTreeMap::from([(String::from("n"), Value::Leaf(Scalar::I64(5)))]));
-        let entry = codec::encode(&value);
+        let entry = codec::encode(&value).unwrap();
 
         let borrowed = ArchivedReader::new(entry.as_slice(), 0).unwrap();
         let shared = ArchivedReader::new(Arc::<[u8]>::from(entry.as_slice()), 0).unwrap();

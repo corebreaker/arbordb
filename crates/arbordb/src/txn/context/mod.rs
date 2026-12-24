@@ -9,6 +9,7 @@
 
 mod ctx;
 mod journal;
+mod subtree;
 mod write_buffer;
 
 #[cfg(feature = "permissions")]

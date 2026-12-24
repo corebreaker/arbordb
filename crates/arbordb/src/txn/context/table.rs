@@ -1,4 +1,8 @@
-use super::ctx::Context;
+use super::{
+    ctx::Context,
+    subtree::{deep_copy, deletable, remove_all},
+};
+
 use crate::{
     codec::{decode, encode, encode_dir, ArchivedValue},
     data::Scalar,
@@ -15,8 +19,6 @@ use std::{
     sync::Arc,
 };
 
-#[cfg(feature = "permissions")]
-use super::Owned;
 #[cfg(feature = "permissions")]
 use crate::{acl::Rights, inode::Acl, perm};
 
@@ -41,13 +43,12 @@ pub(in crate::txn) fn store_blob_into(ctx: &mut Context, path: &APath, value_blo
                 // Replacing a directory with a file deletes the directory's
                 // subtree, so it must be deletable, and linking the new file
                 // modifies the parent.
-                #[cfg(feature = "permissions")]
-                {
-                    ctx.check_deletable(node)?;
-                    ctx.check(parent, Rights::Modify)?;
-                }
+                let replaced = deletable(ctx, node)?;
 
-                cascade_delete(ctx, node)?;
+                #[cfg(feature = "permissions")]
+                ctx.check(parent, Rights::Modify)?;
+
+                remove_all(ctx, replaced)?;
                 let fresh = AKey::generate();
                 link_child(ctx, parent, name, fresh)?;
                 fresh
@@ -71,7 +72,7 @@ pub(in crate::txn) fn store_blob_into(ctx: &mut Context, path: &APath, value_blo
 
 /// Stores `value` as a file at `path`, encoding it to a blob first.
 pub(in crate::txn) fn store_value_into(ctx: &mut Context, path: &APath, value: &Value) -> AdbResult<()> {
-    store_blob_into(ctx, path, &encode(value))
+    store_blob_into(ctx, path, &encode(value)?)
 }
 
 /// Resolves `path` and reads its (verified) entry — the walk-the-tree path shared by
@@ -186,7 +187,7 @@ pub(in crate::txn) fn set_scalar_in(entry: &mut Vec<u8>, path: &APath, at: &VPat
     };
 
     value.try_set_value(at, Value::Leaf(scalar.clone()))?;
-    *entry = file_entry(&encode(&value));
+    *entry = file_entry(&encode(&value)?);
 
     Ok(())
 }
@@ -289,12 +290,11 @@ pub(in crate::txn) fn rm_into(ctx: &mut Context, path: &APath) -> AdbResult<bool
     };
 
     // Deleting an a-node needs `Delete` on it (and, for a directory, on every
-    // descendant the cascade removes). Holding it also authorizes unlinking the
+    // descendant removed with it). Holding it also authorizes unlinking the
     // name from the parent.
-    #[cfg(feature = "permissions")]
-    ctx.check_deletable(akey)?;
+    let removed = deletable(ctx, akey)?;
 
-    cascade_delete(ctx, akey)?;
+    remove_all(ctx, removed)?;
     unlink_child(ctx, parent, name)?;
 
     Ok(true)
@@ -328,10 +328,9 @@ pub(in crate::txn) fn mv_into(ctx: &mut Context, src: &APath, dst: &APath) -> Ad
     ctx.check(dst_parent, Rights::Modify)?;
 
     if let Some(existing) = ctx.child(dst_parent, dst_name)? {
-        #[cfg(feature = "permissions")]
-        ctx.check_deletable(existing)?;
+        let replaced = deletable(ctx, existing)?;
 
-        cascade_delete(ctx, existing)?;
+        remove_all(ctx, replaced)?;
     }
 
     link_child(ctx, dst_parent, dst_name, akey)?;
@@ -356,12 +355,10 @@ pub(in crate::txn) fn cp_into(ctx: &mut Context, src: &APath, dst: &APath) -> Ad
     #[cfg(feature = "permissions")]
     ctx.check(dst_parent, Rights::Modify)?;
 
-    let existing = ctx.child(dst_parent, dst_name)?;
-
-    #[cfg(feature = "permissions")]
-    if let Some(existing) = existing {
-        ctx.check_deletable(existing)?;
-    }
+    let replaced = match ctx.child(dst_parent, dst_name)? {
+        Some(existing) => deletable(ctx, existing)?,
+        None => Vec::new(),
+    };
 
     // The copy checks `Access` on, and verifies, each a-node as it reaches it, so it may fail midway:
     // it runs before the destination is deleted, which a failed copy then leaves as it was,
@@ -380,10 +377,7 @@ pub(in crate::txn) fn cp_into(ctx: &mut Context, src: &APath, dst: &APath) -> Ad
         }
     };
 
-    if let Some(existing) = existing {
-        cascade_delete(ctx, existing)?;
-    }
-
+    remove_all(ctx, replaced)?;
     link_child(ctx, dst_parent, dst_name, copy)?;
 
     Ok(())
@@ -512,76 +506,6 @@ pub(in crate::txn) fn ensure_dir(ctx: &mut Context, path: &APath) -> AdbResult<A
     Ok(akey)
 }
 
-/// Removes a-node `akey` and, if it is a directory, its whole subtree.
-pub(in crate::txn) fn cascade_delete(ctx: &mut Context, akey: AKey) -> AdbResult<()> {
-    // Read the a-node borrowed once: a file yields no children (no owned copy of its
-    // blob), a directory yields the subtree to recurse into.
-    let Some(children) = ctx.cascade_children(akey)? else {
-        return Ok(());
-    };
-
-    for child in children {
-        cascade_delete(ctx, child)?;
-    }
-
-    ctx.remove_entry(akey)?;
-
-    Ok(())
-}
-
-/// Deep-copies a-node `akey` (a file's blob verbatim, a directory recursively) under
-/// a freshly generated key, returning that key.
-///
-/// Pushes each fresh key onto `written` once its a-node is written, the children of a directory before it,
-/// so that a caller can take back a copy that fails midway.
-/// Under `entry-timestamps`, records through `ctx` its read of each a-node it reaches, once its principal may read it,
-/// as an access of it (`Context::record_access`): of each one it read before a failure too.
-pub(in crate::txn) fn deep_copy(ctx: &mut Context, akey: AKey, written: &mut Vec<AKey>) -> AdbResult<AKey> {
-    #[cfg(feature = "permissions")]
-    ctx.check(akey, Rights::Access)?;
-
-    // The copy reads the a-node's content, the value of a file or the children of a directory: an access of it,
-    // as a `load` of the file or an `ls` of the directory is, recorded as they record it, before the read.
-    #[cfg(feature = "entry-timestamps")]
-    ctx.record_access(akey);
-
-    let fresh = AKey::generate();
-
-    // `kind`, `dir_children` and `read_verified` read the write-back cache first,
-    // so an a-node this transaction has already changed is copied in its current state, not the stale engine one:
-    // a directory or a file edit it buffered, which it trusts as its own.
-    // Each copy is a fresh a-node, whose seal waits for the commit.
-    let kind = ctx
-        .kind(akey)?
-        // no-coverage:start — only a corrupted tree links an a-node with no entry
-        .ok_or_else(|| AdbError::Corrupt("copying a missing a-node".into()))?;
-    // no-coverage:stop
-
-    match kind {
-        EntryKind::File => {
-            let entry = ctx
-                .read_verified(akey)?
-                // no-coverage:start — only a corrupted tree links a file with no entry
-                .ok_or_else(|| AdbError::Corrupt("copying a missing a-node".into()))?;
-            // no-coverage:stop
-
-            ctx.put_entry(fresh, entry.as_slice())?;
-        }
-        EntryKind::Dir => {
-            let mut copied = BTreeMap::new();
-            for (name, child) in ctx.dir_children(akey)? {
-                copied.insert(name, deep_copy(ctx, child, written)?);
-            }
-
-            put_dir(ctx, fresh, &copied)?;
-        }
-    }
-
-    written.push(fresh);
-
-    Ok(fresh)
-}
-
 /// Changes the owner of the a-node at `path` to `new_uid`.
 #[cfg(feature = "permissions")]
 pub(in crate::txn) fn chown_into(ctx: &mut Context, path: &APath, new_uid: u32) -> AdbResult<()> {
@@ -636,32 +560,4 @@ pub(in crate::txn) fn set_acl_into(ctx: &mut Context, path: &APath, apply: impl 
 
     ctx.write_acl(akey, acl)?;
     ctx.reseal_integrity(akey)
-}
-
-/// Recursively collects every top-most a-node owned by `uid` under directory `dir`, whose path is `path`.
-/// An owned directory is collected whole (and not descended into);
-/// a non-owned directory is descended to find owned a-nodes.
-#[cfg(feature = "permissions")]
-pub(in crate::txn) fn collect_owned(
-    ctx: &Context,
-    dir: AKey,
-    path: &APath,
-    uid: u32,
-    out: &mut Vec<Owned>,
-) -> AdbResult<()> {
-    for (name, child) in ctx.dir_children(dir)? {
-        let child_path = path.child_name(&name);
-
-        if ctx.acl(child)?.map(|acl| acl.owner_uid()) == Some(uid) {
-            out.push(Owned {
-                parent: dir,
-                name,
-                path: child_path,
-            });
-        } else if ctx.kind(child)? == Some(EntryKind::Dir) {
-            collect_owned(ctx, child, &child_path, uid, out)?;
-        }
-    }
-
-    Ok(())
 }

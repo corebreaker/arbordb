@@ -1,5 +1,5 @@
 //! The typed **direct encoder**: building a value blob straight from an [`AData`]
-//! value, without the intermediate [`Value`] tree.
+//! value, without the intermediate [`Value`](crate::Value) tree.
 //!
 //! `WriteTxn::store` used to decompose a typed value into an in-memory `Value`
 //! (a `BTreeMap`-backed tree, one heap key per field) and then walk that tree a
@@ -9,71 +9,12 @@
 //! override `encode_node` to take this path; anything with a custom or flattened
 //! store falls back to the (still correct) `Value`-based default.
 
-use crate::{
-    codec::{begin_blob, patch_root, push_leaf, push_list, push_object, push_value},
-    data::{AData, Scalar},
-    error::AdbResult,
-    value::Value,
-};
+use crate::{codec::NodeEncoder, data::AData, error::AdbResult};
 
-/// A sink that emits one value blob's vnodes children-first, driven by
-/// [`AData::encode_node`]. Public only so the `#[derive(AData)]` macro's generated
-/// code can drive it from the user's crate; it is **not** part of the stable API.
-#[doc(hidden)]
-pub struct NodeEncoder<'b> {
-    /// The blob being built.
-    buf: &'b mut Vec<u8>,
-}
-
-impl<'b> NodeEncoder<'b> {
-    /// Wraps the buffer being built.
-    pub(crate) fn new(buf: &'b mut Vec<u8>) -> Self {
-        Self {
-            buf,
-        }
-    }
-
-    /// Emits a leaf vnode holding `scalar`, returning its offset.
-    #[doc(hidden)]
-    pub fn leaf(&mut self, scalar: &Scalar) -> u32 {
-        push_leaf(self.buf, scalar)
-    }
-
-    /// Emits a list vnode over `children` (their already-emitted offsets, in order),
-    /// returning its offset.
-    #[doc(hidden)]
-    pub fn list(&mut self, children: &[u32]) -> u32 {
-        push_list(self.buf, children)
-    }
-
-    /// Emits an object vnode over `entries` — `(field name, already-emitted child
-    /// offset)` pairs that MUST be name-sorted and unique — returning its offset.
-    #[doc(hidden)]
-    pub fn object(&mut self, entries: &[(&str, u32)]) -> u32 {
-        push_object(self.buf, entries)
-    }
-
-    /// Emits an owned [`Value`] subtree — the fallback the default
-    /// [`AData::encode_node`] takes for a type that has no direct override.
-    pub(crate) fn value(&mut self, value: &Value) -> u32 {
-        push_value(value, self.buf)
-    }
-}
-
-/// Encodes `value` straight into a value blob, bypassing the intermediate [`Value`]
+/// Encodes `value` straight into a value blob, bypassing the intermediate [`Value`](crate::Value)
 /// tree — the fast path behind `WriteTxn::store`.
 pub(crate) fn encode_data<T: AData>(value: &T) -> AdbResult<Vec<u8>> {
-    let mut buf = begin_blob();
-
-    let root = {
-        let mut enc = NodeEncoder::new(&mut buf);
-
-        value.encode_node(&mut enc)?
-    };
-
-    patch_root(&mut buf, root);
-
-    Ok(buf)
+    NodeEncoder::blob(|enc| value.encode_node(enc))
 }
 
 #[cfg(test)]
@@ -88,7 +29,7 @@ mod tests {
         let writer = MemWriter::new();
         value.store(&writer, &VPath::root()).unwrap();
 
-        encode(&writer.into_value())
+        encode(&writer.into_value()).unwrap()
     }
 
     /// Every `AData::encode_node` override MUST emit the byte-for-byte blob the

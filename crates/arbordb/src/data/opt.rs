@@ -36,7 +36,7 @@ impl<T: AData> AData for Option<T> {
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
         // `None` is a present `Null` leaf; `Some(v)` takes `v`'s own shape.
         match self {
-            None => Ok(enc.leaf(&Scalar::Null)),
+            None => enc.leaf(&Scalar::Null),
             Some(value) => value.encode_node(enc),
         }
     }
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn an_absent_optional_value_is_none() {
-        let entry = codec::encode(&Value::Node(BTreeMap::new()));
+        let entry = codec::encode(&Value::Node(BTreeMap::new())).unwrap();
         let reader = Arc::new(ArchivedReader::new(entry, 0).unwrap());
 
         // No vnode at all where the value would sit, not even a null leaf.

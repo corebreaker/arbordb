@@ -32,15 +32,14 @@ impl RegistryRepository {
     fn decode(data: &[u8]) -> AdbResult<Self> {
         let mut r = Reader::new(data);
         let next_id = r.u32()?;
-        let count = r.u32()?;
+        // A record takes at least the length of its table's name, its id, and its definition.
+        let count = r.count(4 + 4 + IndexDef::LEAST_LEN)?;
 
-        let mut entries = Vec::with_capacity(count as usize);
+        let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
             let table = std::str::from_utf8(r.bytes()?)
                 .map(str::to_string)
-                // no-coverage:start — only a corrupted registry holds a name that is not UTF-8
                 .map_err(|_| AdbError::Corrupt("invalid utf-8 in index registry".into()))?;
-            // no-coverage:stop
 
             let id = IndexId(r.u32()?);
             let def = IndexDef::decode(&mut r)?;
@@ -137,10 +136,8 @@ impl RegistryRepository {
 
         for _ in 0..count {
             let same_table = std::str::from_utf8(r.bytes()?)
-                // no-coverage:start — only a corrupted registry holds a name that is not UTF-8
                 .map_err(|_| AdbError::Corrupt("invalid utf-8 in index registry".into()))?
                 == table;
-            // no-coverage:stop
 
             let _id = r.u32()?;
             let entry_name = IndexDef::decode_name(&mut r)?;
@@ -249,6 +246,7 @@ impl RegistryRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codec::flipped;
     use crate::engine::META_TABLE;
     use crate::index::{IndexColumn, IndexDef};
     use crate::path::VPath;
@@ -296,6 +294,36 @@ mod tests {
         }
 
         txn.commit().unwrap();
+    }
+
+    #[test]
+    fn a_read_of_the_registry_ends_whichever_bit_of_it_flips() {
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut meta = txn.open_table(META_TABLE).unwrap();
+
+        let name = IndexColumn::desc(VPath::root().child_name("name")).with_alias(VPath::root().child_name("n"));
+        let by_name = IndexDef::new(String::from("by_name"), String::from("users/*"), vec![name], true);
+        RegistryRepository::create(&mut meta, "t", &def("by_age", false)).unwrap();
+        RegistryRepository::create(&mut meta, "t", &by_name).unwrap();
+
+        let record = meta.get(META_INDEX_REGISTRY_KEY).unwrap().unwrap().value().to_vec();
+        for record in flipped(&record) {
+            meta.insert(META_INDEX_REGISTRY_KEY, record.as_slice()).unwrap();
+
+            // The path of a column that a flip made no path is an error of its own.
+            let indexes = RegistryRepository::for_table(&meta, "t").map(|indexes| indexes.len());
+            assert!(
+                matches!(
+                    indexes,
+                    Ok(0..=2) | Err(AdbError::Corrupt(_)) | Err(AdbError::InvalidPath(_))
+                ),
+                "{indexes:?}"
+            );
+
+            let found = RegistryRepository::has(&meta, "t", "by_nothing");
+            assert!(matches!(found, Ok(false) | Err(AdbError::Corrupt(_))), "{found:?}");
+        }
     }
 
     #[test]

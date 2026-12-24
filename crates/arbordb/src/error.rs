@@ -75,7 +75,10 @@ pub enum AdbError {
         len:   u64,
     },
 
-    /// Stored bytes could not be decoded (corruption or format skew).
+    /// Stored bytes could not be decoded (corruption or format skew):
+    /// a read ends with this error, never with the process, whatever the bytes that the entries of a file hold.
+    /// So does a read of a value past the depth that a store takes, of 128 steps (see [`Value`](crate::Value)),
+    /// where an earlier release stored a deeper one.
     #[error("corrupted data: {0}")]
     Corrupt(String),
 
@@ -112,7 +115,8 @@ pub enum AdbError {
     #[error("schema mismatch: {0}")]
     SchemaMismatch(String),
 
-    /// A data access cannot be fulfilled.
+    /// A data access cannot be fulfilled: a store of a value nested deeper than a read goes, for instance
+    /// (see [`Value`](crate::Value)).
     #[error("impossible access: {0}")]
     CannotAccess(String),
 

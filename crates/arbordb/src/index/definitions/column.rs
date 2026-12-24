@@ -53,6 +53,9 @@ pub struct IndexColumn {
 }
 
 impl IndexColumn {
+    /// The fewest bytes that the registry encoding of a column takes: the length of its path, and its direction.
+    pub(super) const LEAST_LEN: usize = 4 + 1;
+
     /// An ascending column over `path`.
     pub fn asc(path: VPath) -> Self {
         Self {

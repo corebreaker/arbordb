@@ -6,9 +6,12 @@
 //! `visit_map` over the name-sorted entry table. The enum shape matches the rest of
 //! the crate's Serde support: a unit variant is a string leaf, every other variant a
 //! one-field object `{ variant: payload }`.
+//!
+//! Serde reads each vnode once, so that the whole of a `T` is one walk over its blob, which reads no byte twice:
+//! where a corrupted blob would have it do so, the walk fails ([`Unread`]).
 
 use crate::{
-    codec::{ArchivedNode, ArchivedValue},
+    codec::{ArchivedNode, ArchivedValue, Elements, Fields, Unread, MAX_DEPTH},
     data::Scalar,
     error::{AdbError, AdbResult},
     vnode::NodeKind,
@@ -23,18 +26,59 @@ use serde::{
 pub(super) fn from_blob<T: DeserializeOwned>(blob: &[u8]) -> AdbResult<T> {
     let archived = ArchivedValue::new(blob)?;
 
-    T::deserialize(BlobDeserializer {
-        node: archived.root(),
-    })
+    T::deserialize(BlobDeserializer::new(archived.root(), &Unread::new(blob.len())))
+}
+
+/// The options and the newtypes that a type opens where it stands, around what it reads there.
+///
+/// None of them leads to a child, so that a type which holds itself through them alone, in a box,
+/// comes back to the very vnode that it is reading: it ends at a `Null`, and would never end at any other leaf.
+#[derive(Clone, Copy, Default)]
+struct Wrappers(u32);
+
+impl Wrappers {
+    /// One more of them, or the refusal of a type that comes back to where it stands.
+    fn and_one(self) -> AdbResult<Self> {
+        if self.0 >= MAX_DEPTH {
+            return Err(AdbError::CannotAccess(format!(
+                "a type opens more than {MAX_DEPTH} options and newtypes at one vnode, and would never end"
+            )));
+        }
+
+        Ok(Self(self.0 + 1))
+    }
 }
 
 /// A [`Deserializer`] positioned at one vnode of the borrowed blob.
-struct BlobDeserializer<'a> {
+struct BlobDeserializer<'a, 'u> {
     /// The cursor at the vnode being read.
-    node: ArchivedNode<'a>,
+    node:     ArchivedNode<'a>,
+    /// The bytes that the walk over the blob may still read.
+    unread:   &'u Unread,
+    /// What the type being read has opened at this vnode so far.
+    wrappers: Wrappers,
 }
 
-impl<'de, 'a> Deserializer<'de> for BlobDeserializer<'a> {
+impl<'a, 'u> BlobDeserializer<'a, 'u> {
+    /// A deserializer at `node`, on a walk that may still read `unread`.
+    fn new(node: ArchivedNode<'a>, unread: &'u Unread) -> Self {
+        Self {
+            node,
+            unread,
+            wrappers: Wrappers::default(),
+        }
+    }
+
+    /// The same one, for what an option or a newtype holds.
+    fn wrapped(self) -> AdbResult<Self> {
+        Ok(Self {
+            wrappers: self.wrappers.and_one()?,
+            ..self
+        })
+    }
+}
+
+impl<'de> Deserializer<'de> for BlobDeserializer<'_, '_> {
     type Error = AdbError;
 
     serde::forward_to_deserialize_any! {
@@ -45,25 +89,24 @@ impl<'de, 'a> Deserializer<'de> for BlobDeserializer<'a> {
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, AdbError> {
         match self.node.kind()? {
-            NodeKind::Leaf => scalar_into(self.node.scalar()?, visitor),
+            NodeKind::Leaf => scalar_into(self.node.scalar(self.unread)?, visitor),
             NodeKind::List => visitor.visit_seq(SeqReader {
-                node:  self.node,
-                index: 0,
-                len:   self.node.len()?,
+                elements: self.node.elements(self.unread)?,
+                unread:   self.unread,
             }),
             NodeKind::Object => visitor.visit_map(MapReader {
-                entries: self.node.entries()?,
-                index:   0,
-                value:   None,
+                fields: self.node.fields(self.unread)?,
+                unread: self.unread,
+                value:  None,
             }),
         }
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, AdbError> {
-        if self.node.kind()? == NodeKind::Leaf && matches!(self.node.scalar()?, Scalar::Null) {
+        if self.node.is_null()? {
             visitor.visit_none()
         } else {
-            visitor.visit_some(self)
+            visitor.visit_some(self.wrapped()?)
         }
     }
 
@@ -72,7 +115,7 @@ impl<'de, 'a> Deserializer<'de> for BlobDeserializer<'a> {
         _name: &'static str,
         visitor: V,
     ) -> Result<V::Value, AdbError> {
-        visitor.visit_newtype_struct(self)
+        visitor.visit_newtype_struct(self.wrapped()?)
     }
 
     fn deserialize_enum<V: Visitor<'de>>(
@@ -83,7 +126,7 @@ impl<'de, 'a> Deserializer<'de> for BlobDeserializer<'a> {
     ) -> Result<V::Value, AdbError> {
         match self.node.kind()? {
             // A unit variant is stored as its bare name.
-            NodeKind::Leaf => match self.node.scalar()? {
+            NodeKind::Leaf => match self.node.scalar(self.unread)? {
                 Scalar::Str(name) => visitor.visit_enum(EnumReader {
                     variant: name,
                     payload: None,
@@ -93,16 +136,16 @@ impl<'de, 'a> Deserializer<'de> for BlobDeserializer<'a> {
 
             // Every other variant is a one-field object `{ variant: payload }`.
             NodeKind::Object => {
-                let entries = self.node.entries()?;
-                if entries.len() != 1 {
+                let mut fields = self.node.fields(self.unread)?;
+                let (Some(field), None) = (fields.next(), fields.next()) else {
                     return Err(de::Error::custom("expected a one-field object for an enum variant"));
-                }
+                };
 
-                let (name, payload) = entries.into_iter().next().expect("a one-entry object has an entry");
+                let (name, payload) = field?;
 
                 visitor.visit_enum(EnumReader {
                     variant: name.to_owned(),
-                    payload: Some(payload),
+                    payload: Some(BlobDeserializer::new(payload, self.unread)),
                 })
             }
 
@@ -140,80 +183,60 @@ fn scalar_into<'de, V: Visitor<'de>>(scalar: Scalar, visitor: V) -> Result<V::Va
 }
 
 /// Reads a list vnode element by element, jumping each child's offset.
-struct SeqReader<'a> {
-    /// The list vnode.
-    node:  ArchivedNode<'a>,
-    /// The next element index.
-    index: usize,
-    /// The element count.
-    len:   usize,
+struct SeqReader<'a, 'u> {
+    /// The elements left to read.
+    elements: Elements<'a>,
+    /// The bytes that the walk over the blob may still read.
+    unread:   &'u Unread,
 }
 
-impl<'de, 'a> SeqAccess<'de> for SeqReader<'a> {
+impl<'de> SeqAccess<'de> for SeqReader<'_, '_> {
     type Error = AdbError;
 
     fn next_element_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<Option<T::Value>, AdbError> {
-        if self.index >= self.len {
+        let Some(element) = self.elements.next() else {
             return Ok(None);
-        }
+        };
 
-        let child = self
-            .node
-            .at(self.index)?
-            // no-coverage:start — every index below the list's length holds an element
-            .ok_or_else(|| AdbError::Corrupt(String::from("a list element is missing")))?;
-        // no-coverage:stop
-        self.index += 1;
-
-        seed.deserialize(BlobDeserializer {
-            node: child,
-        })
-        .map(Some)
+        seed.deserialize(BlobDeserializer::new(element?, self.unread)).map(Some)
     }
 
     fn size_hint(&self) -> Option<usize> {
-        Some(self.len - self.index)
+        Some(self.elements.len())
     }
 }
 
 /// Reads an object vnode as a map, over its name-sorted entry table.
-struct MapReader<'a> {
-    /// The `(field name, child vnode)` entries, in name order.
-    entries: Vec<(&'a str, ArchivedNode<'a>)>,
-    /// The next entry index.
-    index:   usize,
+struct MapReader<'a, 'u> {
+    /// The `(field name, child vnode)` entries left to read, in name order.
+    fields: Fields<'a, 'u>,
+    /// The bytes that the walk over the blob may still read.
+    unread: &'u Unread,
     /// The child awaiting its `next_value_seed` (set by `next_key_seed`).
-    value:   Option<ArchivedNode<'a>>,
+    value:  Option<ArchivedNode<'a>>,
 }
 
-impl<'de, 'a> MapAccess<'de> for MapReader<'a> {
+impl<'de> MapAccess<'de> for MapReader<'_, '_> {
     type Error = AdbError;
 
     fn next_key_seed<K: DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>, AdbError> {
-        if self.index >= self.entries.len() {
+        let Some((name, child)) = self.fields.next().transpose()? else {
             return Ok(None);
-        }
+        };
 
-        let (name, child) = self.entries[self.index];
         self.value = Some(child);
-        self.index += 1;
 
-        seed.deserialize(MapKeyDeserializer {
-            key: name,
-        })
-        .map(Some)
+        seed.deserialize(MapKeyDeserializer::new(name)).map(Some)
     }
 
     fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, AdbError> {
         let child = self.value.take().expect("next_value_seed follows next_key_seed");
 
-        seed.deserialize(BlobDeserializer {
-            node: child,
-        })
+        seed.deserialize(BlobDeserializer::new(child, self.unread))
     }
 
     fn size_hint(&self) -> Option<usize> {
-        Some(self.entries.len() - self.index)
+        Some(self.fields.len())
     }
 }
 
@@ -221,7 +244,27 @@ impl<'de, 'a> MapAccess<'de> for MapReader<'a> {
 /// parsed from it (so a `HashMap<u32, _>` or a unit-enum key round-trips).
 struct MapKeyDeserializer<'a> {
     /// The field name to interpret as the key.
-    key: &'a str,
+    key:      &'a str,
+    /// What the type of the key has opened so far.
+    wrappers: Wrappers,
+}
+
+impl<'a> MapKeyDeserializer<'a> {
+    /// A deserializer of the key that `key` names.
+    fn new(key: &'a str) -> Self {
+        Self {
+            key,
+            wrappers: Wrappers::default(),
+        }
+    }
+
+    /// The same one, for what an option or a newtype holds.
+    fn wrapped(self) -> AdbResult<Self> {
+        Ok(Self {
+            wrappers: self.wrappers.and_one()?,
+            ..self
+        })
+    }
 }
 
 /// Parses `key` as `T`, mapping a failure to a descriptive error.
@@ -230,7 +273,7 @@ fn parse_key<T: std::str::FromStr>(key: &str, ty: &str) -> Result<T, AdbError> {
         .map_err(|_| de::Error::custom(format!("map key '{key}' is not a valid {ty}")))
 }
 
-impl<'de, 'a> Deserializer<'de> for MapKeyDeserializer<'a> {
+impl<'de> Deserializer<'de> for MapKeyDeserializer<'_> {
     type Error = AdbError;
 
     serde::forward_to_deserialize_any! {
@@ -295,7 +338,7 @@ impl<'de, 'a> Deserializer<'de> for MapKeyDeserializer<'a> {
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, AdbError> {
-        visitor.visit_some(self)
+        visitor.visit_some(self.wrapped()?)
     }
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(
@@ -303,7 +346,7 @@ impl<'de, 'a> Deserializer<'de> for MapKeyDeserializer<'a> {
         _name: &'static str,
         visitor: V,
     ) -> Result<V::Value, AdbError> {
-        visitor.visit_newtype_struct(self)
+        visitor.visit_newtype_struct(self.wrapped()?)
     }
 
     fn deserialize_enum<V: Visitor<'de>>(
@@ -320,16 +363,16 @@ impl<'de, 'a> Deserializer<'de> for MapKeyDeserializer<'a> {
 }
 
 /// Reads an externally-tagged enum: the variant name plus its optional payload node.
-struct EnumReader<'a> {
+struct EnumReader<'a, 'u> {
     /// The variant name.
     variant: String,
-    /// The payload node, or `None` for a unit variant.
-    payload: Option<ArchivedNode<'a>>,
+    /// The deserializer of the payload node, or `None` for a unit variant.
+    payload: Option<BlobDeserializer<'a, 'u>>,
 }
 
-impl<'de, 'a> EnumAccess<'de> for EnumReader<'a> {
+impl<'de, 'a, 'u> EnumAccess<'de> for EnumReader<'a, 'u> {
     type Error = AdbError;
-    type Variant = VariantReader<'a>;
+    type Variant = VariantReader<'a, 'u>;
 
     fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> Result<(V::Value, Self::Variant), AdbError> {
         let de = serde::de::value::StrDeserializer::<AdbError>::new(&self.variant);
@@ -345,12 +388,12 @@ impl<'de, 'a> EnumAccess<'de> for EnumReader<'a> {
 }
 
 /// Reads the payload of one enum variant.
-struct VariantReader<'a> {
-    /// The payload node, or `None` for a unit variant.
-    payload: Option<ArchivedNode<'a>>,
+struct VariantReader<'a, 'u> {
+    /// The deserializer of the payload node, or `None` for a unit variant.
+    payload: Option<BlobDeserializer<'a, 'u>>,
 }
 
-impl<'de, 'a> VariantAccess<'de> for VariantReader<'a> {
+impl<'de> VariantAccess<'de> for VariantReader<'_, '_> {
     type Error = AdbError;
 
     fn unit_variant(self) -> Result<(), AdbError> {
@@ -359,19 +402,14 @@ impl<'de, 'a> VariantAccess<'de> for VariantReader<'a> {
 
     fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value, AdbError> {
         match self.payload {
-            Some(node) => seed.deserialize(BlobDeserializer {
-                node,
-            }),
+            Some(payload) => seed.deserialize(payload),
             None => Err(de::Error::custom("a newtype variant needs a payload")),
         }
     }
 
     fn tuple_variant<V: Visitor<'de>>(self, _len: usize, visitor: V) -> Result<V::Value, AdbError> {
         match self.payload {
-            Some(node) => BlobDeserializer {
-                node,
-            }
-            .deserialize_any(visitor),
+            Some(payload) => payload.deserialize_any(visitor),
             None => Err(de::Error::custom("a tuple variant needs a payload")),
         }
     }
@@ -382,10 +420,7 @@ impl<'de, 'a> VariantAccess<'de> for VariantReader<'a> {
         visitor: V,
     ) -> Result<V::Value, AdbError> {
         match self.payload {
-            Some(node) => BlobDeserializer {
-                node,
-            }
-            .deserialize_any(visitor),
+            Some(payload) => payload.deserialize_any(visitor),
             None => Err(de::Error::custom("a struct variant needs a payload")),
         }
     }
@@ -398,6 +433,24 @@ mod tests {
 
     use serde::Deserialize;
     use std::collections::{BTreeMap, HashMap};
+
+    /// A type that holds itself where it stands, with no container around it.
+    #[derive(Deserialize, Debug, PartialEq, Eq, Hash)]
+    struct Nest(Option<Box<Nest>>);
+
+    #[test]
+    fn a_type_that_comes_back_to_where_it_stands_fails_but_at_a_null() {
+        let leaf = |scalar| codec::encode(&Value::Leaf(scalar)).unwrap();
+        assert_eq!(from_blob::<Nest>(&leaf(Scalar::Null)).unwrap(), Nest(None));
+
+        let refused = from_blob::<Nest>(&leaf(Scalar::U64(5)));
+        assert!(matches!(refused, Err(AdbError::CannotAccess(_))), "{refused:?}");
+
+        // The key of a map is no `Null`, whatever its name.
+        let map = Value::Node(BTreeMap::from([(String::new(), Value::Leaf(Scalar::Null))]));
+        let refused = from_blob::<HashMap<Nest, ()>>(&codec::encode(&map).unwrap());
+        assert!(matches!(refused, Err(AdbError::CannotAccess(_))), "{refused:?}");
+    }
 
     /// An enum with one variant of each shape, used to drive the enum error paths. Its
     /// payloads are never read — every case here rejects before a variant is built.
@@ -412,7 +465,7 @@ mod tests {
 
     #[test]
     fn an_enum_from_a_non_string_leaf_is_rejected() {
-        let blob = codec::encode(&Value::Leaf(Scalar::U64(5)));
+        let blob = codec::encode(&Value::Leaf(Scalar::U64(5))).unwrap();
 
         assert!(from_blob::<Shape>(&blob).is_err());
     }
@@ -422,14 +475,15 @@ mod tests {
         let blob = codec::encode(&Value::Node(BTreeMap::from([
             (String::from("a"), Value::Leaf(Scalar::I64(1))),
             (String::from("b"), Value::Leaf(Scalar::I64(2))),
-        ])));
+        ])))
+        .unwrap();
 
         assert!(from_blob::<Shape>(&blob).is_err());
     }
 
     #[test]
     fn an_enum_from_a_list_is_rejected() {
-        let blob = codec::encode(&Value::List(vec![Value::Leaf(Scalar::I64(1))]));
+        let blob = codec::encode(&Value::List(vec![Value::Leaf(Scalar::I64(1))])).unwrap();
 
         assert!(from_blob::<Shape>(&blob).is_err());
     }
@@ -438,7 +492,7 @@ mod tests {
     fn a_non_unit_variant_stored_without_a_payload_is_rejected() {
         // A bare name is the unit shape; a newtype/tuple/struct variant needs a payload.
         for name in ["Newtype", "Tuple", "Struct"] {
-            let blob = codec::encode(&Value::Leaf(Scalar::Str(String::from(name))));
+            let blob = codec::encode(&Value::Leaf(Scalar::Str(String::from(name)))).unwrap();
 
             assert!(from_blob::<Shape>(&blob).is_err(), "{name} wrongly accepted");
         }
@@ -446,37 +500,20 @@ mod tests {
 
     #[test]
     fn a_scalar_with_no_serde_primitive_is_rejected() {
-        let blob = codec::encode(&Value::Leaf(Scalar::Uuid(uuid::Uuid::nil())));
+        let blob = codec::encode(&Value::Leaf(Scalar::Uuid(uuid::Uuid::nil()))).unwrap();
 
         assert!(from_blob::<Value>(&blob).is_err());
     }
 
     #[test]
     fn a_float_map_key_is_parsed() {
-        assert_eq!(
-            f32::deserialize(MapKeyDeserializer {
-                key: "1.5",
-            })
-            .unwrap(),
-            1.5
-        );
-        assert_eq!(
-            f64::deserialize(MapKeyDeserializer {
-                key: "2.5",
-            })
-            .unwrap(),
-            2.5
-        );
+        assert_eq!(f32::deserialize(MapKeyDeserializer::new("1.5")).unwrap(), 1.5);
+        assert_eq!(f64::deserialize(MapKeyDeserializer::new("2.5")).unwrap(), 2.5);
     }
 
     #[test]
     fn a_malformed_map_key_is_rejected() {
-        assert!(
-            u32::deserialize(MapKeyDeserializer {
-                key: "not-a-number",
-            })
-            .is_err()
-        );
+        assert!(u32::deserialize(MapKeyDeserializer::new("not-a-number")).is_err());
     }
 
     #[test]
@@ -485,7 +522,8 @@ mod tests {
         let blob = codec::encode(&Value::Node(BTreeMap::from([
             (String::from("a"), Value::Leaf(Scalar::I64(1))),
             (String::from("b"), Value::Leaf(Scalar::I64(2))),
-        ])));
+        ])))
+        .unwrap();
 
         let back: HashMap<String, i64> = from_blob(&blob).unwrap();
 

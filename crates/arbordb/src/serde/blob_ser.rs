@@ -1,17 +1,16 @@
 //! A [`Serializer`] that writes ArborDb's value-blob codec **directly** — no
 //! intermediate [`Value`](crate::value::Value) tree.
 //!
-//! It mirrors the codec's `encode`: the blob is laid out children-first with
-//! absolute offsets, so each `serialize_*` writes its subtree into the shared buffer
-//! and returns that subtree's offset (`Ok = u32`). A container gathers its children's
-//! offsets, then writes its own offset table via the shared codec primitives — the
-//! same ones `encode` uses, so the output is a fully valid value blob.
+//! It drives the codec's [`NodeEncoder`], as `encode` does: the blob is laid out children-first with
+//! absolute offsets, so each `serialize_*` writes its subtree into the shared encoder
+//! and returns that subtree's offset (`Ok = u32`). A container begins before its first child, gathers the offsets
+//! of its children, then ends with its own offset table, so the output is a fully valid value blob.
 //!
 //! Enums follow the same externally-tagged shape as the rest of the crate's Serde
 //! support: a unit variant is a string leaf, and every other variant is a one-field
 //! object `{ variant: payload }`.
 
-use crate::{codec, data::Scalar, error::AdbError, error::AdbResult};
+use crate::{codec::NodeEncoder, data::Scalar, error::AdbError, error::AdbResult};
 use serde::{
     ser::{
         Error as _,
@@ -32,110 +31,118 @@ use std::collections::BTreeMap;
 
 /// Serializes `value` straight into a value blob (header included).
 pub(super) fn to_blob<T: Serialize + ?Sized>(value: &T) -> AdbResult<Vec<u8>> {
-    let mut buf = codec::begin_blob();
-    let root = value.serialize(BlobSerializer {
-        buf: &mut buf,
-    })?;
-    codec::patch_root(&mut buf, root);
-
-    Ok(buf)
+    NodeEncoder::blob(|enc| {
+        value.serialize(BlobSerializer {
+            enc,
+        })
+    })
 }
 
-/// Writes `entries` (a name-sorted, deduplicated map) as an object vnode.
-fn finish_object(buf: &mut Vec<u8>, entries: &BTreeMap<String, u32>) -> u32 {
+/// Writes `value` as a child of the container that `enc` began last, returning its offset.
+fn write_child<T: Serialize + ?Sized>(enc: &mut NodeEncoder, value: &T) -> AdbResult<u32> {
+    enc.child(|enc| {
+        value.serialize(BlobSerializer {
+            enc,
+        })
+    })
+}
+
+/// Ends, over `entries` (a name-sorted, deduplicated map), the object that `enc` began last.
+fn end_object(enc: &mut NodeEncoder, entries: &BTreeMap<String, u32>) -> u32 {
     let pairs: Vec<(&str, u32)> = entries.iter().map(|(name, off)| (name.as_str(), *off)).collect();
 
-    codec::push_object(buf, &pairs)
+    enc.object(&pairs)
 }
 
-/// Wraps an already-written `payload` node as the one-field object `{ variant: payload }`.
-fn wrap_variant(buf: &mut Vec<u8>, variant: &str, payload: u32) -> u32 {
-    codec::push_object(buf, &[(variant, payload)])
+/// Ends, over the already-written `payload` of a variant, the one-field object `{ variant: payload }`
+/// that `enc` began last.
+fn end_variant(enc: &mut NodeEncoder, variant: &str, payload: u32) -> u32 {
+    enc.object(&[(variant, payload)])
 }
 
-/// A [`Serializer`] whose `Ok` is the absolute offset of the node it wrote into `buf`.
-pub(super) struct BlobSerializer<'b> {
+/// A [`Serializer`] whose `Ok` is the absolute offset of the node it wrote into `enc`.
+pub(super) struct BlobSerializer<'e> {
     /// The blob being built; every node is appended here.
-    buf: &'b mut Vec<u8>,
+    enc: &'e mut NodeEncoder,
 }
 
-impl<'b> Serializer for BlobSerializer<'b> {
+impl<'e> Serializer for BlobSerializer<'e> {
     type Error = AdbError;
     type Ok = u32;
-    type SerializeMap = MapBuilder<'b>;
-    type SerializeSeq = SeqBuilder<'b>;
-    type SerializeStruct = StructBuilder<'b>;
-    type SerializeStructVariant = StructVariantBuilder<'b>;
-    type SerializeTuple = SeqBuilder<'b>;
-    type SerializeTupleStruct = SeqBuilder<'b>;
-    type SerializeTupleVariant = TupleVariantBuilder<'b>;
+    type SerializeMap = MapBuilder<'e>;
+    type SerializeSeq = SeqBuilder<'e>;
+    type SerializeStruct = StructBuilder<'e>;
+    type SerializeStructVariant = StructVariantBuilder<'e>;
+    type SerializeTuple = SeqBuilder<'e>;
+    type SerializeTupleStruct = SeqBuilder<'e>;
+    type SerializeTupleVariant = TupleVariantBuilder<'e>;
 
     fn serialize_bool(self, v: bool) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::Bool(v)))
+        self.enc.leaf(&Scalar::Bool(v))
     }
 
     fn serialize_i8(self, v: i8) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::I8(v)))
+        self.enc.leaf(&Scalar::I8(v))
     }
 
     fn serialize_i16(self, v: i16) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::I16(v)))
+        self.enc.leaf(&Scalar::I16(v))
     }
 
     fn serialize_i32(self, v: i32) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::I32(v)))
+        self.enc.leaf(&Scalar::I32(v))
     }
 
     fn serialize_i64(self, v: i64) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::I64(v)))
+        self.enc.leaf(&Scalar::I64(v))
     }
 
     fn serialize_i128(self, v: i128) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::I128(v)))
+        self.enc.leaf(&Scalar::I128(v))
     }
 
     fn serialize_u8(self, v: u8) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::U8(v)))
+        self.enc.leaf(&Scalar::U8(v))
     }
 
     fn serialize_u16(self, v: u16) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::U16(v)))
+        self.enc.leaf(&Scalar::U16(v))
     }
 
     fn serialize_u32(self, v: u32) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::U32(v)))
+        self.enc.leaf(&Scalar::U32(v))
     }
 
     fn serialize_u64(self, v: u64) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::U64(v)))
+        self.enc.leaf(&Scalar::U64(v))
     }
 
     fn serialize_u128(self, v: u128) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::U128(v)))
+        self.enc.leaf(&Scalar::U128(v))
     }
 
     fn serialize_f32(self, v: f32) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::F32(v)))
+        self.enc.leaf(&Scalar::F32(v))
     }
 
     fn serialize_f64(self, v: f64) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::F64(v)))
+        self.enc.leaf(&Scalar::F64(v))
     }
 
     fn serialize_char(self, v: char) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::Str(v.to_string())))
+        self.enc.leaf(&Scalar::Str(v.to_string()))
     }
 
     fn serialize_str(self, v: &str) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::Str(v.to_owned())))
+        self.enc.leaf(&Scalar::Str(v.to_owned()))
     }
 
     fn serialize_bytes(self, v: &[u8]) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::Bytes(v.to_vec())))
+        self.enc.leaf(&Scalar::Bytes(v.to_vec()))
     }
 
     fn serialize_none(self) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::Null))
+        self.enc.leaf(&Scalar::Null)
     }
 
     fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<u32, AdbError> {
@@ -143,15 +150,15 @@ impl<'b> Serializer for BlobSerializer<'b> {
     }
 
     fn serialize_unit(self) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::Null))
+        self.enc.leaf(&Scalar::Null)
     }
 
     fn serialize_unit_struct(self, _name: &'static str) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::Null))
+        self.enc.leaf(&Scalar::Null)
     }
 
     fn serialize_unit_variant(self, _name: &'static str, _index: u32, variant: &'static str) -> Result<u32, AdbError> {
-        Ok(codec::push_leaf(self.buf, &Scalar::Str(variant.to_owned())))
+        self.enc.leaf(&Scalar::Str(variant.to_owned()))
     }
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(self, _name: &'static str, value: &T) -> Result<u32, AdbError> {
@@ -165,25 +172,26 @@ impl<'b> Serializer for BlobSerializer<'b> {
         variant: &'static str,
         value: &T,
     ) -> Result<u32, AdbError> {
-        let payload = value.serialize(BlobSerializer {
-            buf: &mut *self.buf,
-        })?;
+        self.enc.begin()?;
+        let payload = write_child(self.enc, value)?;
 
-        Ok(wrap_variant(self.buf, variant, payload))
+        Ok(end_variant(self.enc, variant, payload))
     }
 
-    fn serialize_seq(self, len: Option<usize>) -> Result<SeqBuilder<'b>, AdbError> {
+    fn serialize_seq(self, len: Option<usize>) -> Result<SeqBuilder<'e>, AdbError> {
+        self.enc.begin()?;
+
         Ok(SeqBuilder {
-            buf:     self.buf,
+            enc:     self.enc,
             offsets: Vec::with_capacity(len.unwrap_or(0)),
         })
     }
 
-    fn serialize_tuple(self, len: usize) -> Result<SeqBuilder<'b>, AdbError> {
+    fn serialize_tuple(self, len: usize) -> Result<SeqBuilder<'e>, AdbError> {
         self.serialize_seq(Some(len))
     }
 
-    fn serialize_tuple_struct(self, _name: &'static str, len: usize) -> Result<SeqBuilder<'b>, AdbError> {
+    fn serialize_tuple_struct(self, _name: &'static str, len: usize) -> Result<SeqBuilder<'e>, AdbError> {
         self.serialize_seq(Some(len))
     }
 
@@ -193,25 +201,33 @@ impl<'b> Serializer for BlobSerializer<'b> {
         _index: u32,
         variant: &'static str,
         len: usize,
-    ) -> Result<TupleVariantBuilder<'b>, AdbError> {
+    ) -> Result<TupleVariantBuilder<'e>, AdbError> {
+        // The one-field object, then the list in it.
+        self.enc.begin()?;
+        self.enc.begin()?;
+
         Ok(TupleVariantBuilder {
-            buf: self.buf,
+            enc: self.enc,
             variant,
             offsets: Vec::with_capacity(len),
         })
     }
 
-    fn serialize_map(self, _len: Option<usize>) -> Result<MapBuilder<'b>, AdbError> {
+    fn serialize_map(self, _len: Option<usize>) -> Result<MapBuilder<'e>, AdbError> {
+        self.enc.begin()?;
+
         Ok(MapBuilder {
-            buf:         self.buf,
+            enc:         self.enc,
             entries:     BTreeMap::new(),
             pending_key: None,
         })
     }
 
-    fn serialize_struct(self, _name: &'static str, _len: usize) -> Result<StructBuilder<'b>, AdbError> {
+    fn serialize_struct(self, _name: &'static str, _len: usize) -> Result<StructBuilder<'e>, AdbError> {
+        self.enc.begin()?;
+
         Ok(StructBuilder {
-            buf:     self.buf,
+            enc:     self.enc,
             entries: BTreeMap::new(),
         })
     }
@@ -222,9 +238,13 @@ impl<'b> Serializer for BlobSerializer<'b> {
         _index: u32,
         variant: &'static str,
         _len: usize,
-    ) -> Result<StructVariantBuilder<'b>, AdbError> {
+    ) -> Result<StructVariantBuilder<'e>, AdbError> {
+        // The one-field object, then the object in it.
+        self.enc.begin()?;
+        self.enc.begin()?;
+
         Ok(StructVariantBuilder {
-            buf: self.buf,
+            enc: self.enc,
             variant,
             entries: BTreeMap::new(),
         })
@@ -232,9 +252,9 @@ impl<'b> Serializer for BlobSerializer<'b> {
 }
 
 /// Builds a list vnode — backs sequences, tuples, and tuple structs.
-pub(super) struct SeqBuilder<'b> {
+pub(super) struct SeqBuilder<'e> {
     /// The blob being built.
-    buf:     &'b mut Vec<u8>,
+    enc:     &'e mut NodeEncoder,
     /// The offsets of the elements written so far.
     offsets: Vec<u32>,
 }
@@ -242,9 +262,7 @@ pub(super) struct SeqBuilder<'b> {
 impl SeqBuilder<'_> {
     /// Writes one element into the blob and records its offset.
     fn element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), AdbError> {
-        let off = value.serialize(BlobSerializer {
-            buf: &mut *self.buf,
-        })?;
+        let off = write_child(self.enc, value)?;
         self.offsets.push(off);
 
         Ok(())
@@ -260,7 +278,7 @@ impl SerializeSeq for SeqBuilder<'_> {
     }
 
     fn end(self) -> Result<u32, AdbError> {
-        Ok(codec::push_list(self.buf, &self.offsets))
+        Ok(self.enc.list(&self.offsets))
     }
 }
 
@@ -273,7 +291,7 @@ impl SerializeTuple for SeqBuilder<'_> {
     }
 
     fn end(self) -> Result<u32, AdbError> {
-        Ok(codec::push_list(self.buf, &self.offsets))
+        Ok(self.enc.list(&self.offsets))
     }
 }
 
@@ -286,14 +304,14 @@ impl SerializeTupleStruct for SeqBuilder<'_> {
     }
 
     fn end(self) -> Result<u32, AdbError> {
-        Ok(codec::push_list(self.buf, &self.offsets))
+        Ok(self.enc.list(&self.offsets))
     }
 }
 
 /// Builds `{ variant: [elements] }` for a tuple enum variant.
-pub(super) struct TupleVariantBuilder<'b> {
+pub(super) struct TupleVariantBuilder<'e> {
     /// The blob being built.
-    buf:     &'b mut Vec<u8>,
+    enc:     &'e mut NodeEncoder,
     /// The variant name.
     variant: &'static str,
     /// The offsets of the elements written so far.
@@ -305,25 +323,23 @@ impl SerializeTupleVariant for TupleVariantBuilder<'_> {
     type Ok = u32;
 
     fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), AdbError> {
-        let off = value.serialize(BlobSerializer {
-            buf: &mut *self.buf,
-        })?;
+        let off = write_child(self.enc, value)?;
         self.offsets.push(off);
 
         Ok(())
     }
 
     fn end(self) -> Result<u32, AdbError> {
-        let list = codec::push_list(self.buf, &self.offsets);
+        let list = self.enc.list(&self.offsets);
 
-        Ok(wrap_variant(self.buf, self.variant, list))
+        Ok(end_variant(self.enc, self.variant, list))
     }
 }
 
 /// Builds an object vnode from a map, serializing each key to a field name.
-pub(super) struct MapBuilder<'b> {
+pub(super) struct MapBuilder<'e> {
     /// The blob being built.
-    buf:         &'b mut Vec<u8>,
+    enc:         &'e mut NodeEncoder,
     /// The `(field name → child offset)` entries gathered so far.
     entries:     BTreeMap<String, u32>,
     /// The key awaiting its value (set by `serialize_key`).
@@ -346,23 +362,21 @@ impl SerializeMap for MapBuilder<'_> {
             .take()
             .ok_or_else(|| AdbError::custom("a map value was serialized before its key"))?;
 
-        let off = value.serialize(BlobSerializer {
-            buf: &mut *self.buf,
-        })?;
+        let off = write_child(self.enc, value)?;
         self.entries.insert(key, off);
 
         Ok(())
     }
 
     fn end(self) -> Result<u32, AdbError> {
-        Ok(finish_object(self.buf, &self.entries))
+        Ok(end_object(self.enc, &self.entries))
     }
 }
 
 /// Builds an object vnode from a struct's named fields.
-pub(super) struct StructBuilder<'b> {
+pub(super) struct StructBuilder<'e> {
     /// The blob being built.
-    buf:     &'b mut Vec<u8>,
+    enc:     &'e mut NodeEncoder,
     /// The `(field name → child offset)` entries gathered so far.
     entries: BTreeMap<String, u32>,
 }
@@ -372,23 +386,21 @@ impl SerializeStruct for StructBuilder<'_> {
     type Ok = u32;
 
     fn serialize_field<T: Serialize + ?Sized>(&mut self, key: &'static str, value: &T) -> Result<(), AdbError> {
-        let off = value.serialize(BlobSerializer {
-            buf: &mut *self.buf,
-        })?;
+        let off = write_child(self.enc, value)?;
         self.entries.insert(key.to_owned(), off);
 
         Ok(())
     }
 
     fn end(self) -> Result<u32, AdbError> {
-        Ok(finish_object(self.buf, &self.entries))
+        Ok(end_object(self.enc, &self.entries))
     }
 }
 
 /// Builds `{ variant: { fields } }` for a struct enum variant.
-pub(super) struct StructVariantBuilder<'b> {
+pub(super) struct StructVariantBuilder<'e> {
     /// The blob being built.
-    buf:     &'b mut Vec<u8>,
+    enc:     &'e mut NodeEncoder,
     /// The variant name.
     variant: &'static str,
     /// The `(field name → child offset)` entries gathered so far.
@@ -400,18 +412,16 @@ impl SerializeStructVariant for StructVariantBuilder<'_> {
     type Ok = u32;
 
     fn serialize_field<T: Serialize + ?Sized>(&mut self, key: &'static str, value: &T) -> Result<(), AdbError> {
-        let off = value.serialize(BlobSerializer {
-            buf: &mut *self.buf,
-        })?;
+        let off = write_child(self.enc, value)?;
         self.entries.insert(key.to_owned(), off);
 
         Ok(())
     }
 
     fn end(self) -> Result<u32, AdbError> {
-        let object = finish_object(self.buf, &self.entries);
+        let object = end_object(self.enc, &self.entries);
 
-        Ok(wrap_variant(self.buf, self.variant, object))
+        Ok(end_variant(self.enc, self.variant, object))
     }
 }
 
@@ -613,13 +623,14 @@ mod tests {
 
     #[test]
     fn a_map_value_before_its_key_is_rejected() {
-        let mut buf = Vec::new();
-        let mut map = BlobSerializer {
-            buf: &mut buf,
-        }
-        .serialize_map(None)
-        .unwrap();
+        let refused = NodeEncoder::blob(|enc| {
+            let serializer = BlobSerializer {
+                enc,
+            };
 
-        assert!(map.serialize_value(&1i32).is_err());
+            serializer.serialize_map(None)?.serialize_value(&1i32).map(|()| 0)
+        });
+
+        assert!(matches!(refused, Err(AdbError::Serde(_))), "{refused:?}");
     }
 }

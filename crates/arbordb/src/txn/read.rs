@@ -497,6 +497,10 @@ impl ReadTxn {
     /// [`Value`] tree — the counterpart of
     /// [`WriteTxn::store_serde_value`](crate::txn::WriteTxn::store_serde_value).
     /// `None` if absent; errors if `path` names a directory.
+    ///
+    /// Errors as well for a type that holds itself through options and newtypes alone,
+    /// as a `struct Nest(Option<Box<Nest>>)` does, where it reads any value but a `Null`:
+    /// it asks for that value again, and would never end.
     #[cfg(feature = "serde")]
     pub fn load_serde_value<T: serde::de::DeserializeOwned>(&self, path: impl IntoArborPath) -> AdbResult<Option<T>> {
         grab::load_serde_value(self, path)
@@ -511,6 +515,10 @@ impl ReadTxn {
     /// Opens a read accessor over the file at `path`, navigating its value blob
     /// zero-copy. `None` if the file is absent; errors if `path` names a directory.
     /// The accessor holds its own copy of the blob, so it may outlive the transaction.
+    ///
+    /// It checks the bytes that it reads, and no others: it may read a field of a value corrupted elsewhere,
+    /// until its reads have taken several times the bytes of the value. It then checks the whole of it,
+    /// and each of its reads fails from then on where the value is corrupted ([`Corrupt`](crate::AdbError::Corrupt)).
     pub fn fetch<A: ARef<'static>>(&self, path: impl IntoArborPath) -> AdbResult<Option<A>> {
         grab::fetch(self, path)
     }
