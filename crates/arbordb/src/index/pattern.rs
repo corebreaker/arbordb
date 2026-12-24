@@ -135,6 +135,10 @@ impl Pattern {
                 // every child is in scope, the first one next.
                 (PatternSeg::Star, None) => {
                     let children = Self::children(data, akey)?;
+
+                    // No other arm notes where it goes: it follows one name, and the walk ends with the pattern.
+                    // This one takes every child: where several names lead to one directory,
+                    // the a-nodes left to visit would multiply at each wildcard.
                     if !children.is_empty() {
                         reached.enter(akey)?;
                     }
