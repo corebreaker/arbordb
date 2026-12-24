@@ -42,7 +42,7 @@ struct Audited {
     audit: i64,
 }
 
-/// A field that `skip_store` leaves out, which `skip_load` leaves out of the load as well:
+/// A field that `skip_store` leaves out of the load as well, which `skip_load` only repeats:
 /// its alias is refused as one that `skip_store` alone makes unused.
 #[derive(AData)]
 struct Twice {

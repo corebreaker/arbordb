@@ -2,11 +2,16 @@
 //!
 //! An element is stored at its position among the elements that the variant stores, rather than at a name:
 //! `skip` and `skip_store` leave it out, and the elements after it take its position, as Serde does.
-//! So it takes no attribute that names a field (`rename`, `alias`, `flatten`),
+//! So it takes no attribute that names a field (`rename`, `alias`, `flatten`), nor any other that does nothing there,
+//! as the element of a newtype variant has it (`attr::table`),
 //! and `skip_store_if` only on the last element that the variant stores, whose omission shifts no other.
 
-use super::{repr::EnumRepr, variant::binding};
-use crate::attr::FieldAttrs;
+use super::{repr::EnumRepr, tagging::Tagging, variant::binding};
+use crate::{
+    attr::{table::FieldSite, FieldAttrs},
+    refusal,
+};
+
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Error, FieldsUnnamed, Ident, Result as SynResult, Type};
@@ -121,16 +126,25 @@ impl<'a> Element<'a> {
     }
 }
 
-/// Parses the elements of a tuple variant: each takes its position among those the variant stores,
-/// and none takes an attribute that names a field, nor `skip_store_if` where it would shift another element.
-pub(super) fn elements(unnamed: &FieldsUnnamed) -> SynResult<Vec<Element<'_>>> {
-    let mut elements = Vec::with_capacity(unnamed.unnamed.len());
+/// Parses the elements of a tuple variant, of an enum tagged by `tagging`:
+/// each takes its position among those the variant stores,
+/// and none takes an attribute that does nothing there, nor `skip_store_if` where it would shift another element.
+pub(super) fn elements(unnamed: &FieldsUnnamed, tagging: Tagging) -> SynResult<Vec<Element<'_>>> {
+    let site = if unnamed.unnamed.len() == 1 {
+        FieldSite::Newtype(tagging)
+    } else {
+        FieldSite::Element
+    };
+    let attrs = unnamed
+        .unnamed
+        .iter()
+        .map(|field| FieldAttrs::parse(&field.attrs, site));
+    let attrs = refusal::gather(attrs)?;
+
+    let mut elements = Vec::with_capacity(attrs.len());
     let mut stored = 0;
 
-    for (index, field) in unnamed.unnamed.iter().enumerate() {
-        let attrs = FieldAttrs::parse(&field.attrs, "element")?;
-        attrs.check_positional()?;
-
+    for (index, (field, attrs)) in unnamed.unnamed.iter().zip(attrs).enumerate() {
         let position = if attrs.in_shape() {
             stored += 1;
 
@@ -175,35 +189,22 @@ pub(super) fn beside_tag(elements: &[Element], variant: &Ident, tag: &str) -> Sy
     Ok(())
 }
 
-/// Rejects `skip_store_if` on an element that the variant stores, where leaving it out would shift another element
-/// or leave the variant without the payload that its load reads:
-/// on the element of a newtype variant, which is the payload itself,
-/// or on an element of a tuple variant that stores another one after it, which would take its position.
+/// Rejects `skip_store_if` on an element of a tuple variant that stores another one after it,
+/// which would take its position when the predicate leaves it out.
 /// A `default` on the last element fills it back in, as on a field.
+/// The element of a newtype variant, which is the payload itself, takes no `skip_store_if` at all (`attr::table`).
 fn left_out(elements: &[Element]) -> SynResult<()> {
     for (index, element) in elements.iter().enumerate() {
         if let Some(predicate) = element.attrs.skip_store_if()
-            && element.position.is_some()
+            && elements[index + 1..].iter().any(|later| later.position.is_some())
         {
-            if elements.len() == 1 {
-                // no-coverage:start — attribute-validation error (invalid input never compiles)
-                return Err(Error::new_spanned(
-                    predicate,
-                    "`skip_store_if` does not apply to the element of a newtype variant, \
-                     which is stored as the variant's payload",
-                ));
-                // no-coverage:stop
-            }
-
-            if elements[index + 1..].iter().any(|later| later.position.is_some()) {
-                // no-coverage:start — attribute-validation error (invalid input never compiles)
-                return Err(Error::new_spanned(
-                    predicate,
-                    "`skip_store_if` applies only to the last element that a tuple variant stores: \
-                     the elements after this one would take its position when it is left out",
-                ));
-                // no-coverage:stop
-            }
+            // no-coverage:start — attribute-validation error (invalid input never compiles)
+            return Err(Error::new_spanned(
+                predicate,
+                "`skip_store_if` applies only to the last element that a tuple variant stores: \
+                 the elements after this one would take its position when it is left out",
+            ));
+            // no-coverage:stop
         }
     }
 

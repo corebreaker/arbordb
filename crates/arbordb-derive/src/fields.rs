@@ -2,7 +2,7 @@
 //! with their `#[arbor(...)]` naming applied.
 
 use crate::{
-    attr::{ContainerAttrs, FieldAttrs, RenameRule},
+    attr::{table::FieldSite, ContainerAttrs, FieldAttrs, RenameRule},
     derived_name::used,
     path_name,
     refusal,
@@ -97,25 +97,21 @@ pub(crate) fn variant_fields(named: &FieldsNamed) -> SynResult<Vec<Field<'_>>> {
 /// its `rename`, else `rename_all` applied to its identifier,
 /// a raw one without its `r#` (a field `r#type` is stored at `type`).
 fn resolve(named: &FieldsNamed, rename_all: RenameRule) -> SynResult<Vec<Field<'_>>> {
-    let fields = named
-        .named
-        .iter()
-        .map(|field| {
-            let ident = field.ident.as_ref().expect("a named field has an identifier");
-            let attrs = FieldAttrs::parse(&field.attrs, "field")?;
-            let name = attrs
-                .rename()
-                .map(LitStr::value)
-                .unwrap_or_else(|| rename_all.apply_to_field(&ident.unraw().to_string()));
+    let fields = refusal::gather(named.named.iter().map(|field| {
+        let ident = field.ident.as_ref().expect("a named field has an identifier");
+        let attrs = FieldAttrs::parse(&field.attrs, FieldSite::Named)?;
+        let name = attrs
+            .rename()
+            .map(LitStr::value)
+            .unwrap_or_else(|| rename_all.apply_to_field(&ident.unraw().to_string()));
 
-            Ok(Field {
-                ident,
-                ty: &field.ty,
-                name,
-                attrs,
-            })
+        Ok(Field {
+            ident,
+            ty: &field.ty,
+            name,
+            attrs,
         })
-        .collect::<SynResult<Vec<_>>>()?;
+    }))?;
 
     names_carried(&fields)?;
     distinct_names(&fields)?;
@@ -184,7 +180,9 @@ fn distinct_names(fields: &[Field]) -> SynResult<()> {
 /// the alias is tried only where nothing stands at that name, and so reads nothing else;
 /// at the name of another field, it would load the other's value where the field is missing,
 /// from the object that holds both.
-/// A field that never loads from its vnode (`skip`, `skip_store`, `skip_load`) takes none (`FieldAttrs::unused`).
+/// Two fields may share an alias at a name where neither is stored, that of a field which the two replace:
+/// each loads from it.
+/// A field that never loads from its vnode (`skip`, `skip_store`, `skip_load`) takes none (`attr::table`).
 /// The names and aliases of a flattened field's type are known in a constant only,
 /// where the derive checks the other fields against them (`flatten::alias_checks`).
 fn aliases_apart(fields: &[Field]) -> SynResult<()> {

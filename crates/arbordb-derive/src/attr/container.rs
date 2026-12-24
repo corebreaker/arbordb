@@ -1,18 +1,59 @@
 //! Container-level `#[arbor(...)]` attributes (on the struct or enum itself).
 
-use crate::{
-    attr::{keys::Keys, rename::RenameRule},
-    generics::Bounds,
-    index::IndexAttr,
-};
+use super::{given::Given, keys::Keys, rename::RenameRule, text::text};
+use crate::{generics::Bounds, index::IndexAttr};
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Attribute, Ident, LitStr, Type, Result as SynResult};
+use syn::{meta::ParseNestedMeta, Attribute, LitStr, Type, Result as SynResult};
 
-/// The keys of the container attributes that describe how the type itself is stored, or indexed,
-/// by its own fields or variants: a type stored as another one takes none of them.
-const LAYOUT_KEYS: [&str; 6] = ["rename_all", "tag", "content", "untagged", "expecting", "index"];
+/// A key of the `#[arbor(...)]` of a type. The table tells the shapes of a type that read it (`table::unused_on_type`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TypeKey {
+    /// `rename_all = "..."`.
+    RenameAll,
+    /// `from = "U"`.
+    From,
+    /// `into = "U"`.
+    Into,
+    /// `try_from = "U"`.
+    TryFrom,
+    /// `tag = "..."`.
+    Tag,
+    /// `content = "..."`.
+    Content,
+    /// `untagged`.
+    Untagged,
+    /// `expecting = "..."`.
+    Expecting,
+    /// `bound = "..."`.
+    Bound,
+    /// `index(...)`.
+    Index,
+}
+
+impl TypeKey {
+    /// The key of `meta`, unless a type takes none of that name.
+    fn of(meta: &ParseNestedMeta) -> SynResult<Self> {
+        let name = meta.path.get_ident().map(ToString::to_string).unwrap_or_default();
+
+        match name.as_str() {
+            "rename_all" => Ok(Self::RenameAll),
+            "from" => Ok(Self::From),
+            "into" => Ok(Self::Into),
+            "try_from" => Ok(Self::TryFrom),
+            "tag" => Ok(Self::Tag),
+            "content" => Ok(Self::Content),
+            "untagged" => Ok(Self::Untagged),
+            "expecting" => Ok(Self::Expecting),
+            "bound" => Ok(Self::Bound),
+            "index" => Ok(Self::Index),
+            // no-coverage:start — attribute-validation error (invalid input never compiles)
+            _ => Err(meta.error("unknown arbor container attribute")),
+            // no-coverage:stop
+        }
+    }
+}
 
 /// Parsed container attributes.
 #[derive(Default)]
@@ -27,10 +68,10 @@ pub(crate) struct ContainerAttrs {
     /// `try_from = "U"`: load the value by reading a `U` and converting it fallibly.
     try_from:              Option<Type>,
     /// `tag = "..."`: the field name carrying the variant tag (internal / adjacent),
-    /// one that a path carries as one name (see `EnumRepr::from_container`).
+    /// one that a path carries as one name (see `EnumRepr::names_refused`).
     tag:                   Option<LitStr>,
     /// `content = "..."`: the field name carrying the payload (adjacent tagging),
-    /// one that a path carries as one name (see `EnumRepr::from_container`).
+    /// one that a path carries as one name (see `EnumRepr::names_refused`).
     content:               Option<LitStr>,
     /// `untagged`: the payload is stored bare, with no variant tag.
     untagged:              bool,
@@ -42,17 +83,18 @@ pub(crate) struct ContainerAttrs {
     /// `index(...)` declarations (repeatable), each a secondary index on this type,
     /// under a name of its own (`index::indexed_impl` refuses one named as an earlier one is).
     indexes:               Vec<IndexAttr>,
-    /// The keys, as written, of the attributes above that describe how the type itself is stored, or indexed
-    /// ([`LAYOUT_KEYS`]), in declaration order.
-    layout:                Vec<Ident>,
+    /// The keys of the attributes above, in declaration order, each where the definition writes it.
+    given:                 Vec<Given<TypeKey>>,
 }
 
 impl ContainerAttrs {
     /// Parses the `#[arbor(...)]` attributes attached to a container.
     /// It takes each key once, but `index(...)`: one given twice is refused, pointing at the second ([`Keys`]).
+    /// Whether one does anything there depends on the shape of the type, which the table judges
+    /// (`table::unused_on_type`).
     pub(crate) fn parse(attrs: &[Attribute]) -> SynResult<Self> {
         let mut out = Self::default();
-        let mut keys = Keys::new("type", &["index"]);
+        let mut keys = Keys::new("type", &[TypeKey::Index]);
 
         for attr in attrs {
             if !attr.path().is_ident("arbor") {
@@ -60,83 +102,39 @@ impl ContainerAttrs {
             }
 
             attr.parse_nested_meta(|meta| {
-                keys.give(&meta.path)?;
+                let key = TypeKey::of(&meta)?;
+                keys.give(key, &meta.path)?;
 
-                if let Some(key) = meta.path.get_ident()
-                    && LAYOUT_KEYS.iter().any(|layout| key == layout)
-                {
-                    out.layout.push(key.clone());
+                match key {
+                    TypeKey::RenameAll => out.rename_all = RenameRule::from_lit(&text(&meta)?)?,
+                    TypeKey::From => out.from = Some(text(&meta)?.parse()?),
+                    TypeKey::Into => out.into = Some(text(&meta)?.parse()?),
+                    TypeKey::TryFrom => out.try_from = Some(text(&meta)?.parse()?),
+                    TypeKey::Tag => out.tag = Some(text(&meta)?),
+                    TypeKey::Content => out.content = Some(text(&meta)?),
+                    TypeKey::Untagged => out.untagged = true,
+                    TypeKey::Expecting => out.expecting = Some(text(&meta)?.value()),
+                    TypeKey::Bound => out.bound = Some(text(&meta)?.parse_with(Bounds::parse_terminated)?),
+                    TypeKey::Index => {
+                        let body;
+                        syn::parenthesized!(body in meta.input);
+
+                        out.indexes.push(IndexAttr::from_body(&body)?);
+                    }
                 }
 
-                if meta.path.is_ident("rename_all") {
-                    out.rename_all = RenameRule::from_lit(&meta.value()?.parse::<LitStr>()?)?;
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("from") {
-                    out.from = Some(meta.value()?.parse::<LitStr>()?.parse()?);
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("into") {
-                    out.into = Some(meta.value()?.parse::<LitStr>()?.parse()?);
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("try_from") {
-                    out.try_from = Some(meta.value()?.parse::<LitStr>()?.parse()?);
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("tag") {
-                    out.tag = Some(meta.value()?.parse::<LitStr>()?);
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("content") {
-                    out.content = Some(meta.value()?.parse::<LitStr>()?);
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("untagged") {
-                    out.untagged = true;
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("expecting") {
-                    out.expecting = Some(meta.value()?.parse::<LitStr>()?.value());
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("bound") {
-                    out.bound = Some(meta.value()?.parse::<LitStr>()?.parse_with(Bounds::parse_terminated)?);
-
-                    return Ok(());
-                }
-
-                if meta.path.is_ident("index") {
-                    let body;
-                    syn::parenthesized!(body in meta.input);
-                    out.indexes.push(IndexAttr::from_body(&body)?);
-
-                    return Ok(());
-                }
-
-                // no-coverage:start — attribute-validation error (invalid input never compiles)
-                Err(meta.error("unknown arbor container attribute"))
-                // no-coverage:stop
+                Ok(())
             })?;
         }
 
+        out.given = keys.into_given();
+
         Ok(out)
+    }
+
+    /// The keys given to the type, in declaration order.
+    pub(super) fn given(&self) -> &[Given<TypeKey>] {
+        &self.given
     }
 
     /// The `into` target: the type the value is stored as.
@@ -197,12 +195,5 @@ impl ContainerAttrs {
     /// The `index(...)` declarations on this type.
     pub(crate) fn indexes(&self) -> &[IndexAttr] {
         &self.indexes
-    }
-
-    /// The keys, as written, of the attributes that describe how the type itself is stored, or indexed,
-    /// by its own fields or variants — `rename_all`, `tag`, `content`, `untagged`, `expecting` and `index` —,
-    /// in declaration order: a type stored as another one takes none of them.
-    pub(crate) fn layout(&self) -> &[Ident] {
-        &self.layout
     }
 }

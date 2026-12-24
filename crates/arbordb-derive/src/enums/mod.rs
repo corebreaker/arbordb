@@ -10,9 +10,11 @@
 //! The stored tag is the variant's `rename`, else the container's `rename_all`
 //! applied to the variant name, else the name verbatim. `alias` tags are accepted
 //! on load only. `#[arbor(other)]` marks a unit variant as the catch-all for an
-//! unknown tag; `#[arbor(expecting = "...")]` overrides the "no match" error.
-//! Two variants may not take one tag, as the tag that one stores or as an alias, unless the enum is untagged
-//! ([`tags`]): the tag that a value holds loads one variant alone.
+//! unknown tag; without one, `#[arbor(expecting = "...")]` overrides the "no match" error.
+//! Two variants may not take one tag, as the tag that one stores or as an alias ([`tags`]):
+//! the tag that a value holds loads one variant alone. Nor may a variant take one twice, which changes nothing.
+//! An untagged enum stores no tag, so none of these applies to it but `expecting` (`attr::table`):
+//! it tries its variants in declaration order, as Serde does, and one that an earlier one hides never loads.
 //!
 //! The fields of a struct variant take the attributes of the fields of a struct, with the same effect,
 //! but keep their identifiers without a `rename`: `rename_all` renames the tags alone, as Serde's does.
@@ -25,7 +27,8 @@ mod load;
 mod repr;
 mod shape;
 mod store;
+mod tagging;
 mod tags;
 mod variant;
 
-pub(crate) use expand::expand_enum;
+pub(crate) use self::{expand::expand_enum, tagging::Tagging};

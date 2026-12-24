@@ -1,14 +1,14 @@
 error: `rename` does not apply to an element of a tuple variant, which is stored at its position
-  --> tests/ui/elements/named.rs:15:24
+  --> tests/ui/elements/named.rs:15:15
    |
 15 |     A(#[arbor(rename = "x")] i64, i64),
-   |                        ^^^
+   |               ^^^^^^
 
 error: `alias` does not apply to an element of a tuple variant, which is loaded from its position
-  --> tests/ui/elements/named.rs:21:28
+  --> tests/ui/elements/named.rs:21:20
    |
 21 |     A(i64, #[arbor(alias = "x")] i64),
-   |                            ^^^
+   |                    ^^^^^
 
 error: `flatten` does not apply to an element of a tuple variant, which is stored at its position: only a named field merges into the object that holds it
   --> tests/ui/elements/named.rs:28:15

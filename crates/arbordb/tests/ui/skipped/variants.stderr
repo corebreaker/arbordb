@@ -1,35 +1,35 @@
 error: `rename` conflicts with `skip`: the field is never stored, nor loaded
-  --> tests/ui/skipped/variants.rs:12:32
+  --> tests/ui/skipped/variants.rs:12:23
    |
 12 |         #[arbor(skip, rename = "loggedAt", alias = "time")]
-   |                                ^^^^^^^^^^
+   |                       ^^^^^^
 
 error: `alias` conflicts with `skip`: the field is never loaded
-  --> tests/ui/skipped/variants.rs:12:52
+  --> tests/ui/skipped/variants.rs:12:44
    |
 12 |         #[arbor(skip, rename = "loggedAt", alias = "time")]
-   |                                                    ^^^^^^
+   |                                            ^^^^^
 
 error: `skip_store_if` conflicts with `skip`: the element is never stored
-  --> tests/ui/skipped/variants.rs:20:45
+  --> tests/ui/skipped/variants.rs:20:29
    |
 20 |     Both(i64, #[arbor(skip, skip_store_if = "no_such_fn")] i64),
-   |                                             ^^^^^^^^^^^^
+   |                             ^^^^^^^^^^^^^
 
 error: `store_with` conflicts with `skip_store`: the element is never stored
-  --> tests/ui/skipped/variants.rs:26:47
+  --> tests/ui/skipped/variants.rs:26:34
    |
 26 |     Hit(i64, #[arbor(skip_store, store_with = "no_such_fn", load_with = "no_such_fn")] i64),
-   |                                               ^^^^^^^^^^^^
+   |                                  ^^^^^^^^^^
 
 error: `load_with` conflicts with `skip_store`: the element is never loaded
-  --> tests/ui/skipped/variants.rs:26:73
+  --> tests/ui/skipped/variants.rs:26:61
    |
 26 |     Hit(i64, #[arbor(skip_store, store_with = "no_such_fn", load_with = "no_such_fn")] i64),
-   |                                                                         ^^^^^^^^^^^^
+   |                                                             ^^^^^^^^^
 
 error: `with` conflicts with `skip_load`: the element is never loaded
-  --> tests/ui/skipped/variants.rs:32:43
+  --> tests/ui/skipped/variants.rs:32:36
    |
 32 |     Stored(i64, #[arbor(skip_load, with = "no_such_module")] i64),
-   |                                           ^^^^^^^^^^^^^^^^
+   |                                    ^^^^

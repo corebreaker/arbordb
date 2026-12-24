@@ -7,7 +7,8 @@
 //! each where it is written, all those of a field at once (the cases under `tests/ui/skipped`):
 //! each would compile and change nothing, though it reads as one that applies,
 //! and a path in one would not even have to name a function.
-//! A field never loaded still takes the attributes with which it is stored, and any such field its `default`.
+//! A field never loaded still takes the attributes with which it is stored,
+//! and any such field a `default` that names a function, which gives the value that it loads as.
 
 #![cfg(feature = "derive")]
 
@@ -38,7 +39,7 @@ struct Session {
     seen:  i64,
     #[arbor(skip, default = "never")]
     cache: i64,
-    #[arbor(skip_store, default)]
+    #[arbor(skip_store)]
     hits:  u32,
 }
 

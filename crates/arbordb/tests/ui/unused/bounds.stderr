@@ -1,0 +1,29 @@
+error: `bound` does not apply to a type with no generic parameter, which leaves it nothing to bound
+ --> tests/ui/unused/bounds.rs:9:9
+  |
+9 | #[arbor(bound = "i64: Clone")]
+  |         ^^^^^
+
+error: `bound` does not apply to a type with no generic parameter, which leaves it nothing to bound
+  --> tests/ui/unused/bounds.rs:16:19
+   |
+16 | #[arbor(untagged, bound = "")]
+   |                   ^^^^^
+
+error: `bound` does not apply to a type with no generic parameter, which leaves it nothing to bound
+  --> tests/ui/unused/bounds.rs:24:37
+   |
+24 | #[arbor(from = "i64", into = "i64", bound = "")]
+   |                                     ^^^^^
+
+error: `bound` does not apply to a type with no type parameter, where it is empty: the derive adds no bound there for it to replace
+  --> tests/ui/unused/bounds.rs:45:9
+   |
+45 | #[arbor(bound = "")]
+   |         ^^^^^
+
+error: `bound` does not apply to a type with no type parameter, where it is empty: the derive adds no bound there for it to replace
+  --> tests/ui/unused/bounds.rs:54:9
+   |
+54 | #[arbor(bound = "")]
+   |         ^^^^^

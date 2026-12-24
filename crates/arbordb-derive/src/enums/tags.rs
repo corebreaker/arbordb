@@ -1,10 +1,10 @@
 //! [`distinct_tags`]: two variants of an enum may not take one tag, as the tag that one stores or as an alias:
-//! the tag that a value holds loads one variant alone.
+//! the tag that a value holds loads one variant alone. Nor may one variant take it twice, which changes nothing.
 
 use super::{repr::EnumRepr, variant::VariantInfo};
 use crate::refusal;
 
-use std::iter::once;
+use std::{iter::once, ptr};
 use syn::{Error, LitStr, Result as SynResult};
 
 /// A tag that a variant takes: a value that holds it loads as the variant, unless another variant takes it too.
@@ -35,35 +35,50 @@ impl<'a> Claim<'a> {
     }
 
     /// The refusal of the claim, pointing at the variant for the tag it stores, else at its alias,
-    /// if a value so tagged loads another variant, as `claims`, those of every variant, say:
-    /// the first variant that takes the tag, but the `other` one: it gets no arm of the match on the tag,
-    /// whose catch-all loads it from the tags that no other variant takes.
+    /// if a value so tagged loads by another one of `claims`, those of every variant:
+    /// the first that takes the tag, but one of the `other` variant, which gets no arm of the match on the tag:
+    /// the catch-all loads it from the tags that no other variant takes.
+    /// One of another variant loads in place of this one, and one of the same variant leaves it nothing to do.
     fn refusal(&self, claims: &[Self]) -> Option<Error> {
         let loaded = claims
             .iter()
             .find(|first| first.name == self.name && !first.variant.other())
-            .filter(|loaded| loaded.variant.ident() != self.variant.ident())?;
+            .filter(|loaded| !ptr::eq(*loaded, self))?;
 
         // no-coverage:start — attribute-validation error (invalid input never compiles)
         let taken = match loaded.alias {
             Some(_) => "an alias",
             None => "its tag",
         };
-        let (ident, name, loaded) = (self.variant.ident(), &self.name, loaded.variant.ident());
+        let (ident, name, first) = (self.variant.ident(), &self.name, loaded.variant.ident());
 
-        let (span, message) = match self.alias {
-            None => (
+        let (span, message) = match (self.alias, loaded.alias) {
+            (None, _) => (
                 ident.span(),
                 format!(
-                    "variant `{ident}` is tagged \"{name}\", which variant `{loaded}` takes as {taken}: \
-                     a value of `{ident}` would be read as `{loaded}`"
+                    "variant `{ident}` is tagged \"{name}\", which variant `{first}` takes as {taken}: \
+                     a value of `{ident}` would be read as `{first}`"
                 ),
             ),
-            Some(alias) => (
+            (Some(alias), None) if first == ident => (
                 alias.span(),
                 format!(
-                    "variant `{ident}` has the alias \"{name}\", which variant `{loaded}` takes as {taken}: \
-                     a value tagged \"{name}\" would be read as `{loaded}`, never as `{ident}`"
+                    "variant `{ident}` has the alias \"{name}\", the tag that it stores: \
+                     a value so tagged loads as `{ident}` without it, so the alias loads nothing else"
+                ),
+            ),
+            (Some(alias), Some(_)) if first == ident => (
+                alias.span(),
+                format!(
+                    "variant `{ident}` has the alias \"{name}\" twice: \
+                     a value so tagged loads as `{ident}` by the first, so the second loads nothing else"
+                ),
+            ),
+            (Some(alias), _) => (
+                alias.span(),
+                format!(
+                    "variant `{ident}` has the alias \"{name}\", which variant `{first}` takes as {taken}: \
+                     a value tagged \"{name}\" would be read as `{first}`, never as `{ident}`"
                 ),
             ),
         };
@@ -78,7 +93,8 @@ impl<'a> Claim<'a> {
 /// a raw one without its `r#`, by its `rename`, or by `rename_all`:
 /// the tag that a value holds loads one variant alone, so a value of the other would be read as it,
 /// or the alias of the other would never load it.
-/// A variant may take its own tag as an alias, which loads it as its tag does.
+/// It rejects as well an alias that its own variant takes already, as the tag it stores or as an earlier alias:
+/// the variant loads from that tag without it.
 /// An untagged enum stores no tag, and tries each variant on the payload alone.
 pub(super) fn distinct_tags(variants: &[VariantInfo], repr: &EnumRepr) -> SynResult<()> {
     if repr.is_untagged() {

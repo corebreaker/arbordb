@@ -1,0 +1,53 @@
+error: `content` does not apply to an enum with no `tag`, which stores the payload of a variant at the name of its tag
+ --> tests/ui/unused/enums.rs:8:9
+  |
+8 | #[arbor(content = "body")]
+  |         ^^^^^^^
+
+error: `tag` does not apply to an untagged enum, which stores no tag
+  --> tests/ui/unused/enums.rs:15:9
+   |
+15 | #[arbor(tag = "kind", content = "body", untagged, rename_all = "snake_case")]
+   |         ^^^
+
+error: `content` does not apply to an untagged enum, which stores the payload of a variant bare
+  --> tests/ui/unused/enums.rs:15:23
+   |
+15 | #[arbor(tag = "kind", content = "body", untagged, rename_all = "snake_case")]
+   |                       ^^^^^^^
+
+error: `rename_all` does not apply to an untagged enum, which stores no tag to rename
+  --> tests/ui/unused/enums.rs:15:51
+   |
+15 | #[arbor(tag = "kind", content = "body", untagged, rename_all = "snake_case")]
+   |                                                   ^^^^^^^^^^
+
+error: `expecting` does not apply to an enum with an `other` variant, which loads any tag that no other variant takes
+  --> tests/ui/unused/enums.rs:24:9
+   |
+24 | #[arbor(expecting = "a level")]
+   |         ^^^^^^^^^
+
+error: `expecting` does not apply to an enum with an `other` variant, which loads any tag that no other variant takes
+  --> tests/ui/unused/enums.rs:33:23
+   |
+33 | #[arbor(tag = "kind", expecting = "a shape")]
+   |                       ^^^^^^^^^
+
+error: `expecting` does not apply to an enum with an `other` variant, which loads any tag that no other variant takes
+  --> tests/ui/unused/enums.rs:42:35
+   |
+42 | #[arbor(tag = "t", content = "c", expecting = "a command")]
+   |                                   ^^^^^^^^^
+
+error: `index` does not apply to an enum, which has no field of its own for a column to name
+  --> tests/ui/unused/enums.rs:51:9
+   |
+51 | #[arbor(index(name = "by_at", columns(at)))]
+   |         ^^^^^
+
+error: `index` does not apply to an enum, which has no field of its own for a column to name
+  --> tests/ui/unused/enums.rs:52:9
+   |
+52 | #[arbor(index(name = "by_user", columns(user), unique))]
+   |         ^^^^^

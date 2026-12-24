@@ -1,6 +1,6 @@
 //! The catch-all `other` variant, which loads from the tags that no other variant takes, whatever their order:
-//! a value of it, under a tag that another variant takes, would be read as that one,
-//! and an alias of it at such a tag would never load it.
+//! a value of it, under a tag that another variant takes, would be read as that one.
+//! It takes no alias, neither at such a tag, which would never load it, nor at any other, which loads it without one.
 
 use arbordb::AData;
 
