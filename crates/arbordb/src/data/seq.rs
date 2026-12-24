@@ -21,6 +21,7 @@ impl<T: AData> AData for Vec<T> {
     type Mut<'t> = SeqMut<'t, T>;
     type Ref<'t> = Seq<'t, T>;
 
+    const COMES_BACK: bool = false;
     const SCALAR: bool = false;
 
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {

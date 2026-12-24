@@ -9,6 +9,7 @@ mod encode;
 mod field_names;
 mod flatten;
 mod leaf;
+mod loading;
 mod map;
 mod opt;
 mod refs;
@@ -36,6 +37,7 @@ pub use self::{
     field_names::FieldNames,
     flatten::AFlatten,
     leaf::{Leaf, LeafMut},
+    loading::Loading,
     map::{Map, MapMut},
     opt::{Opt, OptMut},
     refs::{AIdentifiable, AMut, ARef},

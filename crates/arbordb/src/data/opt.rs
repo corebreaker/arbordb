@@ -20,8 +20,11 @@ impl<T: AData> AData for Option<T> {
     type Mut<'t> = OptMut<'t, T>;
     type Ref<'t> = Opt<'t, T>;
 
+    // A value is loaded from the vnode of the option.
+    const COMES_BACK: bool = T::COMES_BACK;
     // `None` is a `Null` leaf: only a value may be a scalar of another kind.
     const SCALAR: bool = T::SCALAR;
+    const SCALAR_OR_DELEGATED: bool = T::SCALAR_OR_DELEGATED;
 
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
         match self {

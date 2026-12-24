@@ -166,3 +166,18 @@ pub(crate) fn load_value(ty: &Type, load_fn: Option<&Path>, path: &TokenStream) 
 pub(crate) fn data(ty: &Type) -> TokenStream {
     as_trait(ty, quote! { ::arbordb::data::AData }, ty)
 }
+
+/// Whether `constant`, a constant of `AData` of type `bool`, holds for one of `types`, those of fields:
+/// an expression of that type, or `None` for no type.
+pub(crate) fn any<'t>(types: impl IntoIterator<Item = &'t Type>, constant: &TokenStream) -> Option<TokenStream> {
+    let constants: Vec<TokenStream> = types
+        .into_iter()
+        .map(|ty| {
+            let data = data(ty);
+
+            quote! { #data::#constant }
+        })
+        .collect();
+
+    (!constants.is_empty()).then(|| quote! { #(#constants)||* })
+}

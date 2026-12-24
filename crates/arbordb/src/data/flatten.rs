@@ -28,6 +28,8 @@ use super::{AData, FieldNames};
 ///
 /// The type of a `flatten` field may hold values of the type that flattens it, through a list, a map or an option:
 /// a `Doc` may flatten a `History<Doc>`, which keeps the earlier states of the document in a `Vec<Doc>`.
+/// One that holds such a value bare, as a box written by hand around a `Doc` does, leads back to the type
+/// at the very vnode that it is loading: the type has no value then, and its `load` fails there, rather than never end.
 ///
 /// A generic type may flatten its own parameter, which must then be `AFlatten` wherever the type is stored or loaded.
 /// Any other type that depends on a parameter must be `AFlatten` by the bounds of the generic type alone,

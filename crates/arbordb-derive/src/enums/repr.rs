@@ -126,6 +126,12 @@ impl EnumRepr {
         matches!(self, Self::Internal { .. })
     }
 
+    /// Whether the enum stores the payload of a struct variant at its own vnode, beside the tag (internal) or bare
+    /// (untagged): a flattened field of the variant is then loaded from there.
+    pub(super) fn is_in_place(&self) -> bool {
+        self.is_internal() || self.is_untagged()
+    }
+
     /// The top-of-`store` statements after the vnode's place is vacated:
     /// object-shape the vnode for the tag-based reprs; leave it to each arm for `Untagged`.
     pub(super) fn store_prelude(&self) -> TokenStream {
