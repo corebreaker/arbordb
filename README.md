@@ -210,6 +210,9 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 - **Generics:** supported, with an optional `bound = "..."`.
   A lifetime parameter is one of them: a type may borrow what it stores, and own what it loads,
   through a field type of your own around a `Cow<'a, str>`.
+  A type that has no value may be the argument of a type parameter, for what cannot be there:
+  `!`, the never type, of which `Infallible` is another name, or an enum with no variant.
+  An `Outcome<i64, !>` so stores its successes, loads them and opens them, and no value loads as one of its failures.
   A parameter takes no `#[arbor(...)]`, which would do nothing there, and a type parameter fails to compile
   under the name of the type, or of one of its accessors, which it would hide.
 - **`Self`:** the type of a field, or a bound, one of `bound = "..."` included,

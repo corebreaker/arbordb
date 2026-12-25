@@ -124,7 +124,8 @@ enum Spot {
 }
 
 /// The other types never stored as a scalar: a map, an option of a struct, enums under each other tagging,
-/// a type stored as a struct, and an untagged enum that holds that type bare.
+/// a type stored as a struct, an untagged enum that holds that type bare,
+/// and an option of the never type, which is always `None`.
 #[derive(AData)]
 #[arbor(index(name = "by_labels", columns(labels)))]
 #[arbor(index(name = "by_home", columns(home)))]
@@ -134,6 +135,7 @@ enum Spot {
 #[arbor(index(name = "by_figure", columns(figure)))]
 #[arbor(index(name = "by_place", columns(place)))]
 #[arbor(index(name = "by_spot", columns(spot)))]
+#[arbor(index(name = "by_never", columns(never)))]
 struct Holder {
     labels: BTreeMap<String, String>,
     home:   Option<Address>,
@@ -143,6 +145,7 @@ struct Holder {
     figure: Figure,
     place:  Place,
     spot:   Spot,
+    never:  Option<!>,
 }
 
 /// A typed key, written by hand: an `i64` that names a value of `T`, stored as a scalar, whatever `T`.

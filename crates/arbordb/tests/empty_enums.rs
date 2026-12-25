@@ -1,14 +1,14 @@
-//! An enum with no variant, under each tagging, as Serde's derives take one.
+//! An enum with no variant, under each tagging, as Serde's derives take one, and the never type, `!`.
 //!
-//! It has no value: it stands for one that cannot exist, as the argument of a generic type that asks it to be `AData`,
-//! such as the error of an outcome that never fails.
+//! Neither has a value: each stands for one that cannot exist,
+//! as the argument of a generic type that asks it to be `AData`, such as the error of an outcome that never fails.
 //! So nothing stores one, and a type that takes it stores its own values, loads them and opens them as with any other.
 //! Loading one fails, whatever the value found, as loading any enum does where none of its variants takes the value.
 
 #![cfg(feature = "derive")]
 
 use arbordb::{data::Scalar, AData, AdbError, ArborDb, Table, Value};
-use std::{assert_matches, collections::BTreeMap, fmt::Debug};
+use std::{assert_matches, collections::BTreeMap, convert::Infallible, fmt::Debug};
 
 /// An enum with no variant.
 #[derive(AData, Debug, PartialEq)]
@@ -143,6 +143,8 @@ fn a_type_stores_its_values_where_an_argument_of_it_has_none() {
     holds_none::<NeverAdjacent>();
     holds_none::<NeverUntagged>();
     holds_none::<Nothing<3>>();
+    holds_none::<!>();
+    holds_none::<Infallible>();
 }
 
 /// The error with which the value at `name` in `table` fails to load as a `T`.
@@ -174,11 +176,18 @@ fn no_value_loads_as_an_enum_with_no_variant() {
 
     assert!(refused::<Never>(&table, "object").contains("enum vnode has no variant tag"));
 
+    // The never type takes no tag: it tells that no vnode is one of its values.
+    assert_eq!(
+        refused::<!>(&table, "list"),
+        "unexpected vnode at '': expected none, as `!` has no value, found list"
+    );
+
     // Nothing is of a type that has no value, whatever its shape.
     for name in ["external", "internal", "adjacent", "null", "leaf", "list", "object"] {
         refused::<Never>(&table, name);
         refused::<NeverInternal>(&table, name);
         refused::<NeverAdjacent>(&table, name);
+        refused::<!>(&table, name);
 
         let error = refused::<NeverUntagged>(&table, name);
         assert!(error.contains("no untagged variant matched"), "{name}: {error}");
@@ -206,12 +215,20 @@ fn a_variant_that_would_hold_one_never_loads() {
     assert_eq!(r.load::<Outcome<i64, Never>>("done").unwrap(), Some(Outcome::Done(1)));
     assert_eq!(r.load::<Bare<i64, Never>>("bare").unwrap(), Some(Bare::Done(1)));
     assert_eq!(r.load::<Vec<Never>>("none").unwrap(), Some(Vec::new()));
+    assert_eq!(r.load::<Outcome<i64, !>>("done").unwrap(), Some(Outcome::Done(1)));
+    assert_eq!(r.load::<Bare<i64, !>>("bare").unwrap(), Some(Bare::Done(1)));
+    assert_eq!(r.load::<Vec<!>>("none").unwrap(), Some(Vec::new()));
 
     refused::<Outcome<i64, Never>>(&table, "failed");
     refused::<Outcome<i64, Never>>(&table, "gave_up");
     refused::<Bare<i64, Never>>(&table, "list");
     refused::<Bare<i64, Never>>(&table, "object");
     refused::<Vec<Never>>(&table, "list");
+    refused::<Outcome<i64, !>>(&table, "failed");
+    refused::<Outcome<i64, !>>(&table, "gave_up");
+    refused::<Bare<i64, !>>(&table, "list");
+    refused::<Bare<i64, !>>(&table, "object");
+    refused::<Vec<!>>(&table, "list");
 }
 
 #[test]
@@ -232,6 +249,18 @@ fn an_accessor_of_an_enum_with_no_variant_reads_the_tag_that_it_finds() {
 
     let untagged: ArborNeverUntagged<'_> = r.fetch("external").unwrap().unwrap();
     assert_matches!(untagged.variant(), Err(AdbError::CannotAccess(_)));
+}
+
+#[test]
+fn an_accessor_of_the_never_type_reads_no_value() {
+    let table = table_of([("report", object([("warning", int(1))]))]);
+    let r = table.read().unwrap();
+
+    // The warning there is that of a report of another type, whose steps may fail.
+    let report: ArborReport<'_, !> = r.fetch("report").unwrap().unwrap();
+    let warning = report.warning().get().unwrap().unwrap();
+
+    assert_matches!(warning.get(), Err(AdbError::TypeMismatch { .. }));
 }
 
 #[test]
