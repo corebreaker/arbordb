@@ -7,7 +7,7 @@ use crate::{
     error::{AdbError, AdbResult},
 };
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 /// An a-node's three timestamps in on-disk form (Unix-epoch milliseconds).
 #[derive(Clone, Copy)]
@@ -70,9 +70,9 @@ impl UnderlyingTimestamps {
     /// millisecond value as corrupt.
     pub(super) fn into_node_times(self) -> AdbResult<NodeTimestamps> {
         let to_dt = |millis: i64| {
-            DateTime::<Utc>::from_timestamp_millis(millis)
+            Timestamp::from_millisecond(millis)
                 // no-coverage:start — a stored timestamp is in range: only a corrupted inode fails this
-                .ok_or_else(|| AdbError::Corrupt("out-of-range inode timestamp".into()))
+                .map_err(|_| AdbError::Corrupt("out-of-range inode timestamp".into()))
             // no-coverage:stop
         };
 

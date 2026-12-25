@@ -17,7 +17,7 @@ use arbordb::{
     Table,
 };
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use std::{
     collections::BTreeMap,
@@ -83,7 +83,7 @@ fn inodes(path: &Path) -> Records {
 }
 
 /// The access time of the note, as `table` reads it: reading a time records no access.
-fn accessed(table: &Table) -> DateTime<Utc> {
+fn accessed(table: &Table) -> Timestamp {
     table.read().unwrap().times("notes/a").unwrap().unwrap().accessed()
 }
 

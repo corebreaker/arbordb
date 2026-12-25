@@ -77,8 +77,9 @@ pub enum AdbError {
 
     /// Stored bytes could not be decoded (corruption or format skew):
     /// a read ends with this error, never with the process, whatever the bytes that the entries of a file hold.
-    /// So does a read of a value past the depth that a store takes, of 128 steps (see [`Value`](crate::Value)),
-    /// where an earlier release stored a deeper one.
+    /// So does a read of what an earlier release stored, and this one no longer takes:
+    /// a value past a depth of 128 steps (see [`Value`](crate::Value)), or a date or a time that ArborDb 1.0 held
+    /// and [`Scalar`](crate::data::Scalar) does not, as one of a year past 9999, or a leap second.
     #[error("corrupted data: {0}")]
     Corrupt(String),
 

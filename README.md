@@ -674,6 +674,28 @@ This holds for the entries of ArborDb. The pages in which the storage engine kee
 
 ---
 
+## Dates and times
+
+A value holds the dates and the times of [`jiff`](https://crates.io/crates/jiff), to the nanosecond.
+Each is one scalar, which the indexes order as time does:
+
+| Type                   | `Scalar`   | What it is                                                               |
+|------------------------|------------|--------------------------------------------------------------------------|
+| `jiff::civil::Date`    | `Date`     | a calendar date, with no time zone, from the year -9999 to the year 9999 |
+| `jiff::civil::Time`    | `Time`     | a time of the day, with no time zone                                     |
+| `jiff::Timestamp`      | `DateTime` | an instant, up to 30 December 9999, 22:00 UTC                            |
+| `jiff::SignedDuration` | `Duration` | a length of time, which may be negative                                  |
+
+To name them, depend on `jiff` 1.x yourself.
+
+ArborDb 1.0 took its dates and its times from `chrono`, which is no longer maintained, and stored them in the same form:
+a value that it stored loads as the types above, but for what `jiff` does not hold.
+That is a year past 9999 or before -9999, a leap second (`23:59:60`), or an instant past the last `Timestamp`,
+such as `9999-12-31T23:59:59Z`, which often stands for "never".
+A read of one fails (`AdbError::Corrupt`), while the other fields of its value still read.
+
+---
+
 ## Big numbers
 
 The optional `bignum` features add arbitrary-precision `BigInt`, fixed-precision `BigFloat`,
@@ -690,7 +712,7 @@ including across byte-length and sign boundaries.
 | `derive`             | `arbordb-derive`                                                                         | `#[derive(AData)]` and the `#[arbor(...)]` attributes                                                                                 |
 | `parallel`           | nothing                                                                                  | with `permissions`, seal what a commit writes and a promotion's back-fill across threads                                              |
 | `serde`              | `serde`                                                                                  | `Serialize` / `Deserialize` for public types and `Value`; `store_serde_value` / `load_serde_value` (straight to/from the value codec) |
-| `entry-timestamps`   | `chrono`                                                                                 | per-a-node `created` / `modified` / `accessed` datetimes (out-of-band, ignorable)                                                     |
+| `entry-timestamps`   | nothing                                                                                  | per-a-node `created` / `modified` / `accessed` datetimes (out-of-band, ignorable)                                                     |
 | `permissions`        | `entry-timestamps`, `argon2`, `chacha20poly1305`, `blake3`, `ed25519-dalek`, `getrandom` | user/password auth, per-a-node ACLs, MAC + signature tamper detection                                                                 |
 | `bignum`             | both umbrellas below                                                                     | every big-number type, as scalar **and** data                                                                                         |
 | `bignum-as-scalar`   | the three `*-as-scalar`                                                                  | big-number `Scalar` variants + `AValue`                                                                                               |

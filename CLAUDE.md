@@ -232,6 +232,15 @@ but their internal node locator changes from `Skey` to an **offset into the blob
 since an `AKey` does not address a scalar.
 The accessor still exposes the value's `AKey` and its `VPath` base for identity.
 
+**Dates and times.** They are those of `jiff`, whose types stand in the public API
+(`Scalar`, `AValue`, `NodeTimestamps`): a new major of `jiff` makes one of ArborDb.
+`time.rs` alone turns them into the parts that storage and the index keys hold,
+which are those that ArborDb 1.0 wrote from `chrono`, to the byte, and into the texts of an export and of Serde,
+which are its own but for a year before 0 (`-000044-03-15`) and a duration of zero (`PT0S`).
+What `chrono` held and `jiff` does not (a year past 9999, a leap second) fails to be read (`Corrupt`),
+and is never rounded to what `jiff` holds: a write would then take out the index entry of the rounded value,
+and leave that of the stored one behind.
+
 **Index model (later phase).** Named, composite (ordered columns), per-column ASC/DESC, optional uniqueness,
 order-preserving key encoding, pattern scope, query builder, back-fill — as in StratoDb,
 but a scope is a pattern over APaths, a column is a `VPath` into each value,

@@ -710,7 +710,7 @@ mod tests {
                 "object",
                 node(&[
                     ("a", Value::Leaf(Scalar::Bytes(vec![1, 2, 3]))),
-                    ("b", Value::Leaf(Scalar::Duration(chrono::TimeDelta::seconds(90)))),
+                    ("b", Value::Leaf(Scalar::Duration(jiff::SignedDuration::from_secs(90)))),
                     ("c", Value::Leaf(Scalar::F64(1.5))),
                 ]),
             ),

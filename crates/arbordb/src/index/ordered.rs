@@ -10,8 +10,10 @@
 //! This is **encode-only**: index queries build key prefixes to scan; they never
 //! decode column values back (a lookup returns the stored entity key).
 
-use crate::data::Scalar;
-use chrono::{Datelike, Timelike};
+use crate::{
+    data::Scalar,
+    time::{day_number, instant_parts, time_parts},
+};
 
 #[cfg(any(feature = "bigint-as-scalar", feature = "rational-as-scalar"))]
 use num_bigint::{BigInt, Sign};
@@ -115,25 +117,23 @@ fn encode_ascending(out: &mut Vec<u8>, scalar: &Scalar) {
             out.push(tag::UUID);
             out.extend_from_slice(v.as_bytes());
         }
-        Scalar::Date(v) => signed(out, tag::DATE, &v.num_days_from_ce().to_be_bytes()),
+        Scalar::Date(v) => signed(out, tag::DATE, &day_number(*v).to_be_bytes()),
         Scalar::Time(v) => {
+            let (seconds, nanos) = time_parts(*v);
+
             out.push(tag::TIME);
-            out.extend_from_slice(&v.num_seconds_from_midnight().to_be_bytes());
-            out.extend_from_slice(&v.nanosecond().to_be_bytes());
+            out.extend_from_slice(&seconds.to_be_bytes());
+            out.extend_from_slice(&nanos.to_be_bytes());
         }
         Scalar::DateTime(v) => {
-            out.push(tag::DATETIME);
-            let naive = v.naive_utc();
-            push_signed(out, &naive.num_days_from_ce().to_be_bytes());
-            out.extend_from_slice(&naive.num_seconds_from_midnight().to_be_bytes());
-            out.extend_from_slice(&naive.nanosecond().to_be_bytes());
+            let (day, seconds, nanos) = instant_parts(*v);
+
+            signed(out, tag::DATETIME, &day.to_be_bytes());
+            out.extend_from_slice(&seconds.to_be_bytes());
+            out.extend_from_slice(&nanos.to_be_bytes());
         }
-        Scalar::Duration(v) => {
-            // Total nanoseconds as a signed 128-bit value captures the full order
-            // (whole TimeDelta range × 1e9 fits in i128).
-            let nanos = i128::from(v.num_seconds()) * 1_000_000_000 + i128::from(v.subsec_nanos());
-            signed(out, tag::DURATION, &nanos.to_be_bytes());
-        }
+        // Its total number of nanoseconds, which any duration has within 128 bits, has the order of the durations.
+        Scalar::Duration(v) => signed(out, tag::DURATION, &v.as_nanos().to_be_bytes()),
         #[cfg(feature = "bigint-as-scalar")]
         Scalar::BigInt(v) => {
             out.push(tag::BIG_INT);
@@ -370,7 +370,12 @@ fn encode_rational(out: &mut Vec<u8>, v: &BigRational) {
 mod tests {
     use super::*;
 
-    use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
+    use jiff::{
+        civil::{date, time},
+        SignedDuration,
+        Timestamp,
+    };
+
     use uuid::Uuid;
 
     fn asc(scalar: &Scalar) -> Vec<u8> {
@@ -393,14 +398,6 @@ mod tests {
             assert!(asc(lo) < asc(hi), "ascending: {lo:?} should encode below {hi:?}");
             assert!(desc(lo) > desc(hi), "descending: {lo:?} should encode above {hi:?}");
         }
-    }
-
-    fn date(y: i32, m: u32, d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, d).unwrap()
-    }
-
-    fn datetime(y: i32, m: u32, d: u32, h: u32, min: u32, s: u32) -> DateTime<Utc> {
-        date(y, m, d).and_hms_opt(h, min, s).unwrap().and_utc()
     }
 
     #[test]
@@ -491,26 +488,34 @@ mod tests {
     #[test]
     fn temporal_order() {
         assert_ordered(&[
+            Scalar::Date(date(-44, 3, 15)),
             Scalar::Date(date(1, 1, 1)),
             Scalar::Date(date(1969, 12, 31)),
             Scalar::Date(date(2026, 6, 22)),
         ]);
         assert_ordered(&[
-            Scalar::Time(NaiveTime::from_hms_opt(0, 0, 0).unwrap()),
-            Scalar::Time(NaiveTime::from_hms_milli_opt(12, 0, 0, 1).unwrap()),
-            Scalar::Time(NaiveTime::from_hms_opt(23, 59, 59).unwrap()),
+            Scalar::Time(time(0, 0, 0, 0)),
+            Scalar::Time(time(12, 0, 0, 1_000_000)),
+            Scalar::Time(time(23, 59, 59, 0)),
         ]);
         assert_ordered(&[
-            Scalar::DateTime(datetime(1970, 1, 1, 0, 0, 0)),
-            Scalar::DateTime(datetime(1970, 1, 1, 0, 0, 1)),
-            Scalar::DateTime(datetime(2026, 6, 22, 12, 0, 0)),
+            Scalar::DateTime(Timestamp::MIN),
+            Scalar::DateTime(Timestamp::constant(-1, 0)),
+            Scalar::DateTime(Timestamp::constant(0, -1)),
+            Scalar::DateTime(Timestamp::UNIX_EPOCH),
+            Scalar::DateTime(Timestamp::constant(0, 1)),
+            Scalar::DateTime(Timestamp::constant(1, 0)),
+            Scalar::DateTime(Timestamp::constant(1_782_129_600, 0)),
+            Scalar::DateTime(Timestamp::MAX),
         ]);
         assert_ordered(&[
-            Scalar::Duration(TimeDelta::seconds(-10)),
-            Scalar::Duration(TimeDelta::seconds(-1) + TimeDelta::nanoseconds(-1)),
-            Scalar::Duration(TimeDelta::zero()),
-            Scalar::Duration(TimeDelta::nanoseconds(1)),
-            Scalar::Duration(TimeDelta::seconds(10)),
+            Scalar::Duration(SignedDuration::MIN),
+            Scalar::Duration(SignedDuration::from_secs(-10)),
+            Scalar::Duration(SignedDuration::new(-1, -1)),
+            Scalar::Duration(SignedDuration::ZERO),
+            Scalar::Duration(SignedDuration::from_nanos(1)),
+            Scalar::Duration(SignedDuration::from_secs(10)),
+            Scalar::Duration(SignedDuration::MAX),
         ]);
     }
 
