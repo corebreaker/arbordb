@@ -64,6 +64,10 @@ Big-number spot-check (once bignum lands): `--all-features` turns every `*-as-sc
 which compiles out the `*-as-data`-only path;
 exercise it with `cargo test -p arbordb --features bignum-as-data` and the matching clippy.
 
+Before a release, one more, which asks crates.io (the CI runs it too):
+`cargo test --all-features --test releases -- --ignored` checks that a project which stays on the release before
+keeps the derive of that one.
+
 Convenience scripts (`cargo do <name>`, needs `cargo-run-script`; `gc` needs `cargo-sweep`):
 `fmt`, `gc`, `bench`, `bench-reports`.
 
@@ -601,6 +605,21 @@ Deferred to the end: the benchmark-comparison tool.
   And so is another deprecated type that an attribute of a deprecated one names, where both have one name
   (`from = "v1::Config"`, on a deprecated `Config`), which nothing reports: `derived_everywhere` tells the type
   by its name alone, which a derive cannot resolve.
+- **A release of `arbordb` takes the derive made for it, and no other.**
+  The code of the derive names hidden items of `arbordb` (`AData::SCALAR`, `FieldNames`, `NodeEncoder`),
+  which change from one release to the next, with no change of the public API:
+  with the derive of another release, a project fails to compile, on code that its author never wrote,
+  or compiles, and fails when it runs: under the derive 1.0, whose code never calls `NodeEncoder::begin`,
+  a debug build of `arbordb` 2.1 panics at the first struct that it stores.
+  So the two crates share the version of the workspace, and `arbordb` requires its derive at that version exactly (`=`),
+  twice, both inherited from the workspace: behind the `derive` feature, and under `cfg(any())`, for no target,
+  as serde does, so that a project that depends on the derive directly, the feature off, gets the same one.
+  A release raises two numbers in the root `Cargo.toml`, the version and the one required of the derive:
+  Cargo builds nothing where they differ, and `tests/releases.rs` refuses a requirement that is not exact.
+  `arbordb` 1.0.0, published with `^1.0`, would take any later derive 1.x: the release that follows it is 2.1.0,
+  and no derive 1.x is ever to be published.
+  Left alone: a project that depends on both directly, against the docs of the derive,
+  and requires two majors that do not go together, as `arbordb` 2 with the derive 1.0.
 - **`AData::store` takes the place of what it finds, but a struct writes into it.**
   A scalar, `None` and an enum replace the vnode at their path, and so do a list and a map:
   `ensure_container` keeps a container of their kind, with what it holds,

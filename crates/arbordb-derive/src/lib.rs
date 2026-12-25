@@ -2,6 +2,9 @@
 //!
 //! Do not depend on this crate directly; it is re-exported by `arbordb` behind
 //! the `derive` feature. Generated code is fully `::arbordb::`-qualified.
+//!
+//! That code names hidden items of `arbordb`, which change from one release to the next:
+//! each release of `arbordb` requires this crate at its own version, and at no other.
 
 mod accessors;
 mod allowed_lints;
