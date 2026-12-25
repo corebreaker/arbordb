@@ -189,7 +189,7 @@ mod tests {
 
     use redb::{Database, backends::InMemoryBackend};
     use smol_str::SmolStr;
-    use std::collections::BTreeMap;
+    use std::{assert_matches, collections::BTreeMap};
 
     fn lit(name: &str) -> PatternSeg {
         PatternSeg::Lit(name.to_string())
@@ -306,12 +306,12 @@ mod tests {
         let root = BTreeMap::from([(SmolStr::from("a"), AKey::ROOT), (SmolStr::from("b"), AKey::ROOT)]);
         let mut entry = dir_entry(&encode_dir(&root));
         data.insert(u128::from(AKey::ROOT), entry.as_slice()).unwrap();
-        assert!(matches!(entities(&data), Err(AdbError::Corrupt(_))));
+        assert_matches!(entities(&data), Err(AdbError::Corrupt(_)));
 
         // The last byte is that of the name `b`.
         *entry.last_mut().unwrap() = 0xFF;
         data.insert(u128::from(AKey::ROOT), entry.as_slice()).unwrap();
-        assert!(matches!(entities(&data), Err(AdbError::Corrupt(_))));
+        assert_matches!(entities(&data), Err(AdbError::Corrupt(_)));
     }
 
     #[test]

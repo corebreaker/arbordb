@@ -16,6 +16,7 @@ use crate::{
 /// Implemented automatically by `#[derive(AData)]`. Scalars implement it too (as a
 /// single leaf), so decomposition is uniform: every field is stored and loaded
 /// through this same trait, at a [`VPath`] relative to the value's root.
+/// So does the never type, `!`, which has no value: it stands for what cannot be, as an argument of a generic type.
 pub trait AData: Sized {
     /// Write accessor produced by `WriteTxn::fetch_mut` (an `ArborXxxMut` or
     /// [`LeafMut`](super::LeafMut)).

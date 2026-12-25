@@ -12,7 +12,7 @@ use arbordb::{
     Value,
 };
 
-use std::path::PathBuf;
+use std::{assert_matches, path::PathBuf};
 
 fn leaf(n: i64) -> Value {
     Value::Leaf(Scalar::I64(n))
@@ -94,14 +94,14 @@ fn open_with_authentication_accepts_master_and_rejects_bad_credentials() {
     }
 
     // A wrong password and an unknown user are indistinguishable failures.
-    assert!(matches!(
-        ArborDb::open_with_authentication(&path, "master", "nope"),
+    assert_matches!(
+        ArborDb::open_with_authentication(&path, "master", "nope").map(drop),
         Err(AdbError::AuthenticationFailed)
-    ));
-    assert!(matches!(
-        ArborDb::open_with_authentication(&path, "ghost", "pw"),
+    );
+    assert_matches!(
+        ArborDb::open_with_authentication(&path, "ghost", "pw").map(drop),
         Err(AdbError::AuthenticationFailed)
-    ));
+    );
 }
 
 #[test]
@@ -127,10 +127,10 @@ fn a_configured_builder_opens_with_authentication() {
         assert_eq!(r.load_value("x").unwrap(), Some(leaf(7)));
     }
 
-    assert!(matches!(
-        builder.open_with_authentication(&path, "master", "nope"),
+    assert_matches!(
+        builder.open_with_authentication(&path, "master", "nope").map(drop),
         Err(AdbError::AuthenticationFailed)
-    ));
+    );
 }
 
 #[test]
@@ -138,10 +138,10 @@ fn with_authentication_on_an_unprotected_database_reports_no_permissions() {
     let (_dir, path) = tmp_db();
     let db = ArborDb::create(&path).unwrap();
 
-    assert!(matches!(
-        db.with_authentication("master", "pw"),
+    assert_matches!(
+        db.with_authentication("master", "pw").map(drop),
         Err(AdbError::NoPermissions)
-    ));
+    );
 }
 
 #[test]
@@ -150,7 +150,7 @@ fn guest_cannot_change_a_password() {
     ArborDb::create(&path).unwrap().change_password("pw").unwrap();
 
     let guest = ArborDb::open(&path).unwrap();
-    assert!(matches!(guest.change_password("x"), Err(AdbError::PermissionDenied(_))));
+    assert_matches!(guest.change_password("x").map(drop), Err(AdbError::PermissionDenied(_)));
 }
 
 #[test]
@@ -165,10 +165,10 @@ fn a_user_changes_their_own_password() {
         .unwrap();
 
     // The old password no longer works; the new one does.
-    assert!(matches!(
-        ArborDb::open_with_authentication(&path, "master", "old"),
+    assert_matches!(
+        ArborDb::open_with_authentication(&path, "master", "old").map(drop),
         Err(AdbError::AuthenticationFailed)
-    ));
+    );
     assert_eq!(
         ArborDb::open_with_authentication(&path, "master", "new")
             .unwrap()
@@ -194,7 +194,7 @@ fn guest_cannot_write_but_master_can() {
     {
         let guest = ArborDb::open(&path).unwrap();
         let t = guest.open_table("data").unwrap();
-        assert!(matches!(t.write(), Err(AdbError::PermissionDenied(_))));
+        assert_matches!(t.write().map(drop), Err(AdbError::PermissionDenied(_)));
     }
 
     // The re-authenticated master may overwrite.
@@ -268,10 +268,7 @@ fn owner_may_write_but_another_user_only_reads() {
         assert_eq!(t.read().unwrap().load_value("shared").unwrap(), Some(leaf(1)));
 
         let w = t.write().unwrap();
-        assert!(matches!(
-            w.store_value("shared", &leaf(2)),
-            Err(AdbError::PermissionDenied(_))
-        ));
+        assert_matches!(w.store_value("shared", &leaf(2)), Err(AdbError::PermissionDenied(_)));
     }
 
     // Alice, the owner, may overwrite it.
@@ -418,10 +415,7 @@ fn chown_transfers_ownership() {
         let alice = ArborDb::open_with_authentication(&path, "alice", "a").unwrap();
         let t = alice.open_table("data").unwrap();
         let w = t.write().unwrap();
-        assert!(matches!(
-            w.store_value("f", &leaf(3)),
-            Err(AdbError::PermissionDenied(_))
-        ));
+        assert_matches!(w.store_value("f", &leaf(3)), Err(AdbError::PermissionDenied(_)));
     }
 }
 
@@ -478,7 +472,7 @@ fn an_edit_then_chmod_in_one_transaction_seals_the_edited_bytes() {
         let t = bob.open_table("data").unwrap();
         let r = t.read().unwrap();
 
-        assert!(matches!(r.load::<i64>("f"), Err(AdbError::PermissionDenied(_))));
+        assert_matches!(r.load::<i64>("f"), Err(AdbError::PermissionDenied(_)));
     }
 }
 
@@ -517,7 +511,7 @@ fn add_and_del_group_manage_a_nodes_groups() {
     {
         let bob = ArborDb::open_with_authentication(&path, "bob", "b").unwrap();
         let w = bob.open_table("data").unwrap().write().unwrap();
-        assert!(matches!(w.add_group("f", "staff"), Err(AdbError::PermissionDenied(_))));
+        assert_matches!(w.add_group("f", "staff"), Err(AdbError::PermissionDenied(_)));
     }
 
     // Alice removes the group again; the a-node belongs to nothing afterwards.
@@ -555,7 +549,7 @@ fn deleting_needs_the_delete_grade_not_merely_modify() {
         let t = alice.open_table("data").unwrap();
         let w = t.write().unwrap();
         w.store_value("f", &leaf(2)).unwrap();
-        assert!(matches!(w.rm("f"), Err(AdbError::PermissionDenied(_))));
+        assert_matches!(w.rm("f"), Err(AdbError::PermissionDenied(_)));
         w.commit().unwrap();
     }
 
@@ -604,10 +598,10 @@ fn set_acl_restricts_access_and_get_acl_reflects_it() {
     {
         let guest = ArborDb::open(&path).unwrap();
         let t = guest.open_table("data").unwrap();
-        assert!(matches!(
+        assert_matches!(
             t.read().unwrap().load_value("secret"),
             Err(AdbError::PermissionDenied(_))
-        ));
+        );
     }
 }
 
@@ -632,8 +626,8 @@ fn kind_and_exists_enforce_access_on_the_target_a_node() {
         let guest = ArborDb::open(&path).unwrap();
         let r = guest.open_table("data").unwrap().read().unwrap();
 
-        assert!(matches!(r.kind("secret"), Err(AdbError::PermissionDenied(_))));
-        assert!(matches!(r.exists("secret"), Err(AdbError::PermissionDenied(_))));
+        assert_matches!(r.kind("secret"), Err(AdbError::PermissionDenied(_)));
+        assert_matches!(r.exists("secret"), Err(AdbError::PermissionDenied(_)));
 
         // A path that genuinely does not exist still reports absence, not a denial.
         assert_eq!(r.kind("ghost").unwrap(), None);
@@ -685,7 +679,7 @@ fn kind_verifies_the_target_a_nodes_integrity() {
     let master = ArborDb::open_with_authentication(&path, "master", "pw").unwrap();
     let t = master.open_table("docs").unwrap();
     let r = t.read().unwrap();
-    assert!(matches!(r.kind("note"), Err(AdbError::Tampered(_))));
+    assert_matches!(r.kind("note"), Err(AdbError::Tampered(_)));
 }
 
 #[test]
@@ -723,14 +717,8 @@ fn removing_a_user_deletes_the_values_it_owns() {
     // The built-in users cannot be removed.
     {
         let master = ArborDb::open_with_authentication(&path, "master", "m").unwrap();
-        assert!(matches!(
-            master.remove_user("master"),
-            Err(AdbError::PermissionDenied(_))
-        ));
-        assert!(matches!(
-            master.remove_user("guest"),
-            Err(AdbError::PermissionDenied(_))
-        ));
+        assert_matches!(master.remove_user("master"), Err(AdbError::PermissionDenied(_)));
+        assert_matches!(master.remove_user("guest"), Err(AdbError::PermissionDenied(_)));
     }
 }
 
@@ -770,14 +758,8 @@ fn removing_a_group_unassigns_it_and_clears_it_from_acls() {
     // The built-in groups cannot be removed.
     {
         let master = ArborDb::open_with_authentication(&path, "master", "m").unwrap();
-        assert!(matches!(
-            master.remove_group("master"),
-            Err(AdbError::PermissionDenied(_))
-        ));
-        assert!(matches!(
-            master.remove_group("super"),
-            Err(AdbError::PermissionDenied(_))
-        ));
+        assert_matches!(master.remove_group("master"), Err(AdbError::PermissionDenied(_)));
+        assert_matches!(master.remove_group("super"), Err(AdbError::PermissionDenied(_)));
     }
 }
 
@@ -798,30 +780,18 @@ fn admin_manages_users_and_groups() {
         assert_eq!(db.group_members("alice").unwrap(), vec!["alice"]);
 
         // The frozen guest cannot be put in any group, even by the master.
-        assert!(matches!(
-            db.assign_user_to_group("guest", "alice"),
-            Err(AdbError::Frozen(_))
-        ));
+        assert_matches!(db.assign_user_to_group("guest", "alice"), Err(AdbError::Frozen(_)));
 
         // Built-in users and groups cannot be renamed.
-        assert!(matches!(
-            db.rename_user("master", "boss"),
-            Err(AdbError::PermissionDenied(_))
-        ));
-        assert!(matches!(
-            db.rename_group("super", "sudo"),
-            Err(AdbError::PermissionDenied(_))
-        ));
+        assert_matches!(db.rename_user("master", "boss"), Err(AdbError::PermissionDenied(_)));
+        assert_matches!(db.rename_group("super", "sudo"), Err(AdbError::PermissionDenied(_)));
     }
 
     // An ordinary user may neither administer nor list.
     {
         let alice = ArborDb::open_with_authentication(&path, "alice", "a").unwrap();
-        assert!(matches!(
-            alice.add_user("carol", "c", false),
-            Err(AdbError::PermissionDenied(_))
-        ));
-        assert!(matches!(alice.list_users(), Err(AdbError::PermissionDenied(_))));
+        assert_matches!(alice.add_user("carol", "c", false), Err(AdbError::PermissionDenied(_)));
+        assert_matches!(alice.list_users(), Err(AdbError::PermissionDenied(_)));
     }
 }
 
@@ -848,10 +818,10 @@ fn tampering_with_the_permission_store_is_detected() {
     }
 
     // Authentication unlocks K, then fails the control-plane integrity check.
-    assert!(matches!(
-        ArborDb::open_with_authentication(&path, "master", "pw"),
+    assert_matches!(
+        ArborDb::open_with_authentication(&path, "master", "pw").map(drop),
         Err(AdbError::Tampered(_))
-    ));
+    );
 }
 
 #[test]
@@ -899,7 +869,7 @@ fn tampering_with_a_value_is_detected() {
     let master = ArborDb::open_with_authentication(&path, "master", "pw").unwrap();
     let t = master.open_table("docs").unwrap();
     let r = t.read().unwrap();
-    assert!(matches!(r.load_value("note"), Err(AdbError::Tampered(_))));
+    assert_matches!(r.load_value("note"), Err(AdbError::Tampered(_)));
 }
 
 #[test]
@@ -946,7 +916,7 @@ fn a_writer_cannot_launder_a_tampered_value() {
     let master = ArborDb::open_with_authentication(&path, "master", "pw").unwrap();
     let t = master.open_table("docs").unwrap();
     let w = t.write().unwrap();
-    assert!(matches!(w.cp("note", "copy"), Err(AdbError::Tampered(_))));
+    assert_matches!(w.cp("note", "copy"), Err(AdbError::Tampered(_)));
 }
 
 #[test]
@@ -967,10 +937,10 @@ fn public_key_bytes_and_file_round_trip() {
     assert_eq!(PublicKey::from_bytes(key.into_bytes()), key);
 
     // A database with no permission system has no public key.
-    assert!(matches!(
+    assert_matches!(
         ArborDb::create_in_memory().unwrap().pubkey(),
         Err(AdbError::NoPermissions)
-    ));
+    );
 }
 
 #[test]
@@ -981,10 +951,10 @@ fn public_key_round_trips_as_avalue_and_adata() {
     // AValue: to_scalar / from_scalar.
     assert_eq!(key.to_scalar(), Scalar::Bytes(key.as_bytes().to_vec()));
     assert_eq!(PublicKey::from_scalar(&key.to_scalar()).unwrap(), key);
-    assert!(matches!(
+    assert_matches!(
         PublicKey::from_scalar(&Scalar::I64(1)),
         Err(AdbError::TypeMismatch { .. })
-    ));
+    );
 
     // AData: store then load it as a stored value (master bypasses ACLs).
     let t = db.open_table("keys").unwrap();
@@ -1043,22 +1013,20 @@ fn pinning_a_trusted_public_key_drives_guest_verification() {
 
         let guest = ArborDb::open(&path).unwrap().with_pubkey(other).unwrap();
         let t = guest.open_table("data").unwrap();
-        assert!(matches!(
-            t.read().unwrap().load_value("docs/readme"),
-            Err(AdbError::Tampered(_))
-        ));
+        assert_matches!(t.read().unwrap().load_value("docs/readme"), Err(AdbError::Tampered(_)));
     }
 
     // Pinning is a guest operation: an authenticated user already verifies through
     // its own key, and an unprotected database has no signatures to check.
-    assert!(matches!(
+    assert_matches!(
         ArborDb::open_with_authentication(&path, "master", "pw")
             .unwrap()
-            .with_pubkey(genuine),
+            .with_pubkey(genuine)
+            .map(drop),
         Err(AdbError::PermissionDenied(_))
-    ));
-    assert!(matches!(
-        ArborDb::create_in_memory().unwrap().with_pubkey(genuine),
+    );
+    assert_matches!(
+        ArborDb::create_in_memory().unwrap().with_pubkey(genuine).map(drop),
         Err(AdbError::NoPermissions)
-    ));
+    );
 }

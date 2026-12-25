@@ -186,6 +186,8 @@ mod tests {
         error::AdbError,
     };
 
+    use std::assert_matches;
+
     /// Builds an inode blob of `[count:u8]` then `[tag:u8][len-prefixed body]` sections.
     fn blob(sections: &[(u8, &[u8])]) -> Vec<u8> {
         let mut out = vec![sections.len() as u8];
@@ -225,7 +227,7 @@ mod tests {
         for bytes in flipped(&inode.encode()) {
             let read = Inode::decode(&bytes).map(drop);
 
-            assert!(matches!(read, Ok(()) | Err(AdbError::Corrupt(_))), "{read:?}");
+            assert_matches!(read, Ok(()) | Err(AdbError::Corrupt(_)));
         }
     }
 

@@ -8,9 +8,11 @@
 //! seconds count, a rational as `num/den`.
 
 use super::{base64, string::quote};
-use crate::data::Scalar;
+use crate::{
+    data::Scalar,
+    time::{instant_text, seconds_text, time_text},
+};
 
-use chrono::TimeDelta;
 use std::fmt::{Display, Write};
 
 /// Appends `scalar`'s rendering to `out`.
@@ -42,9 +44,9 @@ pub(super) fn write_scalar(out: &mut String, scalar: &Scalar) {
         Scalar::Uuid(v) => quote(out, &v.to_string()),
 
         Scalar::Date(v) => quote(out, &v.to_string()),
-        Scalar::Time(v) => quote(out, &v.to_string()),
-        Scalar::DateTime(v) => quote(out, &v.to_rfc3339()),
-        Scalar::Duration(v) => out.push_str(&duration_seconds(*v)),
+        Scalar::Time(v) => quote(out, &time_text(*v)),
+        Scalar::DateTime(v) => quote(out, &instant_text(*v)),
+        Scalar::Duration(v) => out.push_str(&seconds_text(*v)),
 
         #[cfg(feature = "bigint-as-scalar")]
         Scalar::BigInt(v) => number(out, v),
@@ -60,27 +62,6 @@ pub(super) fn write_scalar(out: &mut String, scalar: &Scalar) {
 /// Appends a value's `Display` form, without an intermediate `String`.
 fn number(out: &mut String, value: impl Display) {
     let _ = write!(out, "{value}");
-}
-
-/// Renders a duration as a decimal number of seconds, keeping a sub-second part
-/// only when present (so a whole-second duration stays an integer).
-fn duration_seconds(d: TimeDelta) -> String {
-    let secs = d.num_seconds();
-    let nanos = d.subsec_nanos();
-
-    if nanos == 0 {
-        return secs.to_string();
-    }
-
-    // `num_seconds` truncates toward zero and `subsec_nanos` carries the matching
-    // sign, so a single leading '-' (even when the whole-seconds part is zero)
-    // reconstructs the value. `TimeDelta` normalises a delta so the two parts never
-    // disagree in sign (`nanos` is zero or shares `secs`' sign), hence testing
-    // either being negative is enough to detect a negative duration.
-    let sign = if secs < 0 || nanos < 0 { "-" } else { "" };
-    let fraction = format!("{:09}", nanos.unsigned_abs());
-
-    format!("{sign}{}.{}", secs.unsigned_abs(), fraction.trim_end_matches('0'))
 }
 
 /// A finite big float renders as its decimal literal; the special values (NaN,
@@ -99,7 +80,12 @@ fn write_big_float(out: &mut String, v: &num_bigfloat::BigFloat) {
 mod tests {
     use super::*;
 
-    use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+    use jiff::{
+        civil::{date, time},
+        SignedDuration,
+        Timestamp,
+    };
+
     use uuid::Uuid;
 
     fn render(scalar: Scalar) -> String {
@@ -164,28 +150,20 @@ mod tests {
 
     #[test]
     fn temporal_scalars_are_iso_text() {
-        let date = NaiveDate::from_ymd_opt(2026, 6, 28).unwrap();
-        assert_eq!(render(Scalar::Date(date)), "\"2026-06-28\"");
-        assert_eq!(
-            render(Scalar::Time(NaiveTime::from_hms_opt(23, 59, 9).unwrap())),
-            "\"23:59:09\""
-        );
+        assert_eq!(render(Scalar::Date(date(2026, 6, 28))), "\"2026-06-28\"");
+        assert_eq!(render(Scalar::Time(time(23, 59, 9, 0))), "\"23:59:09\"");
+        assert_eq!(render(Scalar::Time(time(23, 59, 9, 500_000_000))), "\"23:59:09.500\"");
 
-        let dt: DateTime<Utc> = NaiveDateTime::new(date, NaiveTime::from_hms_opt(12, 0, 0).unwrap()).and_utc();
-        assert_eq!(render(Scalar::DateTime(dt)), "\"2026-06-28T12:00:00+00:00\"");
+        let noon = Timestamp::constant(1_782_648_000, 0);
+        assert_eq!(render(Scalar::DateTime(noon)), "\"2026-06-28T12:00:00+00:00\"");
     }
 
     #[test]
     fn duration_is_decimal_seconds() {
-        assert_eq!(render(Scalar::Duration(TimeDelta::seconds(90))), "90");
-        assert_eq!(render(Scalar::Duration(TimeDelta::milliseconds(1500))), "1.5");
-        assert_eq!(render(Scalar::Duration(TimeDelta::milliseconds(-500))), "-0.5");
-        assert_eq!(
-            render(Scalar::Duration(
-                TimeDelta::seconds(-90) + TimeDelta::milliseconds(-500)
-            )),
-            "-90.5"
-        );
+        assert_eq!(render(Scalar::Duration(SignedDuration::from_secs(90))), "90");
+        assert_eq!(render(Scalar::Duration(SignedDuration::from_millis(1500))), "1.5");
+        assert_eq!(render(Scalar::Duration(SignedDuration::from_millis(-500))), "-0.5");
+        assert_eq!(render(Scalar::Duration(SignedDuration::from_millis(-90_500))), "-90.5");
     }
 
     #[cfg(feature = "bigint-as-scalar")]

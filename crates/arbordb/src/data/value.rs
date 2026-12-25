@@ -14,7 +14,12 @@ use crate::{
     AKey,
 };
 
-use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
+use jiff::{
+    civil::{Date, Time},
+    SignedDuration,
+    Timestamp,
+};
+
 use uuid::Uuid;
 
 /// A Rust type that maps to and from a single persisted [`Scalar`] (leaf) value.
@@ -97,10 +102,10 @@ scalar_value!(f64, F64, "f64");
 scalar_value!(String, Str, "str");
 scalar_value!(Vec<u8>, Bytes, "bytes");
 scalar_value!(Uuid, Uuid, "uuid");
-scalar_value!(NaiveDate, Date, "date");
-scalar_value!(NaiveTime, Time, "time");
-scalar_value!(DateTime<Utc>, DateTime, "datetime");
-scalar_value!(TimeDelta, Duration, "duration");
+scalar_value!(Date, Date, "date");
+scalar_value!(Time, Time, "time");
+scalar_value!(Timestamp, DateTime, "datetime");
+scalar_value!(SignedDuration, Duration, "duration");
 
 #[cfg(feature = "bigint-as-scalar")]
 scalar_value!(num_bigint::BigInt, BigInt, "bigint");
@@ -233,10 +238,10 @@ scalar_adata!(usize);
 scalar_adata!(isize);
 scalar_adata!(String);
 scalar_adata!(Uuid);
-scalar_adata!(NaiveDate);
-scalar_adata!(NaiveTime);
-scalar_adata!(DateTime<Utc>);
-scalar_adata!(TimeDelta);
+scalar_adata!(Date);
+scalar_adata!(Time);
+scalar_adata!(Timestamp);
+scalar_adata!(SignedDuration);
 
 // When a big-number type is BOTH a native `Scalar` and an as-data type, it stores
 // as its native leaf. The as-data-only path (`Bytes` leaf) lives in `bignum`.
@@ -253,6 +258,8 @@ scalar_adata!(super::rational::BigRational);
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     #[test]
     fn scalar_is_its_own_avalue() {
         let scalar = Scalar::I32(5);
@@ -265,17 +272,11 @@ mod tests {
     fn platform_widths_normalise_to_fixed_widths() {
         assert_eq!(7usize.to_scalar(), Scalar::U64(7));
         assert_eq!(usize::from_scalar(&Scalar::U64(7)).unwrap(), 7);
-        assert!(matches!(
-            usize::from_scalar(&Scalar::I32(1)),
-            Err(AdbError::TypeMismatch { .. })
-        ));
+        assert_matches!(usize::from_scalar(&Scalar::I32(1)), Err(AdbError::TypeMismatch { .. }));
 
         assert_eq!((-7isize).to_scalar(), Scalar::I64(-7));
         assert_eq!(isize::from_scalar(&Scalar::I64(-7)).unwrap(), -7);
-        assert!(matches!(
-            isize::from_scalar(&Scalar::U8(1)),
-            Err(AdbError::TypeMismatch { .. })
-        ));
+        assert_matches!(isize::from_scalar(&Scalar::U8(1)), Err(AdbError::TypeMismatch { .. }));
     }
 
     #[test]
@@ -290,10 +291,10 @@ mod tests {
             key
         );
         assert_eq!(AKey::from_scalar(&Scalar::U128(0x1234)).unwrap(), key);
-        assert!(matches!(
+        assert_matches!(
             AKey::from_scalar(&Scalar::Bool(true)),
             Err(AdbError::TypeMismatch { .. })
-        ));
+        );
     }
 
     #[test]
@@ -343,13 +344,13 @@ mod tests {
 
     #[test]
     fn a_scalar_value_rejects_a_mismatched_scalar() {
-        assert!(matches!(
+        assert_matches!(
             i64::from_scalar(&Scalar::Bool(true)),
             Err(AdbError::TypeMismatch {
                 expected: "i64",
                 ..
             })
-        ));
+        );
     }
 
     #[test]

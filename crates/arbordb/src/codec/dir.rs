@@ -98,6 +98,8 @@ mod tests {
     use super::*;
     use crate::{codec::flipped, error::AdbError};
 
+    use std::assert_matches;
+
     fn dir(pairs: &[(&str, u128)]) -> BTreeMap<SmolStr, AKey> {
         pairs.iter().map(|(n, k)| (SmolStr::from(*n), AKey::from(*k))).collect()
     }
@@ -144,7 +146,7 @@ mod tests {
             let mut blob = sound.clone();
             blob[..4].copy_from_slice(&count.to_be_bytes());
 
-            assert!(matches!(ArchivedDir::new(&blob), Err(AdbError::Corrupt(_))), "{count}");
+            assert_matches!(ArchivedDir::new(&blob).map(drop), Err(AdbError::Corrupt(_)), "{count}");
         }
     }
 
@@ -162,7 +164,7 @@ mod tests {
         }
 
         let shared = children(&blob);
-        assert!(matches!(shared, Err(AdbError::Corrupt(_))), "{shared:?}");
+        assert_matches!(shared, Err(AdbError::Corrupt(_)));
     }
 
     #[test]
@@ -175,10 +177,7 @@ mod tests {
                 view.entries().map(|children| children.len())
             });
 
-            assert!(
-                matches!(children, Ok(0..=2) | Err(AdbError::Corrupt(_))),
-                "{children:?}"
-            );
+            assert_matches!(children, Ok(0..=2) | Err(AdbError::Corrupt(_)));
         }
     }
 }

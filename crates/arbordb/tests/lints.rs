@@ -494,6 +494,29 @@ mod uninhabited {
         Id(i64),
     }
 
+    #[derive(AData, Debug, PartialEq)]
+    pub struct NeverRecord {
+        pub never: !,
+        pub id:    i64,
+    }
+
+    #[derive(AData, Debug, PartialEq)]
+    pub enum NeverChoice {
+        Newtype(!),
+        Pair(!, i64),
+        Named { never: !, id: i64 },
+        Id(i64),
+    }
+
+    #[derive(AData, Debug, PartialEq)]
+    #[arbor(untagged)]
+    pub enum NeverBare {
+        Newtype(!),
+        Pair(!, i64),
+        Named { never: !, id: i64 },
+        Id(i64),
+    }
+
     /// A user, whose name has a default that never returns.
     #[derive(AData, Debug, PartialEq)]
     pub struct User {
@@ -509,16 +532,19 @@ fn required() -> ! {
 
 #[test]
 fn the_code_that_no_value_reaches_is_not_reported() {
-    use uninhabited::{Bare, Choice, Record, User};
+    use uninhabited::{Bare, Choice, NeverBare, NeverChoice, NeverRecord, Record, User};
 
     table_of(&Choice::Id(1));
     table_of(&Bare::Id(1));
+    table_of(&NeverChoice::Id(1));
+    table_of(&NeverBare::Id(1));
 
     let table = table_of(&User {
         name: String::from("ann"),
     });
 
     assert!(table.read().unwrap().load::<Record>("v").is_err());
+    assert!(table.read().unwrap().load::<NeverRecord>("v").is_err());
 }
 
 #[test]

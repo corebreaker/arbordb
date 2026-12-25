@@ -60,14 +60,9 @@ pub(crate) fn seal_all(key: &[u8], signer: &Signer, table: &str, batch: &[Sealab
         sig: integrity::sign_value(signer, table, item.akey, item.entry, &item.acl),
     };
 
-    #[cfg(feature = "parallel")]
-    {
-        crate::parallel::map(batch, SEALS_PER_THREAD, seal)
-    }
-
-    #[cfg(not(feature = "parallel"))]
-    {
-        batch.iter().map(seal).collect()
+    cfg_select! {
+        feature = "parallel" => crate::parallel::map(batch, SEALS_PER_THREAD, seal),
+        _ => batch.iter().map(seal).collect(),
     }
 }
 

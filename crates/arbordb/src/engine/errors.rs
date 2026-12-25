@@ -31,6 +31,8 @@ from_engine_error!(
 mod tests {
     use crate::{error::AdbError, ArborDb};
 
+    use std::assert_matches;
+
     #[test]
     fn an_engine_failure_surfaces_as_an_opaque_engine_error() {
         let dir = tempfile::tempdir().unwrap();
@@ -38,6 +40,6 @@ mod tests {
         // No database file there: the engine's own error comes out wrapped.
         let opened = ArborDb::open(dir.path().join("missing.redb"));
 
-        assert!(matches!(opened, Err(AdbError::Engine(_))));
+        assert_matches!(opened.map(drop), Err(AdbError::Engine(_)));
     }
 }

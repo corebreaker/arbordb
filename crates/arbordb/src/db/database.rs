@@ -82,6 +82,12 @@ impl ArborDb {
     }
 
     /// Creates a database kept entirely in memory (useful for tests).
+    ///
+    /// Nothing of it outlives the process, yet each commit writes down what the engine would need after a crash,
+    /// unless it is made with [`Durability::None`](crate::Durability::None):
+    /// a small write is then about three times faster.
+    /// A process that makes millions of such commits should still make a durable one from time to time,
+    /// for the reason that the docs of that level give.
     pub fn create_in_memory() -> AdbResult<Self> {
         Self::builder().create_in_memory()
     }
@@ -93,14 +99,9 @@ impl ArborDb {
     /// opened by a binary built with the `permissions` feature. Always `false` on a
     /// build without that feature.
     pub fn is_protected(&self) -> AdbResult<bool> {
-        #[cfg(feature = "permissions")]
-        {
-            perm::store::is_protected(self.inner.db())
-        }
-
-        #[cfg(not(feature = "permissions"))]
-        {
-            Ok(false)
+        cfg_select! {
+            feature = "permissions" => perm::store::is_protected(self.inner.db()),
+            _ => Ok(false),
         }
     }
 
@@ -640,15 +641,17 @@ mod tests {
     use super::*;
     use crate::{data::Scalar, AdbError, Value};
 
+    use std::assert_matches;
+
     #[test]
     fn open_table_rejects_empty_and_reserved_names() {
         let db = ArborDb::create_in_memory().unwrap();
 
         // The empty name and any `$`-prefixed name are rejected; a plain name is fine.
-        assert!(matches!(db.open_table(""), Err(AdbError::InvalidTableName(_))));
-        assert!(matches!(db.open_table("$metadata"), Err(AdbError::InvalidTableName(_))));
-        assert!(matches!(db.open_table("$inodes"), Err(AdbError::InvalidTableName(_))));
-        assert!(matches!(db.open_table("$anything"), Err(AdbError::InvalidTableName(_))));
+        assert_matches!(db.open_table("").map(drop), Err(AdbError::InvalidTableName(_)));
+        assert_matches!(db.open_table("$metadata").map(drop), Err(AdbError::InvalidTableName(_)));
+        assert_matches!(db.open_table("$inodes").map(drop), Err(AdbError::InvalidTableName(_)));
+        assert_matches!(db.open_table("$anything").map(drop), Err(AdbError::InvalidTableName(_)));
         assert!(db.open_table("users").is_ok());
     }
 
@@ -701,6 +704,6 @@ mod tests {
         assert!(db.inner.drain_access_log().is_empty());
 
         let refused = table.write();
-        assert!(matches!(refused, Err(AdbError::PermissionDenied(_))));
+        assert_matches!(refused.map(drop), Err(AdbError::PermissionDenied(_)));
     }
 }

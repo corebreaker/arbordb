@@ -14,7 +14,13 @@
 //! [`Str`](Scalar::Str). Width-preserving self-describing formats (CBOR, MessagePack)
 //! keep the exact integer width.
 
-use crate::{codec::capacity, data::Scalar, value::Value};
+use crate::{
+    codec::capacity,
+    data::Scalar,
+    time::{duration_text, instant_text, time_text},
+    value::Value,
+};
+
 use serde::{
     de::{self, MapAccess, SeqAccess, Visitor},
     Deserialize,
@@ -49,9 +55,9 @@ impl Serialize for Scalar {
             // string form (and come back as `Str` — see the module docs).
             Scalar::Uuid(v) => serializer.serialize_str(&v.to_string()),
             Scalar::Date(v) => serializer.serialize_str(&v.to_string()),
-            Scalar::Time(v) => serializer.serialize_str(&v.to_string()),
-            Scalar::DateTime(v) => serializer.serialize_str(&v.to_rfc3339()),
-            Scalar::Duration(v) => serializer.serialize_str(&v.to_string()),
+            Scalar::Time(v) => serializer.serialize_str(&time_text(*v)),
+            Scalar::DateTime(v) => serializer.serialize_str(&instant_text(*v)),
+            Scalar::Duration(v) => serializer.serialize_str(&duration_text(*v)),
 
             #[cfg(feature = "bigint-as-scalar")]
             Scalar::BigInt(v) => serializer.serialize_str(&v.to_string()),
@@ -258,23 +264,20 @@ mod tests {
     #[test]
     fn non_serde_scalars_serialize_as_their_string_form() {
         let cases = [
-            Scalar::Uuid(uuid::Uuid::nil()),
-            Scalar::Date(chrono::NaiveDate::from_ymd_opt(2026, 6, 21).unwrap()),
-            Scalar::Time(chrono::NaiveTime::from_hms_opt(1, 2, 3).unwrap()),
-            Scalar::DateTime(
-                chrono::NaiveDate::from_ymd_opt(1970, 1, 1)
-                    .unwrap()
-                    .and_hms_opt(0, 0, 0)
-                    .unwrap()
-                    .and_utc(),
+            (Scalar::Uuid(uuid::Uuid::nil()), "00000000-0000-0000-0000-000000000000"),
+            (Scalar::Date(jiff::civil::date(2026, 6, 21)), "2026-06-21"),
+            (Scalar::Time(jiff::civil::time(1, 2, 3, 250_000_000)), "01:02:03.250"),
+            (
+                Scalar::DateTime(jiff::Timestamp::UNIX_EPOCH),
+                "1970-01-01T00:00:00+00:00",
             ),
-            Scalar::Duration(chrono::TimeDelta::seconds(5)),
+            (Scalar::Duration(jiff::SignedDuration::from_millis(-90_500)), "-PT90.5S"),
         ];
 
-        for scalar in cases {
+        for (scalar, text) in cases {
             let json = serde_json::to_value(&scalar).unwrap();
 
-            assert!(json.is_string(), "{scalar:?} should serialize as a JSON string");
+            assert_eq!(json, serde_json::Value::String(String::from(text)), "{scalar:?}");
         }
     }
 

@@ -92,7 +92,6 @@ pub mod index;
 pub mod path;
 pub mod txn;
 
-/// Public access-control types (`Rights`, `AclClass`) for the `permissions` feature.
 #[cfg(feature = "permissions")]
 pub mod acl;
 

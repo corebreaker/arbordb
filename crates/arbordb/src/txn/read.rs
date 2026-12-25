@@ -23,7 +23,7 @@ use crate::{
     AKey,
 };
 
-use redb::{ReadOnlyTable, ReadTransaction, TableError};
+use redb::{ReadOnlyTable, ReadTransaction, ReadableTable, TableError};
 use std::sync::{Arc, OnceLock};
 
 #[cfg(any(feature = "permissions", feature = "entry-timestamps"))]
@@ -238,7 +238,11 @@ impl ReadTxn {
     /// The entry blob for `akey` in `table`, served from the blob cache or else read
     /// from the engine (see [`read_blob`](Self::read_blob)). `None` if the a-node is
     /// absent.
-    fn blob_at(&self, table: &ReadOnlyTable<u128, EntryBytes>, akey: AKey) -> AdbResult<Option<EntryBlob<'_>>> {
+    fn blob_at<'t>(
+        &'t self,
+        table: &'t ReadOnlyTable<u128, EntryBytes>,
+        akey: AKey,
+    ) -> AdbResult<Option<EntryBlob<'t>>> {
         if let Some(blob) = self.cache.get_blob(self.generation, akey)? {
             return Ok(Some(EntryBlob::shared(blob)));
         }
@@ -251,7 +255,11 @@ impl ReadTxn {
     /// there; any other — a larger one, or any entry once the caches have moved past
     /// this snapshot — is borrowed in place from the engine's page, never copied.
     /// `None` if the a-node is absent.
-    fn read_blob(&self, table: &ReadOnlyTable<u128, EntryBytes>, akey: AKey) -> AdbResult<Option<EntryBlob<'_>>> {
+    fn read_blob<'t>(
+        &'t self,
+        table: &'t ReadOnlyTable<u128, EntryBytes>,
+        akey: AKey,
+    ) -> AdbResult<Option<EntryBlob<'t>>> {
         let Some(page) = table.get(u128::from(akey))? else {
             return Ok(None);
         };
@@ -367,7 +375,7 @@ impl ReadTxn {
                     return Ok(());
                 }
 
-                let acl = acl.map(|acl| acl.encode()).unwrap_or_default();
+                let acl = acl.map_or_default(|acl| acl.encode());
                 let expected = perm::integrity::mac_value(session.key(), &self.table, akey, blob, &acl);
 
                 match mac {
@@ -385,7 +393,7 @@ impl ReadTxn {
             Principal::Guest {
                 pubkey,
             } => {
-                let acl = acl.map(|acl| acl.encode()).unwrap_or_default();
+                let acl = acl.map_or_default(|acl| acl.encode());
 
                 match sig {
                     Some(sig) if perm::integrity::verify_value(pubkey, &self.table, akey, blob, &acl, &sig) => Ok(()),

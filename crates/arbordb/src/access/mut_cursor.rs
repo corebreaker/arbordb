@@ -353,7 +353,7 @@ mod tests {
         ArborDb,
     };
 
-    use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
+    use std::{assert_matches, cell::RefCell, collections::BTreeMap, sync::Arc};
 
     /// The paths each test reads at: on fields, on elements, past the ends, and through a vnode of the wrong kind.
     const PATHS: [&str; 19] = [
@@ -603,7 +603,7 @@ mod tests {
             cursor.put_scalar(&below(129), Scalar::Null),
             cursor.ensure_container(&below(129), true),
         ] {
-            assert!(matches!(refused, Err(AdbError::CannotAccess(_))), "{refused:?}");
+            assert_matches!(refused, Err(AdbError::CannotAccess(_)));
         }
 
         assert_eq!(w.load_value("v").unwrap(), stored);

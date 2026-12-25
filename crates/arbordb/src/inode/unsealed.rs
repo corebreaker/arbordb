@@ -25,7 +25,7 @@ impl UnsealedInode {
 
     /// The encoded ACL both integrity tags bind, empty when the a-node has none.
     pub(crate) fn acl(&self) -> Vec<u8> {
-        self.inode.acl().map(|acl| acl.encode()).unwrap_or_default()
+        self.inode.acl().map_or_default(|acl| acl.encode())
     }
 
     /// The keyed MAC the inode holds, if any: the tag an authenticated reader verifies,

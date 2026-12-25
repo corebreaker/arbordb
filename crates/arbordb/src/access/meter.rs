@@ -89,6 +89,8 @@ mod tests {
         error::AdbError,
     };
 
+    use std::assert_matches;
+
     /// The bytes of a list of `len` elements, each offset of which leads to the same text of a thousand bytes.
     fn list(len: usize) -> Vec<u8> {
         NodeEncoder::blob(|enc| {
@@ -136,6 +138,6 @@ mod tests {
 
         let names = vec!["x".repeat(LEAST)];
         assert_eq!(meter.names(names.clone()), names);
-        assert!(matches!(meter.begin(root), Err(AdbError::Corrupt(_))));
+        assert_matches!(meter.begin(root), Err(AdbError::Corrupt(_)));
     }
 }

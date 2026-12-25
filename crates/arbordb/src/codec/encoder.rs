@@ -187,6 +187,8 @@ mod tests {
     use super::*;
     use crate::{codec::decode, error::AdbError};
 
+    use std::assert_matches;
+
     /// What `emit` writes, in `steps` lists, one in the other.
     fn below(
         steps: u32,
@@ -218,7 +220,7 @@ mod tests {
             assert!(decode(&blob).is_ok());
 
             let refused = NodeEncoder::blob(|enc| below(MAX_DEPTH + 1, enc, vnode));
-            assert!(matches!(refused, Err(AdbError::CannotAccess(_))), "{refused:?}");
+            assert_matches!(refused, Err(AdbError::CannotAccess(_)));
         }
     }
 
@@ -229,7 +231,7 @@ mod tests {
             enc.begin()?;
 
             let failed = enc.child(|enc| below(2, enc, |_| Err(AdbError::Serde(String::from("no value")))));
-            assert!(matches!(failed, Err(AdbError::Serde(_))));
+            assert_matches!(failed, Err(AdbError::Serde(_)));
 
             // The one written in its place goes as deep as it would have without it.
             let child = enc.child(|enc| below(MAX_DEPTH - 1, enc, |enc| enc.leaf(&Scalar::Null)))?;

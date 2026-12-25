@@ -13,7 +13,7 @@ use smol_str::SmolStr;
 const INLINE_SEGMENTS: usize = 2;
 
 /// A path's segment storage: inline up to [`INLINE_SEGMENTS`], heap beyond.
-pub(crate) type Segments = SmallVec<[Segment; INLINE_SEGMENTS]>;
+pub(crate) type Segments = SmallVec<Segment, INLINE_SEGMENTS>;
 
 /// One component of a [`VPath`](super::VPath).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]

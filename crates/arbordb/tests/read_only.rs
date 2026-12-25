@@ -21,6 +21,7 @@ use arbordb::{
 };
 
 use std::{
+    assert_matches,
     collections::BTreeMap,
     fs::{self, OpenOptions, Permissions},
     path::{Path, PathBuf},
@@ -149,10 +150,7 @@ fn writes(db: &ArborDb) -> Vec<(&'static str, AdbResult<()>)> {
 /// Checks that every call of `calls` was refused, as a database opened read-only refuses a write.
 fn assert_refused(calls: Vec<(&'static str, AdbResult<()>)>) {
     for (call, refused) in calls {
-        assert!(
-            matches!(&refused, Err(AdbError::PermissionDenied(message)) if message == READ_ONLY),
-            "{call}: {refused:?}"
-        );
+        assert_matches!(refused, Err(AdbError::PermissionDenied(message)) if message == READ_ONLY, "{call}");
     }
 }
 
@@ -205,7 +203,7 @@ fn create_never_opens_read_only_a_file_that_the_process_may_not_write() {
 
     // `create` fails where `open` opens the database read-only.
     let refused = ArborDb::create(&path).err();
-    assert!(matches!(refused, Some(AdbError::Engine(_))), "{refused:?}");
+    assert_matches!(refused, Some(AdbError::Engine(_)));
     assert!(ArborDb::open(&path).unwrap().is_readonly());
 }
 

@@ -120,6 +120,8 @@ fn read_twice() -> AdbError {
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     #[test]
     fn a_count_fits_the_bytes_that_could_hold_its_entries() {
         let left = [7; 15];
@@ -132,7 +134,7 @@ mod tests {
         for (count, left) in [(4, 15), (1, 3), (u32::MAX, 15)] {
             let refused = room(count, 4, &[7; 15][..left]);
 
-            assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{refused:?}");
+            assert_matches!(refused, Err(AdbError::Corrupt(_)));
         }
     }
 
@@ -153,9 +155,9 @@ mod tests {
         unread.take(0).unwrap();
 
         // Refused whole: the bytes left stay to be read.
-        assert!(matches!(unread.take(7), Err(AdbError::Corrupt(_))));
+        assert_matches!(unread.take(7), Err(AdbError::Corrupt(_)));
         unread.take(6).unwrap();
-        assert!(matches!(unread.take(1), Err(AdbError::Corrupt(_))));
+        assert_matches!(unread.take(1), Err(AdbError::Corrupt(_)));
     }
 
     #[test]
@@ -167,6 +169,6 @@ mod tests {
         // One byte is left, and it takes two.
         unread.spend(2);
         unread.take(0).unwrap();
-        assert!(matches!(unread.take(1), Err(AdbError::Corrupt(_))));
+        assert_matches!(unread.take(1), Err(AdbError::Corrupt(_)));
     }
 }

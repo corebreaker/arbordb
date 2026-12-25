@@ -15,7 +15,7 @@ use arbordb::{
     Value,
 };
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{assert_matches, collections::BTreeMap, path::PathBuf};
 
 fn leaf(n: i64) -> Value {
     Value::Leaf(Scalar::I64(n))
@@ -82,24 +82,18 @@ fn admin_guards_reject_built_ins_frozen_users_and_clashes() {
     master.add_group("staff").unwrap();
 
     // The built-in master user and the built-in groups cannot be renamed.
-    assert!(matches!(
-        master.rename_user("master", "boss"),
-        Err(AdbError::PermissionDenied(_))
-    ));
-    assert!(matches!(
+    assert_matches!(master.rename_user("master", "boss"), Err(AdbError::PermissionDenied(_)));
+    assert_matches!(
         master.rename_group("super", "elite"),
         Err(AdbError::PermissionDenied(_))
-    ));
+    );
 
     // Renaming a group onto an existing name clashes.
     master.add_group("other").unwrap();
     assert!(master.rename_group("staff", "other").is_err());
 
     // The frozen guest user cannot be assigned to any group.
-    assert!(matches!(
-        master.assign_user_to_group("guest", "other"),
-        Err(AdbError::Frozen(_))
-    ));
+    assert_matches!(master.assign_user_to_group("guest", "other"), Err(AdbError::Frozen(_)));
 
     // Unknown users / groups are reported, not silently ignored.
     assert!(master.assign_user_to_group("nobody", "other").is_err());
@@ -119,19 +113,13 @@ fn a_guest_cannot_perform_administration() {
 
     // Every administration entry point is refused — both the `admin_key` and the
     // `admin_creds` guards.
-    assert!(matches!(guest.add_group("g"), Err(AdbError::PermissionDenied(_))));
-    assert!(matches!(
-        guest.add_user("u", "p", false),
-        Err(AdbError::PermissionDenied(_))
-    ));
-    assert!(matches!(
-        guest.rename_user("master", "x"),
-        Err(AdbError::PermissionDenied(_))
-    ));
-    assert!(matches!(
+    assert_matches!(guest.add_group("g"), Err(AdbError::PermissionDenied(_)));
+    assert_matches!(guest.add_user("u", "p", false), Err(AdbError::PermissionDenied(_)));
+    assert_matches!(guest.rename_user("master", "x"), Err(AdbError::PermissionDenied(_)));
+    assert_matches!(
         guest.assign_user_to_group("master", "super"),
         Err(AdbError::PermissionDenied(_))
-    ));
+    );
 }
 
 #[test]
@@ -211,7 +199,7 @@ fn chown_is_allowed_for_the_owner_and_refused_for_a_non_owner() {
         let alice = ArborDb::open_with_authentication(&path, "alice", "a").unwrap();
         let t = alice.open_table("data").unwrap();
         let w = t.write().unwrap();
-        assert!(matches!(w.chown("f", "alice"), Err(AdbError::PermissionDenied(_))));
+        assert_matches!(w.chown("f", "alice"), Err(AdbError::PermissionDenied(_)));
     }
 }
 
@@ -222,10 +210,10 @@ fn promoting_a_database_another_handle_protected_is_refused() {
     db.change_password("pw").unwrap();
 
     // The clone acts as the guest of the database it shares, which is protected now: it has no password to change.
-    assert!(matches!(
-        stale.change_password("other"),
+    assert_matches!(
+        stale.change_password("other").map(drop),
         Err(AdbError::PermissionDenied(message)) if message == "the guest user has no password to change"
-    ));
+    );
 }
 
 #[test]
@@ -236,12 +224,12 @@ fn an_unprotected_database_has_no_user_group_or_acl_to_change() {
     w.store_value("file", &leaf(1)).unwrap();
 
     // No user to hand a value to, no group to add it to, and no ACL on it to change.
-    assert!(matches!(w.chown("file", "bob"), Err(AdbError::CannotAccess(_))));
-    assert!(matches!(w.add_group("file", "staff"), Err(AdbError::CannotAccess(_))));
-    assert!(matches!(
+    assert_matches!(w.chown("file", "bob"), Err(AdbError::CannotAccess(_)));
+    assert_matches!(w.add_group("file", "staff"), Err(AdbError::CannotAccess(_)));
+    assert_matches!(
         w.set_acl("file", AclClass::Other, Rights::Access),
         Err(AdbError::CannotAccess(_))
-    ));
+    );
 }
 
 #[test]
@@ -252,36 +240,24 @@ fn administration_refuses_a_name_taken_or_unknown() {
     master.add_group("staff").unwrap();
 
     // A name already taken: by a user, or by the group a new user would get.
-    assert!(matches!(
-        master.add_user("bob", "x", false),
-        Err(AdbError::CannotAccess(_))
-    ));
-    assert!(matches!(
-        master.add_user("staff", "x", true),
-        Err(AdbError::CannotAccess(_))
-    ));
-    assert!(matches!(master.add_group("staff"), Err(AdbError::CannotAccess(_))));
-    assert!(matches!(
-        master.rename_user("carol", "bob"),
-        Err(AdbError::CannotAccess(_))
-    ));
+    assert_matches!(master.add_user("bob", "x", false), Err(AdbError::CannotAccess(_)));
+    assert_matches!(master.add_user("staff", "x", true), Err(AdbError::CannotAccess(_)));
+    assert_matches!(master.add_group("staff"), Err(AdbError::CannotAccess(_)));
+    assert_matches!(master.rename_user("carol", "bob"), Err(AdbError::CannotAccess(_)));
 
     // A name nobody holds.
-    assert!(matches!(
+    assert_matches!(
         master.remove_user_from_group("bob", "nogroup"),
         Err(AdbError::CannotAccess(_))
-    ));
-    assert!(matches!(
+    );
+    assert_matches!(
         master.remove_user_from_group("nobody", "staff"),
         Err(AdbError::CannotAccess(_))
-    ));
-    assert!(matches!(master.user_groups("nobody"), Err(AdbError::CannotAccess(_))));
-    assert!(matches!(
-        master.group_members("nogroup"),
-        Err(AdbError::CannotAccess(_))
-    ));
-    assert!(matches!(master.remove_group("nogroup"), Err(AdbError::CannotAccess(_))));
-    assert!(matches!(master.remove_user("nobody"), Err(AdbError::CannotAccess(_))));
+    );
+    assert_matches!(master.user_groups("nobody"), Err(AdbError::CannotAccess(_)));
+    assert_matches!(master.group_members("nogroup"), Err(AdbError::CannotAccess(_)));
+    assert_matches!(master.remove_group("nogroup"), Err(AdbError::CannotAccess(_)));
+    assert_matches!(master.remove_user("nobody"), Err(AdbError::CannotAccess(_)));
 }
 
 #[test]
@@ -292,18 +268,18 @@ fn acl_changes_refuse_the_root_and_an_absent_path() {
     w.store_value("file", &leaf(1)).unwrap();
 
     // The root's ACL is fixed.
-    assert!(matches!(w.chown("", "master"), Err(AdbError::PermissionDenied(_))));
-    assert!(matches!(
+    assert_matches!(w.chown("", "master"), Err(AdbError::PermissionDenied(_)));
+    assert_matches!(
         w.set_acl("", AclClass::Other, Rights::Access),
         Err(AdbError::PermissionDenied(_))
-    ));
+    );
 
     // An absent path has no ACL to change.
-    assert!(matches!(w.chown("missing", "master"), Err(AdbError::ValueNotFound(_))));
-    assert!(matches!(
+    assert_matches!(w.chown("missing", "master"), Err(AdbError::ValueNotFound(_)));
+    assert_matches!(
         w.set_acl("missing", AclClass::Other, Rights::Access),
         Err(AdbError::ValueNotFound(_))
-    ));
+    );
 }
 
 #[test]
@@ -376,19 +352,19 @@ fn a_public_key_refuses_a_missing_or_malformed_source() {
     let key_path = dir.path().join("key.pub");
 
     // No file, a file of the wrong length, or a directory in the file's place.
-    assert!(matches!(PublicKey::read_key(&key_path), Err(AdbError::CannotAccess(_))));
+    assert_matches!(PublicKey::read_key(&key_path), Err(AdbError::CannotAccess(_)));
     std::fs::write(&key_path, [0u8; 3]).unwrap();
-    assert!(matches!(PublicKey::read_key(&key_path), Err(AdbError::Corrupt(_))));
-    assert!(matches!(
+    assert_matches!(PublicKey::read_key(&key_path), Err(AdbError::Corrupt(_)));
+    assert_matches!(
         PublicKey::from_bytes([0; 32]).write_key(dir.path()),
         Err(AdbError::CannotAccess(_))
-    ));
+    );
 
     // A bytes scalar of the wrong length, or no leaf where the key should be.
-    assert!(matches!(
+    assert_matches!(
         PublicKey::from_scalar(&Scalar::Bytes(vec![0; 3])),
         Err(AdbError::Corrupt(_))
-    ));
+    );
 
     let db = ArborDb::create(&path).unwrap();
     let table = db.open_table("t").unwrap();
@@ -398,8 +374,8 @@ fn a_public_key_refuses_a_missing_or_malformed_source() {
         w.commit().unwrap();
     }
 
-    assert!(matches!(
+    assert_matches!(
         table.read().unwrap().load::<PublicKey>("key"),
         Err(AdbError::PathNotFound(_))
-    ));
+    );
 }

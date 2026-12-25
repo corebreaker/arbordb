@@ -11,7 +11,7 @@
 //! Run with: `cargo bench -p arbordb --features derive --bench dynamic_value`.
 
 mod common;
-use common::{DATASET, RING};
+use common::{begin_write, DATASET, RING};
 
 use arbordb::{data::Scalar, Value};
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
@@ -68,7 +68,7 @@ fn dynamic_value(c: &mut Criterion) {
 
         group.bench_function("store_value", |b| {
             b.iter(|| {
-                let w = wtable.write().expect("begin write");
+                let w = begin_write(&wtable);
                 w.store_value(format!("users/{}", i % RING), &value)
                     .expect("store_value");
 

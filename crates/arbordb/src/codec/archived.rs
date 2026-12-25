@@ -388,6 +388,8 @@ mod tests {
     use super::*;
     use crate::codec::{encode, flipped, layout::HEADER_LEN, NodeEncoder};
 
+    use std::assert_matches;
+
     fn roundtrip(value: Value) {
         let blob = encode(&value).unwrap();
 
@@ -614,7 +616,7 @@ mod tests {
         let mut blob = encode(&Value::Leaf(Scalar::Null)).unwrap();
         blob[0] = 0xFF;
 
-        assert!(matches!(ArchivedValue::new(&blob), Err(AdbError::SchemaMismatch(_))));
+        assert_matches!(ArchivedValue::new(&blob).map(drop), Err(AdbError::SchemaMismatch(_)));
     }
 
     #[test]
@@ -625,8 +627,9 @@ mod tests {
 
         // One that holds no more than a part of the header holds no root.
         for len in 0..HEADER_LEN {
-            assert!(
-                matches!(ArchivedValue::new(&blob[..len]), Err(AdbError::Corrupt(_))),
+            assert_matches!(
+                ArchivedValue::new(&blob[..len]).map(drop),
+                Err(AdbError::Corrupt(_)),
                 "{len}"
             );
         }
@@ -635,7 +638,7 @@ mod tests {
     /// The error of a read of a corrupted value.
     #[track_caller]
     fn assert_corrupt<T>(read: AdbResult<T>) {
-        assert!(matches!(read, Err(AdbError::Corrupt(_))));
+        assert_matches!(read.map(drop), Err(AdbError::Corrupt(_)));
     }
 
     #[test]
@@ -710,7 +713,7 @@ mod tests {
                 "object",
                 node(&[
                     ("a", Value::Leaf(Scalar::Bytes(vec![1, 2, 3]))),
-                    ("b", Value::Leaf(Scalar::Duration(chrono::TimeDelta::seconds(90)))),
+                    ("b", Value::Leaf(Scalar::Duration(jiff::SignedDuration::from_secs(90)))),
                     ("c", Value::Leaf(Scalar::F64(1.5))),
                 ]),
             ),
@@ -727,12 +730,9 @@ mod tests {
                 root.to_value()
             });
 
-            assert!(
-                matches!(
-                    read,
-                    Ok(_) | Err(AdbError::Corrupt(_)) | Err(AdbError::SchemaMismatch(_))
-                ),
-                "{read:?}"
+            assert_matches!(
+                read,
+                Ok(_) | Err(AdbError::Corrupt(_)) | Err(AdbError::SchemaMismatch(_))
             );
         }
     }

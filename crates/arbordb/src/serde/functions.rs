@@ -32,7 +32,7 @@ mod tests {
     use crate::{data::Scalar, value::Value};
 
     use serde::{Deserialize, Serialize};
-    use std::collections::BTreeMap;
+    use std::{assert_matches, collections::BTreeMap};
 
     #[derive(Serialize, Deserialize, PartialEq, Debug)]
     struct Inner {
@@ -102,7 +102,7 @@ mod tests {
         let value = to_value(&sample()).unwrap();
 
         // It is stored as a native object, not an opaque blob.
-        assert!(matches!(value, Value::Node(_)));
+        assert_matches!(value, Value::Node(_));
         assert_eq!(
             value.get_value("name"),
             Some(Value::Leaf(Scalar::Str(String::from("alice"))))

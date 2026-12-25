@@ -34,6 +34,8 @@ impl Reached {
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     #[test]
     fn a_walk_goes_down_a_directory_once() {
         let [first, second] = [AKey::generate(), AKey::generate()];
@@ -43,6 +45,6 @@ mod tests {
         reached.enter(second).unwrap();
 
         let refused = reached.enter(first);
-        assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{refused:?}");
+        assert_matches!(refused, Err(AdbError::Corrupt(_)));
     }
 }

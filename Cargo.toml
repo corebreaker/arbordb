@@ -5,6 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "2.1.0"
 edition = "2024"
+rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/corebreaker/arbordb"
 readme = "README.md"
@@ -13,9 +14,9 @@ readme = "README.md"
 arbordb-derive = { path = "crates/arbordb-derive", version = "=2.1.0" }
 
 num-bigint = "0.5"
-num-bigfloat = "1.7"
+num-bigfloat = "~1.7"
 num-rational = { version = "0.4", default-features = false }
-redb = "4.1"
+redb = "~5.0"
 
 [workspace.metadata.scripts]
 fmt = "cargo +nightly fmt --all"

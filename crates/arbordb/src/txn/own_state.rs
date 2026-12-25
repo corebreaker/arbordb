@@ -273,7 +273,7 @@ impl<'w> OwnState<'w> {
             // no-coverage:stop
         };
 
-        let acl = acl.map(|acl| acl.encode()).unwrap_or_default();
+        let acl = acl.map_or_default(|acl| acl.encode());
         let expected = perm::integrity::mac_value(session.key(), self.writer.table(), akey, entry, &acl);
 
         match mac {
@@ -496,6 +496,8 @@ mod tests {
     #[cfg(feature = "permissions")]
     #[test]
     fn an_authorization_keeps_the_inode_it_decodes_for_the_verification_that_follows_it() {
+        use std::assert_matches;
+
         let db = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
         let table = db.open_table("t").unwrap();
         let n = APath::parse("d/n").unwrap();
@@ -514,7 +516,7 @@ mod tests {
 
         // The authorization of a file still to verify keeps its ACL and MAC.
         state.authorize(file, Rights::Access).unwrap();
-        assert!(matches!(*state.pending.borrow(), Some((pending, _, Some(_))) if pending == file));
+        assert_matches!(*state.pending.borrow(), Some((pending, _, Some(_))) if pending == file);
 
         // The file's verification takes them, and remembers the match.
         state.verify(file, &state.entry_blob(file).unwrap().unwrap()).unwrap();

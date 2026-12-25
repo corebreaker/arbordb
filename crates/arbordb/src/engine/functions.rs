@@ -147,6 +147,7 @@ mod tests {
     use super::*;
 
     use redb::{backends::InMemoryBackend, Database, ReadOnlyDatabase};
+    use std::assert_matches;
 
     /// The format version that `db` records.
     fn recorded_version(db: &EngineDb) -> Option<u64> {
@@ -185,7 +186,7 @@ mod tests {
         let db = EngineDb::ReadOnly(ReadOnlyDatabase::open(&path).unwrap());
         let refused = bootstrap_metadata(&db);
 
-        assert!(matches!(&refused, Err(AdbError::PermissionDenied(_))), "{refused:?}");
+        assert_matches!(refused, Err(AdbError::PermissionDenied(_)));
     }
 
     #[test]

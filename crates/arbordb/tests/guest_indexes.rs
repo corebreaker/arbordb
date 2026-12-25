@@ -20,6 +20,7 @@ use arbordb::{
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use std::{
+    assert_matches,
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
@@ -170,10 +171,7 @@ fn a_guest_neither_registers_nor_drops_an_index() {
         ];
 
         for (call, refused) in calls {
-            assert!(
-                matches!(&refused, Err(AdbError::PermissionDenied(message)) if message == READ_ONLY),
-                "{call}: {refused:?}"
-            );
+            assert_matches!(refused, Err(AdbError::PermissionDenied(message)) if message == READ_ONLY, "{call}");
         }
     }
 

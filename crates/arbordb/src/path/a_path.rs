@@ -15,7 +15,7 @@ use std::{
 const INLINE_NAMES: usize = 3;
 
 /// An access path's name storage: inline up to [`INLINE_NAMES`], heap beyond.
-type Names = SmallVec<[SmolStr; INLINE_NAMES]>;
+type Names = SmallVec<SmolStr, INLINE_NAMES>;
 
 /// A filesystem-like address of a stored [`Value`](crate::Value).
 ///

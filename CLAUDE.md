@@ -64,6 +64,11 @@ Big-number spot-check (once bignum lands): `--all-features` turns every `*-as-sc
 which compiles out the `*-as-data`-only path;
 exercise it with `cargo test -p arbordb --features bignum-as-data` and the matching clippy.
 
+**Rust version.** The workspace requires Rust 1.100 (`rust-version`), the one that the CI runs:
+what a later one adds waits until the requirement rises, and the images of the CI with it.
+A later compiler may word an error otherwise, where a case of `tests/ui` records its text:
+such a case then asks for its error in a way that both versions report alike, rather than record the words of one.
+
 Before a release, one more, which asks crates.io (the CI runs it too):
 `cargo test --all-features --test releases -- --ignored` checks that a project which stays on the release before
 keeps the derive of that one.
@@ -91,6 +96,13 @@ Rules rustfmt alone does not enforce:
 - **Doc-comments:** `//!` on every file; `///` on every public item and every enum/struct field.
   Comments in code only when the *why* is non-obvious.
 - **Error type:** `AdbError` / `AdbResult<T>` everywhere (never `anyhow`, never raw `Box<dyn Error>`).
+- **Features:** one `cfg_select!` where the features choose between expressions or statements,
+  rather than an attribute on each, whose conditions would have to exclude one another.
+- **Patterns in tests:** `assert_matches!(value, pattern)`, from `std`, never `assert!(matches!(…))`:
+  it prints the value that does not match, so its message, if any, tells the case alone.
+  A value with no `Debug` is dropped first: `assert_matches!(db.open_table("").map(drop), Err(…))`.
+- **Benches:** a database in memory, each write of which commits with `Durability::None` (`begin_write`):
+  the engine writes down, at each durable commit, what only a crash would call for, and none of it outlives the process.
 
 ---
 
@@ -231,6 +243,15 @@ the containers (`Leaf`/`Seq`/`Map`/`Opt`/`Bytes`), the accessors (`ArborXxx`/`Ar
 but their internal node locator changes from `Skey` to an **offset into the blob** (`NodeRef`) —
 since an `AKey` does not address a scalar.
 The accessor still exposes the value's `AKey` and its `VPath` base for identity.
+
+**Dates and times.** They are those of `jiff`, whose types stand in the public API
+(`Scalar`, `AValue`, `NodeTimestamps`): a new major of `jiff` makes one of ArborDb.
+`time.rs` alone turns them into the parts that storage and the index keys hold,
+which are those that ArborDb 1.0 wrote from `chrono`, to the byte, and into the texts of an export and of Serde,
+which are its own but for a year before 0 (`-000044-03-15`) and a duration of zero (`PT0S`).
+What `chrono` held and `jiff` does not (a year past 9999, a leap second) fails to be read (`Corrupt`),
+and is never rounded to what `jiff` holds: a write would then take out the index entry of the rounded value,
+and leave that of the stored one behind.
 
 **Index model (later phase).** Named, composite (ordered columns), per-column ASC/DESC, optional uniqueness,
 order-preserving key encoding, pattern scope, query builder, back-fill — as in StratoDb,

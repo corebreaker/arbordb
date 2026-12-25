@@ -12,6 +12,9 @@ fn rest(n: &i64) -> i64 {
     n % 10
 }
 
+/// A type that has no function.
+struct Bare;
+
 /// A module that stores, but does not load.
 mod halves {
     use arbordb::{access::Writer, path::VPath, AData, AdbResult};
@@ -29,7 +32,7 @@ struct Record {
     spent:  i64,
     #[arbor(with = "halves")]
     halved: i64,
-    #[arbor(skip, default = "missing")]
+    #[arbor(skip, default = "Bare::missing")]
     kept:   i64,
 }
 

@@ -36,6 +36,8 @@ use arbordb::{
     Value,
 };
 
+use std::assert_matches;
+
 /// A flattened type written by hand, which stores the derived struct it holds as that struct does,
 /// but declares none of its names: the derive of a struct that flattens it checks none at compile time.
 #[derive(Debug, PartialEq)]
@@ -262,10 +264,7 @@ fn a_field_that_a_flattened_type_written_by_hand_shadows_is_refused_when_stored_
 
     assert_refused(&w, &after, refusal);
     assert_refused(&w, &before_own, refusal);
-    assert!(matches!(
-        w.store("v", &after),
-        Err(AdbError::NodeWrittenTwice(at)) if at == VPath::parse("a").unwrap()
-    ));
+    assert_matches!(w.store("v", &after), Err(AdbError::NodeWrittenTwice(at)) if at == VPath::parse("a").unwrap());
 
     // An object where an earlier field placed a scalar would replace it too.
     let kind = ShadowKind {

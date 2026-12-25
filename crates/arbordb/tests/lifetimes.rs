@@ -19,7 +19,7 @@ use arbordb::{
     Table,
 };
 
-use std::{borrow::Cow, fmt::Debug, marker::PhantomData};
+use std::{assert_matches, borrow::Cow, fmt::Debug, marker::PhantomData};
 
 /// A text, borrowed where a value is stored, owned where it is loaded.
 #[derive(Clone, Debug, PartialEq)]
@@ -137,7 +137,7 @@ fn a_struct_borrows_what_it_stores_and_owns_what_it_loads() {
         table.read().unwrap().load("v").unwrap().unwrap()
     };
 
-    assert!(matches!(&loaded.title.0, Cow::Owned(title) if title == "papers"));
+    assert_matches!(&loaded.title.0, Cow::Owned(title) if title == "papers");
 }
 
 /// A page, generic over its content too, which its lifetimes bound.

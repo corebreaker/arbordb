@@ -222,7 +222,7 @@ fn read(code: TokenStream, words: &mut Vec<String>) {
 
 /// Whether `word` is a name, or a word of the language: that of a lifetime, or of a label, included.
 fn is_name(word: &str) -> bool {
-    let name = word.strip_prefix('\'').unwrap_or(word);
+    let name = word.trim_prefix('\'');
 
     name.starts_with(|first: char| first == '_' || first.is_alphabetic())
         && name.chars().all(|char| char == '_' || char.is_alphanumeric())

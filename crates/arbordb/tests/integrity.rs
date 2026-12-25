@@ -10,7 +10,7 @@ use arbordb::{
 };
 
 use redb::{Database, ReadableTable, TableDefinition, TableHandle};
-use std::{error::Error, path::Path};
+use std::{assert_matches, error::Error, path::Path};
 
 const PASSWORD_MASTER: &str = "Master-Pass1";
 const PASSWORD_USER1: &str = "User1:Pass2";
@@ -126,15 +126,9 @@ fn open_db_before_alteration(file: &Path) -> AdbResult<()> {
 
     assert_eq!(v1, Some(Value::Leaf(Scalar::I32(1234))));
     assert_eq!(v2, Some(Value::Leaf(Scalar::Str(String::from(VALUE)))));
-    assert!(
-        matches!(v3, Err(AdbError::PermissionDenied(_))),
-        "Value 3 should be in error: {v3:?}"
-    );
+    assert_matches!(v3, Err(AdbError::PermissionDenied(_)), "Value 3 should be in error");
 
-    assert!(
-        matches!(v4, Err(AdbError::PermissionDenied(_))),
-        "Value 4 should be in error: {v4:?}"
-    );
+    assert_matches!(v4, Err(AdbError::PermissionDenied(_)), "Value 4 should be in error");
 
     assert_eq!(v5, None::<Value>);
 
@@ -280,10 +274,11 @@ fn integrity() {
     }
 
     let res = open_db_after_alteration_1(&file1);
-    assert!(
-        matches!(res, Err(AdbError::Tampered(_))),
-        "DB {file} should have an error after alteration 1: {res:?}",
-        file = file1.display(),
+    assert_matches!(
+        res,
+        Err(AdbError::Tampered(_)),
+        "DB {file} should have an error after alteration 1",
+        file = file1.display()
     );
 
     if let Err(err) = open_db_after_alteration_1(&file2) {
@@ -294,10 +289,11 @@ fn integrity() {
     }
 
     let res = open_db_after_alteration_2_with_authentication(&file2);
-    assert!(
-        matches!(res, Err(AdbError::Tampered(_))),
-        "DB {file} should have an error after alteration 2 with authentication: {res:?}",
-        file = file2.display(),
+    assert_matches!(
+        res,
+        Err(AdbError::Tampered(_)),
+        "DB {file} should have an error after alteration 2 with authentication",
+        file = file2.display()
     );
 
     if let Err(err) = open_db_after_alteration_1(&file3) {
@@ -308,9 +304,10 @@ fn integrity() {
     }
 
     let res = open_db_after_alteration_2(&file3);
-    assert!(
-        matches!(res, Err(AdbError::Tampered(_))),
-        "DB {file} should have an error after alteration 2: {res:?}",
-        file = file3.display(),
+    assert_matches!(
+        res,
+        Err(AdbError::Tampered(_)),
+        "DB {file} should have an error after alteration 2",
+        file = file3.display()
     );
 }

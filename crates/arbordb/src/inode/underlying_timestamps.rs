@@ -7,7 +7,7 @@ use crate::{
     error::{AdbError, AdbResult},
 };
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 /// An a-node's three timestamps in on-disk form (Unix-epoch milliseconds).
 #[derive(Clone, Copy)]
@@ -70,9 +70,9 @@ impl UnderlyingTimestamps {
     /// millisecond value as corrupt.
     pub(super) fn into_node_times(self) -> AdbResult<NodeTimestamps> {
         let to_dt = |millis: i64| {
-            DateTime::<Utc>::from_timestamp_millis(millis)
+            Timestamp::from_millisecond(millis)
                 // no-coverage:start — a stored timestamp is in range: only a corrupted inode fails this
-                .ok_or_else(|| AdbError::Corrupt("out-of-range inode timestamp".into()))
+                .map_err(|_| AdbError::Corrupt("out-of-range inode timestamp".into()))
             // no-coverage:stop
         };
 
@@ -81,5 +81,32 @@ impl UnderlyingTimestamps {
             to_dt(self.modified)?,
             to_dt(self.accessed)?,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bytes that ArborDb 1.0 wrote, which took its times from `chrono`.
+    #[test]
+    fn timestamps_keep_the_bytes_of_arbordb_1_0() {
+        let bytes = [
+            [0, 0, 1, 158, 234, 40, 252, 210],
+            [255, 255, 255, 255, 255, 255, 253, 18],
+            [0, 0, 1, 159, 14, 25, 206, 0],
+        ]
+        .concat();
+
+        let times = UnderlyingTimestamps::decode(&bytes).unwrap();
+        assert_eq!(times.encode(), bytes);
+
+        let created = Timestamp::constant(1_782_045_015, 250_000_000);
+        let modified = Timestamp::constant(0, -750_000_000);
+        let accessed = Timestamp::constant(1_782_648_000, 0);
+        assert_eq!(
+            times.into_node_times().unwrap(),
+            NodeTimestamps::new(created, modified, accessed)
+        );
     }
 }

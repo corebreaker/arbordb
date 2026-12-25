@@ -177,6 +177,7 @@ mod tests {
     use crate::{engine::INDEX_TABLE, index::IndexColumn, path::VPath};
 
     use redb::{Database, backends::InMemoryBackend};
+    use std::assert_matches;
 
     const ID: IndexId = IndexId(7);
 
@@ -286,7 +287,7 @@ mod tests {
         let err = PhysicalEntry::new(ID, &unique, &age, bob)
             .insert(&mut index, "by_age", None)
             .unwrap_err();
-        assert!(matches!(err, AdbError::UniqueViolation { index: name } if name == "by_age"));
+        assert_matches!(err, AdbError::UniqueViolation { index: name } if name == "by_age");
     }
 
     #[test]
@@ -306,7 +307,7 @@ mod tests {
         let err = PhysicalEntry::new(ID, &strict, &[Scalar::Null], bob)
             .insert(&mut index, "by_age", None)
             .unwrap_err();
-        assert!(matches!(err, AdbError::UniqueViolation { index: name } if name == "by_age"));
+        assert_matches!(err, AdbError::UniqueViolation { index: name } if name == "by_age");
 
         // Only the default keeps a `Null` distinct, and only in a unique index.
         assert!(PhysicalEntry::new(ID, &by_age(true), &[Scalar::Null], bob).keeps_null_distinct());
@@ -338,7 +339,7 @@ mod tests {
         assert_eq!(rows(&index), [(key.clone(), alice.into_bytes().to_vec())]);
 
         let err = entry.insert(&mut index, "by_age", Some(&mut journal)).unwrap_err();
-        assert!(matches!(err, AdbError::UniqueViolation { index: name } if name == "by_age"));
+        assert_matches!(err, AdbError::UniqueViolation { index: name } if name == "by_age");
 
         // Neither step changed a row, so the journal has nothing to take back.
         journal.undo(&mut index).unwrap();

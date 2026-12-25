@@ -160,6 +160,8 @@ impl Display for AKey {
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     #[test]
     fn generate_yields_distinct_non_root_keys() {
         let a = AKey::generate();
@@ -182,7 +184,7 @@ mod tests {
         assert_eq!(AKey::try_from_bytes(&bytes).unwrap(), AKey::from(bytes));
 
         let err = AKey::try_from_bytes(&[0u8; 15]).unwrap_err();
-        assert!(matches!(err, AdbError::BadKey(_)));
+        assert_matches!(err, AdbError::BadKey(_));
 
         // The `TryFrom<Vec<u8>>` path shares the same check.
         assert!(AKey::try_from(vec![0u8; 16]).is_ok());
@@ -207,7 +209,7 @@ mod tests {
         let text = uuid.to_string();
 
         assert_eq!(AKey::from_str(&text).unwrap(), AKey::from(uuid));
-        assert!(matches!(AKey::from_str("not-a-uuid"), Err(AdbError::BadKey(_))));
+        assert_matches!(AKey::from_str("not-a-uuid"), Err(AdbError::BadKey(_)));
     }
 
     #[test]

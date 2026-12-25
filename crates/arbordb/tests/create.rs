@@ -7,7 +7,7 @@
 
 use arbordb::{data::Scalar, AdbError, ArborDb, Value};
 
-use std::{fs, path::PathBuf};
+use std::{assert_matches, fs, path::PathBuf};
 
 /// A throwaway path for a database file, which no file holds yet.
 fn tmp_db() -> (tempfile::TempDir, PathBuf) {
@@ -74,7 +74,7 @@ fn create_refuses_a_file_that_holds_no_database_and_leaves_it_as_it_is() {
     fs::write(&path, text).unwrap();
 
     let refused = ArborDb::create(&path).err();
-    assert!(matches!(refused, Some(AdbError::Engine(_))), "{refused:?}");
+    assert_matches!(refused, Some(AdbError::Engine(_)));
     assert_eq!(fs::read(&path).unwrap(), text);
 }
 
@@ -85,10 +85,7 @@ fn create_refuses_a_database_that_another_handle_holds_open() {
     store_note(&db, 1);
 
     let refused = ArborDb::create(&path).err();
-    assert!(
-        matches!(&refused, Some(AdbError::Engine(source)) if source.to_string().contains("Database already open")),
-        "{refused:?}"
-    );
+    assert_matches!(refused, Some(AdbError::Engine(source)) if source.to_string().contains("Database already open"));
 
     // The handle that holds it open still reads and writes it.
     store_note(&db, 2);
@@ -112,10 +109,10 @@ fn create_opens_a_protected_database_as_its_guest() {
     assert_eq!(load_note(&guest), Some(note(1)));
 
     let write = guest.open_table("t").unwrap().write().map(|_| ());
-    assert!(matches!(write, Err(AdbError::PermissionDenied(_))), "{write:?}");
+    assert_matches!(write, Err(AdbError::PermissionDenied(_)));
 
     let promoted = guest.clone().change_password("new").map(|_| ());
-    assert!(matches!(promoted, Err(AdbError::PermissionDenied(_))), "{promoted:?}");
+    assert_matches!(promoted, Err(AdbError::PermissionDenied(_)));
 
     // Once authenticated, the master writes it.
     let master = guest.with_authentication("master", "pw").unwrap();

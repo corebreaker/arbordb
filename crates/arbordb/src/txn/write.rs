@@ -876,19 +876,18 @@ impl WriteTxn {
         let mut inodes = self.txn.open_table(INODES_TABLE)?;
 
         if indexes.is_empty() {
-            #[cfg(feature = "permissions")]
-            let mut ctx = Context::new(
-                &mut data,
-                &mut inodes,
-                &self.table,
-                self.principal.as_ref(),
-                &self.dirs,
-                &self.checks,
-            );
-            #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
-            let mut ctx = Context::new(&mut data, &mut inodes, &self.table, &self.dirs);
-            #[cfg(not(feature = "entry-timestamps"))]
-            let mut ctx = Context::new(&mut data, &self.dirs);
+            let mut ctx = cfg_select! {
+                feature = "permissions" => Context::new(
+                    &mut data,
+                    &mut inodes,
+                    &self.table,
+                    self.principal.as_ref(),
+                    &self.dirs,
+                    &self.checks,
+                ),
+                feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, &self.dirs),
+                _ => Context::new(&mut data, &self.dirs),
+            };
 
             return apply(&mut ctx);
         }
@@ -900,19 +899,18 @@ impl WriteTxn {
         {
             let (dirs, files) = self.dirs.take_and_disable();
             if !dirs.is_empty() || !files.is_empty() {
-                #[cfg(feature = "permissions")]
-                let mut ctx = Context::new(
-                    &mut data,
-                    &mut inodes,
-                    &self.table,
-                    self.principal.as_ref(),
-                    &self.dirs,
-                    &self.checks,
-                );
-                #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
-                let mut ctx = Context::new(&mut data, &mut inodes, &self.table, &self.dirs);
-                #[cfg(not(feature = "entry-timestamps"))]
-                let mut ctx = Context::new(&mut data, &self.dirs);
+                let mut ctx = cfg_select! {
+                    feature = "permissions" => Context::new(
+                        &mut data,
+                        &mut inodes,
+                        &self.table,
+                        self.principal.as_ref(),
+                        &self.dirs,
+                        &self.checks,
+                    ),
+                    feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, &self.dirs),
+                    _ => Context::new(&mut data, &self.dirs),
+                };
 
                 table::flush_buffered(&mut ctx, dirs, files)?;
             }
@@ -937,19 +935,18 @@ impl WriteTxn {
 
         // Build the write context once the entries are out: the re-insertion reads the data table through it,
         // and a journaled mutation is taken back through it.
-        #[cfg(feature = "permissions")]
-        let ctx = Context::new(
-            &mut data,
-            &mut inodes,
-            &self.table,
-            self.principal.as_ref(),
-            &self.dirs,
-            &self.checks,
-        );
-        #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
-        let ctx = Context::new(&mut data, &mut inodes, &self.table, &self.dirs);
-        #[cfg(not(feature = "entry-timestamps"))]
-        let ctx = Context::new(&mut data, &self.dirs);
+        let ctx = cfg_select! {
+            feature = "permissions" => Context::new(
+                &mut data,
+                &mut inodes,
+                &self.table,
+                self.principal.as_ref(),
+                &self.dirs,
+                &self.checks,
+            ),
+            feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, &self.dirs),
+            _ => Context::new(&mut data, &self.dirs),
+        };
 
         let mut ctx = ctx.journaled(journal.as_mut());
 
@@ -1130,12 +1127,13 @@ impl WriteTxn {
                 #[cfg(feature = "entry-timestamps")]
                 let mut inodes = txn.open_table(INODES_TABLE)?;
 
-                #[cfg(feature = "permissions")]
-                let mut ctx = Context::new(&mut data, &mut inodes, &table, principal.as_ref(), &dirs, &checks);
-                #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
-                let mut ctx = Context::new(&mut data, &mut inodes, &table, &dirs);
-                #[cfg(not(feature = "entry-timestamps"))]
-                let mut ctx = Context::new(&mut data, &dirs);
+                let mut ctx = cfg_select! {
+                    feature = "permissions" => {
+                        Context::new(&mut data, &mut inodes, &table, principal.as_ref(), &dirs, &checks)
+                    }
+                    feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &table, &dirs),
+                    _ => Context::new(&mut data, &dirs),
+                };
 
                 table::flush_buffered(&mut ctx, buffered_dirs, buffered_files)?;
 
@@ -1188,7 +1186,7 @@ mod tests {
     };
 
     use redb::ReadableTable; // `index.iter()` in the assertions below
-    use std::collections::BTreeMap;
+    use std::{assert_matches, collections::BTreeMap};
 
     fn user(age: i64) -> Value {
         Value::Node(BTreeMap::from([(String::from("age"), Value::Leaf(Scalar::I64(age)))]))
@@ -1431,7 +1429,7 @@ mod tests {
             // instead of silently patching the moved `c/d` entry the hint still names.
             w.mv("a/b", "c/d").unwrap();
             let refused = w.put_scalar_at(&src, Some((akey, epoch)), &root, Scalar::I64(99));
-            assert!(matches!(refused, Err(AdbError::ValueNotFound(path)) if path == src));
+            assert_matches!(refused, Err(AdbError::ValueNotFound(path)) if path == src);
 
             w.commit().unwrap();
         }
@@ -1590,10 +1588,10 @@ mod tests {
 
         // The move re-indexes `teams/red`, a directory, so with no age, under a `Null` kept distinct,
         // before the index refuses the age `lead` takes to `staff`: the transaction then keeps no `Null` distinct.
-        assert!(matches!(
+        assert_matches!(
             w.mv("teams/red/lead", "staff/lead"),
             Err(AdbError::UniqueViolation { .. })
-        ));
+        );
         assert!(w.exists("teams/red/lead").unwrap());
         assert!(!kept_null_distinct());
 

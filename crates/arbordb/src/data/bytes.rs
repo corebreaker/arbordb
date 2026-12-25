@@ -76,17 +76,17 @@ mod tests {
     use super::*;
     use crate::{access::ArchivedReader, codec, value::Value};
 
-    use std::collections::BTreeMap;
+    use std::{assert_matches, collections::BTreeMap};
 
     #[test]
     fn from_scalar_rejects_a_non_bytes_scalar() {
-        assert!(matches!(
+        assert_matches!(
             Bytes::from_scalar(&Scalar::I64(1)),
             Err(AdbError::TypeMismatch {
                 expected: "bytes",
                 ..
             })
-        ));
+        );
     }
 
     #[test]
@@ -104,6 +104,6 @@ mod tests {
         let reader = ArchivedReader::new(entry, 0).unwrap();
         let missing = VPath::root().child_name("b");
 
-        assert!(matches!(Bytes::load(&reader, &missing), Err(AdbError::PathNotFound(path)) if path == missing));
+        assert_matches!(Bytes::load(&reader, &missing), Err(AdbError::PathNotFound(path)) if path == missing);
     }
 }

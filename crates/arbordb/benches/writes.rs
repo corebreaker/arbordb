@@ -6,12 +6,13 @@
 //!
 //! The keys cycle through a bounded [`RING`] of pre-built paths and entities, so the
 //! table never grows across criterion's iterations and the timing reflects the
-//! database operation, not `format!` / allocation.
+//! database operation, not `format!` / allocation. Each commit is made with no
+//! durability, as suits a database in memory (see `common::begin_write`).
 //!
 //! Run with: `cargo bench -p arbordb --features derive --bench writes`.
 
 mod common;
-use common::{ArborUserMut, Ring, User, RING};
+use common::{begin_write, ArborUserMut, Ring, User, RING};
 
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::hint::black_box;
@@ -28,7 +29,7 @@ fn writes(c: &mut Criterion) {
     group.bench_function("store_commit", |b| {
         b.iter(|| {
             let slot = i % RING;
-            let w = plain.table.write().expect("begin write");
+            let w = begin_write(&plain.table);
             w.store::<User>(black_box(&plain.paths[slot]), black_box(&plain.users[slot]))
                 .expect("store");
             w.commit().expect("commit");
@@ -41,7 +42,7 @@ fn writes(c: &mut Criterion) {
     group.bench_function("store_commit_indexed", |b| {
         b.iter(|| {
             let slot = j % RING;
-            let w = indexed.table.write().expect("begin write");
+            let w = begin_write(&indexed.table);
             w.store::<User>(black_box(&indexed.paths[slot]), black_box(&indexed.users[slot]))
                 .expect("store");
             w.commit().expect("commit");
@@ -56,7 +57,7 @@ fn writes(c: &mut Criterion) {
     group.bench_function("set_field", |b| {
         b.iter(|| {
             let slot = k % RING;
-            let w = plain.table.write().expect("begin write");
+            let w = begin_write(&plain.table);
             w.fetch_mut::<ArborUserMut>(black_box(&plain.paths[slot]))
                 .expect("fetch_mut")
                 .expect("present")

@@ -2,12 +2,16 @@
 
 use crate::{
     codec::{self, Reader},
-    time::{decode_duration, decode_time},
+    time::{day_number, decode_date, decode_duration, decode_instant, decode_time, instant_parts, time_parts},
     error::{AdbError, AdbResult},
 };
 
 use uuid::Uuid;
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike, Utc};
+use jiff::{
+    civil::{Date, Time},
+    SignedDuration,
+    Timestamp,
+};
 
 #[cfg(feature = "bigint-as-scalar")]
 use num_bigint::BigInt;
@@ -117,17 +121,17 @@ pub enum Scalar {
     /// A free-standing UUID value (not a vnode key).
     Uuid(Uuid),
 
-    /// A calendar date with no time zone.
-    Date(NaiveDate),
+    /// A calendar date with no time zone, from the year -9999 to the year 9999.
+    Date(Date),
 
-    /// A wall-clock time with no time zone.
-    Time(NaiveTime),
+    /// A wall-clock time with no time zone, which is never a leap second.
+    Time(Time),
 
-    /// A date and time with no time zone.
-    DateTime(DateTime<Utc>),
+    /// A date and time in UTC, that is an instant, up to [`Timestamp::MAX`], in the evening of 30 December 9999.
+    DateTime(Timestamp),
 
     /// A signed duration.
-    Duration(TimeDelta),
+    Duration(SignedDuration),
 
     /// An arbitrary-precision signed integer.
     #[cfg(feature = "bigint-as-scalar")]
@@ -246,22 +250,26 @@ impl Scalar {
             }
             Scalar::Date(v) => {
                 buf.push(tag::DATE);
-                buf.extend_from_slice(&v.num_days_from_ce().to_be_bytes());
+                buf.extend_from_slice(&day_number(*v).to_be_bytes());
             }
             Scalar::Time(v) => {
+                let (seconds, nanos) = time_parts(*v);
+
                 buf.push(tag::TIME);
-                buf.extend_from_slice(&v.num_seconds_from_midnight().to_be_bytes());
-                buf.extend_from_slice(&v.nanosecond().to_be_bytes());
+                buf.extend_from_slice(&seconds.to_be_bytes());
+                buf.extend_from_slice(&nanos.to_be_bytes());
             }
             Scalar::DateTime(v) => {
+                let (day, seconds, nanos) = instant_parts(*v);
+
                 buf.push(tag::DATETIME);
-                buf.extend_from_slice(&v.naive_utc().num_days_from_ce().to_be_bytes());
-                buf.extend_from_slice(&v.time().num_seconds_from_midnight().to_be_bytes());
-                buf.extend_from_slice(&v.time().nanosecond().to_be_bytes());
+                buf.extend_from_slice(&day.to_be_bytes());
+                buf.extend_from_slice(&seconds.to_be_bytes());
+                buf.extend_from_slice(&nanos.to_be_bytes());
             }
             Scalar::Duration(v) => {
                 buf.push(tag::DURATION);
-                buf.extend_from_slice(&v.num_seconds().to_be_bytes());
+                buf.extend_from_slice(&v.as_secs().to_be_bytes());
                 buf.extend_from_slice(&v.subsec_nanos().to_be_bytes());
             }
             #[cfg(feature = "bigint-as-scalar")]
@@ -315,22 +323,9 @@ impl Scalar {
             }
             tag::BYTES => Scalar::Bytes(r.bytes()?.to_vec()),
             tag::UUID => Scalar::Uuid(Uuid::from_bytes(r.array()?)),
-            tag::DATE => {
-                let days = i32::from_be_bytes(r.array()?);
-                let date = NaiveDate::from_num_days_from_ce_opt(days)
-                    .ok_or_else(|| AdbError::Corrupt("out-of-range date scalar".into()))?;
-
-                Scalar::Date(date)
-            }
+            tag::DATE => Scalar::Date(decode_date(r)?),
             tag::TIME => Scalar::Time(decode_time(r)?),
-            tag::DATETIME => {
-                let days = i32::from_be_bytes(r.array()?);
-                let date = NaiveDate::from_num_days_from_ce_opt(days)
-                    .ok_or_else(|| AdbError::Corrupt("out-of-range datetime scalar".into()))?;
-                let time = decode_time(r)?;
-
-                Scalar::DateTime(NaiveDateTime::new(date, time).and_utc())
-            }
+            tag::DATETIME => Scalar::DateTime(decode_instant(r)?),
             tag::DURATION => Scalar::Duration(decode_duration(r)?),
             #[cfg(feature = "bigint-as-scalar")]
             tag::BIG_INT => Scalar::BigInt(BigInt::from_signed_bytes_be(r.bytes()?)),
@@ -412,6 +407,9 @@ fn encode_float(buf: &mut Vec<u8>, v: &BigFloat) {
 mod tests {
     use super::*;
 
+    use jiff::civil::{date, time};
+    use std::assert_matches;
+
     fn roundtrip(scalar: Scalar) {
         let mut buf = Vec::new();
         scalar.encode(&mut buf);
@@ -443,21 +441,68 @@ mod tests {
         roundtrip(Scalar::Str(String::from("héllo/[world]")));
         roundtrip(Scalar::Bytes(vec![0, 1, 2, 255]));
         roundtrip(Scalar::Uuid(Uuid::from_u128(0x1234_5678)));
-        roundtrip(Scalar::Date(NaiveDate::from_ymd_opt(2026, 6, 21).unwrap()));
-        roundtrip(Scalar::Time(NaiveTime::from_hms_milli_opt(23, 59, 59, 250).unwrap()));
-        roundtrip(Scalar::DateTime(
-            NaiveDate::from_ymd_opt(1970, 1, 1)
-                .unwrap()
-                .and_hms_opt(0, 0, 0)
-                .unwrap()
-                .and_utc(),
-        ));
+        roundtrip(Scalar::Date(date(2026, 6, 21)));
+        roundtrip(Scalar::Time(time(23, 59, 59, 250_000_000)));
+        roundtrip(Scalar::DateTime(Timestamp::UNIX_EPOCH));
+        roundtrip(Scalar::Duration(SignedDuration::from_millis(-90_500)));
+        roundtrip(Scalar::Duration(SignedDuration::from_nanos(1)));
+    }
 
-        roundtrip(Scalar::Duration(
-            TimeDelta::seconds(-90) + TimeDelta::milliseconds(-500),
-        ));
+    /// The bytes that ArborDb 1.0 wrote, which took its dates and its times from `chrono`.
+    #[test]
+    fn dates_and_times_keep_the_bytes_of_arbordb_1_0() {
+        let quarter_past = Timestamp::constant(1_782_045_015, 1);
+        let before_the_epoch = Timestamp::constant(0, -750_000_000);
 
-        roundtrip(Scalar::Duration(TimeDelta::nanoseconds(1)));
+        for (scalar, bytes) in [
+            (Scalar::Date(date(2026, 6, 21)), &[17, 0, 11, 73, 204][..]),
+            (Scalar::Date(date(-44, 3, 15)), &[17, 255, 255, 192, 22]),
+            (
+                Scalar::Time(time(23, 59, 59, 250_000_000)),
+                &[18, 0, 1, 81, 127, 14, 230, 178, 128],
+            ),
+            (
+                Scalar::DateTime(quarter_past),
+                &[19, 0, 11, 73, 204, 0, 0, 175, 215, 0, 0, 0, 1],
+            ),
+            (
+                Scalar::DateTime(before_the_epoch),
+                &[19, 0, 10, 249, 58, 0, 1, 81, 127, 14, 230, 178, 128],
+            ),
+            (
+                Scalar::Duration(SignedDuration::from_millis(-90_500)),
+                &[20, 255, 255, 255, 255, 255, 255, 255, 166, 226, 50, 155, 0],
+            ),
+        ] {
+            let mut buf = Vec::new();
+            scalar.encode(&mut buf);
+
+            assert_eq!(buf, bytes, "{scalar:?}");
+            assert_eq!(Scalar::decode(&mut Reader::new(bytes)).unwrap(), scalar);
+        }
+    }
+
+    /// `chrono` held them, and ArborDb 1.0 wrote these bytes.
+    #[test]
+    fn decode_rejects_the_dates_and_the_times_that_jiff_does_not_hold() {
+        for (what, bytes) in [
+            ("10000-01-01", &[17, 0, 55, 185, 220][..]),
+            ("-10000-12-31", &[17, 255, 200, 68, 183]),
+            ("23:59:60.5", &[18, 0, 1, 81, 127, 89, 104, 47, 0]),
+            ("12:00:60", &[18, 0, 0, 168, 251, 59, 154, 202, 0]),
+            (
+                "9999-12-31T23:59:59Z",
+                &[19, 0, 55, 185, 219, 0, 1, 81, 127, 0, 0, 0, 0],
+            ),
+            (
+                "2016-12-31T23:59:60Z",
+                &[19, 0, 11, 60, 73, 0, 1, 81, 127, 59, 154, 202, 0],
+            ),
+        ] {
+            let refused = Scalar::decode(&mut Reader::new(bytes));
+
+            assert_matches!(refused, Err(AdbError::Corrupt(_)), "{what}");
+        }
     }
 
     #[test]
@@ -479,27 +524,10 @@ mod tests {
         assert_eq!(Scalar::Str(String::new()).type_str(), "str");
         assert_eq!(Scalar::Bytes(vec![]).type_str(), "bytes");
         assert_eq!(Scalar::Uuid(Uuid::nil()).type_str(), "uuid");
-        assert_eq!(
-            Scalar::Date(NaiveDate::from_ymd_opt(2000, 1, 1).unwrap()).type_str(),
-            "date"
-        );
-        assert_eq!(
-            Scalar::Time(NaiveTime::from_hms_opt(0, 0, 0).unwrap()).type_str(),
-            "time"
-        );
-        assert_eq!(
-            Scalar::DateTime(
-                NaiveDate::from_ymd_opt(2000, 1, 1)
-                    .unwrap()
-                    .and_hms_opt(0, 0, 0)
-                    .unwrap()
-                    .and_utc(),
-            )
-            .type_str(),
-            "datetime"
-        );
-
-        assert_eq!(Scalar::Duration(TimeDelta::zero()).type_str(), "duration");
+        assert_eq!(Scalar::Date(date(2000, 1, 1)).type_str(), "date");
+        assert_eq!(Scalar::Time(Time::midnight()).type_str(), "time");
+        assert_eq!(Scalar::DateTime(Timestamp::UNIX_EPOCH).type_str(), "datetime");
+        assert_eq!(Scalar::Duration(SignedDuration::ZERO).type_str(), "duration");
     }
 
     #[test]
@@ -507,7 +535,7 @@ mod tests {
         let mut reader = Reader::new(&[0xFF]);
         let err = Scalar::decode(&mut reader).unwrap_err();
 
-        assert!(matches!(err, AdbError::Corrupt(_)));
+        assert_matches!(err, AdbError::Corrupt(_));
     }
 
     #[test]
@@ -516,7 +544,7 @@ mod tests {
         codec::put_bytes(&mut buf, &[0xFF, 0xFE]);
 
         let err = Scalar::decode(&mut Reader::new(&buf)).unwrap_err();
-        assert!(matches!(err, AdbError::Corrupt(_)));
+        assert_matches!(err, AdbError::Corrupt(_));
     }
 
     /// The encoding of a scalar, from its tag and the parts of its body.
@@ -543,34 +571,36 @@ mod tests {
             encoded(tag::DATETIME, &[&day, &86_400_u32.to_be_bytes(), &zero]),
             encoded(tag::TIME, &[&86_400_u32.to_be_bytes(), &zero]),
             encoded(tag::TIME, &[&zero, &2_000_000_000_u32.to_be_bytes()]),
-            // More seconds than a duration holds, or as many, then a few nanoseconds more.
-            encoded(tag::DURATION, &[&i64::MAX.to_be_bytes(), &zero]),
-            encoded(tag::DURATION, &[&i64::MIN.to_be_bytes(), &zero]),
+            // As many seconds as a duration holds, then the nanoseconds of one more.
             encoded(
                 tag::DURATION,
-                &[
-                    &TimeDelta::MAX.num_seconds().to_be_bytes(),
-                    &999_999_999_i32.to_be_bytes(),
-                ],
+                &[&i64::MAX.to_be_bytes(), &1_000_000_000_i32.to_be_bytes()],
             ),
             encoded(
                 tag::DURATION,
-                &[
-                    &TimeDelta::MIN.num_seconds().to_be_bytes(),
-                    &(-999_999_999_i32).to_be_bytes(),
-                ],
+                &[&i64::MIN.to_be_bytes(), &(-1_000_000_000_i32).to_be_bytes()],
             ),
         ];
 
         for bytes in cases {
             let refused = Scalar::decode(&mut Reader::new(&bytes));
 
-            assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{bytes:?}: {refused:?}");
+            assert_matches!(refused, Err(AdbError::Corrupt(_)), "{bytes:?}");
         }
 
-        // The longest durations are read back.
-        roundtrip(Scalar::Duration(TimeDelta::MAX));
-        roundtrip(Scalar::Duration(TimeDelta::MIN));
+        // The first and the last of each are read back.
+        for (first, last) in [
+            (Scalar::Date(Date::MIN), Scalar::Date(Date::MAX)),
+            (Scalar::Time(Time::MIN), Scalar::Time(Time::MAX)),
+            (Scalar::DateTime(Timestamp::MIN), Scalar::DateTime(Timestamp::MAX)),
+            (
+                Scalar::Duration(SignedDuration::MIN),
+                Scalar::Duration(SignedDuration::MAX),
+            ),
+        ] {
+            roundtrip(first);
+            roundtrip(last);
+        }
     }
 
     #[cfg(feature = "bigint-as-scalar")]
@@ -611,7 +641,7 @@ mod tests {
         ] {
             let refused = Scalar::decode(&mut Reader::new(&bytes));
 
-            assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{bytes:?}: {refused:?}");
+            assert_matches!(refused, Err(AdbError::Corrupt(_)), "{bytes:?}");
         }
     }
 
@@ -631,6 +661,6 @@ mod tests {
         Scalar::BigFloat(FLOAT_NAN).encode(&mut buf);
 
         let decoded = Scalar::decode(&mut Reader::new(&buf)).expect("decode");
-        assert!(matches!(decoded, Scalar::BigFloat(f) if f.is_nan()));
+        assert_matches!(decoded, Scalar::BigFloat(f) if f.is_nan());
     }
 }

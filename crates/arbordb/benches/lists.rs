@@ -11,9 +11,11 @@
 //! - `update_element` overwrites one element through the typed mutable accessor; the value is one blob, so the write
 //!   re-encodes it (the accepted O(blob) cost of a partial write, which is why ArborDb's win is on reads).
 //!
+//! Each commit is made with no durability, as suits a database in memory (see `begin_write`).
+//!
 //! Run with: `cargo bench -p arbordb --features derive --bench lists`.
 
-use arbordb::{AData, ArborDb, Table};
+use arbordb::{txn::WriteTxn, AData, ArborDb, Durability, Table};
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::hint::black_box;
 
@@ -45,12 +47,18 @@ fn mid_at() -> String {
     format!("items[{MID}]")
 }
 
+/// Begins a write that commits with [`Durability::None`]: nothing of a database in memory survives a crash,
+/// yet the engine would write down, at each durable commit, what it would need after one.
+fn begin_write(table: &Table) -> WriteTxn {
+    table.write().expect("write").with_durability(Durability::None)
+}
+
 /// A table holding one `Doc` at `docs/0`.
 fn populated() -> (ArborDb, Table) {
     let db = ArborDb::create_in_memory().expect("db");
     let table = db.open_table("docs").expect("table");
 
-    let w = table.write().expect("write");
+    let w = begin_write(&table);
     w.store::<Doc>("docs/0", &sample()).expect("store");
     w.commit().expect("commit");
 
@@ -68,7 +76,7 @@ fn lists(c: &mut Criterion) {
 
         group.bench_function("store", |b| {
             b.iter(|| {
-                let w = table.write().expect("write");
+                let w = begin_write(&table);
                 w.store::<Doc>("docs/0", black_box(&doc)).expect("store");
                 w.commit().expect("commit");
             })
@@ -113,7 +121,7 @@ fn lists(c: &mut Criterion) {
 
         group.bench_function("update_element", |b| {
             b.iter(|| {
-                let w = table.write().expect("write");
+                let w = begin_write(&table);
                 w.fetch_mut::<ArborDocMut>("docs/0")
                     .expect("fetch_mut")
                     .expect("present")

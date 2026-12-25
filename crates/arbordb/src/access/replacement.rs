@@ -30,7 +30,7 @@ use crate::{
     value::Value,
 };
 
-use std::{cell::RefCell, ptr, sync::Arc};
+use std::{cell::RefCell, mem::DropGuard, ptr, sync::Arc};
 
 thread_local! {
     /// The vnode offered, on this thread, to the writer of the accessor operation that runs on it.
@@ -45,38 +45,23 @@ struct Offer {
     vnode: Option<Value>,
 }
 
-/// The offer of a vnode to a writer, pending until it is dropped, whether the writer took the vnode or not.
+/// Offers `vnode` to the writer at the address `to`:
+/// the offer is pending until the guard returned is dropped, whether the writer took the vnode or not.
 ///
 /// The offer it replaced, if any, is then pending again: an operation that a writer's write runs,
 /// and that offers a vnode of its own, leaves the offer it found as it found it.
-struct Offered {
-    /// The offer that was pending when this one was made.
-    previous: Option<Offer>,
+fn offer_to(to: *const (), vnode: Value) -> DropGuard<Option<Offer>, impl FnOnce(Option<Offer>)> {
+    let offer = Offer {
+        to,
+        vnode: Some(vnode),
+    };
+
+    DropGuard::new(OFFER.replace(Some(offer)), |previous| OFFER.set(previous))
 }
 
-impl Offered {
-    /// Offers `vnode` to the writer at the address `to`.
-    fn new(to: *const (), vnode: Value) -> Self {
-        let offer = Offer {
-            to,
-            vnode: Some(vnode),
-        };
-
-        Self {
-            previous: OFFER.replace(Some(offer)),
-        }
-    }
-
-    /// Whether the writer took the vnode.
-    fn taken(&self) -> bool {
-        OFFER.with_borrow(|offer| offer.as_ref().is_some_and(|offer| offer.vnode.is_none()))
-    }
-}
-
-impl Drop for Offered {
-    fn drop(&mut self) {
-        OFFER.set(self.previous.take());
-    }
+/// Whether the writer that the pending offer names took its vnode.
+fn taken() -> bool {
+    OFFER.with_borrow(|offer| offer.as_ref().is_some_and(|offer| offer.vnode.is_none()))
 }
 
 /// Puts the vnode that `data` stores in place of the vnode at `at`, through `writer`, or at `at` if none is there.
@@ -112,11 +97,11 @@ fn offer<D: AData>(
     let built = MemWriter::new();
     data.store(&built, &VPath::root())?;
 
-    let offered = Offered::new(Arc::as_ptr(writer).cast(), built.into_value());
+    let offered = offer_to(Arc::as_ptr(writer).cast(), built.into_value());
     let made_way = make_way(&**writer, at);
 
     // The writer took the vnode, and put it at `at` with the write it was asked for: their one write is the operation.
-    if offered.taken() {
+    if taken() {
         return made_way;
     }
 
@@ -163,7 +148,7 @@ mod tests {
         vnode::NodeKind,
     };
 
-    use std::{cell::Cell, collections::BTreeMap};
+    use std::{assert_matches, cell::Cell, collections::BTreeMap};
 
     fn leaf(n: i64) -> Value {
         Value::Leaf(Scalar::I64(n))
@@ -286,7 +271,7 @@ mod tests {
         let seq: SeqMut<'_, Option<i64>> = AMut::open(Arc::clone(&shared), VPath::root());
         let refused = seq.get(1).unwrap().unwrap().set(Some(&20));
 
-        assert!(matches!(refused, Err(AdbError::NodeWrittenTwice(at)) if at == VPath::root().child_index(1)));
+        assert_matches!(refused, Err(AdbError::NodeWrittenTwice(at)) if at == VPath::root().child_index(1));
         assert!(OFFER.with_borrow(Option::is_none));
 
         drop((seq, shared));
@@ -300,12 +285,12 @@ mod tests {
     fn only_the_writer_an_offer_names_takes_its_vnode() {
         let (named, other) = (MemWriter::new(), MemWriter::new());
 
-        let offered = Offered::new(ptr::from_ref(&named).cast(), leaf(1));
+        let offered = offer_to(ptr::from_ref(&named).cast(), leaf(1));
         assert_eq!(take(&other), None);
-        assert!(!offered.taken());
+        assert!(!taken());
 
         assert_eq!(take(&named), Some(leaf(1)));
-        assert!(offered.taken());
+        assert!(taken());
 
         // Taken once, the vnode is gone.
         assert_eq!(take(&named), None);
@@ -318,17 +303,17 @@ mod tests {
     fn an_offer_made_while_another_is_pending_leaves_the_first_as_it_found_it() {
         let (outer, inner) = (MemWriter::new(), MemWriter::new());
 
-        let first = Offered::new(ptr::from_ref(&outer).cast(), leaf(1));
+        let first = offer_to(ptr::from_ref(&outer).cast(), leaf(1));
         {
             // An operation that a removal runs offers a vnode of its own, which its writer takes.
-            let second = Offered::new(ptr::from_ref(&inner).cast(), leaf(2));
+            let _second = offer_to(ptr::from_ref(&inner).cast(), leaf(2));
             assert_eq!(take(&outer), None);
             assert_eq!(take(&inner), Some(leaf(2)));
-            assert!(second.taken());
+            assert!(taken());
         }
 
         // The first offer is pending again, its vnode untaken.
-        assert!(!first.taken());
+        assert!(!taken());
         assert_eq!(take(&outer), Some(leaf(1)));
 
         drop(first);

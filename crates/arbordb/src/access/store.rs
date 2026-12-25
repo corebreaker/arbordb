@@ -24,7 +24,7 @@
 use super::Writer;
 use crate::{data::AData, error::AdbResult, path::VPath};
 
-use std::{cell::RefCell, ptr, sync::Arc};
+use std::{cell::RefCell, mem::DropGuard, ptr, sync::Arc};
 
 thread_local! {
     /// The errand sent, on this thread, to the writer of the value [`store`] stores, and whether the writer ran it.
@@ -52,68 +52,23 @@ struct Request {
     ran:    bool,
 }
 
-/// The errand sent to a writer, pending until it is dropped, whether the writer ran it or not.
+/// Sends `errand` to the writer at the address `to`:
+/// the request is pending until the guard returned is dropped, whether the writer ran the errand or not.
 ///
 /// The request it replaced, if any, is then pending again.
-struct Sent {
-    /// The request that was pending when this one was made.
-    previous: Option<Request>,
+fn send_to(to: *const (), errand: Errand) -> DropGuard<Option<Request>, impl FnOnce(Option<Request>)> {
+    let request = Request {
+        to,
+        errand: Some(errand),
+        ran: false,
+    };
+
+    DropGuard::new(ERRAND.replace(Some(request)), |previous| ERRAND.set(previous))
 }
 
-impl Sent {
-    /// Sends `errand` to the writer at the address `to`.
-    fn new(to: *const (), errand: Errand) -> Self {
-        let request = Request {
-            to,
-            errand: Some(errand),
-            ran: false,
-        };
-
-        Self {
-            previous: ERRAND.replace(Some(request)),
-        }
-    }
-
-    /// Whether the writer ran the errand.
-    fn ran(&self) -> bool {
-        ERRAND.with_borrow(|request| request.as_ref().is_some_and(|request| request.ran))
-    }
-}
-
-impl Drop for Sent {
-    fn drop(&mut self) {
-        ERRAND.set(self.previous.take());
-    }
-}
-
-/// The draft that a cursor of this crate opened for [`store`], which the cursor drops, written nowhere,
-/// unless [`write`](Self::write) has it written: a store that fails, or panics, leaves the file as it was.
-struct OpenDraft<'w, 't> {
-    /// The cursor the draft is open in.
-    writer: &'w Arc<dyn Writer + 't>,
-    /// Whether the draft is closed already.
-    closed: bool,
-}
-
-impl OpenDraft<'_, '_> {
-    /// Asks the cursor to write the draft in place of its file's entry, in one mutation, and to close it.
-    fn write(mut self) -> AdbResult<()> {
-        self.closed = true;
-
-        let ran = send(self.writer, Errand::Close)?;
-        debug_assert!(ran, "the cursor that opened a draft writes it");
-
-        Ok(())
-    }
-}
-
-impl Drop for OpenDraft<'_, '_> {
-    fn drop(&mut self) {
-        // The store failed, or panicked: its error, if any, is the one it returns.
-        if !self.closed {
-            let _ = send(self.writer, Errand::Abort);
-        }
-    }
+/// Whether the writer that the pending request names ran its errand.
+fn ran() -> bool {
+    ERRAND.with_borrow(|request| request.as_ref().is_some_and(|request| request.ran))
 }
 
 /// Stores `data` at `at` through `writer`, the writer of a mutable accessor, as [`AData::store`] does,
@@ -153,22 +108,26 @@ pub fn store<D: AData>(writer: &Arc<dyn Writer + '_>, at: &VPath, data: &D) -> A
         return data.store(writer, at);
     }
 
-    let draft = OpenDraft {
-        writer,
-        closed: false,
-    };
+    // A store that fails, or panics, has the cursor drop the draft, written nowhere, which leaves the file as it was:
+    // its error, if any, is the one returned.
+    let draft = DropGuard::new(writer, |writer| {
+        let _ = send(writer, Errand::Abort);
+    });
 
     data.store(writer, at)?;
 
-    draft.write()
+    let written = send(DropGuard::dismiss(draft), Errand::Close)?;
+    debug_assert!(written, "the cursor that opened a draft writes it");
+
+    Ok(())
 }
 
 /// Sends `errand` to `writer`, riding on a read at the root, and returns whether the writer ran it.
 fn send(writer: &Arc<dyn Writer + '_>, errand: Errand) -> AdbResult<bool> {
-    let sent = Sent::new(Arc::as_ptr(writer).cast(), errand);
+    let _sent = send_to(Arc::as_ptr(writer).cast(), errand);
     writer.exists_at(&VPath::root())?;
 
-    Ok(sent.ran())
+    Ok(ran())
 }
 
 /// Whether [`store`] sent an errand to a writer other than `writer`, still pending:
@@ -215,7 +174,7 @@ mod tests {
         ArborDb,
     };
 
-    use std::collections::BTreeMap;
+    use std::{assert_matches, collections::BTreeMap};
 
     /// An object of which `store` writes the field `a` alone, as a struct writes its fields into the object there,
     /// then, when `then` names a path, a scalar at it.
@@ -373,7 +332,7 @@ mod tests {
         assert!(w.rm("v").unwrap());
 
         let missing = store(&raw.cursor, &root, &7_i64);
-        assert!(matches!(missing, Err(AdbError::ValueNotFound(path)) if path.to_string() == "v"));
+        assert_matches!(missing, Err(AdbError::ValueNotFound(path)) if path.to_string() == "v");
         assert!(!w.exists("v").unwrap());
 
         // No errand is left pending once a store is done.
@@ -396,7 +355,7 @@ mod tests {
 
         // The inner value lands in the draft of the outer one: the outer store fails, and neither is written.
         let failed = store(&raw.cursor, &root, &nested(true));
-        assert!(matches!(failed, Err(AdbError::CannotAccess(message)) if message == "failed"));
+        assert_matches!(failed, Err(AdbError::CannotAccess(message)) if message == "failed");
         assert_eq!(w.load_value("v").unwrap(), Some(object(1)));
 
         // Both land, in the one write of the outer store.
@@ -428,7 +387,7 @@ mod tests {
             },
         );
 
-        assert!(matches!(refused, Err(AdbError::CannotAccess(message)) if message.contains("changed while")));
+        assert_matches!(refused, Err(AdbError::CannotAccess(message)) if message.contains("changed while"));
         assert_eq!(w.load_value("v").unwrap(), Some(object(40)));
     }
 
@@ -498,7 +457,7 @@ mod tests {
 
         // Once no file is at the accessor's path, the value is refused, and no file recreated.
         let missing = stored(|txn| txn.rm("v").map(drop));
-        assert!(matches!(missing, Err(AdbError::ValueNotFound(path)) if path.to_string() == "v"));
+        assert_matches!(missing, Err(AdbError::ValueNotFound(path)) if path.to_string() == "v");
         assert!(!w.exists("v").unwrap());
     }
 
@@ -514,7 +473,7 @@ mod tests {
 
         // The builder refuses a second write at a vnode, as it refuses any through `AData::store`.
         let twice = store(&shared, &VPath::root().child_index(0), &3_i64);
-        assert!(matches!(twice, Err(AdbError::NodeWrittenTwice(_))));
+        assert_matches!(twice, Err(AdbError::NodeWrittenTwice(_)));
 
         drop(shared);
         assert_eq!(
@@ -527,23 +486,23 @@ mod tests {
     fn only_the_writer_an_errand_names_takes_it_and_a_pending_one_comes_back_after_another() {
         let (named, other) = (MemWriter::new(), MemWriter::new());
 
-        let first = Sent::new(ptr::from_ref(&named).cast(), Errand::Open);
+        let first = send_to(ptr::from_ref(&named).cast(), Errand::Open);
         assert!(!serve(&other, |_| unreachable!("the errand names another writer")).unwrap());
 
         // The read that carries the errand, passed on to another writer, is known for one there alone.
         assert!(passed_on(&other));
         assert!(!passed_on(&named));
-        assert!(!first.ran());
+        assert!(!ran());
         {
             // An errand sent while another is pending leaves the first as it found it, once done.
-            let second = Sent::new(ptr::from_ref(&other).cast(), Errand::Close);
+            let _second = send_to(ptr::from_ref(&other).cast(), Errand::Close);
             assert!(serve(&other, |errand| Ok(matches!(errand, Errand::Close))).unwrap());
-            assert!(second.ran());
+            assert!(ran());
         }
 
         // The first is pending again: its writer takes it, and declines it.
         assert!(serve(&named, |errand| Ok(!matches!(errand, Errand::Open))).unwrap());
-        assert!(!first.ran());
+        assert!(!ran());
 
         // Taken once, the errand is gone, and a read passed on carries it no more.
         assert!(!serve(&named, |_| unreachable!("the errand is taken")).unwrap());

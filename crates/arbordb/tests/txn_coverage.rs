@@ -13,6 +13,8 @@ use arbordb::{
     Value,
 };
 
+use std::assert_matches;
+
 #[test]
 fn read_ops_distinguish_files_directories_and_absent_paths() {
     let db = ArborDb::create_in_memory().unwrap();
@@ -111,21 +113,21 @@ fn the_root_is_never_stored_over_removed_relinked_or_copied() {
     w.store::<i64>("file", &1).unwrap();
 
     // The root is the one directory every table has: no write replaces, removes, relinks or copies it.
-    assert!(matches!(
+    assert_matches!(
         w.store_value("", &Value::Leaf(Scalar::I64(1))),
         Err(AdbError::CannotAccess(_))
-    ));
-    assert!(matches!(w.store::<i64>("", &1), Err(AdbError::CannotAccess(_))));
-    assert!(matches!(w.rm(""), Err(AdbError::CannotAccess(_))));
+    );
+    assert_matches!(w.store::<i64>("", &1), Err(AdbError::CannotAccess(_)));
+    assert_matches!(w.rm(""), Err(AdbError::CannotAccess(_)));
 
     // A relink or a copy refuses the root as such, though the root also holds every path as a descendant.
-    assert!(matches!(w.mv("", "elsewhere"), Err(AdbError::CannotAccess(message)) if message == "cannot move the root"));
-    assert!(matches!(w.mv("file", ""), Err(AdbError::CannotAccess(message)) if message == "cannot move onto the root"));
-    assert!(matches!(w.cp("", "elsewhere"), Err(AdbError::CannotAccess(message)) if message == "cannot copy the root"));
-    assert!(matches!(w.cp("file", ""), Err(AdbError::CannotAccess(message)) if message == "cannot copy onto the root"));
+    assert_matches!(w.mv("", "elsewhere"), Err(AdbError::CannotAccess(message)) if message == "cannot move the root");
+    assert_matches!(w.mv("file", ""), Err(AdbError::CannotAccess(message)) if message == "cannot move onto the root");
+    assert_matches!(w.cp("", "elsewhere"), Err(AdbError::CannotAccess(message)) if message == "cannot copy the root");
+    assert_matches!(w.cp("file", ""), Err(AdbError::CannotAccess(message)) if message == "cannot copy onto the root");
 
     // Nor is an a-node copied onto itself.
-    assert!(matches!(w.cp("file", "file"), Err(AdbError::CannotAccess(_))));
+    assert_matches!(w.cp("file", "file"), Err(AdbError::CannotAccess(_)));
 
     // Each refusal left the file as it was.
     assert_eq!(w.load::<i64>("file").unwrap(), Some(1));
@@ -141,9 +143,9 @@ fn relinks_report_an_absent_source_and_replace_an_existing_target() {
     w.store::<i64>("c", &3).unwrap();
 
     // An absent source, below a missing directory or not, is reported; removing it removes nothing.
-    assert!(matches!(w.mv("missing/x", "y"), Err(AdbError::ValueNotFound(_))));
-    assert!(matches!(w.mv("missing", "y"), Err(AdbError::ValueNotFound(_))));
-    assert!(matches!(w.cp("missing", "y"), Err(AdbError::ValueNotFound(_))));
+    assert_matches!(w.mv("missing/x", "y"), Err(AdbError::ValueNotFound(_)));
+    assert_matches!(w.mv("missing", "y"), Err(AdbError::ValueNotFound(_)));
+    assert_matches!(w.cp("missing", "y"), Err(AdbError::ValueNotFound(_)));
     assert!(!w.rm("missing/x").unwrap());
     assert!(!w.rm("a/x").unwrap());
 

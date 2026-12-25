@@ -300,23 +300,27 @@ impl<'txn, 'a> Context<'txn, 'a> {
         self.hold(akey)?;
         self.write_entry(akey, entry)?;
 
-        // Timestamps-only build: record the write time in the inode.
-        #[cfg(all(feature = "entry-timestamps", not(feature = "permissions")))]
-        inode::touch(self.inodes, self.table, akey, self.now)?;
+        cfg_select! {
+            // Protected build: an authenticated user stamps the timestamps and the default ACL,
+            // in one read-modify-write of the inode, and records the a-node as unsealed, for the commit to seal;
+            // an unrestricted handle (an unprotected database) only records the write time.
+            feature = "permissions" => {
+                match self.principal {
+                    Principal::User(session) => {
+                        // The root carries no ACL; every other fresh a-node is owned by the writer.
+                        let owner = (akey != AKey::ROOT).then_some(session.uid());
 
-        // Protected build: an authenticated user stamps the timestamps and the default ACL,
-        // in one read-modify-write of the inode, and records the a-node as unsealed, for the commit to seal;
-        // an unrestricted handle (an unprotected database) only records the write time.
-        #[cfg(feature = "permissions")]
-        match self.principal {
-            Principal::User(session) => {
-                // The root carries no ACL; every other fresh a-node is owned by the writer.
-                let owner = (akey != AKey::ROOT).then_some(session.uid());
-
-                inode::stamp(self.inodes, self.table, akey, self.now, owner)?;
-                self.dirs.unsealed_put(akey);
+                        inode::stamp(self.inodes, self.table, akey, self.now, owner)?;
+                        self.dirs.unsealed_put(akey);
+                    }
+                    _ => inode::touch(self.inodes, self.table, akey, self.now)?,
+                }
             }
-            _ => inode::touch(self.inodes, self.table, akey, self.now)?,
+            // Timestamps-only build: record the write time in the inode.
+            feature = "entry-timestamps" => {
+                inode::touch(self.inodes, self.table, akey, self.now)?;
+            }
+            _ => {}
         }
 
         Ok(())
@@ -759,7 +763,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
 
         // The ACL and MAC come from one inode decode (the tag binds both).
         let (acl, mac, _sig) = read_meta(&*self.inodes, self.table, akey)?;
-        let acl = acl.map(|acl| acl.encode()).unwrap_or_default();
+        let acl = acl.map_or_default(|acl| acl.encode());
         let expected = perm::integrity::mac_value(session.key(), self.table, akey, entry, &acl);
 
         match mac {
@@ -863,9 +867,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
                 // no-coverage:stop
             };
 
-            let acl = read_acl(&*self.inodes, self.table, akey)?
-                .map(|acl| acl.encode())
-                .unwrap_or_default();
+            let acl = read_acl(&*self.inodes, self.table, akey)?.map_or_default(|acl| acl.encode());
 
             let mac = perm::integrity::mac_value(session.key(), self.table, akey, &entry, &acl);
             seal_mac(self.inodes, self.table, akey, mac)?;

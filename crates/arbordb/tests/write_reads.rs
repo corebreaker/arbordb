@@ -19,7 +19,7 @@ use arbordb::{
     Value,
 };
 
-use std::collections::BTreeMap;
+use std::{assert_matches, collections::BTreeMap};
 
 fn user(age: i64) -> Value {
     Value::Node(BTreeMap::from([(String::from("age"), Value::Leaf(Scalar::I64(age)))]))
@@ -230,7 +230,7 @@ fn a_mutable_accessor_reads_a_large_value_in_place_as_its_transaction_does() {
     w.store("files/big", &large(vec![7])).unwrap();
     assert_eq!(xs.len().unwrap(), 1);
     assert_eq!(xs.get(0).unwrap().unwrap().get().unwrap(), 7);
-    assert!(matches!(third.get(), Err(AdbError::PathNotFound(at)) if at == VPath::parse("xs[3]").unwrap()));
+    assert_matches!(third.get(), Err(AdbError::PathNotFound(at)) if at == VPath::parse("xs[3]").unwrap());
 
     drop((third, xs, map));
     w.commit().unwrap();

@@ -77,8 +77,9 @@ pub enum AdbError {
 
     /// Stored bytes could not be decoded (corruption or format skew):
     /// a read ends with this error, never with the process, whatever the bytes that the entries of a file hold.
-    /// So does a read of a value past the depth that a store takes, of 128 steps (see [`Value`](crate::Value)),
-    /// where an earlier release stored a deeper one.
+    /// So does a read of what an earlier release stored, and this one no longer takes:
+    /// a value past a depth of 128 steps (see [`Value`](crate::Value)), or a date or a time that ArborDb 1.0 held
+    /// and [`Scalar`](crate::data::Scalar) does not, as one of a year past 9999, or a leap second.
     #[error("corrupted data: {0}")]
     Corrupt(String),
 
@@ -197,11 +198,13 @@ impl serde::de::Error for AdbError {
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     #[test]
     fn engine_wraps_a_source_error_opaquely() {
         let err = AdbError::engine(std::io::Error::other("boom"));
 
-        assert!(matches!(err, AdbError::Engine(_)));
+        assert_matches!(err, AdbError::Engine(_));
         assert!(err.to_string().contains("storage engine error"));
     }
 }
