@@ -86,6 +86,9 @@ jobs:
       - run:
           name: Spot-check the permissions feature
           command: "cargo test -p arbordb --features permissions"
+      - run:
+          name: Check against crates.io that the release before keeps its derive
+          command: "cargo test --all-features --test releases -- --ignored"
 
   coverage:
     docker:

@@ -36,6 +36,13 @@ ed25519-dalek = { version = "2", optional = true }
 
 # ArborDb writes its own zero-copy codec, so there is deliberately NO rkyv dependency.
 
+# The derive of this release, and no other (`=`, in the manifest of the workspace):
+# its code names hidden items of `arbordb`, which change from one release to the next.
+# This one is never built, since no target matches `cfg(any())`. Cargo still reads it where it picks the versions,
+# so that a project which depends on the derive directly, the `derive` feature off, gets the same one.
+[target.'cfg(any())'.dependencies]
+arbordb-derive = { workspace = true }
+
 [dev-dependencies]
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 num-bigint = { workspace = true }  # the bignum cross-feature test constructs `BigInt`s directly
