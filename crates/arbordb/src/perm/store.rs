@@ -272,8 +272,7 @@ fn split_secrets(plaintext: &[u8]) -> AdbResult<([u8; KEY_LEN], [u8; SEED_LEN])>
 fn read_pubkey_bytes<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) -> AdbResult<Vec<u8>> {
     Ok(meta
         .get(META_PUBKEY_KEY)?
-        .map(|guard| guard.value().to_vec())
-        .unwrap_or_default())
+        .map_or_default(|guard| guard.value().to_vec()))
 }
 
 /// The stored public verification key of a protected `db`, read in the clear. A
@@ -317,14 +316,10 @@ fn read_epoch<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) -> AdbRes
 /// the MAC binding it to the current user and group blobs. Every mutation of the
 /// store calls this so the tag always matches what is stored.
 fn seal_control(meta: &mut MetaTable<'_>, key: &[u8]) -> AdbResult<()> {
-    let users = meta
-        .get(META_USERS_KEY)?
-        .map(|guard| guard.value().to_vec())
-        .unwrap_or_default();
+    let users = meta.get(META_USERS_KEY)?.map_or_default(|guard| guard.value().to_vec());
     let groups = meta
         .get(META_GROUPS_KEY)?
-        .map(|guard| guard.value().to_vec())
-        .unwrap_or_default();
+        .map_or_default(|guard| guard.value().to_vec());
     let pubkey = read_pubkey_bytes(&*meta)?;
     let epoch = read_epoch(&*meta)? + 1;
 
@@ -341,14 +336,10 @@ fn seal_control(meta: &mut MetaTable<'_>, key: &[u8]) -> AdbResult<()> {
 /// was altered outside the library — for example by a program that opened the redb
 /// file directly — and surfaces as [`AdbError::Tampered`].
 fn verify_control<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R, key: &[u8]) -> AdbResult<()> {
-    let users = meta
-        .get(META_USERS_KEY)?
-        .map(|guard| guard.value().to_vec())
-        .unwrap_or_default();
+    let users = meta.get(META_USERS_KEY)?.map_or_default(|guard| guard.value().to_vec());
     let groups = meta
         .get(META_GROUPS_KEY)?
-        .map(|guard| guard.value().to_vec())
-        .unwrap_or_default();
+        .map_or_default(|guard| guard.value().to_vec());
     let pubkey = read_pubkey_bytes(meta)?;
     let epoch = read_epoch(meta)?;
     let expected = integrity::mac_control(key, epoch, &users, &groups, &pubkey);

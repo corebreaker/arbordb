@@ -93,14 +93,9 @@ impl ArborDb {
     /// opened by a binary built with the `permissions` feature. Always `false` on a
     /// build without that feature.
     pub fn is_protected(&self) -> AdbResult<bool> {
-        #[cfg(feature = "permissions")]
-        {
-            perm::store::is_protected(self.inner.db())
-        }
-
-        #[cfg(not(feature = "permissions"))]
-        {
-            Ok(false)
+        cfg_select! {
+            feature = "permissions" => perm::store::is_protected(self.inner.db()),
+            _ => Ok(false),
         }
     }
 

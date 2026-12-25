@@ -35,7 +35,7 @@ pub(super) enum TypeKey {
 impl TypeKey {
     /// The key of `meta`, unless a type takes none of that name.
     fn of(meta: &ParseNestedMeta) -> SynResult<Self> {
-        let name = meta.path.get_ident().map(ToString::to_string).unwrap_or_default();
+        let name = meta.path.get_ident().map_or_default(ToString::to_string);
 
         match name.as_str() {
             "rename_all" => Ok(Self::RenameAll),

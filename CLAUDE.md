@@ -64,6 +64,11 @@ Big-number spot-check (once bignum lands): `--all-features` turns every `*-as-sc
 which compiles out the `*-as-data`-only path;
 exercise it with `cargo test -p arbordb --features bignum-as-data` and the matching clippy.
 
+**Rust version.** The workspace requires Rust 1.100 (`rust-version`), the one that the CI runs:
+what a later one adds waits until the requirement rises, and the images of the CI with it.
+A later compiler may word an error otherwise, where a case of `tests/ui` records its text:
+such a case then asks for its error in a way that both versions report alike, rather than record the words of one.
+
 Before a release, one more, which asks crates.io (the CI runs it too):
 `cargo test --all-features --test releases -- --ignored` checks that a project which stays on the release before
 keeps the derive of that one.
@@ -91,6 +96,8 @@ Rules rustfmt alone does not enforce:
 - **Doc-comments:** `//!` on every file; `///` on every public item and every enum/struct field.
   Comments in code only when the *why* is non-obvious.
 - **Error type:** `AdbError` / `AdbResult<T>` everywhere (never `anyhow`, never raw `Box<dyn Error>`).
+- **Features:** one `cfg_select!` where the features choose between expressions or statements,
+  rather than an attribute on each, whose conditions would have to exclude one another.
 
 ---
 

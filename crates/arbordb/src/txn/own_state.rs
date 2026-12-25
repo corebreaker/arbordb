@@ -273,7 +273,7 @@ impl<'w> OwnState<'w> {
             // no-coverage:stop
         };
 
-        let acl = acl.map(|acl| acl.encode()).unwrap_or_default();
+        let acl = acl.map_or_default(|acl| acl.encode());
         let expected = perm::integrity::mac_value(session.key(), self.writer.table(), akey, entry, &acl);
 
         match mac {

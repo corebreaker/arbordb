@@ -30,11 +30,10 @@ use crate::{acl::Rights, path::APath};
 /// Nothing is removed meanwhile, and [`remove_all`] does it once the whole subtree is read:
 /// a removal that fails on the way leaves every a-node where it was.
 pub(super) fn deletable(ctx: &Context, akey: AKey) -> AdbResult<Vec<AKey>> {
-    #[cfg(feature = "permissions")]
-    let authorize = |akey| ctx.check(akey, Rights::Delete);
-
-    #[cfg(not(feature = "permissions"))]
-    let authorize = |_| Ok(());
+    let authorize = cfg_select! {
+        feature = "permissions" => |akey| ctx.check(akey, Rights::Delete),
+        _ => |_| Ok(()),
+    };
 
     collect(ctx, akey, authorize)
 }

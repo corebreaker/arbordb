@@ -43,11 +43,9 @@ pub(crate) fn authorize(principal: &Principal, akey: AKey, acl: Option<&Acl>, ne
         // An a-node with no ACL is reachable only by the master user (handled above)
         // or a master-group member.
         None => {
-            if matches!(principal, Principal::User(session) if session.in_master_group()) {
-                Ok(())
-            } else {
-                Err(denied(needed))
-            }
+            let in_master_group = matches!(principal, Principal::User(session) if session.in_master_group());
+
+            in_master_group.ok_or_else(|| denied(needed))
         }
         Some(acl) => {
             let (uid, gids): (u32, &[u32]) = match principal {
@@ -60,11 +58,9 @@ pub(crate) fn authorize(principal: &Principal, akey: AKey, acl: Option<&Acl>, ne
                 // no-coverage:stop
             };
 
-            if acl.effective_rights(uid, gids).includes(needed) {
-                Ok(())
-            } else {
-                Err(denied(needed))
-            }
+            acl.effective_rights(uid, gids)
+                .includes(needed)
+                .ok_or_else(|| denied(needed))
         }
     }
 }
@@ -82,13 +78,9 @@ pub(crate) fn authorize_chown(principal: &Principal, acl: &Acl) -> AdbResult<()>
         } => false,
     };
 
-    if allowed {
-        Ok(())
-    } else {
-        Err(AdbError::PermissionDenied(String::from(
-            "changing the owner requires ownership or administration",
-        )))
-    }
+    allowed.ok_or_else(|| {
+        AdbError::PermissionDenied(String::from("changing the owner requires ownership or administration"))
+    })
 }
 
 /// The refusal of an operation that needs the grade `needed`, which names it.

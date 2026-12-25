@@ -375,7 +375,7 @@ impl ReadTxn {
                     return Ok(());
                 }
 
-                let acl = acl.map(|acl| acl.encode()).unwrap_or_default();
+                let acl = acl.map_or_default(|acl| acl.encode());
                 let expected = perm::integrity::mac_value(session.key(), &self.table, akey, blob, &acl);
 
                 match mac {
@@ -393,7 +393,7 @@ impl ReadTxn {
             Principal::Guest {
                 pubkey,
             } => {
-                let acl = acl.map(|acl| acl.encode()).unwrap_or_default();
+                let acl = acl.map_or_default(|acl| acl.encode());
 
                 match sig {
                     Some(sig) if perm::integrity::verify_value(pubkey, &self.table, akey, blob, &acl, &sig) => Ok(()),

@@ -183,14 +183,9 @@ impl WriteBuffer {
     /// Whether any a-node awaits its seal — the cheap gate a read checks before the mutex,
     /// and the commit before it seals. Always `false` without `permissions`, which seals nothing.
     pub(in crate::txn) fn unsealed_dirty(&self) -> bool {
-        #[cfg(feature = "permissions")]
-        {
-            self.unsealed_dirty.load(Ordering::Relaxed)
-        }
-
-        #[cfg(not(feature = "permissions"))]
-        {
-            false
+        cfg_select! {
+            feature = "permissions" => self.unsealed_dirty.load(Ordering::Relaxed),
+            _ => false,
         }
     }
 

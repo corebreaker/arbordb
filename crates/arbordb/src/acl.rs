@@ -1,9 +1,9 @@
 //! Public access-control types for the `permissions` feature.
 //!
-//! [`Rights`](crate::acl::Rights) is a single *graded* right — `None` ⊂ `Access` ⊂ `Modify` ⊂ `Delete`,
+//! [`Rights`] is a single *graded* right — `None` ⊂ `Access` ⊂ `Modify` ⊂ `Delete`,
 //! each grade including every weaker one. It is what
 //! [`WriteTxn::set_acl`](crate::txn::WriteTxn::set_acl) grants and what
-//! [`ReadTxn::get_acl`](crate::txn::ReadTxn::get_acl) reports. [`AclClass`](crate::acl::AclClass) selects
+//! [`ReadTxn::get_acl`](crate::txn::ReadTxn::get_acl) reports. [`AclClass`] selects
 //! *which* class of an a-node's ACL — its owner, one of its groups, or everyone else —
 //! an operation reads or sets. There is no longer a separate `walk` right: a
 //! directory is traversable by anyone who holds `Access` on it.
