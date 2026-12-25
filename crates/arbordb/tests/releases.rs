@@ -31,13 +31,16 @@ fn a_release_requires_the_derive_made_for_it_and_no_other() {
 
     let packages = metadata["packages"].as_array().unwrap();
     let arbordb = packages.iter().find(|package| package["name"] == "arbordb").unwrap();
-    let requirements: Vec<(&str, Option<&str>)> = arbordb["dependencies"]
+    let mut requirements: Vec<(&str, Option<&str>)> = arbordb["dependencies"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|dependency| dependency["name"] == "arbordb-derive")
         .map(|dependency| (dependency["req"].as_str().unwrap(), dependency["target"].as_str()))
         .collect();
+
+    // Cargo documents no order for them.
+    requirements.sort();
 
     // The two crates share one version. The first requirement is behind the `derive` feature.
     // The other one holds without it, for no target, so that nothing is built:
