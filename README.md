@@ -199,6 +199,9 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   a bare `default` on either, since each loads as the default of its type without it,
   and a flag beside one that does as much: `skip_store` or `skip_load` beside `skip`, `skip_load` beside `skip_store`.
   Only `load` falls back to a `default`: an index column reads a field missing from the value as `Null`.
+  A struct whose fields may all be missing, each an `Option` or with a `default`, say, may be missing itself:
+  where a value was stored before the field that holds it was added, each of its own fields loads by default.
+  It needs its object as any other struct does: it fails to load from a scalar, from a `None` or from a list.
 - **Custom (de)serialization:** `with = "module"`, `store_with = "path"`, `load_with = "path"`.
 - **Whole-type conversion:** `from = "T"`, `into = "T"`, `try_from = "T"`.
   A `T` is stored and loaded in place of the type, which takes no other attribute but `bound`:
@@ -207,6 +210,9 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 - **Enum representation:** external (default), `tag = "..."` (internal), `tag` + `content` (adjacent), `untagged`, 
   plus a variant `other` catch-all and `expecting = "..."`, which says what the enum takes
   in the error of a value that none of its variants does (see [Values of another type](#values-of-another-type)).
+  An `untagged` enum tries its variants as they are declared, and the first that loads wins, as with Serde.
+  A struct ignores the fields that it does not know, so one whose fields may all be missing takes any object:
+  declare its variant after those of the other structs, and after that of a map.
   An enum with no variant takes any of them, as Serde's does: it has no value to store, and no value loads as one.
 - **Generics:** supported, with an optional `bound = "..."`.
   A lifetime parameter is one of them: a type may borrow what it stores, and own what it loads,
@@ -226,6 +232,11 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   A `load` that comes back to its type, at the vnode that it is loading, fails rather than never end:
   the enum then tries its next variant, and a value that none matches is an error, as for any other enum.
   So is the `load` of a struct that flattens itself, which has no value.
+  An `untagged` enum may also hold structs that hold it in turn, in any order, as the nodes of a formula do.
+  Where a field that holds the enum is missing, nothing would end a `load` that so leads back to it:
+  the enum then tries no variant around a type whose `AData` you wrote yourself,
+  around one stored as another (`from`), or around a struct that holds either.
+  Give the field a `default` if it may be missing.
 - **Names:** those of your definition are free, and so are those of what stands around it:
   a constant, a function, a trait or a type of yours may have any name, that of a standard one included.
   The derive takes those that start with `__`, and declares three types beside an `Xxx`,
@@ -672,6 +683,10 @@ and its error tells what stands there:
 
 All but `TypeMismatch` and `Conversion` name the path at which the value parts from the type, as in
 `unexpected vnode at 'pages[1]/size': expected object, found list`.
+
+A field added to a type is missing from the values stored before. It loads all the same if it is an `Option`,
+if it has a `default`, or if it holds a struct whose own fields may all be missing.
+A field that is no longer an `Option` finds a scalar where a `None` was stored: the `Null` that stands for it.
 
 The value is sound: another error, `AdbError::Corrupt`, tells of damage.
 

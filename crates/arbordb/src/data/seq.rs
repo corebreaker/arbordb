@@ -23,6 +23,8 @@ impl<T: AData> AData for Vec<T> {
     type Ref<'t> = Seq<'t, T>;
 
     const COMES_BACK: bool = false;
+    const MAY_BE_MISSING: bool = false;
+    const MAY_NOT_END: bool = false;
     const SCALAR: bool = false;
 
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {

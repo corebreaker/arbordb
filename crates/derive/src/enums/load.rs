@@ -11,7 +11,12 @@ use super::{
     variant::{binding, VariantInfo},
 };
 
-use crate::{fields::Field, field_code::load_field};
+use crate::{
+    fields::Field,
+    field_code::load_field,
+    missing::{container_checked, may_all_be_missing, may_not_end, Part},
+};
+
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Ident, LitStr};
@@ -25,17 +30,26 @@ pub(super) fn load_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
     let tag = info.tag();
     let aliases: Vec<String> = info.aliases().iter().map(LitStr::value).collect();
 
-    let value = match info.shape() {
+    let (value, container) = match info.shape() {
         Shape::Unit => {
             return quote! {
                 #tag #(| #aliases)* => ::core::result::Result::Ok(Self::#id),
             };
         }
-        Shape::Tuple(elements) => {
-            let newtype = elements.len() == 1;
-            let loads = elements.iter().map(|element| element.load(repr, newtype));
+        // The element of a newtype variant is its payload, loaded by a type that looks at the vnode there itself.
+        Shape::Tuple(elements) if elements.len() == 1 => {
+            let load = elements[0].load(repr, true);
 
-            quote! { Self::#id(#(#loads),*) }
+            (quote! { Self::#id(#load) }, None)
+        }
+        Shape::Tuple(elements) => {
+            let loads = elements.iter().map(|element| element.load(repr, false));
+            let parts = elements.iter().map(Element::part);
+
+            (
+                quote! { Self::#id(#(#loads),*) },
+                payload_checked(parts, &quote! { List }, repr),
+            )
         }
         Shape::Named(fields) => {
             let object = quote! { __payload };
@@ -45,8 +59,12 @@ pub(super) fn load_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
 
                 quote! { #ident: #load }
             });
+            let parts = fields.iter().map(Field::part);
 
-            quote! { Self::#id { #(#inits),* } }
+            (
+                quote! { Self::#id { #(#inits),* } },
+                payload_checked(parts, &quote! { Object }, repr),
+            )
         }
     };
 
@@ -55,10 +73,29 @@ pub(super) fn load_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
     quote! {
         #tag #(| #aliases)* => {
             let __payload: &::arbordb::path::VPath = #payload;
+            #container
 
             ::core::result::Result::Ok(#value)
         }
     }
+}
+
+/// The statement that looks at the vnode of the payload of a variant, at `__payload`, before its `parts` are loaded,
+/// where each of them may be missing (`missing`): it must be of `kind`, a variant of `NodeKind`,
+/// a list for the elements of a tuple variant, an object for the fields of a struct one.
+/// None under internal tagging, where the payload is the object that the tag was read from.
+fn payload_checked<'p>(
+    parts: impl IntoIterator<Item = Part<'p>>,
+    kind: &TokenStream,
+    repr: &EnumRepr,
+) -> Option<TokenStream> {
+    if repr.is_internal() {
+        return None;
+    }
+
+    let may_all_be_missing = may_all_be_missing(parts, &quote! { MAY_BE_MISSING });
+
+    Some(container_checked(&may_all_be_missing, kind, &quote! { __payload }))
 }
 
 /// Untagged: one attempt block per variant, tried in declaration order; the first
@@ -115,6 +152,7 @@ fn untagged_unit(value: TokenStream) -> TokenStream {
 /// The `load` of an element that leads back to the enum fails there, where that of the enum runs already (`loading`).
 /// One whose element it never stores is stored as a unit variant is, a `Null` leaf, which it is tried on;
 /// one whose element it stores but never loads (`skip_load`) takes whatever vnode is there.
+/// Where nothing stands there, one whose element may lead back to the enum without end is not tried (`missing`).
 fn untagged_newtype(id: &Ident, element: &Element, repr: &EnumRepr) -> TokenStream {
     if element.position().is_none() {
         let default = element.attrs().default_expr(element.ty());
@@ -137,8 +175,7 @@ fn untagged_newtype(id: &Ident, element: &Element, repr: &EnumRepr) -> TokenStre
     let bind = element.binding();
     let value = fallible(element.ty(), &element.load(repr, true));
     let payload = repr.payload_load();
-
-    quote! {
+    let attempt = quote! {
         {
             let __payload: &::arbordb::path::VPath = #payload;
 
@@ -147,6 +184,13 @@ fn untagged_newtype(id: &Ident, element: &Element, repr: &EnumRepr) -> TokenStre
                 ::core::result::Result::Err(__error) => ::arbordb::data::Attempts::failed(&mut __attempts, __error),
             }
         }
+    };
+
+    match may_not_end([element.part()]) {
+        Some(may_not_end) => quote! {
+            if !(#may_not_end && ::arbordb::data::Attempts::on_nothing(&mut __attempts, __reader, __at)?) #attempt
+        },
+        None => attempt,
     }
 }
 

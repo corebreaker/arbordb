@@ -12,6 +12,7 @@ mod flatten;
 mod leaf;
 mod loading;
 mod map;
+mod missing;
 mod never;
 mod opt;
 mod refs;
@@ -43,6 +44,7 @@ pub use self::{
     leaf::{Leaf, LeafMut},
     loading::Loading,
     map::{Map, MapMut},
+    missing::{container_or_nothing, within_reach},
     opt::{Opt, OptMut},
     refs::{AIdentifiable, AMut, ARef},
     scalar::Scalar,

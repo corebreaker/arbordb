@@ -41,6 +41,8 @@ impl AData for ! {
     type Ref<'t> = Leaf<'t, !>;
 
     const COMES_BACK: bool = false;
+    const MAY_BE_MISSING: bool = false;
+    const MAY_NOT_END: bool = false;
     const SCALAR: bool = false;
 
     // no-coverage:start — there is no value to call it on

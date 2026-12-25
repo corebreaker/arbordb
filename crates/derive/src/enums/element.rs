@@ -10,6 +10,7 @@ use super::{repr::EnumRepr, tagging::Tagging, variant::binding};
 use crate::{
     attr::{table::FieldSite, FieldAttrs},
     field_code::{load_value, store_unless, store_value},
+    missing::Part,
     refusal,
 };
 
@@ -38,6 +39,11 @@ impl<'a> Element<'a> {
     /// The element's parsed `#[arbor(...)]` attributes.
     pub(super) fn attrs(&self) -> &FieldAttrs {
         &self.attrs
+    }
+
+    /// The element as one part of the payload that holds it ([`Part`]).
+    pub(super) fn part(&self) -> Part<'_> {
+        (self.ty, &self.attrs)
     }
 
     /// The element's position among those that the variant stores, or `None` for one it never stores.

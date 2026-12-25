@@ -22,6 +22,9 @@ impl<T: AData> AData for Option<T> {
 
     // A value is loaded from the vnode of the option.
     const COMES_BACK: bool = T::COMES_BACK;
+    // Where nothing stands, it is `None`, whatever the type of its value.
+    const MAY_BE_MISSING: bool = true;
+    const MAY_NOT_END: bool = false;
     // `None` is a `Null` leaf: only a value may be a scalar of another kind.
     const SCALAR: bool = T::SCALAR;
     const SCALAR_OR_DELEGATED: bool = T::SCALAR_OR_DELEGATED;

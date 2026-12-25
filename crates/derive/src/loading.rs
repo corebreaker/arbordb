@@ -10,6 +10,7 @@
 //!
 //! A type that loads all that it holds from children of its vnode goes down into the value:
 //! its constant is `false`, and its `load` has nothing to note.
+//! Where the value holds nothing, a type may go down without end all the same, which `missing` sees to.
 
 use proc_macro2::TokenStream;
 use quote::quote;

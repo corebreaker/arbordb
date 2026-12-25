@@ -24,6 +24,7 @@ use crate::{
     generics::Generics,
     desc::desc_enum,
     loading,
+    missing::{self, may_one_be_missing},
     path_name,
     refusal,
 };
@@ -61,6 +62,7 @@ pub(crate) fn expand_enum(
     let scalar = |constant| scalar(&variants, &repr, &constant);
     let (scalar, scalar_or_delegated) = (scalar(quote! { SCALAR }), scalar(quote! { SCALAR_OR_DELEGATED }));
     let comes_back = comes_back(&variants, &repr);
+    let missing = missing::constants(|constant| may_be_missing(&variants, &repr, constant), None);
 
     let store_body = store_body(&variants, &repr);
     let load_body = load_body(
@@ -86,6 +88,7 @@ pub(crate) fn expand_enum(
             const SCALAR: ::core::primitive::bool = #scalar;
             const SCALAR_OR_DELEGATED: ::core::primitive::bool = #scalar_or_delegated;
             const COMES_BACK: ::core::primitive::bool = #comes_back;
+            #missing
 
             fn store<__W: ::arbordb::access::Writer>(
                 &self,
@@ -326,6 +329,22 @@ fn comes_back(variants: &[VariantInfo], repr: &EnumRepr) -> Option<TokenStream> 
         .chain(variants.iter().flat_map(VariantInfo::flattened_types));
 
     any(types, &quote! { COMES_BACK })
+}
+
+/// The value of `constant`, the enum's `AData::MAY_BE_MISSING` or `AData::MAY_BE_MISSING_OR_DELEGATED`,
+/// an expression of type `bool`: whether its `load` may give a value where nothing stands.
+/// A tagged enum never does: it needs its tag.
+/// An untagged one tries a variant on a vnode of the kind that it stores, but for a newtype variant that loads its
+/// element ([`VariantInfo::bare_element`]), which may load from nothing ([`may_one_be_missing`]), by the same constant.
+/// It always ends there (`AData::MAY_NOT_END`): it does not try one that may lead back to it ([`untagged_arm`]).
+fn may_be_missing(variants: &[VariantInfo], repr: &EnumRepr, constant: &TokenStream) -> TokenStream {
+    if !repr.is_untagged() {
+        return quote! { false };
+    }
+
+    let elements = variants.iter().filter_map(VariantInfo::bare_element);
+
+    may_one_be_missing(elements.map(Element::part), constant)
 }
 
 /// The body of the `load` fn: try-each-in-order for untagged, else a tag match

@@ -68,6 +68,51 @@ pub trait AData: Sized {
     #[doc(hidden)]
     const COMES_BACK: bool = true;
 
+    /// Whether [`load`](Self::load) may give a value where nothing stands at the path that it was given:
+    /// a field or an element of such a type may be missing from the value that holds it.
+    /// A type whose parts may all be missing looks at its own vnode first,
+    /// since none of its parts would tell what stands there ([`container_or_nothing`](super::container_or_nothing)).
+    /// It is `false` for a type that needs its vnode: a scalar, a list, a map, and a tagged enum;
+    /// and `true` for an `Option`, which is `None` where nothing stands.
+    /// A derived struct has it `true` where it is for each of its fields, but for those that need no vnode,
+    /// whatever their types: one that is never loaded, one with a `default`,
+    /// and one that a function of the user's own loads (`load_with`), which may need none.
+    /// An untagged enum has it `true` where the element of one newtype variant does, by the same rule:
+    /// it loads that element from its own vnode, unless it does not try it there ([`MAY_NOT_END`](Self::MAY_NOT_END)).
+    /// A type stored as another one takes that of the type it is loaded from
+    /// ([`MAY_BE_MISSING_OR_DELEGATED`](Self::MAY_BE_MISSING_OR_DELEGATED)).
+    /// An impl written by hand keeps the default, `true`, since the derive does not see its `load`:
+    /// where it needs its vnode all the same, a type that holds nothing else looks at its own vnode for nothing.
+    /// Public only so that the code the derive generates can declare and read it from the user's crate;
+    /// it is **not** part of the stable API.
+    #[doc(hidden)]
+    const MAY_BE_MISSING: bool = true;
+
+    /// [`MAY_BE_MISSING`](Self::MAY_BE_MISSING), told without a look into the type that another one is loaded from
+    /// (`from`): `true` for a type stored as another one.
+    /// A type stored as this one takes it for its own `MAY_BE_MISSING`: this one may hold it in turn,
+    /// and two constants that read each other fail to compile
+    /// ([`SCALAR_OR_DELEGATED`](Self::SCALAR_OR_DELEGATED)).
+    /// Public only so that the code the derive generates can declare and read it from the user's crate;
+    /// it is **not** part of the stable API.
+    #[doc(hidden)]
+    const MAY_BE_MISSING_OR_DELEGATED: bool = Self::MAY_BE_MISSING;
+
+    /// Whether [`load`](Self::load) may never end where nothing stands at the path that it was given:
+    /// it goes on there to a type whose `load` the derive does not see, and which may lead back to this one,
+    /// further down each time.
+    /// It is `true` for each type that the derive does not see through, whatever it holds:
+    /// one written by hand, as a box is, which keeps the default, and one stored as another one (`from`).
+    /// A derived struct has it `true` where it is for one of the fields that it loads there: not one with a `default`,
+    /// and one that a function of the user's own loads (`load_with`) counts as a type written by hand.
+    /// Its `load` then fails below the depth that a value reaches ([`within_reach`](super::within_reach)).
+    /// It is `false` for any other type: a scalar, a list, a map and a tagged enum fail there, an `Option` is `None`,
+    /// and an untagged enum tries no newtype variant whose element's type has it `true`.
+    /// Public only so that the code the derive generates can declare and read it from the user's crate;
+    /// it is **not** part of the stable API.
+    #[doc(hidden)]
+    const MAY_NOT_END: bool = true;
+
     /// Writes `self` at `at`, through `writer`, in place of the vnode there, if any.
     ///
     /// A scalar, `None` and a derived enum take the place of that vnode whole, and so do a list and a map:
@@ -93,6 +138,11 @@ pub trait AData: Sized {
     /// or a value that no variant of an enum takes ([`VariantNotFound`](crate::AdbError::VariantNotFound)).
     /// An impl written by hand passes on what the methods of [`Reader`] that need a vnode of a given kind answer:
     /// [`leaf_at`](Reader::leaf_at), [`len_at`](Reader::len_at) and [`keys_at`](Reader::keys_at).
+    ///
+    /// Where nothing stands at `at`, an `Option` is `None`,
+    /// and so a type whose parts may all be missing, as a struct of options, loads each of them by default.
+    /// It needs a vnode of its own kind as any other type does, but none of its parts tells of another one:
+    /// an impl written by hand for such a type asks for the kind of its vnode first ([`kind_at`](Reader::kind_at)).
     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self>;
 
     /// Emits `self` as one vnode into `enc`, children first, returning its offset —

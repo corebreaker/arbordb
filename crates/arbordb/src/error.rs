@@ -144,7 +144,7 @@ pub enum AdbError {
     SchemaMismatch(String),
 
     /// A data access cannot be fulfilled: a store of a value nested deeper than a read goes, for instance
-    /// (see [`Value`](crate::Value)).
+    /// (see [`Value`](crate::Value)), or a `load` that leads back to its own type, and would never end.
     #[error("impossible access: {0}")]
     CannotAccess(String),
 

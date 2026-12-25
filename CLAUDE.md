@@ -528,10 +528,29 @@ Deferred to the end: the benchmark-comparison tool.
   - a `PublicKey`, or a big number stored as data, read from bytes that are none (`Corrupt`);
   - `variant()` of an untagged enum, a `load` that comes back to its own type,
     and a file read as a directory, or a directory as a file (`CannotAccess`);
-  - a tag that the object lacks, and the export of a `Value` at a path that goes through a leaf (`PathNotFound`);
-  - a struct whose fields may all be missing, which loads as its default whatever stands there (#153).
+  - a tag that the object lacks, and the export of a `Value` at a path that goes through a leaf (`PathNotFound`).
+- **A type whose parts may all be missing needs a vnode of its own kind, and loads by default where nothing stands.**
+  Its parts are the fields of a struct or of a struct variant, or the elements of a tuple one.
+  None of them would tell of a leaf or of a list in place of what holds them, below which each is merely missing:
+  the type would load by default there, and an untagged enum that tries it first would lose its other values.
+  So its `load`, and that of a tagged variant, looks at its vnode first (`data::container_or_nothing`).
+  A type with one part that must be there does not: that part fails already, and the look would cost for nothing.
+  A part may be missing by its attributes: one with a `default`, one never loaded,
+  and one that a function of the user's own loads;
+  or by its type (`AData::MAY_BE_MISSING`, hidden, with a twin for a type stored as another one, as `SCALAR` has):
+  an `Option`, or a type written by hand.
+  Where nothing stands, each part takes its own default: a later version may add a field of such a type to another one.
+  A `None` is a leaf: a field that is no longer an `Option` refuses the one stored there.
+  These are left alone:
+  - an object of another type, which such a struct takes, as with Serde: an untagged enum declares it last;
+  - a unit variant, and a newtype one whose element is never loaded, which read their tag alone,
+    whatever stands in place of their payload;
+  - a newtype variant of an untagged enum whose element is stored but never loaded (`skip_load`): it takes any vnode;
+  - a list too short for a tuple variant, where the elements that it lacks may be missing;
+  - an accessor of an option or of a map, which finds nothing below a leaf.
 - **A `load` never comes back to its own type at the vnode it was given.**
-  It goes down into the value, and ends with it, but for what the derive loads at the vnode of the type itself:
+  It goes down into the value, and ends with it, but where nothing stands (see the next one),
+  and for what the derive loads at the vnode of the type itself:
   the element of a newtype variant of an untagged enum, a flattened field — of a struct,
   or of a struct variant under internal tagging or under none —, and the type that another one is stored as (`from`).
   Each may lead back to the type there, through a box written by hand, or a type stored as another one:
@@ -551,6 +570,18 @@ Deferred to the end: the benchmark-comparison tool.
   that reads through a new reader at each turn, or that leaves its vnode for one above it, or beside it;
   and an `into` that yields a value holding the same one again, whose `store` never ends.
   The compiler refuses two types stored as each other, and one stored as itself (E0275).
+- **A `load` ends where nothing stands, too.**
+  No read stops there a type that leads back to itself further down.
+  An untagged enum around structs that hold it in turn, as the nodes of a formula, tried each of them on a leaf,
+  then each again below it, until the stack overflowed.
+  The derive does not see through what holds such a struct behind a pointer: a type written by hand,
+  one stored as another one (`from`), or a function of the user's own.
+  `AData::MAY_NOT_END` (hidden) is `true` for them, and for a struct that loads one of them with no `default`.
+  So, where nothing stands, an untagged enum tries no variant whose element has it:
+  it looks there once, before the first of them (`data::Attempts::on_nothing`),
+  and a missing field of such an enum is an error, unless it has a `default`.
+  A struct has no other variant to try: its `load` fails at a path longer than any in a value (`data::within_reach`).
+  A limit of that kind would not do for the enum, which tries each of its variants again at each step down.
 - **A definition compiles under the derive, or fails with an error about the definition.**
   An error about the code that the derive writes tells its user nothing: an enum with no variant once failed
   at a `match self {}`, which its definition does not hold.

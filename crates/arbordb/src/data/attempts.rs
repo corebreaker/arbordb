@@ -6,10 +6,13 @@
 //! The next variant is tried all the same, and may load the value, as one that does not read the damaged part does.
 //! Where none does, the enum fails by the error of the read:
 //! its caller would otherwise believe that the value is sound, and of another type.
+//!
+//! Where nothing stands, a variant that may lead back to the enum is not tried at all, since it might never end:
+//! [`AData::MAY_NOT_END`](super::AData::MAY_NOT_END) tells such a variant.
 
 use crate::{
     access::{unexpected, Reader},
-    error::AdbError,
+    error::{AdbError, AdbResult},
     path::VPath,
 };
 
@@ -21,7 +24,9 @@ use crate::{
 #[derive(Default)]
 pub struct Attempts {
     /// The first error that tells that the value cannot be read, if any does.
-    unread: Option<AdbError>,
+    unread:  Option<AdbError>,
+    /// Whether nothing stands where the enum loads from, once a variant has asked.
+    nothing: Option<bool>,
 }
 
 impl Attempts {
@@ -31,6 +36,21 @@ impl Attempts {
         if self.unread.is_none() && tells_of_the_read(&error) {
             self.unread = Some(error);
         }
+    }
+
+    /// Whether nothing stands at `at`, from which the enum loads through `reader`.
+    /// The first variant that asks has it looked at, once for them all:
+    /// an enum that loads by a variant declared before does not pay for it.
+    #[inline]
+    pub fn on_nothing<R: Reader>(&mut self, reader: &R, at: &VPath) -> AdbResult<bool> {
+        if let Some(nothing) = self.nothing {
+            return Ok(nothing);
+        }
+
+        let nothing = !reader.exists_at(at)?;
+        self.nothing = Some(nothing);
+
+        Ok(nothing)
     }
 
     /// The error of the enum, none of whose variants loaded the value at `at` through `reader`:
@@ -147,6 +167,26 @@ mod tests {
             error_at("amount/units", of_another_type(), Some("an amount")).to_string(),
             "unexpected vnode at 'amount': expected object, found leaf"
         );
+    }
+
+    #[test]
+    fn the_first_variant_that_asks_whether_nothing_stands_has_it_looked_at_for_them_all() {
+        let reader = MemWriter::new();
+        let [amount, price] = ["amount", "price"].map(|name| VPath::root().child_name(name));
+        reader.put_scalar(&amount, Scalar::I64(5)).unwrap();
+
+        for (at, nothing) in [(&amount, false), (&price, true)] {
+            let mut attempts = Attempts::default();
+            assert_eq!(attempts.on_nothing(&reader, at).unwrap(), nothing);
+
+            // A second look would find another answer: the vnode is gone, or stands there.
+            reader.remove(&amount).unwrap();
+            reader.put_scalar(&price, Scalar::I64(5)).unwrap();
+            assert_eq!(attempts.on_nothing(&reader, at).unwrap(), nothing);
+
+            reader.remove(&price).unwrap();
+            reader.put_scalar(&amount, Scalar::I64(5)).unwrap();
+        }
     }
 
     #[test]

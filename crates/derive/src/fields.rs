@@ -4,6 +4,7 @@
 use crate::{
     attr::{table::FieldSite, ContainerAttrs, FieldAttrs, RenameRule},
     derived_name::used,
+    missing::Part,
     path_name,
     refusal,
 };
@@ -48,6 +49,11 @@ impl<'a> Field<'a> {
     /// The field's parsed `#[arbor(...)]` attributes.
     pub(crate) fn attrs(&self) -> &FieldAttrs {
         &self.attrs
+    }
+
+    /// The field as one part of the object that holds it ([`Part`]).
+    pub(crate) fn part(&self) -> Part<'_> {
+        (self.ty, &self.attrs)
     }
 
     /// Whether the field is stored at its name, a child of the object that holds it:
