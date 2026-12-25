@@ -37,7 +37,7 @@ arbordb/
 │   │   ├── examples/           runnable examples
 │   │   ├── benches/            criterion benches (common/ fixtures + one file per feature area)
 │   │   └── Cargo.toml
-│   └── arbordb-derive/         proc-macro crate (#[derive(AData)]) — lands in phase 2
+│   └── derive/                 proc-macro crate arbordb-derive (#[derive(AData)]) — lands in phase 2
 ```
 
 The workspace is `members = ["crates/*"]`. The out-of-tree benchmark-comparison tool
