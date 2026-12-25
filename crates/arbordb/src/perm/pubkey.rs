@@ -119,9 +119,6 @@ impl AData for PublicKey {
     }
 
     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
-        match reader.scalar_at(at)? {
-            Some(scalar) => Self::from_scalar(&scalar),
-            None => Err(AdbError::PathNotFound(at.clone())),
-        }
+        Self::from_scalar(&reader.leaf_at(at)?)
     }
 }

@@ -79,7 +79,7 @@ fn assert_loads_back<T: AData + Debug + PartialEq>(value: T) {
 fn assert_no_variant<S: AData, T: AData + Debug>(stored: &S) {
     let error = load_from::<S, T>(stored).unwrap_err();
 
-    assert_matches!(error, AdbError::Corrupt(message) if message == "no untagged variant matched at ''");
+    assert_matches!(error, AdbError::VariantNotFound { path, tag: None, .. } if path.is_root());
 }
 
 /// An expression that holds another one bare, in a box, between two variants that hold a scalar.
@@ -160,11 +160,11 @@ fn a_load_that_gave_up_a_variant_leaves_the_next_ones_as_they_were() {
 
     w.store_value("v", &list(Scalar::Bool(true))).unwrap();
 
-    // The error names the vnode that no variant matches, each time that the value is loaded.
+    // The error names the vnode that no variant takes, each time that the value is loaded.
     for _ in 0..2 {
         let error = w.load::<Vec<Expr>>("v").unwrap_err().to_string();
 
-        assert_eq!(error, "corrupted data: no untagged variant matched at '[1]'");
+        assert_eq!(error, "no variant takes the value at '[1]'");
     }
 
     w.store_value("v", &list(Scalar::I64(2))).unwrap();

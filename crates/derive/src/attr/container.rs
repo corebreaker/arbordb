@@ -75,7 +75,7 @@ pub(crate) struct ContainerAttrs {
     content:               Option<LitStr>,
     /// `untagged`: the payload is stored bare, with no variant tag.
     untagged:              bool,
-    /// `expecting = "..."`: overrides the "no variant matched" load error message.
+    /// `expecting = "..."`: what the enum takes, which the error of a value that no variant takes tells.
     expecting:             Option<String>,
     /// `bound = "..."`: custom `where` predicates replacing the default `T: AData`
     /// on a generic type.
@@ -172,12 +172,25 @@ impl ContainerAttrs {
         self.untagged
     }
 
-    /// The error value for "no variant matched": the container's `expecting`
-    /// message if set, otherwise `default`.
-    pub(crate) fn no_match_error(&self, default: TokenStream) -> TokenStream {
+    /// What the enum says that it expects (`expecting`), an expression of type `Option<&'static str>`.
+    pub(crate) fn expecting(&self) -> TokenStream {
         match &self.expecting {
-            Some(message) => quote! { ::arbordb::AdbError::Corrupt(::std::borrow::ToOwned::to_owned(#message)) },
-            None => quote! { ::arbordb::AdbError::Corrupt(#default) },
+            Some(message) => quote! { ::core::option::Option::Some(#message) },
+            None => quote! { ::core::option::Option::None },
+        }
+    }
+
+    /// The error of a tagged enum none of whose variants takes the value at `at`, an expression of type `&VPath`,
+    /// `tag` being that of the value, an expression of type `Option<String>`.
+    pub(crate) fn no_variant(&self, at: &TokenStream, tag: &TokenStream) -> TokenStream {
+        let expecting = self.expecting();
+
+        quote! {
+            ::arbordb::AdbError::VariantNotFound {
+                path: ::core::clone::Clone::clone(#at),
+                tag: #tag,
+                expecting: #expecting,
+            }
         }
     }
 

@@ -251,18 +251,20 @@ impl EnumRepr {
     /// of type `AdbResult<String>`, which returns on an error with `?`:
     /// the first name of the object there (external), or the text of the field that holds the tag (internal, adjacent).
     /// An untagged enum stores none, and always fails there.
-    pub(super) fn tag_load(&self, reader: TokenStream, at: TokenStream) -> TokenStream {
+    pub(super) fn tag_load(&self, container: &ContainerAttrs, reader: TokenStream, at: TokenStream) -> TokenStream {
         match self {
-            Self::External => quote! {
-                ::core::option::Option::ok_or_else(
-                    ::core::iter::Iterator::next(&mut ::core::iter::IntoIterator::into_iter(
-                        ::arbordb::access::Reader::keys_at(#reader, #at)?,
-                    )),
-                    || {
-                        ::arbordb::AdbError::Corrupt(::std::borrow::ToOwned::to_owned("enum vnode has no variant tag"))
-                    },
-                )
-            },
+            Self::External => {
+                let error = container.no_variant(&at, &quote! { ::core::option::Option::None });
+
+                quote! {
+                    ::core::option::Option::ok_or_else(
+                        ::core::iter::Iterator::next(&mut ::core::iter::IntoIterator::into_iter(
+                            ::arbordb::access::Reader::keys_at(#reader, #at)?,
+                        )),
+                        || #error,
+                    )
+                }
+            }
             Self::Adjacent {
                 tag,
                 ..

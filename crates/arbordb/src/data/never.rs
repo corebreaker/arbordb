@@ -13,7 +13,7 @@ use super::{
 };
 
 use crate::{
-    access::{Reader, Writer},
+    access::{unexpected, Reader, Writer},
     error::{AdbError, AdbResult},
     path::VPath,
 };
@@ -51,14 +51,8 @@ impl AData for ! {
     // no-coverage:stop
 
     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
-        match reader.kind_at(at)? {
-            Some(kind) => Err(AdbError::UnexpectedNode {
-                path:     at.clone(),
-                expected: "none, as `!` has no value",
-                found:    kind.as_str(),
-            }),
-            None => Err(AdbError::PathNotFound(at.clone())),
-        }
+        // Any vnode there is one more than the type has values.
+        Err(unexpected(reader, at, "none, as `!` has no value"))
     }
 }
 

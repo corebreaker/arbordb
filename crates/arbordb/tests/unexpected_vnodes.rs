@@ -1,0 +1,575 @@
+//! A read of a sound value that finds a vnode of another kind than the one that it needs tells of that vnode,
+//! rather than that the value is damaged, or that nothing stands there.
+//!
+//! An application meets such a value once its types changed: the bytes are sound, and hold a value of another type.
+//! The read fails then with [`UnexpectedNode`](AdbError::UnexpectedNode),
+//! which names the kind that it needs, the one that it finds, and the path of that vnode:
+//! the one that is read, or one on the way there, as the leaf in place of a struct, which holds none of its fields.
+//! Each other error keeps to what it tells:
+//!
+//! - [`PathNotFound`](AdbError::PathNotFound): nothing stands there, though a vnode could, as at a missing field;
+//! - [`TypeMismatch`](AdbError::TypeMismatch): a leaf stands there, which holds a scalar of another type;
+//! - [`VariantNotFound`](AdbError::VariantNotFound): no variant of an enum takes the value;
+//! - [`Corrupt`](AdbError::Corrupt): the bytes of the value cannot be decoded (`corrupted_entries.rs`).
+//!
+//! Each read stands here against each kind of vnode, then against none, at the root of a value and in a field of it.
+
+#![cfg(feature = "derive")]
+
+use arbordb::{
+    access::{Reader, Writer},
+    data::{AIdentifiable, AMut, AValue, Bytes, Leaf, LeafMut, Map, MapMut, Opt, Scalar},
+    path::VPath,
+    AData,
+    AdbError,
+    AdbResult,
+    ArborDb,
+    Table,
+    Value,
+};
+
+use std::{any::type_name, assert_matches, collections::BTreeMap, fmt::Debug, sync::Arc};
+
+/// What a read answers of a vnode.
+#[derive(Clone, Copy)]
+enum Answer {
+    /// It reads it.
+    Reads,
+    /// It needs one of this kind in its place.
+    Needs(&'static str),
+    /// It needs one at this path below it, where nothing stands: at its own path, for an empty one.
+    Lacks(&'static str),
+    /// It needs a scalar of this type in place of the integer that it holds.
+    Mismatch(&'static str),
+    /// It needs a variant that takes it, by this tag if it holds one.
+    NoVariant(Option<&'static str>),
+}
+
+use Answer::{Lacks, Mismatch, Needs, NoVariant, Reads};
+
+impl Answer {
+    /// The message of the error with which the read fails, or `None` if it does not,
+    /// for a vnode of the kind `found`, at `at`.
+    fn refusal(self, at: &str, found: &str) -> Option<String> {
+        let message = match self {
+            Reads => return None,
+            Needs(expected) => format!("unexpected vnode at '{at}': expected {expected}, found {found}"),
+            Lacks(below) => format!("path not found: {}", format!("{at}{below}").trim_start_matches('/')),
+            Mismatch(expected) => format!("type mismatch: expected {expected}, found i64"),
+            NoVariant(None) => format!("no variant takes the value at '{at}'"),
+            NoVariant(Some(tag)) => format!("no variant takes the value at '{at}', tagged '{tag}'"),
+        };
+
+        Some(message)
+    }
+}
+
+/// What a read answers of a leaf, of a list and of an object, then of nothing: those of [`vnodes`].
+type Answers = [Answer; 4];
+
+/// What a read that needs a leaf answers.
+const LEAF: Answers = [Reads, Needs("leaf"), Needs("leaf"), Lacks("")];
+
+/// What a read that needs a list answers.
+const LIST: Answers = [Needs("list"), Reads, Needs("list"), Lacks("")];
+
+/// What a read that needs an object answers.
+const OBJECT: Answers = [Needs("object"), Needs("object"), Reads, Lacks("")];
+
+fn int(value: i64) -> Value {
+    Value::Leaf(Scalar::I64(value))
+}
+
+fn text(value: &str) -> Value {
+    Value::Leaf(Scalar::Str(String::from(value)))
+}
+
+fn list<const N: usize>(elements: [Value; N]) -> Value {
+    Value::List(Vec::from(elements))
+}
+
+/// An object of `fields`, but for those that hold nothing.
+fn object<const N: usize>(fields: [(&str, Option<Value>); N]) -> Value {
+    let fields = fields.into_iter();
+
+    Value::Node(
+        fields
+            .filter_map(|(name, value)| Some((String::from(name), value?)))
+            .collect(),
+    )
+}
+
+/// What a read finds, by the name of its kind: a leaf, a list, an object, then nothing.
+fn vnodes() -> [(&'static str, Option<Value>); 4] {
+    [
+        ("leaf", Some(int(5))),
+        ("list", Some(list([int(1)]))),
+        ("object", Some(object([("x", Some(int(1)))]))),
+        ("nothing", None),
+    ]
+}
+
+/// A table whose file `v` holds `value`.
+fn table_of(value: &Value) -> Table {
+    let table = ArborDb::create_in_memory().unwrap().open_table("t").unwrap();
+    let w = table.write().unwrap();
+
+    w.store_value("v", value).unwrap();
+    w.commit().unwrap();
+
+    table
+}
+
+/// The message of the error of `answer`, if it is one.
+fn refusal<T>(answer: AdbResult<T>) -> Option<String> {
+    answer.err().map(|error| error.to_string())
+}
+
+/// Asserts that `read`, on the value that `around` puts around each of [`vnodes`], at `at`, answers as `answers` tell.
+/// It puts none around nothing where a value cannot lack its vnode.
+#[track_caller]
+fn assert_answers(
+    what: &str,
+    at: &str,
+    answers: Answers,
+    around: impl Fn(Option<Value>) -> Option<Value>,
+    read: impl Fn(&Table) -> Option<String>,
+) {
+    for ((kind, vnode), answer) in vnodes().into_iter().zip(answers) {
+        let Some(value) = around(vnode) else {
+            continue;
+        };
+
+        assert_eq!(
+            read(&table_of(&value)),
+            answer.refusal(at, kind),
+            "{what}: {kind} at '{at}'"
+        );
+    }
+}
+
+/// A value that holds `vnode` in its field `at`.
+fn held(vnode: Option<Value>) -> Option<Value> {
+    Some(object([("at", vnode)]))
+}
+
+/// A `T` in the field `at` of a value.
+#[derive(AData, Debug)]
+struct Held<T> {
+    at: T,
+}
+
+/// An accessor of the caller's own, which keeps the writer that `fetch_mut` opens it on, to read through it directly.
+struct Raw<'t> {
+    /// The writer.
+    writer: Arc<dyn Writer + 't>,
+    /// The path the accessor was opened at, the root of the value.
+    base:   VPath,
+}
+
+impl AIdentifiable for Raw<'_> {
+    fn path(&self) -> &VPath {
+        &self.base
+    }
+}
+
+impl<'t> AMut<'t> for Raw<'t> {
+    fn open(writer: Arc<dyn Writer + 't>, base: VPath) -> Self {
+        Self {
+            writer,
+            base,
+        }
+    }
+}
+
+/// The error with which the file `v` fails to load as a `T`, if it does:
+/// the same one from a snapshot, from a write, and through a mutable accessor.
+#[track_caller]
+fn load<T: AData>(table: &Table) -> Option<String> {
+    let refused = refusal(table.read().unwrap().load::<T>("v"));
+
+    let w = table.write().unwrap();
+    let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
+    assert_eq!(refusal(w.load::<T>("v")), refused, "in a write");
+    assert_eq!(
+        refusal(T::load(&raw.writer, &raw.base)),
+        refused,
+        "through a mutable accessor"
+    );
+
+    refused
+}
+
+/// Asserts that a `load` of a `T` answers as `answers` tell, at the root of a value and in a field of it.
+#[track_caller]
+fn assert_loads<T: AData>(answers: Answers) {
+    let what = type_name::<T>();
+
+    assert_answers(what, "", answers, |vnode| vnode, load::<T>);
+    assert_answers(what, "at", answers, held, load::<Held<T>>);
+
+    // In place of the struct that holds the field, a leaf or a list is told, rather than the field that it lacks.
+    // Only a type that loads where nothing stands, as an option does, asks nothing of the vnode above it.
+    if !matches!(answers[3], Reads) {
+        let [leaf, list, ..] = vnodes();
+        for (kind, vnode) in [leaf, list] {
+            assert_eq!(
+                load::<Held<T>>(&table_of(&vnode.unwrap())),
+                Needs("object").refusal("", kind),
+                "{what}: a field of a {kind}"
+            );
+        }
+    }
+}
+
+/// A struct, whose field is that of the object of [`vnodes`].
+#[derive(AData, Debug)]
+struct Point {
+    x: i64,
+}
+
+/// One that flattens it.
+#[derive(AData, Debug)]
+struct Flat {
+    #[arbor(flatten)]
+    point: Point,
+}
+
+/// A type stored as a list.
+#[derive(AData, Clone, Debug)]
+#[arbor(from = "Vec<i64>", into = "Vec<i64>")]
+struct Path(Vec<i64>);
+
+impl From<Vec<i64>> for Path {
+    fn from(steps: Vec<i64>) -> Self {
+        Self(steps)
+    }
+}
+
+impl From<Path> for Vec<i64> {
+    fn from(path: Path) -> Self {
+        path.0
+    }
+}
+
+/// A type written by hand, which one scalar holds.
+#[derive(Debug)]
+struct Celsius(i64);
+
+impl AData for Celsius {
+    type Mut<'t> = LeafMut<'t, i64>;
+    type Ref<'t> = Leaf<'t, i64>;
+
+    fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+        writer.put_scalar(at, self.0.to_scalar())
+    }
+
+    fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
+        i64::from_scalar_owned(reader.leaf_at(at)?).map(Self)
+    }
+}
+
+/// An enum with a variant of each shape, which it stores at the name of its tag.
+#[derive(AData, Debug)]
+enum External {
+    Unit,
+    Newtype(i64),
+    Pair(i64, i64),
+    Named { x: i64 },
+}
+
+/// The same, whose tag stands beside what the variant holds.
+#[derive(AData, Debug)]
+#[arbor(tag = "kind")]
+enum Internal {
+    Unit,
+    Newtype(i64),
+    Pair(i64, i64),
+    Named { x: i64 },
+}
+
+/// The same, whose tag and payload each have a field.
+#[derive(AData, Debug)]
+#[arbor(tag = "kind", content = "of")]
+enum Adjacent {
+    Unit,
+    Newtype(i64),
+    Pair(i64, i64),
+    Named { x: i64 },
+}
+
+/// An enum that tells its variants by their shapes, none of which any of [`vnodes`] has.
+#[derive(AData, Debug)]
+#[arbor(untagged)]
+enum Untagged {
+    Unit,
+    Newtype(String),
+    Pair(i64, i64),
+    Named { y: i64 },
+}
+
+/// What a read that needs the fields of a [`Point`] answers.
+const POINT: Answers = [Needs("object"), Needs("object"), Reads, Lacks("/x")];
+
+/// What a read that needs the tag of an [`Internal`] or of an [`Adjacent`] answers.
+const TAGGED: Answers = [Needs("object"), Needs("object"), Lacks("/kind"), Lacks("/kind")];
+
+#[test]
+fn a_load_tells_the_vnode_that_stands_in_place_of_the_one_that_its_type_needs() {
+    assert_loads::<i64>(LEAF);
+    assert_loads::<Celsius>(LEAF);
+    assert_loads::<String>([Mismatch("str"), Needs("leaf"), Needs("leaf"), Lacks("")]);
+    assert_loads::<Bytes>([Mismatch("bytes"), Needs("leaf"), Needs("leaf"), Lacks("")]);
+    #[cfg(feature = "bigint-as-scalar")]
+    assert_loads::<num_bigint::BigInt>([Mismatch("bigint"), Needs("leaf"), Needs("leaf"), Lacks("")]);
+    #[cfg(feature = "permissions")]
+    assert_loads::<arbordb::perm::PublicKey>([Mismatch("pubkey"), Needs("leaf"), Needs("leaf"), Lacks("")]);
+
+    assert_loads::<Vec<i64>>(LIST);
+    assert_loads::<Path>(LIST);
+    assert_loads::<BTreeMap<String, i64>>(OBJECT);
+    assert_loads::<Point>(POINT);
+    assert_loads::<Flat>(POINT);
+
+    // An option is `None` where nothing stands, and needs what the value that it may hold does.
+    assert_loads::<Option<i64>>([Reads, Needs("leaf"), Needs("leaf"), Reads]);
+    assert_loads::<Option<Vec<i64>>>([Needs("list"), Reads, Needs("list"), Reads]);
+
+    // The tag of an external enum is the first name of the object, whatever it names.
+    assert_loads::<External>([Needs("object"), Needs("object"), NoVariant(Some("x")), Lacks("")]);
+    assert_loads::<Internal>(TAGGED);
+    assert_loads::<Adjacent>(TAGGED);
+    assert_loads::<Untagged>([NoVariant(None), NoVariant(None), NoVariant(None), Lacks("")]);
+
+    // A type with no value takes no vnode.
+    let none = Needs("none, as `!` has no value");
+    assert_loads::<!>([none, none, none, Lacks("")]);
+}
+
+#[test]
+fn the_payload_of_a_variant_is_told_as_the_type_of_what_it_holds() {
+    // The elements of a pair stand in a list, one of which that of `vnodes` lacks, or beside the tag, by their numbers.
+    let pair = [Needs("list"), Lacks("[1]"), Needs("list"), Lacks("[0]")];
+
+    for (name, answers) in [("Newtype", LEAF), ("Pair", pair), ("Named", POINT)] {
+        // Without its payload, a value under external tagging has no tag either: `assert_loads` tells of it.
+        let external = |vnode: Option<Value>| vnode.map(|vnode| object([(name, Some(vnode))]));
+        let adjacent = |vnode| Some(object([("kind", Some(text(name))), ("of", vnode)]));
+
+        assert_answers(name, name, answers, external, load::<External>);
+        assert_answers(name, "of", answers, adjacent, load::<Adjacent>);
+    }
+
+    let first = |vnode| Some(object([("kind", Some(text("Newtype"))), ("0", vnode)]));
+    let second = |vnode| {
+        Some(object([
+            ("kind", Some(text("Pair"))),
+            ("0", Some(int(1))),
+            ("1", vnode),
+        ]))
+    };
+    let named = |vnode| Some(object([("kind", Some(text("Named"))), ("x", vnode)]));
+
+    assert_answers("Newtype", "0", LEAF, first, load::<Internal>);
+    assert_answers("Pair", "1", LEAF, second, load::<Internal>);
+    assert_answers("Named", "x", LEAF, named, load::<Internal>);
+
+    // The tag itself is a text, in a leaf.
+    let tag = |vnode| Some(object([("kind", vnode)]));
+    let answers = [Mismatch("str"), Needs("leaf"), Needs("leaf"), Lacks("")];
+
+    assert_answers("the tag", "kind", answers, tag, load::<Internal>);
+    assert_answers("the tag", "kind", answers, tag, load::<Adjacent>);
+}
+
+/// A signal, which says what it takes.
+#[derive(AData, Debug)]
+#[arbor(tag = "kind", expecting = "a signal")]
+enum Signal {
+    Start,
+}
+
+/// The same, which tells its variants by their shapes.
+#[derive(AData, Debug)]
+#[arbor(untagged, expecting = "a level")]
+enum Level {
+    Number(i64),
+}
+
+#[test]
+fn an_enum_tells_the_value_that_no_variant_takes_by_its_tag_and_by_what_it_expects() {
+    let table = table_of(&list([
+        object([("kind", Some(text("Start")))]),
+        object([("kind", Some(text("Stop")))]),
+    ]));
+
+    assert_matches!(
+        table.read().unwrap().load::<Vec<Signal>>("v"),
+        Err(AdbError::VariantNotFound {
+            path,
+            tag: Some(tag),
+            expecting: Some("a signal"),
+        }) if path.to_string() == "[1]" && tag == "Stop"
+    );
+    assert_matches!(
+        table.read().unwrap().load::<Vec<Level>>("v"),
+        Err(AdbError::VariantNotFound {
+            path,
+            tag: None,
+            expecting: Some("a level"),
+        }) if path.to_string() == "[0]"
+    );
+}
+
+/// Asserts that `read`, through the accessor of a `T` from a snapshot, answers as `answers` tell,
+/// at the root of a value and in a field of it.
+#[track_caller]
+fn assert_reads<T, V>(read: impl Fn(T::Ref<'static>) -> AdbResult<V>, answers: Answers)
+where
+    T: AData + 'static, {
+    let what = type_name::<T>();
+    let at_root = |table: &Table| read(table.read().unwrap().fetch("v").unwrap().unwrap());
+    let in_field = |table: &Table| {
+        let held: ArborHeld<'static, T> = table.read().unwrap().fetch("v").unwrap().unwrap();
+
+        read(held.at())
+    };
+
+    assert_answers(what, "", answers, |vnode| vnode, |table| refusal(at_root(table)));
+    assert_answers(what, "at", answers, held, |table| refusal(in_field(table)));
+}
+
+/// Asserts that `read`, through the accessor of a `T` from a write, answers as `answers` tell,
+/// at the root of a value and in a field of it.
+#[track_caller]
+fn assert_mut_reads<T, V>(read: impl for<'t> Fn(T::Mut<'t>) -> AdbResult<V>, answers: Answers)
+where
+    T: AData + 'static, {
+    let what = type_name::<T>();
+    let at_root = |table: &Table| {
+        let w = table.write().unwrap();
+
+        read(w.fetch_mut("v").unwrap().unwrap())
+    };
+    let in_field = |table: &Table| {
+        let w = table.write().unwrap();
+        let held: ArborHeldMut<'_, T> = w.fetch_mut("v").unwrap().unwrap();
+
+        read(held.at_mut())
+    };
+
+    assert_answers(what, "", answers, |vnode| vnode, |table| refusal(at_root(table)));
+    assert_answers(what, "at", answers, held, |table| refusal(in_field(table)));
+}
+
+#[test]
+fn an_accessor_tells_the_vnode_that_stands_in_place_of_the_one_that_it_reads() {
+    assert_reads::<i64, _>(|leaf| leaf.get(), LEAF);
+    assert_reads::<Vec<i64>, _>(|list| list.len(), LIST);
+    assert_reads::<Vec<i64>, _>(|list| list.is_empty(), LIST);
+    assert_reads::<Vec<i64>, _>(|list| list.get(0).map(|element| element.is_some()), LIST);
+    assert_reads::<BTreeMap<String, i64>, _>(|map| map.keys(), OBJECT);
+    assert_reads::<BTreeMap<String, i64>, _>(|map| map.len(), OBJECT);
+    assert_reads::<BTreeMap<String, i64>, _>(|map| map.is_empty(), OBJECT);
+    assert_reads::<Point, _>(|point| point.x().get(), POINT);
+    assert_reads::<External, _>(|variant| variant.variant(), OBJECT);
+    assert_reads::<Internal, _>(|variant| variant.variant(), TAGGED);
+    assert_reads::<Adjacent, _>(|variant| variant.variant(), TAGGED);
+
+    assert_mut_reads::<i64, _>(|leaf| leaf.get(), LEAF);
+    assert_mut_reads::<Vec<i64>, _>(|list| list.len(), LIST);
+    assert_mut_reads::<Vec<i64>, _>(|list| list.is_empty(), LIST);
+    assert_mut_reads::<Vec<i64>, _>(|list| list.get(0).map(|element| element.is_some()), LIST);
+    assert_mut_reads::<Vec<i64>, _>(|list| list.push(&2), LIST);
+    assert_mut_reads::<BTreeMap<String, i64>, _>(|map| map.keys(), OBJECT);
+    assert_mut_reads::<Point, _>(|point| point.x_mut().get(), POINT);
+    assert_mut_reads::<External, _>(|variant| variant.variant(), OBJECT);
+    assert_mut_reads::<Internal, _>(|variant| variant.variant(), TAGGED);
+    assert_mut_reads::<Adjacent, _>(|variant| variant.variant(), TAGGED);
+}
+
+#[test]
+fn a_read_that_asks_whether_a_vnode_is_there_finds_none_below_one_that_holds_no_such_child() {
+    for (kind, vnode) in vnodes() {
+        let Some(vnode) = vnode else {
+            continue;
+        };
+
+        let table = table_of(&vnode);
+        let r = table.read().unwrap();
+        let w = table.write().unwrap();
+        let map: Map<'_, i64> = r.fetch("v").unwrap().unwrap();
+        let map_mut: MapMut<'_, i64> = w.fetch_mut("v").unwrap().unwrap();
+        let there = kind == "object";
+
+        assert_eq!(map.contains_key("x").unwrap(), there, "contains_key of a {kind}");
+        assert_eq!(map.get("x").unwrap().is_some(), there, "get of a {kind}");
+        assert_eq!(
+            map_mut.get("x").unwrap().is_some(),
+            there,
+            "get of a {kind}, in a write"
+        );
+        assert_eq!(map_mut.remove("x").unwrap(), there, "remove of a {kind}");
+        assert_eq!(
+            r.get("v", "x").unwrap(),
+            there.then_some(Scalar::I64(1)),
+            "get in a {kind}"
+        );
+        assert_eq!(
+            r.get_as::<i64>("v", "x").unwrap(),
+            there.then_some(1),
+            "get_as in a {kind}"
+        );
+
+        // An option there holds a value, whatever its kind, which the accessor of that value then tells of.
+        let option: Opt<'_, i64> = r.fetch("v").unwrap().unwrap();
+        let inner = option.get().unwrap().unwrap();
+        assert!(option.is_some().unwrap(), "is_some of a {kind}");
+        assert_eq!(inner.get().is_ok(), kind == "leaf", "the value of the option, a {kind}");
+    }
+}
+
+/// A document, as the second version of an application stores it.
+#[derive(AData, Debug)]
+struct Document {
+    pages: Vec<Page>,
+}
+
+/// A page, whose size the first version stored as a list, and each note as a text.
+#[derive(AData, Debug)]
+struct Page {
+    size:  Size,
+    notes: BTreeMap<String, Vec<String>>,
+}
+
+/// The size of a page.
+#[derive(AData, Debug)]
+struct Size {
+    w: i64,
+    h: i64,
+}
+
+#[test]
+fn a_value_that_an_earlier_version_stored_is_told_where_its_type_parts_from_the_one_that_reads_it() {
+    let size = || object([("w", Some(int(1))), ("h", Some(int(2)))]);
+    let page = |size, notes| object([("size", Some(size)), ("notes", Some(notes))]);
+    let refused = |second| {
+        let first = page(size(), object([]));
+
+        load::<Document>(&table_of(&object([("pages", Some(list([first, second])))])))
+    };
+
+    assert_eq!(refused(page(size(), object([("a", Some(list([text("note")])))]))), None);
+    assert_eq!(
+        refused(page(list([int(1), int(2)]), object([]))).unwrap(),
+        "unexpected vnode at 'pages[1]/size': expected object, found list"
+    );
+    assert_eq!(
+        refused(page(size(), object([("a", Some(text("note")))]))).unwrap(),
+        "unexpected vnode at 'pages[1]/notes/a': expected list, found leaf"
+    );
+    assert_eq!(
+        refused(page(object([("w", Some(int(1)))]), object([]))).unwrap(),
+        "path not found: pages[1]/size/h"
+    );
+}

@@ -85,6 +85,14 @@ pub trait AData: Sized {
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()>;
 
     /// Reconstructs a value from the subtree rooted at `at`.
+    ///
+    /// Where that subtree is sound, but holds a value of another type, the error tells what stands there:
+    /// a vnode of another kind ([`UnexpectedNode`](crate::AdbError::UnexpectedNode)),
+    /// a scalar of another type ([`TypeMismatch`](crate::AdbError::TypeMismatch)),
+    /// nothing ([`PathNotFound`](crate::AdbError::PathNotFound)),
+    /// or a value that no variant of an enum takes ([`VariantNotFound`](crate::AdbError::VariantNotFound)).
+    /// An impl written by hand passes on what the methods of [`Reader`] that need a vnode of a given kind answer:
+    /// [`leaf_at`](Reader::leaf_at), [`len_at`](Reader::len_at) and [`keys_at`](Reader::keys_at).
     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self>;
 
     /// Emits `self` as one vnode into `enc`, children first, returning its offset —

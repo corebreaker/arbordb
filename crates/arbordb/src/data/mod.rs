@@ -2,6 +2,7 @@
 //! the composite [`AData`] trait and its [`AFlatten`] marker for flattened fields,
 //! the container adapters, and the accessor types.
 
+mod attempts;
 mod bytes;
 mod clear;
 mod definition;
@@ -34,6 +35,7 @@ pub(crate) use self::encode::encode_data;
 pub use crate::codec::NodeEncoder;
 
 pub use self::{
+    attempts::Attempts,
     bytes::Bytes,
     definition::AData,
     field_names::FieldNames,

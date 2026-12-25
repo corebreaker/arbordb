@@ -32,13 +32,12 @@ use super::rational::{decode_rational, BigRational};
 
 /// Reads the single `Bytes` leaf a big-number value was stored as.
 fn load_leaf_bytes<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Vec<u8>> {
-    match reader.scalar_at(at)? {
-        Some(Scalar::Bytes(bytes)) => Ok(bytes),
-        Some(other) => Err(AdbError::TypeMismatch {
+    match reader.leaf_at(at)? {
+        Scalar::Bytes(bytes) => Ok(bytes),
+        other => Err(AdbError::TypeMismatch {
             expected: "bignum-bytes",
             found:    other.type_str(),
         }),
-        None => Err(AdbError::PathNotFound(at.clone())),
     }
 }
 
@@ -165,7 +164,7 @@ mod bigfloat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ArborDb;
+    use crate::{access::MemWriter, ArborDb};
 
     use std::assert_matches;
 
@@ -181,6 +180,25 @@ mod tests {
 
         let r = table.read().unwrap();
         assert_eq!(r.load::<T>("x").unwrap(), Some(value));
+    }
+
+    #[test]
+    fn a_number_stored_as_data_stands_in_a_leaf_of_bytes_alone() {
+        let writer = MemWriter::new();
+        let refusal = |path: &str| {
+            let at = VPath::parse(path).unwrap();
+
+            load_leaf_bytes(&writer, &at).unwrap_err().to_string()
+        };
+
+        writer
+            .put_scalar(&VPath::root().child_name("n"), Scalar::I64(5))
+            .unwrap();
+
+        assert_eq!(refusal("n"), "type mismatch: expected bignum-bytes, found i64");
+        assert_eq!(refusal(""), "unexpected vnode at '': expected leaf, found object");
+        assert_eq!(refusal("n/x"), "unexpected vnode at 'n': expected object, found leaf");
+        assert_eq!(refusal("m"), "path not found: m");
     }
 
     #[cfg(all(not(feature = "bigint-as-scalar"), feature = "bigint-as-data"))]

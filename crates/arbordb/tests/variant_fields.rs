@@ -20,9 +20,9 @@
 
 #![cfg(feature = "derive")]
 
-use arbordb::{data::Scalar, txn::WriteTxn, AData, ArborDb, Value};
+use arbordb::{data::Scalar, txn::WriteTxn, AData, AdbError, ArborDb, Value};
 
-use std::fmt::Debug;
+use std::{assert_matches, fmt::Debug};
 
 /// A type that is not `AData`, which a skipped field or element may hold all the same.
 #[derive(Debug, Default, PartialEq)]
@@ -853,11 +853,7 @@ fn an_untagged_variant_that_misses_a_field_or_an_element_it_requires_gives_way_t
     for (at, value) in [("neither", object([("h", leaf(1))])), ("single", list([leaf(1)]))] {
         w.store_value(at, &value).unwrap();
 
-        let refused = w.load::<Figure>(at).unwrap_err();
-        assert!(
-            refused.to_string().contains("no untagged variant matched"),
-            "{at}: {refused}"
-        );
+        assert_matches!(w.load::<Figure>(at), Err(AdbError::VariantNotFound { .. }), "{at}");
     }
 }
 

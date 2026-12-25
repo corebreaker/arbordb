@@ -48,10 +48,7 @@ impl AData for Bytes {
     }
 
     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
-        match reader.scalar_at(at)? {
-            Some(scalar) => Bytes::from_scalar(&scalar),
-            None => Err(AdbError::PathNotFound(at.clone())),
-        }
+        Self::from_scalar(&reader.leaf_at(at)?)
     }
 
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {

@@ -12,7 +12,11 @@
 //! it walks over the whole value ([`ArchivedNode::check`]). A sound one passes, and the count begins again:
 //! the walk costs a fraction of the reads before it. Any other fails the read, and the `load` with it.
 
-use crate::{codec::ArchivedNode, data::Scalar, error::AdbResult};
+use crate::{
+    codec::{ArchivedNode, Reader},
+    data::Scalar,
+    error::AdbResult,
+};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -56,12 +60,17 @@ impl Meter {
     /// The scalar of `node`, if it is a leaf, once its bytes are counted.
     #[inline]
     pub(super) fn scalar(&self, node: ArchivedNode<'_>) -> AdbResult<Option<Scalar>> {
-        let Some(mut reader) = node.leaf()? else {
-            return Ok(None);
-        };
+        match node.leaf()? {
+            Some(leaf) => self.decode(leaf).map(Some),
+            None => Ok(None),
+        }
+    }
 
-        let scalar = Scalar::decode(&mut reader).map(Some);
-        self.count(reader.position());
+    /// The scalar that `leaf`, the reader of a leaf, stands before, once its bytes are counted.
+    #[inline]
+    pub(super) fn decode(&self, mut leaf: Reader<'_>) -> AdbResult<Scalar> {
+        let scalar = Scalar::decode(&mut leaf);
+        self.count(leaf.position());
 
         scalar
     }

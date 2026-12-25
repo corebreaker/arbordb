@@ -512,6 +512,24 @@ Deferred to the end: the benchmark-comparison tool.
   - a value whose indexed column cannot be read: no write replaces it, nor removes it, until its index is deleted;
   - a count that sizes nothing, and ends with the bytes, read as any `u32`
     (`IndexDef::decode_name`, the aliases of a column, the groups of an ACL).
+- **A read that finds a sound value of another type tells what it finds, never that the value is damaged.**
+  An application acts on `AdbError::Corrupt`, as by restoring a backup: it stands for bytes that cannot be decoded.
+  A read that needs a vnode of a given kind (`Reader::leaf_at`, `len_at`, `keys_at`) fails with `UnexpectedNode`
+  where one of another kind stands, at its path or on the way there, and with `PathNotFound` where none does.
+  `access/unexpected.rs` answers for each reader: `read_at` over a blob, which goes down the value once,
+  whether the read passes or fails, and `unexpected` for any other.
+  A type that one scalar holds loads through `leaf_at`, never through `scalar_at`,
+  whose `None` does not tell a container from nothing.
+  An enum none of whose variants takes the value fails with `VariantNotFound`.
+  An untagged one hands the error of each variant that it tries to `data::Attempts` (hidden),
+  which keeps the first that tells that the value cannot be read, whatever its type (`tells_of_the_read`):
+  a new variant of `AdbError` that tells so goes there.
+  These are left alone:
+  - a `PublicKey`, or a big number stored as data, read from bytes that are none (`Corrupt`);
+  - `variant()` of an untagged enum, a `load` that comes back to its own type,
+    and a file read as a directory, or a directory as a file (`CannotAccess`);
+  - a tag that the object lacks, and the export of a `Value` at a path that goes through a leaf (`PathNotFound`);
+  - a struct whose fields may all be missing, which loads as its default whatever stands there (#153).
 - **A `load` never comes back to its own type at the vnode it was given.**
   It goes down into the value, and ends with it, but for what the derive loads at the vnode of the type itself:
   the element of a newtype variant of an untagged enum, a flattened field — of a struct,

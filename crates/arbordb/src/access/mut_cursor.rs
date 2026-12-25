@@ -21,6 +21,8 @@
 //! as `fetch_mut` answers `None` for a missing file, and no write recreates the file.
 //! A write the value has no room for — through a leaf or a container of the other kind, or past the end of a list —
 //! fails with `UnexpectedNode` or `IndexOutOfRange`, and writes nothing.
+//! A read that needs a vnode of another kind than the one it finds fails with `UnexpectedNode` too,
+//! as it does through the accessor of a snapshot (see [`unexpected`](super::unexpected())).
 //! A write that a unique index refuses fails with `UniqueViolation`, and writes nothing either:
 //! each operation is one mutation of the transaction, taken back whole.
 //! So is an operation of a typed accessor that stores a value — `MapMut::insert`, `OptMut::set`, `SeqMut::push` —,
@@ -44,13 +46,14 @@ use super::{
     meter::Meter,
     replacement,
     store::{self, Errand},
+    unexpected::read_at,
     Reader,
     Writer,
 };
 use crate::{
     codec::ArchivedNode,
     data::Scalar,
-    error::{AdbError, AdbResult},
+    error::AdbResult,
     vnode::NodeKind,
     path::{APath, VPath},
     txn::{Draft, WriteTxn},
@@ -113,16 +116,16 @@ impl<'t> MutCursor<'t> {
         self.draft.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Hands `read` the vnode at `at` in the file's current value, navigated in place, or `None` if nothing is there,
-    /// for a read through the accessor. Fails with [`AdbError::ValueNotFound`] once no file is at the cursor's path.
+    /// Hands `read` the root vnode of the file's current value, to navigate in place, for a read through the accessor.
+    /// Fails with [`ValueNotFound`](crate::AdbError::ValueNotFound) once no file is at the cursor's path.
     /// Under `permissions`, a principal that may not read the file is refused it;
     /// under `entry-timestamps`, the read is recorded as an access of the file.
     /// While a draft is open, it reads the draft, checked when it was opened, and records no access of the file.
-    fn read<R>(&self, at: &VPath, read: impl FnOnce(Option<ArchivedNode<'_>>) -> AdbResult<R>) -> AdbResult<R> {
+    fn read<R>(&self, read: impl FnOnce(ArchivedNode<'_>) -> AdbResult<R>) -> AdbResult<R> {
         let read = |root: ArchivedNode<'_>| {
             self.meter.begin(root)?;
 
-            read(root.navigate(at)?)
+            read(root)
         };
 
         let draft = self.draft();
@@ -138,7 +141,7 @@ impl<'t> MutCursor<'t> {
     /// The file's current value, decoded for a structural write that edits it and writes it back whole,
     /// or `None` when `unchanged` finds, on the vnode at `at` navigated in place, that the write would change nothing:
     /// the value is then neither decoded nor written.
-    /// Fails with [`AdbError::ValueNotFound`] once no file is at the cursor's path:
+    /// Fails with [`ValueNotFound`](crate::AdbError::ValueNotFound) once no file is at the cursor's path:
     /// the write has nothing to start from. Checked as for a read, but recorded as no access of the file.
     /// While a draft is open, it reads the value the draft holds.
     fn value_to_rewrite(
@@ -242,32 +245,25 @@ impl<'t> MutCursor<'t> {
 
 impl Reader for MutCursor<'_> {
     fn scalar_at(&self, at: &VPath) -> AdbResult<Option<Scalar>> {
-        self.read(at, |node| match node {
+        self.read(|root| match root.navigate(at)? {
             Some(node) => self.meter.scalar(node),
             None => Ok(None),
         })
     }
 
     fn kind_at(&self, at: &VPath) -> AdbResult<Option<NodeKind>> {
-        self.read(at, |node| node.map(|node| node.kind()).transpose())
+        self.read(|root| root.navigate(at)?.map(|node| node.kind()).transpose())
     }
 
     fn len_at(&self, at: &VPath) -> AdbResult<usize> {
-        self.read(at, |node| match node {
-            Some(node) => node
-                .len_if_list()?
-                .ok_or_else(|| AdbError::CannotAccess(format!("'{at}' is not a list"))),
-            None => Err(AdbError::PathNotFound(at.clone())),
-        })
+        self.read(|root| read_at(root, at, NodeKind::List, |node| node.len_if_list()))
     }
 
     fn keys_at(&self, at: &VPath) -> AdbResult<Vec<String>> {
-        self.read(at, |node| match node {
-            Some(node) => node
-                .keys_if_object()?
-                .map(|keys| self.meter.names(keys))
-                .ok_or_else(|| AdbError::CannotAccess(format!("'{at}' is not an object"))),
-            None => Err(AdbError::PathNotFound(at.clone())),
+        self.read(|root| {
+            let keys = read_at(root, at, NodeKind::Object, |node| node.keys_if_object())?;
+
+            Ok(self.meter.names(keys))
         })
     }
 
@@ -283,7 +279,15 @@ impl Reader for MutCursor<'_> {
             return Ok(true);
         }
 
-        self.read(at, |node| Ok(node.is_some()))
+        self.read(|root| Ok(root.navigate(at)?.is_some()))
+    }
+
+    fn leaf_at(&self, at: &VPath) -> AdbResult<Scalar> {
+        self.read(|root| {
+            let leaf = read_at(root, at, NodeKind::Leaf, |node| node.leaf())?;
+
+            self.meter.decode(leaf)
+        })
     }
 }
 
@@ -350,6 +354,7 @@ mod tests {
     use crate::{
         access::store,
         data::{AData, AIdentifiable, AMut, Map, MapMut},
+        error::AdbError,
         ArborDb,
     };
 
@@ -429,26 +434,51 @@ mod tests {
         ]))
     }
 
-    /// The answers of every read at `at` in `value`, as the cursor gave them when it decoded the value whole:
+    /// The error of a read at `at` in `value` that needs a vnode of the kind `needed`, and finds none:
+    /// it names the vnode there, or the one on the way by which a write at `at` would be refused, if one stands there.
+    fn refusal(value: &Value, at: &VPath, needed: NodeKind) -> AdbError {
+        if let Some(node) = value.subtree(at) {
+            return AdbError::UnexpectedNode {
+                path:     at.clone(),
+                expected: needed.as_str(),
+                found:    node.node_kind().as_str(),
+            };
+        }
+
+        match value.clone().try_set_value(at, leaf(0)) {
+            Err(
+                error @ AdbError::UnexpectedNode {
+                    ..
+                },
+            ) => error,
+            _ => AdbError::PathNotFound(at.clone()),
+        }
+    }
+
+    /// The answers of every read at `at` in `value`, as the cursor gives them if it decodes the value whole:
     /// the reference its reads in place must match.
     fn decoded_reads(value: &Value, at: &VPath) -> Vec<String> {
         let node = value.subtree(at);
 
+        let scalar = match node {
+            Some(Value::Leaf(scalar)) => Ok(scalar),
+            _ => Err(refusal(value, at, NodeKind::Leaf)),
+        };
+
         let len = match node {
             Some(Value::List(list)) => Ok(list.len()),
-            Some(_) => Err(AdbError::CannotAccess(format!("'{at}' is not a list"))),
-            None => Err(AdbError::PathNotFound(at.clone())),
+            _ => Err(refusal(value, at, NodeKind::List)),
         };
 
         let keys = match node {
             Some(Value::Node(map)) => Ok(map.keys().cloned().collect::<Vec<_>>()),
-            Some(_) => Err(AdbError::CannotAccess(format!("'{at}' is not an object"))),
-            None => Err(AdbError::PathNotFound(at.clone())),
+            _ => Err(refusal(value, at, NodeKind::Object)),
         };
 
         vec![
             format!("{:?}", node.and_then(|node| node.leaf().cloned())),
             format!("{:?}", node.map(Value::node_kind)),
+            format!("{scalar:?}"),
             format!("{len:?}"),
             format!("{keys:?}"),
             format!("{:?}", node.is_some()),
@@ -460,6 +490,7 @@ mod tests {
         vec![
             format!("{:?}", cursor.scalar_at(at).unwrap()),
             format!("{:?}", cursor.kind_at(at).unwrap()),
+            format!("{:?}", cursor.leaf_at(at)),
             format!("{:?}", cursor.len_at(at)),
             format!("{:?}", cursor.keys_at(at)),
             format!("{:?}", cursor.exists_at(at).unwrap()),
@@ -540,6 +571,7 @@ mod tests {
             let results = [
                 ("scalar_at", cursor.scalar_at(&at).map(drop)),
                 ("kind_at", cursor.kind_at(&at).map(drop)),
+                ("leaf_at", cursor.leaf_at(&at).map(drop)),
                 ("len_at", cursor.len_at(&at).map(drop)),
                 ("keys_at", cursor.keys_at(&at).map(drop)),
                 ("exists_at", cursor.exists_at(&at).map(drop)),
@@ -663,7 +695,7 @@ mod tests {
 
     /// Operations of every kind on [`sample`]: scalars patched in place or re-encoded, containers created,
     /// kept or replaced, removals, writes the value has no room for, and reads, some of which fail.
-    const OPERATIONS: [Operation; 22] = [
+    const OPERATIONS: [Operation; 25] = [
         |w| w.put_scalar(&vp("n"), Scalar::I64(6)).map(|()| String::new()),
         |w| {
             w.put_scalar(&vp("s"), Scalar::Str(String::from("a longer text")))
@@ -685,6 +717,9 @@ mod tests {
         |w| w.len_at(&vp("n")).map(|len| len.to_string()),
         |w| w.keys_at(&VPath::root()).map(|keys| keys.join(",")),
         |w| w.keys_at(&vp("missing")).map(|keys| keys.join(",")),
+        |w| w.leaf_at(&vp("n")).map(|scalar| format!("{scalar:?}")),
+        |w| w.leaf_at(&vp("xs")).map(|scalar| format!("{scalar:?}")),
+        |w| w.leaf_at(&vp("n/x")).map(|scalar| format!("{scalar:?}")),
         |w| w.exists_at(&VPath::root()).map(|exists| exists.to_string()),
         |w| w.exists_at(&vp("xs[5]")).map(|exists| exists.to_string()),
         |w| w.remove(&vp("fresh")).map(|removed| removed.to_string()),

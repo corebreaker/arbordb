@@ -1248,7 +1248,10 @@ fn expecting_customizes_the_no_match_error() {
     let r = table.read().unwrap();
 
     let error = r.load::<Color>("weird").unwrap_err();
-    assert!(error.to_string().contains("a traffic light color"));
+    assert_eq!(
+        error.to_string(),
+        "no variant takes the value at '', tagged 'Weird': expected a traffic light color"
+    );
 }
 
 // A generic struct: the derive adds a `T: AData` bound and a PhantomData marker.

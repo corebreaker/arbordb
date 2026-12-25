@@ -232,13 +232,14 @@ fn assert_corrupt<T: Debug>(what: &str, result: AdbResult<T>) {
 /// What a test does on a table.
 type Operation = fn(&Table) -> AdbResult<()>;
 
-/// A text, or a list of them, whose `load` goes down into the value.
+/// A text, or a list or a map of them, whose `load` goes down into the value.
 #[cfg(feature = "derive")]
 #[derive(arbordb::AData, Debug, PartialEq)]
 #[arbor(untagged)]
 enum Nested {
     Text(String),
     List(Vec<Nested>),
+    Map(BTreeMap<String, Nested>),
 }
 
 /// A struct around such a value.

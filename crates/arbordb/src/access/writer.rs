@@ -49,6 +49,10 @@ impl Reader for Box<dyn Writer + '_> {
     fn exists_at(&self, at: &VPath) -> AdbResult<bool> {
         (**self).exists_at(at)
     }
+
+    fn leaf_at(&self, at: &VPath) -> AdbResult<Scalar> {
+        (**self).leaf_at(at)
+    }
 }
 
 impl Writer for Box<dyn Writer + '_> {
@@ -84,6 +88,10 @@ impl Reader for Arc<dyn Writer + '_> {
 
     fn exists_at(&self, at: &VPath) -> AdbResult<bool> {
         (**self).exists_at(at)
+    }
+
+    fn leaf_at(&self, at: &VPath) -> AdbResult<Scalar> {
+        (**self).leaf_at(at)
     }
 }
 

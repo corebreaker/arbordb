@@ -376,6 +376,10 @@ fn a_public_key_refuses_a_missing_or_malformed_source() {
 
     assert_matches!(
         table.read().unwrap().load::<PublicKey>("key"),
-        Err(AdbError::PathNotFound(_))
+        Err(AdbError::UnexpectedNode {
+            expected: "leaf",
+            found: "object",
+            ..
+        })
     );
 }

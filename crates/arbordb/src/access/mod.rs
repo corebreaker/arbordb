@@ -14,6 +14,7 @@ mod mut_cursor;
 mod reader;
 mod replacement;
 mod store;
+mod unexpected;
 mod writer;
 
 pub(crate) use self::{
@@ -21,5 +22,6 @@ pub(crate) use self::{
     mem::MemWriter,
     mut_cursor::MutCursor,
     replacement::{append, replace},
+    unexpected::unexpected,
 };
 pub use self::{reader::Reader, store::store, writer::Writer};

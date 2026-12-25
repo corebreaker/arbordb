@@ -401,17 +401,9 @@ fn set_in(target: &mut Value, at: &VPath, depth: usize, value: Value) -> AdbResu
         }
         (target, segment) => Err(AdbError::UnexpectedNode {
             path:     at.prefix(depth),
-            expected: container_for(segment).as_str(),
+            expected: NodeKind::container_of(segment).as_str(),
             found:    target.node_kind().as_str(),
         }),
-    }
-}
-
-/// The kind of container `segment` steps into: an object for a name, a list for an index.
-fn container_for(segment: &Segment) -> NodeKind {
-    match segment {
-        Segment::Name(_) => NodeKind::Object,
-        Segment::Index(_) => NodeKind::List,
     }
 }
 
