@@ -608,7 +608,9 @@ Deferred to the end: the benchmark-comparison tool.
 - **A release of `arbordb` takes the derive made for it, and no other.**
   The code of the derive names hidden items of `arbordb` (`AData::SCALAR`, `FieldNames`, `NodeEncoder`),
   which change from one release to the next, with no change of the public API:
-  with the derive of another release, a project fails to compile, on code that its author never wrote.
+  with the derive of another release, a project fails to compile, on code that its author never wrote,
+  or compiles, and fails when it runs: under the derive 1.0, whose code never calls `NodeEncoder::begin`,
+  a debug build of `arbordb` 2.1 panics at the first struct that it stores.
   So the two crates share the version of the workspace, and `arbordb` requires its derive at that version exactly (`=`),
   twice, both inherited from the workspace: behind the `derive` feature, and under `cfg(any())`, for no target,
   as serde does, so that a project that depends on the derive directly, the feature off, gets the same one.
