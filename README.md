@@ -63,7 +63,7 @@ This README documents 2.1, the next release, not yet published there. Depend on 
 arbordb = { git = "https://github.com/corebreaker/arbordb", features = ["derive"] }
 ```
 
-It builds on a recent stable Rust toolchain (edition 2024). See [Cargo features](#cargo-features) for the full matrix.
+It needs Rust 1.100 or later. See [Cargo features](#cargo-features) for the full matrix.
 
 ---
 

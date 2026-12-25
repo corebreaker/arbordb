@@ -16,14 +16,10 @@ use std::{ops::Deref, sync::Arc};
 /// takes them out with [`into_shared`](Self::into_shared),
 /// which copies them once unless the cache already holds a copy.
 ///
-/// `'t` ties a borrowed page to what it was read from. A writer's page borrows the data table it opened for the read,
-/// so the engine itself bounds `'t`: the table can be neither written nor closed while the page is held.
-/// A read snapshot's page is another matter: the engine recycles a page once no snapshot can see it,
-/// so the page must never outlive the snapshot that read it,
-/// yet a read-only table hands out an `AccessGuard<'static, _>`, which no borrow ties to its transaction.
-/// There `'t` is this crate's own bound:
-/// every function handing out a snapshot's `EntryBlob` holds the snapshot borrowed for `'t`,
-/// and a holder that must outlive it goes through [`into_shared`](Self::into_shared) instead.
+/// `'t` ties a borrowed page to the table it was read from, which the page borrows, so the engine itself bounds it.
+/// A writer's table can be neither written nor closed while the page is held.
+/// A read snapshot's keeps the snapshot alive, and the engine recycles a page only once no snapshot can see it.
+/// A holder that must outlive the table goes through [`into_shared`](Self::into_shared) instead.
 pub(crate) struct EntryBlob<'t> {
     /// Where the bytes live.
     bytes: Bytes<'t>,
@@ -42,10 +38,8 @@ enum Bytes<'t> {
 }
 
 impl<'t> EntryBlob<'t> {
-    /// Borrows the engine's page behind `guard` in place, for `'t`.
-    /// A writer's guard borrows the table it was read from, which bounds `'t`; a read snapshot's is `'static`,
-    /// so nothing checks the `'t` this picks: the caller must bound it by the snapshot,
-    /// as by returning the blob under a borrow of it.
+    /// Borrows the engine's page behind `guard` in place, for `'t`:
+    /// the guard borrows the table it was read from, a writer's or a read snapshot's.
     pub(crate) fn page(guard: AccessGuard<'t, EntryBytes>) -> Self {
         Self {
             bytes: Bytes::Page(guard),

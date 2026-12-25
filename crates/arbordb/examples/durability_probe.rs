@@ -1,9 +1,9 @@
 //! A warm-loop probe: how much does relaxing durability speed up a burst of small
 //! one-store-per-commit transactions? Contrasts the default [`Durability::Immediate`]
 //! against [`Durability::None`] on a real file backend, where the difference — the
-//! per-commit fsync — actually shows (an in-memory database never flushes, so the
-//! two levels would look identical). Isolates the flush by overwriting one fixed
-//! path, so each transaction does near-constant work and the commit dominates.
+//! per-commit fsync — actually shows: an in-memory database never flushes.
+//! Isolates the flush by overwriting one fixed path, so each transaction does
+//! near-constant work and the commit dominates.
 
 use arbordb::{data::Scalar, ArborDb, Durability, Value};
 use std::{collections::BTreeMap, path::Path, time::Instant};
