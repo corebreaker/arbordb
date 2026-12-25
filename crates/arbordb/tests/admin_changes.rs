@@ -24,6 +24,7 @@ use arbordb::{
 
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use std::{
+    assert_matches,
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
@@ -232,7 +233,7 @@ fn removing_a_group_refuses_an_a_node_altered_outside_the_library_and_changes_no
 
     // Resealing the a-node would launder the alteration into a valid seal: the removal is refused whole.
     let master = ArborDb::open_with_authentication(&path, "master", "pw").unwrap();
-    assert!(matches!(master.remove_group("staff"), Err(AdbError::Tampered(_))));
+    assert_matches!(master.remove_group("staff"), Err(AdbError::Tampered(_)));
     assert_eq!(master.list_groups().unwrap(), vec!["master", "staff", "super"]);
 }
 
@@ -478,10 +479,10 @@ fn a_handle_of_a_removed_user_is_refused_every_call() {
     }
 
     // Reopened, the user is gone.
-    assert!(matches!(
-        ArborDb::open_with_authentication(&path, "alice", "a"),
+    assert_matches!(
+        ArborDb::open_with_authentication(&path, "alice", "a").map(drop),
         Err(AdbError::AuthenticationFailed)
-    ));
+    );
 }
 
 #[test]
@@ -587,10 +588,10 @@ fn a_rename_reaches_the_name_of_each_open_handle() {
     }
 
     // Reopened, the user authenticates under its new name alone.
-    assert!(matches!(
-        ArborDb::open_with_authentication(&path, "alice", "a"),
+    assert_matches!(
+        ArborDb::open_with_authentication(&path, "alice", "a").map(drop),
         Err(AdbError::AuthenticationFailed)
-    ));
+    );
 
     let alicia = ArborDb::open_with_authentication(&path, "alicia", "a").unwrap();
     assert_eq!(
@@ -628,10 +629,10 @@ fn a_password_change_leaves_the_other_handles_of_the_user_working() {
     }
 
     // Reopened, the user authenticates with its new password alone.
-    assert!(matches!(
-        ArborDb::open_with_authentication(&path, "alice", "a"),
+    assert_matches!(
+        ArborDb::open_with_authentication(&path, "alice", "a").map(drop),
         Err(AdbError::AuthenticationFailed)
-    ));
+    );
 
     let alice = ArborDb::open_with_authentication(&path, "alice", "b").unwrap();
     let r = alice.open_table("t").unwrap().read().unwrap();

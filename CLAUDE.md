@@ -98,6 +98,9 @@ Rules rustfmt alone does not enforce:
 - **Error type:** `AdbError` / `AdbResult<T>` everywhere (never `anyhow`, never raw `Box<dyn Error>`).
 - **Features:** one `cfg_select!` where the features choose between expressions or statements,
   rather than an attribute on each, whose conditions would have to exclude one another.
+- **Patterns in tests:** `assert_matches!(value, pattern)`, from `std`, never `assert!(matches!(…))`:
+  it prints the value that does not match, so its message, if any, tells the case alone.
+  A value with no `Debug` is dropped first: `assert_matches!(db.open_table("").map(drop), Err(…))`.
 
 ---
 

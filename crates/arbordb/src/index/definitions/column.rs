@@ -191,6 +191,8 @@ mod tests {
     use super::*;
     use crate::error::AdbError;
 
+    use std::assert_matches;
+
     fn at(name: &str) -> VPath {
         VPath::root().child_name(name)
     }
@@ -333,10 +335,7 @@ mod tests {
             let mut buf = encoded(&IndexColumn::asc(at("age")));
             *buf.last_mut().unwrap() = byte;
 
-            assert!(matches!(
-                IndexColumn::decode(&mut Reader::new(&buf)),
-                Err(AdbError::Corrupt(_))
-            ));
+            assert_matches!(IndexColumn::decode(&mut Reader::new(&buf)), Err(AdbError::Corrupt(_)));
         }
     }
 }

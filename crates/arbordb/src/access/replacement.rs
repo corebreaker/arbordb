@@ -148,7 +148,7 @@ mod tests {
         vnode::NodeKind,
     };
 
-    use std::{cell::Cell, collections::BTreeMap};
+    use std::{assert_matches, cell::Cell, collections::BTreeMap};
 
     fn leaf(n: i64) -> Value {
         Value::Leaf(Scalar::I64(n))
@@ -271,7 +271,7 @@ mod tests {
         let seq: SeqMut<'_, Option<i64>> = AMut::open(Arc::clone(&shared), VPath::root());
         let refused = seq.get(1).unwrap().unwrap().set(Some(&20));
 
-        assert!(matches!(refused, Err(AdbError::NodeWrittenTwice(at)) if at == VPath::root().child_index(1)));
+        assert_matches!(refused, Err(AdbError::NodeWrittenTwice(at)) if at == VPath::root().child_index(1));
         assert!(OFFER.with_borrow(Option::is_none));
 
         drop((seq, shared));

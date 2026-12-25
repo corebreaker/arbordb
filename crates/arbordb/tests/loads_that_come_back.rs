@@ -26,7 +26,7 @@ use arbordb::{
     Value,
 };
 
-use std::{collections::BTreeMap, fmt::Debug};
+use std::{assert_matches, collections::BTreeMap, fmt::Debug};
 
 /// A box around a `T`, written by hand, stored as the `T` is.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,10 +79,7 @@ fn assert_loads_back<T: AData + Debug + PartialEq>(value: T) {
 fn assert_no_variant<S: AData, T: AData + Debug>(stored: &S) {
     let error = load_from::<S, T>(stored).unwrap_err();
 
-    assert!(
-        matches!(&error, AdbError::Corrupt(message) if message == "no untagged variant matched at ''"),
-        "{error}"
-    );
+    assert_matches!(error, AdbError::Corrupt(message) if message == "no untagged variant matched at ''");
 }
 
 /// An expression that holds another one bare, in a box, between two variants that hold a scalar.
@@ -287,7 +284,7 @@ fn an_untagged_enum_held_in_a_type_stored_as_it_compiles_and_ends_generic_or_not
 
     let error = load_from::<_, Name>(&Level::Number(2)).unwrap_err();
 
-    assert!(matches!(&error, AdbError::Conversion(_)), "{error}");
+    assert_matches!(error, AdbError::Conversion(_));
 }
 
 /// A level that functions of its own load, or that nothing does.
@@ -378,7 +375,7 @@ fn a_struct_that_flattens_itself_fails_to_load_where_it_comes_back() {
     let named = BTreeMap::from([(String::from("name"), String::from("a"))]);
     let error = load_from::<_, Link>(&named).unwrap_err();
 
-    assert!(matches!(&error, AdbError::CannotAccess(_)), "{error}");
+    assert_matches!(&error, AdbError::CannotAccess(_));
     assert_eq!(
         error.to_string(),
         "impossible access: the load of `loads_that_come_back::Link` comes back to it at '', and would never end"
@@ -443,7 +440,7 @@ fn an_enum_whose_struct_variant_flattens_it_ends_where_the_variant_shares_its_vn
     ]);
     let error = load_from::<_, Internal>(&more).unwrap_err();
 
-    assert!(matches!(&error, AdbError::CannotAccess(_)), "{error}");
+    assert_matches!(error, AdbError::CannotAccess(_));
     assert_loads_back(Internal::End);
 
     assert_no_variant::<_, Untagged>(&BTreeMap::from([(String::from("other"), 1_i64)]));
@@ -489,7 +486,7 @@ impl From<Itself> for Own<Itself> {
 fn a_type_stored_as_a_box_around_itself_fails_to_load() {
     let error = load_from::<_, Itself>(&1_i64).unwrap_err();
 
-    assert!(matches!(&error, AdbError::CannotAccess(_)), "{error}");
+    assert_matches!(error, AdbError::CannotAccess(_));
 }
 
 /// One value, or several: a type that may hold another instance of itself bare, which is no return to it.

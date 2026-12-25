@@ -408,6 +408,7 @@ mod tests {
     use super::*;
 
     use jiff::civil::{date, time};
+    use std::assert_matches;
 
     fn roundtrip(scalar: Scalar) {
         let mut buf = Vec::new();
@@ -500,7 +501,7 @@ mod tests {
         ] {
             let refused = Scalar::decode(&mut Reader::new(bytes));
 
-            assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{what}: {refused:?}");
+            assert_matches!(refused, Err(AdbError::Corrupt(_)), "{what}");
         }
     }
 
@@ -534,7 +535,7 @@ mod tests {
         let mut reader = Reader::new(&[0xFF]);
         let err = Scalar::decode(&mut reader).unwrap_err();
 
-        assert!(matches!(err, AdbError::Corrupt(_)));
+        assert_matches!(err, AdbError::Corrupt(_));
     }
 
     #[test]
@@ -543,7 +544,7 @@ mod tests {
         codec::put_bytes(&mut buf, &[0xFF, 0xFE]);
 
         let err = Scalar::decode(&mut Reader::new(&buf)).unwrap_err();
-        assert!(matches!(err, AdbError::Corrupt(_)));
+        assert_matches!(err, AdbError::Corrupt(_));
     }
 
     /// The encoding of a scalar, from its tag and the parts of its body.
@@ -584,7 +585,7 @@ mod tests {
         for bytes in cases {
             let refused = Scalar::decode(&mut Reader::new(&bytes));
 
-            assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{bytes:?}: {refused:?}");
+            assert_matches!(refused, Err(AdbError::Corrupt(_)), "{bytes:?}");
         }
 
         // The first and the last of each are read back.
@@ -640,7 +641,7 @@ mod tests {
         ] {
             let refused = Scalar::decode(&mut Reader::new(&bytes));
 
-            assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{bytes:?}: {refused:?}");
+            assert_matches!(refused, Err(AdbError::Corrupt(_)), "{bytes:?}");
         }
     }
 
@@ -660,6 +661,6 @@ mod tests {
         Scalar::BigFloat(FLOAT_NAN).encode(&mut buf);
 
         let decoded = Scalar::decode(&mut Reader::new(&buf)).expect("decode");
-        assert!(matches!(decoded, Scalar::BigFloat(f) if f.is_nan()));
+        assert_matches!(decoded, Scalar::BigFloat(f) if f.is_nan());
     }
 }

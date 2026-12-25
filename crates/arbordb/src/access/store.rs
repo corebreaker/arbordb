@@ -174,7 +174,7 @@ mod tests {
         ArborDb,
     };
 
-    use std::collections::BTreeMap;
+    use std::{assert_matches, collections::BTreeMap};
 
     /// An object of which `store` writes the field `a` alone, as a struct writes its fields into the object there,
     /// then, when `then` names a path, a scalar at it.
@@ -332,7 +332,7 @@ mod tests {
         assert!(w.rm("v").unwrap());
 
         let missing = store(&raw.cursor, &root, &7_i64);
-        assert!(matches!(missing, Err(AdbError::ValueNotFound(path)) if path.to_string() == "v"));
+        assert_matches!(missing, Err(AdbError::ValueNotFound(path)) if path.to_string() == "v");
         assert!(!w.exists("v").unwrap());
 
         // No errand is left pending once a store is done.
@@ -355,7 +355,7 @@ mod tests {
 
         // The inner value lands in the draft of the outer one: the outer store fails, and neither is written.
         let failed = store(&raw.cursor, &root, &nested(true));
-        assert!(matches!(failed, Err(AdbError::CannotAccess(message)) if message == "failed"));
+        assert_matches!(failed, Err(AdbError::CannotAccess(message)) if message == "failed");
         assert_eq!(w.load_value("v").unwrap(), Some(object(1)));
 
         // Both land, in the one write of the outer store.
@@ -387,7 +387,7 @@ mod tests {
             },
         );
 
-        assert!(matches!(refused, Err(AdbError::CannotAccess(message)) if message.contains("changed while")));
+        assert_matches!(refused, Err(AdbError::CannotAccess(message)) if message.contains("changed while"));
         assert_eq!(w.load_value("v").unwrap(), Some(object(40)));
     }
 
@@ -457,7 +457,7 @@ mod tests {
 
         // Once no file is at the accessor's path, the value is refused, and no file recreated.
         let missing = stored(|txn| txn.rm("v").map(drop));
-        assert!(matches!(missing, Err(AdbError::ValueNotFound(path)) if path.to_string() == "v"));
+        assert_matches!(missing, Err(AdbError::ValueNotFound(path)) if path.to_string() == "v");
         assert!(!w.exists("v").unwrap());
     }
 
@@ -473,7 +473,7 @@ mod tests {
 
         // The builder refuses a second write at a vnode, as it refuses any through `AData::store`.
         let twice = store(&shared, &VPath::root().child_index(0), &3_i64);
-        assert!(matches!(twice, Err(AdbError::NodeWrittenTwice(_))));
+        assert_matches!(twice, Err(AdbError::NodeWrittenTwice(_)));
 
         drop(shared);
         assert_eq!(

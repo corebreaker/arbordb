@@ -8,7 +8,7 @@ use arbordb::{
     Value,
 };
 
-use std::collections::BTreeMap;
+use std::{assert_matches, collections::BTreeMap};
 
 /// A small `{ name, age }` document.
 fn user(name: &str, age: u32) -> Value {
@@ -239,14 +239,14 @@ fn moves_and_copies_onto_an_ancestor_are_refused_and_change_nothing() {
     // are both refused, by a move and by a copy alike.
     let w = table.write().unwrap();
     for (src, dst) in [("a/b", "a"), ("a/b/c", "a"), ("a/b/c/d", "a/b")] {
-        assert!(matches!(
+        assert_matches!(
             w.mv(src, dst),
             Err(AdbError::CannotAccess(message)) if message == "cannot move an a-node onto one of its ancestors"
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             w.cp(src, dst),
             Err(AdbError::CannotAccess(message)) if message == "cannot copy an a-node onto one of its ancestors"
-        ));
+        );
     }
 
     // Each refusal left the tree as it was, before and after a commit.

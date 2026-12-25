@@ -198,11 +198,13 @@ impl serde::de::Error for AdbError {
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     #[test]
     fn engine_wraps_a_source_error_opaquely() {
         let err = AdbError::engine(std::io::Error::other("boom"));
 
-        assert!(matches!(err, AdbError::Engine(_)));
+        assert_matches!(err, AdbError::Engine(_));
         assert!(err.to_string().contains("storage engine error"));
     }
 }

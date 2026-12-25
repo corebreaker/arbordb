@@ -144,6 +144,8 @@ mod tests {
     use super::*;
     use crate::path::VPath;
 
+    use std::assert_matches;
+
     fn at(name: &str) -> VPath {
         VPath::root().child_name(name)
     }
@@ -289,7 +291,7 @@ mod tests {
 
         for columns in repeated {
             let refused = by_twice(columns).validate().unwrap_err();
-            assert!(matches!(refused, AdbError::SchemaMismatch(_)), "{refused}");
+            assert_matches!(refused, AdbError::SchemaMismatch(_));
         }
 
         // Refused with `SchemaMismatch`, whose text begins with `schema mismatch`, naming the index and the path.

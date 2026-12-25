@@ -10,6 +10,8 @@
 
 use arbordb::{data::Scalar, AData, ArborDb, Table, Value};
 
+use std::assert_matches;
+
 /// A camelCase-renamed struct carrying an adjacently-tagged enum field and a unique
 /// index — several seams at once.
 #[derive(AData, Debug, PartialEq)]
@@ -89,7 +91,7 @@ fn derived_entity_indexes_queries_and_recomposes() {
             role:      Role::Member,
         },
     );
-    assert!(matches!(duplicate, Err(arbordb::AdbError::UniqueViolation { .. })));
+    assert_matches!(duplicate, Err(arbordb::AdbError::UniqueViolation { .. }));
     drop(w);
 }
 
@@ -104,7 +106,7 @@ fn derived_entity_round_trips_through_a_dynamic_value() {
     // The stored subtree loads into a faithful `Value`, addressable by intra-value
     // path — camelCase field names and the adjacently-tagged enum included.
     let value = r.load_value("members/alice").unwrap().unwrap();
-    assert!(matches!(value, Value::Node(_)));
+    assert_matches!(value, Value::Node(_));
     assert_eq!(
         value.get_value("fullName"),
         Some(Value::Leaf(Scalar::Str("Alice Eng".into())))

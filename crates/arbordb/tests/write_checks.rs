@@ -23,6 +23,7 @@ use arbordb::{
 
 use redb::{Database, ReadableTable, TableDefinition};
 use std::{
+    assert_matches,
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
@@ -88,10 +89,7 @@ fn open_as(path: &Path, user: &str) -> ArborDb {
 fn assert_denied<T>(result: AdbResult<T>) {
     let error = result.err();
 
-    assert!(
-        matches!(error, Some(AdbError::PermissionDenied(_))),
-        "expected a refusal, got {error:?}"
-    );
+    assert_matches!(error, Some(AdbError::PermissionDenied(_)));
 }
 
 /// Flips the last byte of the first data-table entry whose blob contains `needle` —
@@ -156,19 +154,19 @@ fn a_directory_altered_at_rest_is_caught_by_the_first_operation_of_a_fresh_trans
     let db = open_master(&path);
     let w = db.open_table("t").unwrap().write().unwrap();
 
-    assert!(matches!(w.load::<i64>(value_path(1)), Err(AdbError::Tampered(_))));
-    assert!(matches!(w.get_as::<i64>(value_path(2), ""), Err(AdbError::Tampered(_))));
-    assert!(matches!(
-        w.fetch_mut::<LeafMut<'_, i64>>(value_path(3)),
+    assert_matches!(w.load::<i64>(value_path(1)), Err(AdbError::Tampered(_)));
+    assert_matches!(w.get_as::<i64>(value_path(2), ""), Err(AdbError::Tampered(_)));
+    assert_matches!(
+        w.fetch_mut::<LeafMut<'_, i64>>(value_path(3)).map(drop),
         Err(AdbError::Tampered(_))
-    ));
-    assert!(matches!(w.store(value_path(4), &0i64), Err(AdbError::Tampered(_))));
-    assert!(matches!(w.store("dir_alpha/fresh", &0i64), Err(AdbError::Tampered(_))));
+    );
+    assert_matches!(w.store(value_path(4), &0i64), Err(AdbError::Tampered(_)));
+    assert_matches!(w.store("dir_alpha/fresh", &0i64), Err(AdbError::Tampered(_)));
     drop(w);
 
     // So does a read transaction.
     let r = db.open_table("t").unwrap().read().unwrap();
-    assert!(matches!(r.load::<i64>(value_path(5)), Err(AdbError::Tampered(_))));
+    assert_matches!(r.load::<i64>(value_path(5)), Err(AdbError::Tampered(_)));
 }
 
 #[test]
@@ -192,20 +190,14 @@ fn a_value_altered_at_rest_is_caught_by_the_first_operation_of_a_fresh_transacti
     // The directory is intact, so a mutable accessor opens on the value, whose kind alone it reads;
     // each read or write through it verifies the value first, and refuses it.
     let text: LeafMut<'_, String> = w.fetch_mut(TEXT_PATH).unwrap().unwrap();
-    assert!(matches!(text.get(), Err(AdbError::Tampered(_))));
-    assert!(matches!(
-        text.set(&String::from("payload_delta")),
-        Err(AdbError::Tampered(_))
-    ));
+    assert_matches!(text.get(), Err(AdbError::Tampered(_)));
+    assert_matches!(text.set(&String::from("payload_delta")), Err(AdbError::Tampered(_)));
     drop(text);
 
     // An overwrite reads the value it replaces, and a read verifies it, however many times.
-    assert!(matches!(
-        w.store(TEXT_PATH, &String::from("other")),
-        Err(AdbError::Tampered(_))
-    ));
-    assert!(matches!(w.load::<String>(TEXT_PATH), Err(AdbError::Tampered(_))));
-    assert!(matches!(w.load::<String>(TEXT_PATH), Err(AdbError::Tampered(_))));
+    assert_matches!(w.store(TEXT_PATH, &String::from("other")), Err(AdbError::Tampered(_)));
+    assert_matches!(w.load::<String>(TEXT_PATH), Err(AdbError::Tampered(_)));
+    assert_matches!(w.load::<String>(TEXT_PATH), Err(AdbError::Tampered(_)));
 
     // The values beside it, under the same directory, are still read and written.
     assert_eq!(w.load::<i64>(value_path(0)).unwrap(), Some(2));
@@ -251,30 +243,21 @@ fn an_acl_change_earlier_in_a_transaction_is_enforced_on_every_later_operation_o
 
     // No operation of the transaction may walk through the directory any longer, a read, an edit or an overwrite,
     // nor may the accessor opened before the change read or write through the key it resolved then.
-    assert!(matches!(opened.get(), Err(AdbError::PermissionDenied(_))));
-    assert!(matches!(
-        w.load::<i64>(value_path(2)),
+    assert_matches!(opened.get(), Err(AdbError::PermissionDenied(_)));
+    assert_matches!(w.load::<i64>(value_path(2)), Err(AdbError::PermissionDenied(_)));
+    assert_matches!(w.get_as::<i64>(value_path(3), ""), Err(AdbError::PermissionDenied(_)));
+    assert_matches!(
+        w.fetch_mut::<LeafMut<'_, i64>>(value_path(4)).map(drop),
         Err(AdbError::PermissionDenied(_))
-    ));
-    assert!(matches!(
-        w.get_as::<i64>(value_path(3), ""),
-        Err(AdbError::PermissionDenied(_))
-    ));
-    assert!(matches!(
-        w.fetch_mut::<LeafMut<'_, i64>>(value_path(4)),
-        Err(AdbError::PermissionDenied(_))
-    ));
-    assert!(matches!(
-        w.store(value_path(5), &0i64),
-        Err(AdbError::PermissionDenied(_))
-    ));
-    assert!(matches!(opened.set(&-2), Err(AdbError::PermissionDenied(_))));
+    );
+    assert_matches!(w.store(value_path(5), &0i64), Err(AdbError::PermissionDenied(_)));
+    assert_matches!(opened.set(&-2), Err(AdbError::PermissionDenied(_)));
 
     // Nor may she give the rights back: changing an ACL needs `Modify` on its a-node.
-    assert!(matches!(
+    assert_matches!(
         w.set_acl("dir_alpha", AclClass::User, Rights::Delete),
         Err(AdbError::PermissionDenied(_))
-    ));
+    );
 }
 
 #[test]
@@ -294,14 +277,11 @@ fn a_mutable_accessor_cannot_open_on_a_value_under_a_directory_its_principal_may
     // and is refused there, so no read nor write through one can reach the value behind it.
     let bob = open_as(&path, "bob");
     let w = bob.open_table("t").unwrap().write().unwrap();
-    assert!(matches!(
-        w.fetch_mut::<LeafMut<'_, i64>>("private/value"),
+    assert_matches!(
+        w.fetch_mut::<LeafMut<'_, i64>>("private/value").map(drop),
         Err(AdbError::PermissionDenied(_))
-    ));
-    assert!(matches!(
-        w.load::<i64>("private/value"),
-        Err(AdbError::PermissionDenied(_))
-    ));
+    );
+    assert_matches!(w.load::<i64>("private/value"), Err(AdbError::PermissionDenied(_)));
 }
 
 #[test]
@@ -414,9 +394,10 @@ fn a_value_stored_with_access_store_is_refused_before_it_is_stored_without_the_r
         let raw: Raw<'_> = w.fetch_mut(name).unwrap().unwrap();
         let refused = access::store(&raw.writer, &VPath::root(), &Unreached);
 
-        assert!(
-            matches!(&refused, Err(AdbError::PermissionDenied(message)) if message == "the Modify right is not granted here"),
-            "expected `Modify` refused on '{name}', got {refused:?}"
+        assert_matches!(
+            &refused,
+            Err(AdbError::PermissionDenied(message)) if message == "the Modify right is not granted here",
+            "expected `Modify` refused on '{name}'"
         );
     }
 }
@@ -490,7 +471,7 @@ fn a_write_through_a_mutable_accessor_follows_its_path_once_it_is_relinked() {
         // The accessor's key moves with the value; its path now names nothing, so a write through it re-resolves
         // the path, and fails, rather than patch the value moved away or create another in its place.
         w.mv(value_path(0), "moved").unwrap();
-        assert!(matches!(value.set(&200), Err(AdbError::ValueNotFound(_))));
+        assert_matches!(value.set(&200), Err(AdbError::ValueNotFound(_)));
         assert!(!w.exists(value_path(0)).unwrap());
 
         // A value stored at the path again is the one the accessor writes to next.

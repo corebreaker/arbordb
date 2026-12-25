@@ -16,7 +16,10 @@ use arbordb::{
     ArborDb,
 };
 
-use std::path::{Path, PathBuf};
+use std::{
+    assert_matches,
+    path::{Path, PathBuf},
+};
 
 /// How many values each test writes:
 /// far more than one thread seals alone, so a batch of them is spread across threads under `parallel`.
@@ -340,10 +343,7 @@ fn a_user_owns_what_it_stores_at_once_and_its_seal_binds_the_final_acl() {
         assert_eq!(r.load::<i64>(value_path(i)).unwrap(), Some(expected(i)), "value {i}");
     }
 
-    assert!(matches!(
-        r.load::<i64>(value_path(1)),
-        Err(AdbError::PermissionDenied(_))
-    ));
+    assert_matches!(r.load::<i64>(value_path(1)), Err(AdbError::PermissionDenied(_)));
 }
 
 #[test]

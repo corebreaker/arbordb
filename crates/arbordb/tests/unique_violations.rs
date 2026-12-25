@@ -24,7 +24,7 @@ use arbordb::{
     Table,
 };
 
-use std::{collections::BTreeMap, fmt::Debug, sync::Arc};
+use std::{assert_matches, collections::BTreeMap, fmt::Debug, sync::Arc};
 
 /// A user: an id, which tells users apart, and an age, which the index keys.
 type User = BTreeMap<String, i64>;
@@ -481,20 +481,11 @@ fn a_mutation_that_fails_on_its_own_under_a_unique_index_leaves_every_entity_ind
     // a copy and a move of a missing value onto `bob`, a store under `bob`, which is a file,
     // and a directory made at `bob`, or under him.
     let w = table.write().unwrap();
-    assert!(matches!(
-        w.cp("staging/missing", "users/bob"),
-        Err(AdbError::ValueNotFound(_))
-    ));
-    assert!(matches!(
-        w.mv("staging/missing", "users/bob"),
-        Err(AdbError::ValueNotFound(_))
-    ));
-    assert!(matches!(
-        w.store("users/bob/badge", &1_i64),
-        Err(AdbError::CannotAccess(_))
-    ));
-    assert!(matches!(w.mkdir("users/bob"), Err(AdbError::CannotAccess(_))));
-    assert!(matches!(w.mkdir("users/bob/badges"), Err(AdbError::CannotAccess(_))));
+    assert_matches!(w.cp("staging/missing", "users/bob"), Err(AdbError::ValueNotFound(_)));
+    assert_matches!(w.mv("staging/missing", "users/bob"), Err(AdbError::ValueNotFound(_)));
+    assert_matches!(w.store("users/bob/badge", &1_i64), Err(AdbError::CannotAccess(_)));
+    assert_matches!(w.mkdir("users/bob"), Err(AdbError::CannotAccess(_)));
+    assert_matches!(w.mkdir("users/bob/badges"), Err(AdbError::CannotAccess(_)));
 
     // `bob` is as it was, and still indexed.
     assert_eq!(w.load::<User>("users/bob").unwrap(), Some(user(2, 40)));

@@ -20,6 +20,7 @@ use arbordb::{
 use jiff::Timestamp;
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use std::{
+    assert_matches,
     collections::BTreeMap,
     path::{Path, PathBuf},
     thread::sleep,
@@ -121,10 +122,7 @@ fn a_guest_records_no_access_time_and_is_refused_the_flush() {
         read_note(&guest.open_table("t").unwrap());
 
         let refused = guest.flush_access_times();
-        assert!(
-            matches!(&refused, Err(AdbError::PermissionDenied(message)) if message == READ_ONLY),
-            "{refused:?}"
-        );
+        assert_matches!(refused, Err(AdbError::PermissionDenied(message)) if message == READ_ONLY);
     }
 
     // The file is as it was: the guest stamped the time of its reads on no a-node.
@@ -178,10 +176,7 @@ fn a_flush_refused_to_the_guest_leaves_the_access_times_of_another_handle_buffer
     read_note(&by_master);
 
     let refused = guest.flush_access_times();
-    assert!(
-        matches!(&refused, Err(AdbError::PermissionDenied(message)) if message == READ_ONLY),
-        "{refused:?}"
-    );
+    assert_matches!(refused, Err(AdbError::PermissionDenied(message)) if message == READ_ONLY);
     assert_eq!(
         accessed(&by_master),
         before,

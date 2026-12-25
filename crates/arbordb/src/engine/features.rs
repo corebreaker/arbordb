@@ -120,6 +120,7 @@ mod tests {
     use crate::{codec::flipped, engine::META_TABLE};
 
     use redb::{Database, backends::InMemoryBackend};
+    use std::assert_matches;
 
     #[test]
     fn is_supported_maps_each_known_feature_and_rejects_the_rest() {
@@ -148,10 +149,7 @@ mod tests {
             list(&meta).unwrap(),
             [UNIQUE_NULLS_DISTINCT_FEATURE, "some-other-feature"]
         );
-        assert!(matches!(
-            check(&meta),
-            Err(AdbError::FeatureRequired { feature }) if feature == "some-other-feature"
-        ));
+        assert_matches!(check(&meta), Err(AdbError::FeatureRequired { feature }) if feature == "some-other-feature");
     }
 
     #[test]
@@ -166,7 +164,7 @@ mod tests {
         for record in flipped(&record) {
             let names = decode(&record);
 
-            assert!(matches!(names, Ok(_) | Err(AdbError::Corrupt(_))), "{names:?}");
+            assert_matches!(names, Ok(_) | Err(AdbError::Corrupt(_)));
         }
     }
 }

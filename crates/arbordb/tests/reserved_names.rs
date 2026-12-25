@@ -23,7 +23,7 @@ use arbordb::{
     Value,
 };
 
-use std::collections::BTreeMap;
+use std::{assert_matches, collections::BTreeMap};
 
 /// A file whose fields are stored at names that hold dots, which a path carries, under an index on its size,
 /// which it loads from `size.bytes` where an older file holds it there.
@@ -178,14 +178,8 @@ fn an_index_with_a_column_that_reads_a_name_its_text_cannot_carry_is_refused_and
         for column in [IndexColumn::asc(at_name), IndexColumn::desc(nested), aliased] {
             let def = index("by_odd", column);
 
-            assert!(
-                matches!(table.create_index(&def), Err(AdbError::InvalidPath(_))),
-                "{name:?}"
-            );
-            assert!(
-                matches!(table.ensure_index(&def), Err(AdbError::InvalidPath(_))),
-                "{name:?}"
-            );
+            assert_matches!(table.create_index(&def), Err(AdbError::InvalidPath(_)), "{name:?}");
+            assert_matches!(table.ensure_index(&def), Err(AdbError::InvalidPath(_)), "{name:?}");
             assert!(!table.has_index("by_odd").unwrap(), "{name:?}");
         }
     }
@@ -204,7 +198,7 @@ fn an_index_with_a_column_that_reads_a_name_its_text_cannot_carry_is_refused_and
     // Under the name of that index, an unrecordable definition is refused as such, rather than as another schema;
     // `ensure_index` leaves the index there as it is, without a look at the definition.
     let slashed = index("by_size", IndexColumn::asc(VPath::root().child_name("size/bytes")));
-    assert!(matches!(table.create_index(&slashed), Err(AdbError::InvalidPath(_))));
+    assert_matches!(table.create_index(&slashed), Err(AdbError::InvalidPath(_)));
     table.ensure_index(&slashed).unwrap();
     assert_eq!(table.index_def("by_size").unwrap(), Some(by_size));
 

@@ -27,7 +27,7 @@ use arbordb::{
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use tempfile::TempDir;
 
-use std::{collections::BTreeMap, fmt::Debug, mem::ManuallyDrop, path::PathBuf, thread};
+use std::{assert_matches, collections::BTreeMap, fmt::Debug, mem::ManuallyDrop, path::PathBuf, thread};
 
 /// The table `t`: the entry of each a-node, by its key.
 /// An entry is a byte that tells a directory (0) from a file (1), then what the one holds, or the value of the other.
@@ -226,7 +226,7 @@ impl Stored {
 
 #[track_caller]
 fn assert_corrupt<T: Debug>(what: &str, result: AdbResult<T>) {
-    assert!(matches!(result, Err(AdbError::Corrupt(_))), "{what}: {result:?}");
+    assert_matches!(result, Err(AdbError::Corrupt(_)), "{what}");
 }
 
 /// What a test does on a table.

@@ -432,7 +432,10 @@ mod tests {
     use crate::{codec, value::Value};
 
     use serde::Deserialize;
-    use std::collections::{BTreeMap, HashMap};
+    use std::{
+        assert_matches,
+        collections::{BTreeMap, HashMap},
+    };
 
     /// A type that holds itself where it stands, with no container around it.
     #[derive(Deserialize, Debug, PartialEq, Eq, Hash)]
@@ -444,12 +447,12 @@ mod tests {
         assert_eq!(from_blob::<Nest>(&leaf(Scalar::Null)).unwrap(), Nest(None));
 
         let refused = from_blob::<Nest>(&leaf(Scalar::U64(5)));
-        assert!(matches!(refused, Err(AdbError::CannotAccess(_))), "{refused:?}");
+        assert_matches!(refused, Err(AdbError::CannotAccess(_)));
 
         // The key of a map is no `Null`, whatever its name.
         let map = Value::Node(BTreeMap::from([(String::new(), Value::Leaf(Scalar::Null))]));
         let refused = from_blob::<HashMap<Nest, ()>>(&codec::encode(&map).unwrap());
-        assert!(matches!(refused, Err(AdbError::CannotAccess(_))), "{refused:?}");
+        assert_matches!(refused, Err(AdbError::CannotAccess(_)));
     }
 
     /// An enum with one variant of each shape, used to drive the enum error paths. Its

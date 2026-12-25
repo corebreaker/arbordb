@@ -174,6 +174,8 @@ mod tests {
         error::AdbError,
     };
 
+    use std::assert_matches;
+
     /// Asserts that each walk over the value of `blob` ends with an error, or that none does.
     #[track_caller]
     fn assert_walks(blob: &[u8], sound: bool) {
@@ -181,7 +183,7 @@ mod tests {
 
         for walked in [root.check(), root.to_value().map(drop)] {
             assert_eq!(walked.is_ok(), sound);
-            assert!(matches!(walked, Ok(()) | Err(AdbError::Corrupt(_))), "{walked:?}");
+            assert_matches!(walked, Ok(()) | Err(AdbError::Corrupt(_)));
         }
     }
 

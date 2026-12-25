@@ -91,6 +91,8 @@ fn ended() -> AdbError {
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     #[test]
     fn reading_past_the_end_is_an_error() {
         let mut r = Reader::new(&[1, 2]);
@@ -119,7 +121,7 @@ mod tests {
         for width in [3, usize::MAX] {
             let refused = Reader::new(&records).count(width);
 
-            assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{refused:?}");
+            assert_matches!(refused, Err(AdbError::Corrupt(_)));
         }
     }
 }

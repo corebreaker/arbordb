@@ -92,6 +92,8 @@ fn denied(needed: Rights) -> AdbError {
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     #[test]
     fn a_refusal_names_the_right_that_the_operation_needs() {
         for (needed, message) in [
@@ -99,7 +101,7 @@ mod tests {
             (Rights::Modify, "the Modify right is not granted here"),
             (Rights::Delete, "the Delete right is not granted here"),
         ] {
-            assert!(matches!(denied(needed), AdbError::PermissionDenied(refusal) if refusal == message));
+            assert_matches!(denied(needed), AdbError::PermissionDenied(refusal) if refusal == message);
         }
     }
 }

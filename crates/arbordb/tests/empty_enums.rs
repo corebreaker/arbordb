@@ -8,7 +8,7 @@
 #![cfg(feature = "derive")]
 
 use arbordb::{data::Scalar, AData, AdbError, ArborDb, Table, Value};
-use std::{collections::BTreeMap, fmt::Debug};
+use std::{assert_matches, collections::BTreeMap, fmt::Debug};
 
 /// An enum with no variant.
 #[derive(AData, Debug, PartialEq)]
@@ -231,7 +231,7 @@ fn an_accessor_of_an_enum_with_no_variant_reads_the_tag_that_it_finds() {
     assert_eq!(internal.variant().unwrap(), "Some");
 
     let untagged: ArborNeverUntagged<'_> = r.fetch("external").unwrap().unwrap();
-    assert!(matches!(untagged.variant(), Err(AdbError::CannotAccess(_))));
+    assert_matches!(untagged.variant(), Err(AdbError::CannotAccess(_)));
 }
 
 #[test]

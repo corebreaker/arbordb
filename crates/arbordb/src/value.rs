@@ -498,6 +498,8 @@ fn descend_mut<'a>(mut current: &'a mut Value, segments: &[Segment]) -> Option<&
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     fn leaf(n: i64) -> Value {
         Value::new_leaf(Scalar::I64(n))
     }
@@ -813,10 +815,7 @@ mod tests {
         ] {
             let error = root.try_set_value(&vp(at), leaf(9)).unwrap_err();
 
-            assert!(
-                matches!(error, AdbError::UnexpectedNode { .. }),
-                "setting '{at}': {error:?}"
-            );
+            assert_matches!(error, AdbError::UnexpectedNode { .. }, "setting '{at}'");
             assert_eq!(error.to_string(), refusal);
         }
 
@@ -838,7 +837,7 @@ mod tests {
         let expected = value.clone();
 
         let refused = value.try_set_value(&below(129), leaf(1));
-        assert!(matches!(refused, Err(AdbError::CannotAccess(_))), "{refused:?}");
+        assert_matches!(refused, Err(AdbError::CannotAccess(_)));
         assert_eq!(value, expected);
 
         // A value in memory goes as deep as its owner has it go: a store alone refuses it.
@@ -860,10 +859,7 @@ mod tests {
         ] {
             let error = root.try_set_value(&vp(at), leaf(9)).unwrap_err();
 
-            assert!(
-                matches!(error, AdbError::IndexOutOfRange { .. }),
-                "setting '{at}': {error:?}"
-            );
+            assert_matches!(error, AdbError::IndexOutOfRange { .. }, "setting '{at}'");
             assert_eq!(error.to_string(), refusal);
         }
 

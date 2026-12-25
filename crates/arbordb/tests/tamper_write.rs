@@ -16,7 +16,10 @@ use arbordb::{
 };
 
 use redb::{Database, ReadableTable, TableDefinition};
-use std::path::{Path, PathBuf};
+use std::{
+    assert_matches,
+    path::{Path, PathBuf},
+};
 
 /// The data table backing the `"t"` table — an `AKey` (`u128`) to an entry blob.
 const DATA: TableDefinition<u128, &'static [u8]> = TableDefinition::new("t");
@@ -84,10 +87,10 @@ fn a_write_reading_a_tampered_file_value_is_rejected() {
     let w = table.write().unwrap();
 
     // Copying the file reads its (now-altered) value blob and re-verifies it first.
-    assert!(matches!(
+    assert_matches!(
         w.cp("dir_alpha/file_beta", "dir_alpha/copy"),
         Err(AdbError::Tampered(_))
-    ));
+    );
 }
 
 #[test]
@@ -104,15 +107,15 @@ fn every_read_of_a_tampered_file_through_a_write_is_rejected() {
 
     // Each read verifies the entry it borrows before reading any of it, its kind included.
     let file = "dir_alpha/file_beta";
-    assert!(matches!(w.load_value(file), Err(AdbError::Tampered(_))));
-    assert!(matches!(w.get(file, ""), Err(AdbError::Tampered(_))));
-    assert!(matches!(w.kind(file), Err(AdbError::Tampered(_))));
-    assert!(matches!(w.exists(file), Err(AdbError::Tampered(_))));
-    assert!(matches!(
-        w.fetch::<Leaf<'static, String>>(file),
+    assert_matches!(w.load_value(file), Err(AdbError::Tampered(_)));
+    assert_matches!(w.get(file, ""), Err(AdbError::Tampered(_)));
+    assert_matches!(w.kind(file), Err(AdbError::Tampered(_)));
+    assert_matches!(w.exists(file), Err(AdbError::Tampered(_)));
+    assert_matches!(
+        w.fetch::<Leaf<'static, String>>(file).map(drop),
         Err(AdbError::Tampered(_))
-    ));
-    assert!(matches!(w.export_to_json(file, None), Err(AdbError::Tampered(_))));
+    );
+    assert_matches!(w.export_to_json(file, None), Err(AdbError::Tampered(_)));
 
     // A listing reads its children's kinds alone, without verifying them.
     assert_eq!(w.ls("dir_alpha").unwrap().len(), 1);
@@ -132,17 +135,14 @@ fn a_write_descending_through_a_tampered_directory_is_rejected() {
 
     // A read on the write transaction runs the enforced directory walk, verifying each
     // directory it descends through — the altered blob's MAC no longer matches.
-    assert!(matches!(
-        w.load_value("dir_alpha/file_beta"),
-        Err(AdbError::Tampered(_))
-    ));
+    assert_matches!(w.load_value("dir_alpha/file_beta"), Err(AdbError::Tampered(_)));
 
     // Storing a new file under the directory descends through it via the write context,
     // which likewise re-verifies the directory first.
-    assert!(matches!(
+    assert_matches!(
         w.store_value("dir_alpha/new_file", &Value::Leaf(Scalar::I32(1))),
         Err(AdbError::Tampered(_))
-    ));
+    );
 }
 
 #[test]
@@ -172,9 +172,6 @@ fn a_mkdir_of_a_tampered_directory_is_rejected_whether_or_not_an_index_covers_it
         let w = table.write().unwrap();
 
         // The directory is already there, so `mkdir` creates nothing, but it verifies the directory it reaches first.
-        assert!(
-            matches!(w.mkdir("dir_alpha"), Err(AdbError::Tampered(_))),
-            "indexed: {indexed}"
-        );
+        assert_matches!(w.mkdir("dir_alpha"), Err(AdbError::Tampered(_)), "indexed: {indexed}");
     }
 }

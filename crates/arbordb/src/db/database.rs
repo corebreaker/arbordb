@@ -635,15 +635,17 @@ mod tests {
     use super::*;
     use crate::{data::Scalar, AdbError, Value};
 
+    use std::assert_matches;
+
     #[test]
     fn open_table_rejects_empty_and_reserved_names() {
         let db = ArborDb::create_in_memory().unwrap();
 
         // The empty name and any `$`-prefixed name are rejected; a plain name is fine.
-        assert!(matches!(db.open_table(""), Err(AdbError::InvalidTableName(_))));
-        assert!(matches!(db.open_table("$metadata"), Err(AdbError::InvalidTableName(_))));
-        assert!(matches!(db.open_table("$inodes"), Err(AdbError::InvalidTableName(_))));
-        assert!(matches!(db.open_table("$anything"), Err(AdbError::InvalidTableName(_))));
+        assert_matches!(db.open_table("").map(drop), Err(AdbError::InvalidTableName(_)));
+        assert_matches!(db.open_table("$metadata").map(drop), Err(AdbError::InvalidTableName(_)));
+        assert_matches!(db.open_table("$inodes").map(drop), Err(AdbError::InvalidTableName(_)));
+        assert_matches!(db.open_table("$anything").map(drop), Err(AdbError::InvalidTableName(_)));
         assert!(db.open_table("users").is_ok());
     }
 
@@ -696,6 +698,6 @@ mod tests {
         assert!(db.inner.drain_access_log().is_empty());
 
         let refused = table.write();
-        assert!(matches!(refused, Err(AdbError::PermissionDenied(_))));
+        assert_matches!(refused.map(drop), Err(AdbError::PermissionDenied(_)));
     }
 }

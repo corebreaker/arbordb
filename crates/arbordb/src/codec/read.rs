@@ -91,6 +91,8 @@ pub(super) fn find<'a, const N: usize>(
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     #[test]
     fn a_table_has_as_many_entries_as_its_count_or_is_corrupt() {
         // Between two bytes that are none of it: a count of two, then two entries of three bytes.
@@ -109,7 +111,7 @@ mod tests {
         ] {
             let refused = read_table::<3>(blob, off);
 
-            assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{refused:?}");
+            assert_matches!(refused, Err(AdbError::Corrupt(_)));
         }
     }
 
@@ -125,14 +127,14 @@ mod tests {
         for entry in [entry(0, 6), entry(6, 0), entry(u32::MAX, u32::MAX)] {
             let refused = read_name(blob, &entry);
 
-            assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{refused:?}");
+            assert_matches!(refused, Err(AdbError::Corrupt(_)));
         }
 
         // The last byte is no text, and a walk that has read them all reads none again.
         for entry in [entry(4, 1), entry(0, 1)] {
             let refused = walk_name(blob, &entry, &unread);
 
-            assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{refused:?}");
+            assert_matches!(refused, Err(AdbError::Corrupt(_)));
         }
     }
 }

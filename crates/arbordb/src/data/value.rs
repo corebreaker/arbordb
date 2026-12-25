@@ -258,6 +258,8 @@ scalar_adata!(super::rational::BigRational);
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     #[test]
     fn scalar_is_its_own_avalue() {
         let scalar = Scalar::I32(5);
@@ -270,17 +272,11 @@ mod tests {
     fn platform_widths_normalise_to_fixed_widths() {
         assert_eq!(7usize.to_scalar(), Scalar::U64(7));
         assert_eq!(usize::from_scalar(&Scalar::U64(7)).unwrap(), 7);
-        assert!(matches!(
-            usize::from_scalar(&Scalar::I32(1)),
-            Err(AdbError::TypeMismatch { .. })
-        ));
+        assert_matches!(usize::from_scalar(&Scalar::I32(1)), Err(AdbError::TypeMismatch { .. }));
 
         assert_eq!((-7isize).to_scalar(), Scalar::I64(-7));
         assert_eq!(isize::from_scalar(&Scalar::I64(-7)).unwrap(), -7);
-        assert!(matches!(
-            isize::from_scalar(&Scalar::U8(1)),
-            Err(AdbError::TypeMismatch { .. })
-        ));
+        assert_matches!(isize::from_scalar(&Scalar::U8(1)), Err(AdbError::TypeMismatch { .. }));
     }
 
     #[test]
@@ -295,10 +291,10 @@ mod tests {
             key
         );
         assert_eq!(AKey::from_scalar(&Scalar::U128(0x1234)).unwrap(), key);
-        assert!(matches!(
+        assert_matches!(
             AKey::from_scalar(&Scalar::Bool(true)),
             Err(AdbError::TypeMismatch { .. })
-        ));
+        );
     }
 
     #[test]
@@ -348,13 +344,13 @@ mod tests {
 
     #[test]
     fn a_scalar_value_rejects_a_mismatched_scalar() {
-        assert!(matches!(
+        assert_matches!(
             i64::from_scalar(&Scalar::Bool(true)),
             Err(AdbError::TypeMismatch {
                 expected: "i64",
                 ..
             })
-        ));
+        );
     }
 
     #[test]

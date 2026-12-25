@@ -49,7 +49,7 @@ use arbordb::{
 };
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
-use std::{collections::BTreeMap, marker::PhantomData, path::Path};
+use std::{assert_matches, collections::BTreeMap, marker::PhantomData, path::Path};
 
 #[derive(AData, Debug, Clone, PartialEq)]
 #[arbor(index(name = "by_age", columns(age)))]
@@ -131,10 +131,10 @@ fn dropping_an_index_with_entries_clears_its_key_block() {
     // Dropping the index scans its id block and removes every entry.
     assert_eq!(table.delete_indexes::<Member>().unwrap(), 1);
     assert!(!table.has_index("by_age").unwrap());
-    assert!(matches!(
+    assert_matches!(
         table.read().unwrap().find::<Member>("by_age", &[]),
         Err(AdbError::IndexNotFound { .. })
-    ));
+    );
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn ensure_index_is_idempotent_by_name_while_create_index_rejects_a_clash() {
     assert_eq!(table.index_def("i").unwrap().unwrap(), asc);
 
     // `create_index` instead rejects a name clash with a different definition.
-    assert!(matches!(table.create_index(&desc), Err(AdbError::SchemaMismatch(_))));
+    assert_matches!(table.create_index(&desc), Err(AdbError::SchemaMismatch(_)));
 }
 
 #[test]
@@ -191,10 +191,10 @@ fn a_unique_index_over_duplicate_data_fails_to_back_fill() {
 
     // The back-fill hits the duplicate age and rejects the unique index; because it
     // ran at all, the index's entries were actually built.
-    assert!(matches!(
+    assert_matches!(
         table.create_index(&by_age("u_age", true)),
-        Err(AdbError::UniqueViolation { .. }),
-    ));
+        Err(AdbError::UniqueViolation { .. })
+    );
 
     // The failed creation left no index registered.
     assert!(!table.has_index("u_age").unwrap());
@@ -235,14 +235,11 @@ fn find_and_query_return_entities_in_index_order() {
     );
 
     // An unknown index and an over-long prefix are reported.
-    assert!(matches!(
-        r.find::<Member>("nope", &[]),
-        Err(AdbError::IndexNotFound { .. })
-    ));
-    assert!(matches!(
+    assert_matches!(r.find::<Member>("nope", &[]), Err(AdbError::IndexNotFound { .. }));
+    assert_matches!(
         r.find::<Member>("by_age", &[Scalar::I64(1), Scalar::I64(2)]),
         Err(AdbError::IndexArity { .. })
-    ));
+    );
 }
 
 #[derive(AData, Debug, Clone, PartialEq)]
@@ -362,10 +359,10 @@ fn a_unique_index_admits_any_number_of_none_values() {
 
     // A present value stays unique.
     let w = table.write().unwrap();
-    assert!(matches!(
+    assert_matches!(
         w.store("subscribers/eve", &subscriber("eve", Some("carol@example.io"))),
-        Err(AdbError::UniqueViolation { .. }),
-    ));
+        Err(AdbError::UniqueViolation { .. })
+    );
 }
 
 #[test]
@@ -463,10 +460,10 @@ fn a_composite_unique_tuple_holding_a_null_is_never_a_duplicate() {
     );
 
     // A complete tuple with no `Null` stays unique.
-    assert!(matches!(
+    assert_matches!(
         w.store("seats/5", &seat("eng", Some("lead"))),
-        Err(AdbError::UniqueViolation { .. }),
-    ));
+        Err(AdbError::UniqueViolation { .. })
+    );
 }
 
 /// `Subscriber` with an `email` unique even when absent: at most one subscriber may
@@ -498,10 +495,10 @@ fn a_unique_index_whose_nulls_are_not_distinct_admits_a_single_none() {
         Some(Nulls::NotDistinct),
     );
     table.create_indexes::<StrictSubscriber>("subscribers/*").unwrap();
-    assert!(matches!(
+    assert_matches!(
         table.create_indexes::<Subscriber>("subscribers/*"),
-        Err(AdbError::SchemaMismatch(_)),
-    ));
+        Err(AdbError::SchemaMismatch(_))
+    );
 
     let w = table.write().unwrap();
     w.store("subscribers/alice", &strict_subscriber("alice", None)).unwrap();
@@ -509,10 +506,10 @@ fn a_unique_index_whose_nulls_are_not_distinct_admits_a_single_none() {
         .unwrap();
 
     // A second `None` is a duplicate: the `Null`s compare equal.
-    assert!(matches!(
+    assert_matches!(
         w.store("subscribers/carol", &strict_subscriber("carol", None)),
-        Err(AdbError::UniqueViolation { .. }),
-    ));
+        Err(AdbError::UniqueViolation { .. })
+    );
 }
 
 #[test]
@@ -529,10 +526,10 @@ fn a_unique_index_whose_nulls_are_not_distinct_rejects_a_second_none_on_back_fil
         w.store("subscribers/bob", &strict_subscriber("bob", None)).unwrap();
         w.commit().unwrap();
 
-        assert!(matches!(
+        assert_matches!(
             table.create_indexes::<StrictSubscriber>("subscribers/*"),
-            Err(AdbError::UniqueViolation { .. }),
-        ));
+            Err(AdbError::UniqueViolation { .. })
+        );
         assert!(!table.has_index("by_email").unwrap());
     }
 
@@ -676,10 +673,10 @@ fn a_value_stored_under_an_alias_is_indexed_under_the_value_it_loads_with() {
     assert!(w.find::<Tally>("by_total", &[Scalar::Null]).unwrap().is_empty());
 
     // So the unique index refuses a new tally of the same total.
-    assert!(matches!(
+    assert_matches!(
         w.store("tallies/new", &tally("new", 7)),
-        Err(AdbError::UniqueViolation { .. }),
-    ));
+        Err(AdbError::UniqueViolation { .. })
+    );
 
     // A store reads the alias too; and a value that holds both names is indexed under the one at its name,
     // which `load` reads: the 8 at its alias, which the older tally holds, is no duplicate.
@@ -729,10 +726,10 @@ fn an_index_registered_without_the_aliases_of_its_column_is_another_schema() {
     }
 
     // The type declares it with its alias: another schema, which `ensure_indexes` leaves as it is.
-    assert!(matches!(
+    assert_matches!(
         table.create_indexes::<Tally>("tallies/*"),
-        Err(AdbError::SchemaMismatch(_)),
-    ));
+        Err(AdbError::SchemaMismatch(_))
+    );
 
     table.ensure_indexes::<Tally>("tallies/*").unwrap();
     assert_eq!(table.index_def("by_total").unwrap(), Some(by_total_without_alias()));
@@ -817,10 +814,7 @@ fn a_value_missing_a_field_loads_with_its_default_but_is_indexed_under_null() {
     // Storing again the value an old player loads with writes its rank, which the new player holds:
     // the unique index refuses the store, which is taken back whole, and the old player stays under `Null`.
     let old = w.load::<Player>("players/old").unwrap().unwrap();
-    assert!(matches!(
-        w.store("players/old", &old),
-        Err(AdbError::UniqueViolation { .. }),
-    ));
+    assert_matches!(w.store("players/old", &old), Err(AdbError::UniqueViolation { .. }));
     assert_eq!(w.load_value("players/old").unwrap(), Some(early_player("old")));
     assert_eq!(ranked(&w, Scalar::Null), ["old", "older"]);
 
@@ -1151,10 +1145,7 @@ fn a_type_that_declares_two_indexes_of_one_name_is_refused_before_any_of_its_ind
     for register in registrations {
         let refused = register(&table, "contacts/*").unwrap_err();
 
-        assert!(
-            matches!(&refused, AdbError::SchemaMismatch(message) if message.contains("'by_key' is declared twice")),
-            "{refused}",
-        );
+        assert_matches!(refused, AdbError::SchemaMismatch(message) if message.contains("'by_key' is declared twice"));
         assert!(!table.has_index("by_name").unwrap());
         assert!(!table.has_index("by_key").unwrap());
     }
@@ -1203,10 +1194,7 @@ fn a_type_whose_index_fails_to_back_fill_registers_none_of_its_indexes_nor_their
         for register in CALLER_REGISTRATIONS {
             let refused = register(&table, "callers/*").unwrap_err();
 
-            assert!(
-                matches!(&refused, AdbError::UniqueViolation { index } if index == "by_phone"),
-                "{refused}"
-            );
+            assert_matches!(refused, AdbError::UniqueViolation { index } if index == "by_phone");
             assert!(!table.has_index("by_email").unwrap());
             assert!(!table.has_index("by_phone").unwrap());
         }
@@ -1255,10 +1243,7 @@ fn a_call_that_fails_leaves_the_indexes_it_found_as_they_are() {
     for register in CALLER_REGISTRATIONS {
         let refused = register(&table, "callers/*").unwrap_err();
 
-        assert!(
-            matches!(&refused, AdbError::UniqueViolation { index } if index == "by_phone"),
-            "{refused}"
-        );
+        assert_matches!(refused, AdbError::UniqueViolation { index } if index == "by_phone");
         assert!(!table.has_index("by_phone").unwrap());
 
         let r = table.read().unwrap();
@@ -1292,10 +1277,7 @@ fn a_type_whose_index_the_table_refuses_registers_none_of_its_indexes() {
     for register in registrations {
         let refused = register(&table, "callers/*").unwrap_err();
 
-        assert!(
-            matches!(&refused, AdbError::SchemaMismatch(message) if message.contains("'by_nothing' has no column")),
-            "{refused}"
-        );
+        assert_matches!(refused, AdbError::SchemaMismatch(message) if message.contains("'by_nothing' has no column"));
         assert!(!table.has_index("by_email").unwrap());
         assert!(!table.has_index("by_nothing").unwrap());
     }
@@ -1343,10 +1325,7 @@ fn an_index_with_two_columns_at_one_path_is_refused_and_registers_nothing() {
 
         for refused in [table.create_index(&def), table.ensure_index(&def)] {
             let refused = refused.unwrap_err();
-            assert!(
-                matches!(&refused, AdbError::SchemaMismatch(message) if twice(message)),
-                "{refused}"
-            );
+            assert_matches!(&refused, AdbError::SchemaMismatch(message) if twice(message));
         }
 
         assert!(!table.has_index("by_twice").unwrap());
@@ -1374,10 +1353,7 @@ fn an_index_with_two_columns_at_one_path_is_refused_and_registers_nothing() {
         vec![IndexColumn::asc(at("email")), IndexColumn::desc(at("email"))],
     );
     let refused = table.create_index(&by_email_twice).unwrap_err();
-    assert!(
-        matches!(&refused, AdbError::SchemaMismatch(message) if twice(message)),
-        "{refused}"
-    );
+    assert_matches!(&refused, AdbError::SchemaMismatch(message) if twice(message));
 
     table.ensure_index(&by_email_twice).unwrap();
     assert_eq!(table.index_def("by_email").unwrap(), Some(by_email));
@@ -1397,10 +1373,7 @@ fn an_index_with_no_column_is_refused_and_registers_nothing() {
 
         for refused in [table.create_index(&def), table.ensure_index(&def)] {
             let refused = refused.unwrap_err();
-            assert!(
-                matches!(&refused, AdbError::SchemaMismatch(message) if none(message)),
-                "{refused}"
-            );
+            assert_matches!(&refused, AdbError::SchemaMismatch(message) if none(message));
         }
 
         assert!(!table.has_index("by_nothing").unwrap());
@@ -1417,10 +1390,7 @@ fn an_index_with_no_column_is_refused_and_registers_nothing() {
     table.create_index(&by_age("by_age", true)).unwrap();
 
     let refused = table.create_index(&index("by_age", true)).unwrap_err();
-    assert!(
-        matches!(&refused, AdbError::SchemaMismatch(message) if none(message)),
-        "{refused}"
-    );
+    assert_matches!(&refused, AdbError::SchemaMismatch(message) if none(message));
 
     table.ensure_index(&index("by_age", true)).unwrap();
     assert_eq!(table.index_def("by_age").unwrap(), Some(by_age("by_age", true)));
@@ -1449,9 +1419,10 @@ fn an_index_whose_pattern_can_select_no_value_is_refused_and_registers_nothing()
             table.ensure_indexes::<Member>(pattern),
         ] {
             let refused = refused.unwrap_err();
-            assert!(
-                matches!(&refused, AdbError::InvalidPath(message) if message.starts_with("index 'by_age' has")),
-                "'{pattern}': {refused}"
+            assert_matches!(
+                refused,
+                AdbError::InvalidPath(message) if message.starts_with("index 'by_age' has"),
+                "'{pattern}'"
             );
         }
 
@@ -1464,10 +1435,7 @@ fn an_index_whose_pattern_can_select_no_value_is_refused_and_registers_nothing()
 
     {
         let w = table.write().unwrap();
-        assert!(matches!(
-            w.store("", &member("ann", 30)),
-            Err(AdbError::CannotAccess(_))
-        ));
+        assert_matches!(w.store("", &member("ann", 30)), Err(AdbError::CannotAccess(_)));
 
         for name in names {
             w.store(APath::root().child_name(name), &member(name, 30)).unwrap();
@@ -1488,10 +1456,10 @@ fn an_index_whose_pattern_can_select_no_value_is_refused_and_registers_nothing()
     // Under the name of an index already there, such a pattern is refused as such, rather than as another schema;
     // `ensure_index` leaves the index there as it is, without a look at the definition.
     table.create_index(&by_age("by_age", true)).unwrap();
-    assert!(matches!(
+    assert_matches!(
         table.create_index(&by_age_over("by_age", "")),
         Err(AdbError::InvalidPath(_))
-    ));
+    );
 
     table.ensure_index(&by_age_over("by_age", "")).unwrap();
     assert_eq!(table.index_def("by_age").unwrap(), Some(by_age("by_age", true)));
@@ -1529,10 +1497,7 @@ fn an_index_with_an_alias_that_its_column_would_never_read_is_refused_and_regist
 
             for refused in [table.create_index(&def), table.ensure_index(&def)] {
                 let refused = refused.unwrap_err();
-                assert!(
-                    matches!(&refused, AdbError::SchemaMismatch(message) if unread(message)),
-                    "{paths:?}: {refused}"
-                );
+                assert_matches!(&refused, AdbError::SchemaMismatch(message) if unread(message), "{paths:?}");
             }
 
             assert!(!table.has_index("by_total").unwrap(), "{paths:?}");
@@ -1549,10 +1514,7 @@ fn an_index_with_an_alias_that_its_column_would_never_read_is_refused_and_regist
     table.create_index(&by_total_without_alias()).unwrap();
 
     let refused = table.create_index(&by_first_of(&["total", "total"])).unwrap_err();
-    assert!(
-        matches!(&refused, AdbError::SchemaMismatch(message) if unread(message)),
-        "{refused}"
-    );
+    assert_matches!(&refused, AdbError::SchemaMismatch(message) if unread(message));
 
     table.ensure_index(&by_first_of(&["total", "total"])).unwrap();
     assert_eq!(table.index_def("by_total").unwrap(), Some(by_total_without_alias()));
@@ -1580,11 +1542,9 @@ fn a_column_reads_an_alias_above_a_path_before_it_or_at_another_element_in_a_val
         // The unique index reads the total there, rather than `Null`: a second value of the same total is a duplicate.
         let w = table.write().unwrap();
         w.store_value("tallies/a", &value).unwrap();
-        assert!(
-            matches!(
-                w.store_value("tallies/b", &value),
-                Err(AdbError::UniqueViolation { .. })
-            ),
+        assert_matches!(
+            w.store_value("tallies/b", &value),
+            Err(AdbError::UniqueViolation { .. }),
             "{paths:?}"
         );
         drop(w);
@@ -1881,10 +1841,10 @@ fn a_database_requiring_a_feature_this_build_lacks_is_refused() {
         ],
     );
 
-    assert!(matches!(
-        ArborDb::open(&path),
+    assert_matches!(
+        ArborDb::open(&path).map(drop),
         Err(AdbError::FeatureRequired { feature }) if feature == "a-later-feature"
-    ));
+    );
 }
 
 /// Recasts every unique-index entry keyed by its tuple *and* its entity — the form a
@@ -2023,10 +1983,10 @@ fn an_index_registered_with_two_columns_at_one_path_stays_as_it_is_until_created
     {
         let w = table.write().unwrap();
         w.store("seats/1", &seat("eng", Some("lead"))).unwrap();
-        assert!(matches!(
+        assert_matches!(
             w.store("seats/2", &seat("eng", Some("dev"))),
-            Err(AdbError::UniqueViolation { .. }),
-        ));
+            Err(AdbError::UniqueViolation { .. })
+        );
 
         assert_eq!(
             w.find::<Seat>("by_team_handle", &[eng(), eng()]).unwrap(),
@@ -2037,18 +1997,18 @@ fn an_index_registered_with_two_columns_at_one_path_stays_as_it_is_until_created
 
     // Declared again on `team` then `handle`, it is another schema, which `create_indexes` refuses,
     // and `ensure_indexes` keeps as it is; `create_index` refuses the definition it holds as such.
-    assert!(matches!(
+    assert_matches!(
         table.create_indexes::<Seat>("seats/*"),
-        Err(AdbError::SchemaMismatch(message)) if message.contains("already exists with a different definition"),
-    ));
+        Err(AdbError::SchemaMismatch(message)) if message.contains("already exists with a different definition")
+    );
 
     table.ensure_indexes::<Seat>("seats/*").unwrap();
     assert_eq!(table.index_def("by_team_handle").unwrap(), Some(recast.clone()));
 
-    assert!(matches!(
+    assert_matches!(
         table.create_index(&recast),
-        Err(AdbError::SchemaMismatch(message)) if message.contains("reads the path 'team' in two columns"),
-    ));
+        Err(AdbError::SchemaMismatch(message)) if message.contains("reads the path 'team' in two columns")
+    );
 
     // Deleted and created again, it reads the handle: a second seat in a team is no duplicate.
     assert!(table.delete_index("by_team_handle").unwrap());
@@ -2104,10 +2064,10 @@ fn an_index_registered_with_no_column_stays_as_it_is_until_deleted() {
     {
         let w = table.write().unwrap();
         w.store("members/ann", &member("ann", 30)).unwrap();
-        assert!(matches!(
+        assert_matches!(
             w.store("members/bob", &member("bob", 40)),
-            Err(AdbError::UniqueViolation { .. }),
-        ));
+            Err(AdbError::UniqueViolation { .. })
+        );
 
         assert_eq!(w.find::<Member>("by_age", &[]).unwrap(), [member("ann", 30)]);
         w.commit().unwrap();
@@ -2115,18 +2075,18 @@ fn an_index_registered_with_no_column_stays_as_it_is_until_deleted() {
 
     // Given its column again, it is another schema, which `create_index` refuses, and `ensure_index` keeps as it is;
     // `create_index` refuses the definition it holds as such.
-    assert!(matches!(
+    assert_matches!(
         table.create_index(&by_age("by_age", true)),
-        Err(AdbError::SchemaMismatch(message)) if message.contains("already exists with a different definition"),
-    ));
+        Err(AdbError::SchemaMismatch(message)) if message.contains("already exists with a different definition")
+    );
 
     table.ensure_index(&by_age("by_age", true)).unwrap();
     assert_eq!(table.index_def("by_age").unwrap(), Some(recast.clone()));
 
-    assert!(matches!(
+    assert_matches!(
         table.create_index(&recast),
-        Err(AdbError::SchemaMismatch(message)) if message.contains("index 'by_age' has no column"),
-    ));
+        Err(AdbError::SchemaMismatch(message)) if message.contains("index 'by_age' has no column")
+    );
 
     // Deleted and created with its column, it orders the members by age: a second one is no duplicate.
     assert!(table.delete_index("by_age").unwrap());
@@ -2183,14 +2143,14 @@ fn an_index_registered_with_a_pattern_that_can_select_no_value_stays_as_it_is_un
 
         // Given a pattern that selects the members, it is another schema, which `create_index` refuses,
         // and `ensure_index` keeps as it is; `create_index` refuses the definition it holds as such.
-        assert!(matches!(
+        assert_matches!(
             table.create_index(&by_age("by_age", true)),
-            Err(AdbError::SchemaMismatch(message)) if message.contains("already exists with a different definition"),
-        ));
+            Err(AdbError::SchemaMismatch(message)) if message.contains("already exists with a different definition")
+        );
 
         table.ensure_index(&by_age("by_age", true)).unwrap();
         assert_eq!(table.index_def("by_age").unwrap(), Some(recast.clone()));
-        assert!(matches!(table.create_index(&recast), Err(AdbError::InvalidPath(_))));
+        assert_matches!(table.create_index(&recast), Err(AdbError::InvalidPath(_)));
 
         // Deleted and created with that pattern, it finds them.
         assert!(table.delete_index("by_age").unwrap());

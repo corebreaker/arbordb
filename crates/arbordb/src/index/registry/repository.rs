@@ -252,6 +252,7 @@ mod tests {
     use crate::path::VPath;
 
     use redb::{Database, backends::InMemoryBackend};
+    use std::assert_matches;
 
     fn db() -> Database {
         Database::builder().create_with_backend(InMemoryBackend::new()).unwrap()
@@ -313,16 +314,13 @@ mod tests {
 
             // The path of a column that a flip made no path is an error of its own.
             let indexes = RegistryRepository::for_table(&meta, "t").map(|indexes| indexes.len());
-            assert!(
-                matches!(
-                    indexes,
-                    Ok(0..=2) | Err(AdbError::Corrupt(_)) | Err(AdbError::InvalidPath(_))
-                ),
-                "{indexes:?}"
+            assert_matches!(
+                indexes,
+                Ok(0..=2) | Err(AdbError::Corrupt(_)) | Err(AdbError::InvalidPath(_))
             );
 
             let found = RegistryRepository::has(&meta, "t", "by_nothing");
-            assert!(matches!(found, Ok(false) | Err(AdbError::Corrupt(_))), "{found:?}");
+            assert_matches!(found, Ok(false) | Err(AdbError::Corrupt(_)));
         }
     }
 
@@ -392,10 +390,10 @@ mod tests {
                 false,
             );
 
-            assert!(matches!(
+            assert_matches!(
                 RegistryRepository::create(&mut meta, "t", &slashed),
                 Err(AdbError::InvalidPath(_))
-            ));
+            );
         }
 
         // The registry holds what it held, and hands out the next id where it would have.
@@ -424,7 +422,7 @@ mod tests {
             assert!(RegistryRepository::create(&mut meta, "t", &def("by_age", false)).unwrap());
 
             let err = RegistryRepository::create(&mut meta, "t", &def("by_age", true)).unwrap_err();
-            assert!(matches!(err, AdbError::SchemaMismatch(_)));
+            assert_matches!(err, AdbError::SchemaMismatch(_));
         }
 
         txn.commit().unwrap();

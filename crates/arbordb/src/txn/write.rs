@@ -1186,7 +1186,7 @@ mod tests {
     };
 
     use redb::ReadableTable; // `index.iter()` in the assertions below
-    use std::collections::BTreeMap;
+    use std::{assert_matches, collections::BTreeMap};
 
     fn user(age: i64) -> Value {
         Value::Node(BTreeMap::from([(String::from("age"), Value::Leaf(Scalar::I64(age)))]))
@@ -1429,7 +1429,7 @@ mod tests {
             // instead of silently patching the moved `c/d` entry the hint still names.
             w.mv("a/b", "c/d").unwrap();
             let refused = w.put_scalar_at(&src, Some((akey, epoch)), &root, Scalar::I64(99));
-            assert!(matches!(refused, Err(AdbError::ValueNotFound(path)) if path == src));
+            assert_matches!(refused, Err(AdbError::ValueNotFound(path)) if path == src);
 
             w.commit().unwrap();
         }
@@ -1588,10 +1588,10 @@ mod tests {
 
         // The move re-indexes `teams/red`, a directory, so with no age, under a `Null` kept distinct,
         // before the index refuses the age `lead` takes to `staff`: the transaction then keeps no `Null` distinct.
-        assert!(matches!(
+        assert_matches!(
             w.mv("teams/red/lead", "staff/lead"),
             Err(AdbError::UniqueViolation { .. })
-        ));
+        );
         assert!(w.exists("teams/red/lead").unwrap());
         assert!(!kept_null_distinct());
 

@@ -162,7 +162,7 @@ impl Writer for MemWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use std::{assert_matches, sync::Arc};
 
     fn vp(s: &str) -> VPath {
         VPath::parse(s).unwrap()
@@ -310,10 +310,7 @@ mod tests {
             assert_eq!(result.unwrap_err().to_string(), refusal);
         }
 
-        assert!(matches!(
-            w.put_scalar(&vp("n"), Scalar::I64(0)),
-            Err(AdbError::NodeWrittenTwice(at)) if at == vp("n")
-        ));
+        assert_matches!(w.put_scalar(&vp("n"), Scalar::I64(0)), Err(AdbError::NodeWrittenTwice(at)) if at == vp("n"));
         assert_eq!(w.into_value(), built().into_value());
         assert_eq!(root.into_value(), Value::Leaf(Scalar::I64(1)));
     }

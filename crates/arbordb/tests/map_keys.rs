@@ -21,7 +21,7 @@ use arbordb::{
     Value,
 };
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{assert_matches, collections::BTreeMap, sync::Arc};
 
 /// A note whose tags are a map.
 #[derive(AData, Debug, Clone, PartialEq)]
@@ -344,10 +344,7 @@ fn the_path_of_an_entry_at_a_step_reads_it_but_no_index_column_may_read_it() {
             false,
         );
 
-        assert!(
-            matches!(table.create_index(&def), Err(AdbError::InvalidPath(_))),
-            "{key:?}"
-        );
+        assert_matches!(table.create_index(&def), Err(AdbError::InvalidPath(_)), "{key:?}");
         assert!(!table.has_index("by_tag").unwrap(), "{key:?}");
     }
 }

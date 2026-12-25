@@ -598,6 +598,8 @@ impl Serializer for KeySerializer {
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     #[test]
     fn a_float_key_stringifies() {
         assert_eq!(KeySerializer.serialize_f32(1.5).unwrap(), "1.5");
@@ -631,6 +633,6 @@ mod tests {
             serializer.serialize_map(None)?.serialize_value(&1i32).map(|()| 0)
         });
 
-        assert!(matches!(refused, Err(AdbError::Serde(_))), "{refused:?}");
+        assert_matches!(refused, Err(AdbError::Serde(_)));
     }
 }

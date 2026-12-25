@@ -9,6 +9,8 @@ use arbordb::{
     Value,
 };
 
+use std::assert_matches;
+
 fn mem_db() -> ArborDb {
     ArborDb::create_in_memory().expect("create db")
 }
@@ -128,15 +130,9 @@ fn a_directory_cannot_be_exported() {
 
     let r = table.read().unwrap();
 
-    assert!(matches!(
-        r.export_to_json("dir", None).unwrap_err(),
-        AdbError::CannotAccess(_),
-    ));
+    assert_matches!(r.export_to_json("dir", None).unwrap_err(), AdbError::CannotAccess(_));
 
-    assert!(matches!(
-        r.export_to_yaml("dir").unwrap_err(),
-        AdbError::CannotAccess(_)
-    ));
+    assert_matches!(r.export_to_yaml("dir").unwrap_err(), AdbError::CannotAccess(_));
 
     // The file under it exports normally.
     assert_eq!(r.export_to_json("dir/child", None).unwrap(), "1");
@@ -153,15 +149,9 @@ fn a_missing_path_is_not_found() {
 
     let r = table.read().unwrap();
 
-    assert!(matches!(
-        r.export_to_json("ghost", None).unwrap_err(),
-        AdbError::ValueNotFound(_),
-    ));
+    assert_matches!(r.export_to_json("ghost", None).unwrap_err(), AdbError::ValueNotFound(_));
 
-    assert!(matches!(
-        r.export_to_yaml("ghost").unwrap_err(),
-        AdbError::ValueNotFound(_)
-    ));
+    assert_matches!(r.export_to_yaml("ghost").unwrap_err(), AdbError::ValueNotFound(_));
 }
 
 #[test]
@@ -187,10 +177,10 @@ fn a_rooted_view_forwards_export() {
     );
 
     // A missing relative path is still not found.
-    assert!(matches!(
+    assert_matches!(
         rooted.export_to_json("ghost", None).unwrap_err(),
-        AdbError::ValueNotFound(_),
-    ));
+        AdbError::ValueNotFound(_)
+    );
 }
 
 #[test]
@@ -214,8 +204,8 @@ fn an_in_memory_value_exports_itself_and_its_subtrees() {
     assert_eq!(value.export_to_yaml("name").unwrap(), "\"Alice\"\n");
 
     // A segment that leads nowhere.
-    assert!(matches!(
+    assert_matches!(
         value.export_to_json("ghost", None).unwrap_err(),
-        AdbError::PathNotFound(_),
-    ));
+        AdbError::PathNotFound(_)
+    );
 }

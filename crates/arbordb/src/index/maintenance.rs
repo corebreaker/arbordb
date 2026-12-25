@@ -198,7 +198,7 @@ mod tests {
 
     use redb::{Database, backends::InMemoryBackend};
     use smol_str::SmolStr;
-    use std::collections::BTreeMap;
+    use std::{assert_matches, collections::BTreeMap};
 
     fn user(age: i64) -> Value {
         Value::Node(BTreeMap::from([(String::from("age"), Value::Leaf(Scalar::I64(age)))]))
@@ -375,7 +375,7 @@ mod tests {
             let mut index = txn.open_table(INDEX_TABLE).unwrap();
 
             let err = insert(&data, &mut index, &indexes, &APath::root(), None).unwrap_err();
-            assert!(matches!(err, AdbError::UniqueViolation { .. }));
+            assert_matches!(err, AdbError::UniqueViolation { .. });
         }
     }
 
@@ -416,7 +416,7 @@ mod tests {
             delete(&data, &mut index, &indexes, &bob_path, Some(&mut journal)).unwrap();
 
             let err = insert(&data, &mut index, &indexes, &bob_path, Some(&mut journal)).unwrap_err();
-            assert!(matches!(err, AdbError::UniqueViolation { index } if index == "by_age"));
+            assert_matches!(err, AdbError::UniqueViolation { index } if index == "by_age");
 
             journal.undo(&mut index).unwrap();
 

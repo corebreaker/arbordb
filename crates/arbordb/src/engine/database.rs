@@ -112,7 +112,7 @@ fn is_write_refused(error: &DatabaseError) -> bool {
 mod tests {
     use super::*;
 
-    use std::{io, path::PathBuf};
+    use std::{assert_matches, io, path::PathBuf};
 
     /// A database file in a throwaway directory, created, then closed.
     fn closed_db() -> (tempfile::TempDir, PathBuf) {
@@ -143,7 +143,7 @@ mod tests {
         assert!(!held.is_read_only());
 
         // The engine locks the file it opens: a second open fails, rather than fall back to a read-only one.
-        assert!(matches!(EngineDb::open(&path), Err(AdbError::Engine(_))));
+        assert_matches!(EngineDb::open(&path).map(drop), Err(AdbError::Engine(_)));
     }
 
     #[test]
@@ -161,10 +161,7 @@ mod tests {
         ];
 
         for (call, refused) in refusals {
-            assert!(
-                matches!(&refused, Err(AdbError::PermissionDenied(message)) if message == READ_ONLY),
-                "{call}: {refused:?}"
-            );
+            assert_matches!(refused, Err(AdbError::PermissionDenied(message)) if message == READ_ONLY, "{call}");
         }
     }
 

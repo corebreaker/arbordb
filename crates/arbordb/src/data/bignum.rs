@@ -167,6 +167,8 @@ mod tests {
     use super::*;
     use crate::ArborDb;
 
+    use std::assert_matches;
+
     fn store_then_load<T: AData + PartialEq + std::fmt::Debug>(value: T) {
         let db = ArborDb::create_in_memory().unwrap();
         let table = db.open_table("t").unwrap();
@@ -226,7 +228,7 @@ mod tests {
         }
 
         let refused = table.read().unwrap().load::<BigRational>("x");
-        assert!(matches!(refused, Err(AdbError::Corrupt(_))), "{refused:?}");
+        assert_matches!(refused, Err(AdbError::Corrupt(_)));
     }
 
     #[cfg(all(not(feature = "bigfloat-as-scalar"), feature = "bigfloat-as-data"))]

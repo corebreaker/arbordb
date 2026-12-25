@@ -196,6 +196,8 @@ pub(crate) fn unwrap_key(password: &str, salt: &[u8], nonce: &[u8], ciphertext: 
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     #[test]
     fn wrapping_round_trips_and_rejects_a_wrong_password() {
         let key = random_key().unwrap();
@@ -205,10 +207,10 @@ mod tests {
             unwrap_key("correct horse", &salt, &nonce, &wrapped).unwrap(),
             key.to_vec()
         );
-        assert!(matches!(
+        assert_matches!(
             unwrap_key("battery staple", &salt, &nonce, &wrapped),
             Err(AdbError::AuthenticationFailed)
-        ));
+        );
     }
 
     #[test]

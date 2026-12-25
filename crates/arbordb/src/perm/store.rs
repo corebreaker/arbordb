@@ -984,6 +984,8 @@ mod tests {
     use super::*;
     use crate::{codec::flipped, engine::bootstrap_metadata};
 
+    use std::assert_matches;
+
     #[test]
     fn a_read_of_the_users_or_of_the_groups_ends_whichever_bit_of_them_flips() {
         let user = |name: &str, keyring| UserRecord {
@@ -1021,7 +1023,7 @@ mod tests {
             .collect::<Vec<_>>();
 
         for read in reads {
-            assert!(matches!(read, Ok(()) | Err(AdbError::Corrupt(_))), "{read:?}");
+            assert_matches!(read, Ok(()) | Err(AdbError::Corrupt(_)));
         }
     }
 
@@ -1039,9 +1041,9 @@ mod tests {
         let txn = db.begin_write().unwrap();
         let refused = Promotion::new("other").unwrap().apply(&txn);
 
-        assert!(matches!(
-            refused,
+        assert_matches!(
+            refused.map(drop),
             Err(AdbError::CannotAccess(message)) if message == "the database is already protected"
-        ));
+        );
     }
 }

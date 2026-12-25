@@ -763,6 +763,7 @@ fn a_copy_refused_midway_records_an_access_of_each_a_node_it_read_before_the_ref
         acl::{AclClass, Rights},
         AdbError,
     };
+    use std::assert_matches;
 
     let master = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
     master.add_user("alice", "a", false).unwrap();
@@ -792,7 +793,7 @@ fn a_copy_refused_midway_records_an_access_of_each_a_node_it_read_before_the_ref
     // which `alice` may not read, before it reaches `z`. Its transaction goes on, and commits.
     {
         let w = by_alice.write().unwrap();
-        assert!(matches!(w.cp("src", "dst"), Err(AdbError::PermissionDenied(_))));
+        assert_matches!(w.cp("src", "dst"), Err(AdbError::PermissionDenied(_)));
         w.commit().unwrap();
     }
 

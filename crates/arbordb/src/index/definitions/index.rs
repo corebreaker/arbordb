@@ -220,6 +220,8 @@ mod tests {
     use super::*;
     use crate::path::VPath;
 
+    use std::assert_matches;
+
     fn by_email(unique: bool) -> IndexDef {
         IndexDef::new(
             String::from("by_email"),
@@ -312,10 +314,7 @@ mod tests {
         by_email(true).encode(&mut buf);
         buf[UNIQUENESS_AT] = 3;
 
-        assert!(matches!(
-            IndexDef::decode(&mut Reader::new(&buf)),
-            Err(AdbError::Corrupt(_))
-        ));
+        assert_matches!(IndexDef::decode(&mut Reader::new(&buf)), Err(AdbError::Corrupt(_)));
     }
 
     #[test]

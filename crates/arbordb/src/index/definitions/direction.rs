@@ -35,6 +35,8 @@ impl Direction {
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     #[test]
     fn byte_roundtrip_and_rejects_unknown() {
         assert_eq!(Direction::from_byte(Direction::Asc.to_byte()).unwrap(), Direction::Asc);
@@ -42,6 +44,6 @@ mod tests {
             Direction::from_byte(Direction::Desc.to_byte()).unwrap(),
             Direction::Desc
         );
-        assert!(matches!(Direction::from_byte(9), Err(AdbError::Corrupt(_))));
+        assert_matches!(Direction::from_byte(9), Err(AdbError::Corrupt(_)));
     }
 }

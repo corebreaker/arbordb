@@ -262,6 +262,8 @@ mod tests {
     use super::*;
     use crate::{data::Scalar, value::Value};
 
+    use std::assert_matches;
+
     fn segs(path: &VPath) -> &[Segment] {
         path.segments()
     }
@@ -526,7 +528,7 @@ mod tests {
 
     #[test]
     fn parse_rejects_an_index_that_is_not_a_number() {
-        assert!(matches!(VPath::parse("t[x]"), Err(AdbError::InvalidPath(_))));
+        assert_matches!(VPath::parse("t[x]"), Err(AdbError::InvalidPath(_)));
     }
 
     #[test]

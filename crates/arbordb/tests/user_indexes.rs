@@ -23,6 +23,7 @@ use arbordb::{
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use std::{
+    assert_matches,
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
@@ -197,9 +198,10 @@ fn a_user_that_administers_nothing_neither_registers_nor_drops_an_index() {
         assert!(!db.is_readonly());
 
         for (call, refused) in changes(&table) {
-            assert!(
-                matches!(&refused, Err(AdbError::PermissionDenied(message)) if message == MANAGERS_ONLY),
-                "{name}, {call}: {refused:?}"
+            assert_matches!(
+                refused,
+                Err(AdbError::PermissionDenied(message)) if message == MANAGERS_ONLY,
+                "{name}, {call}"
             );
         }
     }
