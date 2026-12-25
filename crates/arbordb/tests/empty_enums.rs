@@ -171,10 +171,16 @@ fn no_value_loads_as_an_enum_with_no_variant() {
         refused::<NeverInternal>(&table, "internal"),
         refused::<NeverAdjacent>(&table, "adjacent"),
     ] {
-        assert!(error.contains("unknown enum variant tag: Some"), "{error}");
+        assert_eq!(error, "no variant takes the value at '', tagged 'Some'");
     }
 
-    assert!(refused::<Never>(&table, "object").contains("enum vnode has no variant tag"));
+    assert_eq!(
+        refused::<Nothing<0>>(&table, "external"),
+        "no variant takes the value at '', tagged 'Some': expected a value that cannot exist"
+    );
+
+    // An empty object holds no tag.
+    assert_eq!(refused::<Never>(&table, "object"), "no variant takes the value at ''");
 
     // The never type takes no tag: it tells that no vnode is one of its values.
     assert_eq!(
@@ -190,10 +196,8 @@ fn no_value_loads_as_an_enum_with_no_variant() {
         refused::<!>(&table, name);
 
         let error = refused::<NeverUntagged>(&table, name);
-        assert!(error.contains("no untagged variant matched"), "{name}: {error}");
+        assert_eq!(error, "no variant takes the value at ''", "{name}");
     }
-
-    assert!(refused::<Nothing<0>>(&table, "external").contains("a value that cannot exist"));
 }
 
 #[test]

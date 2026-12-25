@@ -18,7 +18,7 @@
 //! So is the `Null` leaf with which a list or a map clears a container of its kind that holds more than it stores,
 //! where an earlier write placed that container: the store fails, rather than drop what that write put in it.
 
-use super::{Reader, Writer};
+use super::{unexpected, Reader, Writer};
 use crate::{
     data::Scalar,
     error::{AdbError, AdbResult},
@@ -89,16 +89,14 @@ impl Reader for MemWriter {
     fn len_at(&self, at: &VPath) -> AdbResult<usize> {
         match self.value.borrow().subtree(at) {
             Some(Value::List(list)) => Ok(list.len()),
-            Some(_) => Err(AdbError::CannotAccess(format!("'{at}' is not a list"))),
-            None => Err(AdbError::PathNotFound(at.clone())),
+            _ => Err(unexpected(self, at, NodeKind::List.as_str())),
         }
     }
 
     fn keys_at(&self, at: &VPath) -> AdbResult<Vec<String>> {
         match self.value.borrow().subtree(at) {
             Some(Value::Node(map)) => Ok(map.keys().cloned().collect()),
-            Some(_) => Err(AdbError::CannotAccess(format!("'{at}' is not an object"))),
-            None => Err(AdbError::PathNotFound(at.clone())),
+            _ => Err(unexpected(self, at, NodeKind::Object.as_str())),
         }
     }
 
@@ -196,11 +194,27 @@ mod tests {
         // A leaf has no scalar-less container; a container has no scalar.
         assert!(w.scalar_at(&vp("xs")).unwrap().is_none());
 
-        // Error branches: length of a non-list, keys of a non-object, and both absent.
-        assert!(w.len_at(&vp("n")).is_err());
-        assert!(w.len_at(&vp("missing")).is_err());
-        assert!(w.keys_at(&vp("n")).is_err());
-        assert!(w.keys_at(&vp("missing")).is_err());
+        // A read that needs a vnode of a given kind tells which one stands there, or that none does.
+        assert_eq!(w.leaf_at(&vp("n")).unwrap(), Scalar::I64(5));
+        for (refused, refusal) in [
+            (
+                w.len_at(&vp("n")).map(drop),
+                "unexpected vnode at 'n': expected list, found leaf",
+            ),
+            (
+                w.keys_at(&vp("n")).map(drop),
+                "unexpected vnode at 'n': expected object, found leaf",
+            ),
+            (
+                w.leaf_at(&vp("xs")).map(drop),
+                "unexpected vnode at 'xs': expected leaf, found list",
+            ),
+            (w.len_at(&vp("missing")).map(drop), "path not found: missing"),
+            (w.keys_at(&vp("missing")).map(drop), "path not found: missing"),
+            (w.leaf_at(&vp("missing")).map(drop), "path not found: missing"),
+        ] {
+            assert_eq!(refused.unwrap_err().to_string(), refusal);
+        }
 
         // `ensure_container` is a no-op when the right kind already sits there.
         w.ensure_container(&vp("xs"), true).unwrap();
@@ -378,6 +392,7 @@ mod tests {
         boxed.ensure_container(&vp("ys"), false).unwrap();
         assert_eq!(boxed.scalar_at(&vp("m")).unwrap(), Some(Scalar::I64(7)));
         assert_eq!(boxed.kind_at(&vp("m")).unwrap(), Some(NodeKind::Leaf));
+        assert_eq!(boxed.leaf_at(&vp("m")).unwrap(), Scalar::I64(7));
         assert_eq!(boxed.len_at(&vp("xs")).unwrap(), 1);
         assert!(!boxed.keys_at(&VPath::root()).unwrap().is_empty());
         assert!(boxed.exists_at(&vp("m")).unwrap());
@@ -389,6 +404,7 @@ mod tests {
         arced.ensure_container(&vp("zs"), true).unwrap();
         assert_eq!(arced.scalar_at(&vp("z")).unwrap(), Some(Scalar::I64(1)));
         assert_eq!(arced.kind_at(&vp("z")).unwrap(), Some(NodeKind::Leaf));
+        assert_eq!(arced.leaf_at(&vp("z")).unwrap(), Scalar::I64(1));
         assert_eq!(arced.len_at(&vp("zs")).unwrap(), 0);
         assert!(!arced.keys_at(&VPath::root()).unwrap().is_empty());
         assert!(arced.exists_at(&vp("z")).unwrap());
@@ -398,6 +414,7 @@ mod tests {
         let boxed_reader: Box<dyn Reader> = Box::new(built());
         assert_eq!(boxed_reader.scalar_at(&vp("n")).unwrap(), Some(Scalar::I64(5)));
         assert_eq!(boxed_reader.kind_at(&vp("n")).unwrap(), Some(NodeKind::Leaf));
+        assert_eq!(boxed_reader.leaf_at(&vp("n")).unwrap(), Scalar::I64(5));
         assert_eq!(boxed_reader.len_at(&vp("xs")).unwrap(), 1);
         assert_eq!(boxed_reader.keys_at(&VPath::root()).unwrap().len(), 2);
         assert!(boxed_reader.exists_at(&vp("n")).unwrap());
@@ -405,6 +422,7 @@ mod tests {
         let arced_reader: Arc<dyn Reader> = Arc::new(built());
         assert_eq!(arced_reader.scalar_at(&vp("n")).unwrap(), Some(Scalar::I64(5)));
         assert_eq!(arced_reader.kind_at(&vp("n")).unwrap(), Some(NodeKind::Leaf));
+        assert_eq!(arced_reader.leaf_at(&vp("n")).unwrap(), Scalar::I64(5));
         assert_eq!(arced_reader.len_at(&vp("xs")).unwrap(), 1);
         assert_eq!(arced_reader.keys_at(&VPath::root()).unwrap().len(), 2);
         assert!(arced_reader.exists_at(&vp("n")).unwrap());

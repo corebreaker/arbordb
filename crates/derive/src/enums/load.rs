@@ -71,13 +71,7 @@ pub(super) fn untagged_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
     let id = info.used_ident();
 
     match info.shape() {
-        Shape::Unit => quote! {
-            if let ::core::result::Result::Ok(::core::option::Option::Some(::arbordb::data::Scalar::Null)) =
-                ::arbordb::access::Reader::scalar_at(__reader, __at)
-            {
-                return ::core::result::Result::Ok(Self::#id);
-            }
-        },
+        Shape::Unit => untagged_unit(quote! { Self::#id }),
         Shape::Tuple(elements) if elements.len() == 1 => untagged_newtype(&id, &elements[0], repr),
         Shape::Tuple(elements) => {
             let kind = quote! { ::arbordb::NodeKind::List };
@@ -104,6 +98,19 @@ pub(super) fn untagged_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
     }
 }
 
+/// The attempt of an untagged variant stored as a `Null` leaf, which `value` rebuilds.
+fn untagged_unit(value: TokenStream) -> TokenStream {
+    quote! {
+        match ::arbordb::access::Reader::scalar_at(__reader, __at) {
+            ::core::result::Result::Ok(::core::option::Option::Some(::arbordb::data::Scalar::Null)) => {
+                return ::core::result::Result::Ok(#value);
+            }
+            ::core::result::Result::Ok(_) => {}
+            ::core::result::Result::Err(__error) => ::arbordb::data::Attempts::failed(&mut __attempts, __error),
+        }
+    }
+}
+
 /// The attempt of an untagged newtype variant, whose element is its payload, at `__at`.
 /// The `load` of an element that leads back to the enum fails there, where that of the enum runs already (`loading`).
 /// One whose element it never stores is stored as a unit variant is, a `Null` leaf, which it is tried on;
@@ -112,21 +119,17 @@ fn untagged_newtype(id: &Ident, element: &Element, repr: &EnumRepr) -> TokenStre
     if element.position().is_none() {
         let default = element.attrs().default_expr(element.ty());
 
-        return quote! {
-            if let ::core::result::Result::Ok(::core::option::Option::Some(::arbordb::data::Scalar::Null)) =
-                ::arbordb::access::Reader::scalar_at(__reader, __at)
-            {
-                return ::core::result::Result::Ok(Self::#id(#default));
-            }
-        };
+        return untagged_unit(quote! { Self::#id(#default) });
     }
 
     if !element.attrs().loads_from_node() {
         let default = element.attrs().default_expr(element.ty());
 
         return quote! {
-            if let ::core::result::Result::Ok(true) = ::arbordb::access::Reader::exists_at(__reader, __at) {
-                return ::core::result::Result::Ok(Self::#id(#default));
+            match ::arbordb::access::Reader::exists_at(__reader, __at) {
+                ::core::result::Result::Ok(true) => return ::core::result::Result::Ok(Self::#id(#default)),
+                ::core::result::Result::Ok(false) => {}
+                ::core::result::Result::Err(__error) => ::arbordb::data::Attempts::failed(&mut __attempts, __error),
             }
         };
     }
@@ -139,8 +142,9 @@ fn untagged_newtype(id: &Ident, element: &Element, repr: &EnumRepr) -> TokenStre
         {
             let __payload: &::arbordb::path::VPath = #payload;
 
-            if let ::core::result::Result::Ok(#bind) = #value {
-                return ::core::result::Result::Ok(Self::#id(#bind));
+            match #value {
+                ::core::result::Result::Ok(#bind) => return ::core::result::Result::Ok(Self::#id(#bind)),
+                ::core::result::Result::Err(__error) => ::arbordb::data::Attempts::failed(&mut __attempts, __error),
             }
         }
     }
@@ -158,11 +162,13 @@ fn untagged_attempt(
 
     quote! {
         '__attempt: {
-            if !::core::matches!(
-                ::arbordb::access::Reader::kind_at(__reader, __at),
-                ::core::result::Result::Ok(::core::option::Option::Some(#kind))
-            ) {
-                break '__attempt;
+            match ::arbordb::access::Reader::kind_at(__reader, __at) {
+                ::core::result::Result::Ok(::core::option::Option::Some(#kind)) => {}
+                ::core::result::Result::Ok(_) => break '__attempt,
+                ::core::result::Result::Err(__error) => {
+                    ::arbordb::data::Attempts::failed(&mut __attempts, __error);
+                    break '__attempt;
+                }
             }
 
             let __payload: &::arbordb::path::VPath = #payload;
@@ -179,8 +185,12 @@ fn attempt(bind: &Ident, ty: &syn::Type, load: &TokenStream) -> TokenStream {
     let value = fallible(ty, load);
 
     quote! {
-        let ::core::result::Result::Ok(#bind) = #value else {
-            break '__attempt;
+        let #bind = match #value {
+            ::core::result::Result::Ok(__value) => __value,
+            ::core::result::Result::Err(__error) => {
+                ::arbordb::data::Attempts::failed(&mut __attempts, __error);
+                break '__attempt;
+            }
         };
     }
 }

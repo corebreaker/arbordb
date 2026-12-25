@@ -7,7 +7,7 @@ use super::{
 
 use crate::{
     access::{Reader, Writer},
-    error::{AdbError, AdbResult},
+    error::AdbResult,
     path::VPath,
 };
 
@@ -24,12 +24,9 @@ pub struct Leaf<'t, T: AValue> {
 }
 
 impl<'t, T: AValue> Leaf<'t, T> {
-    /// Reads and decodes the scalar; errors if nothing is stored there.
+    /// Reads and decodes the scalar; errors if there is none: a container is stored there, or nothing.
     pub fn get(&self) -> AdbResult<T> {
-        match self.reader.scalar_at(&self.base)? {
-            Some(scalar) => T::from_scalar_owned(scalar),
-            None => Err(AdbError::PathNotFound(self.base.clone())),
-        }
+        T::from_scalar_owned(self.reader.leaf_at(&self.base)?)
     }
 }
 
@@ -60,12 +57,9 @@ pub struct LeafMut<'t, T: AValue> {
 }
 
 impl<'t, T: AValue> LeafMut<'t, T> {
-    /// Reads and decodes the scalar (a writer can read its own state).
+    /// Reads and decodes the scalar, as [`Leaf::get`] does (a writer can read its own state).
     pub fn get(&self) -> AdbResult<T> {
-        match self.writer.scalar_at(&self.base)? {
-            Some(scalar) => T::from_scalar_owned(scalar),
-            None => Err(AdbError::PathNotFound(self.base.clone())),
-        }
+        T::from_scalar_owned(self.writer.leaf_at(&self.base)?)
     }
 
     /// Sets the scalar.

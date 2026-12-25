@@ -238,14 +238,9 @@ impl<'a> ArchivedNode<'a> {
         Ok(Some((self.off as usize + 1, reader.position())))
     }
 
-    /// The number of elements, if this is a list vnode.
-    pub(crate) fn len(&self) -> AdbResult<usize> {
-        self.len_if_list()?
-            .ok_or_else(|| AdbError::Corrupt("the length of a non-list vnode was requested".into()))
-    }
-
     /// The number of elements if this is a list vnode, or `None` otherwise —
-    /// reading the discriminant byte **once**, unlike a `kind()` then `len()` pair.
+    /// reading the discriminant byte **once**, which a `kind()` first would read twice.
+    #[inline]
     pub(crate) fn len_if_list(&self) -> AdbResult<Option<usize>> {
         if self.tag()? != LIST {
             return Ok(None);
@@ -284,9 +279,18 @@ impl<'a> ArchivedNode<'a> {
 
     /// Follows a [`VPath`] from this vnode, returning the vnode it lands on, or
     /// `None` if a segment leads nowhere.
+    #[inline]
     pub(crate) fn navigate(self, at: &VPath) -> AdbResult<Option<ArchivedNode<'a>>> {
+        let (node, steps) = self.follow(at)?;
+
+        Ok((steps == at.len()).then_some(node))
+    }
+
+    /// Follows a [`VPath`] from this vnode as far as it leads, returning the last vnode on the way,
+    /// and how many of its segments lead there: all of them, unless one leads nowhere.
+    pub(crate) fn follow(self, at: &VPath) -> AdbResult<(ArchivedNode<'a>, usize)> {
         let mut node = self;
-        for segment in at.segments() {
+        for (steps, segment) in at.segments().iter().enumerate() {
             let next = match segment {
                 Segment::Name(name) => node.get(name.as_str())?,
                 Segment::Index(index) => node.at(*index as usize)?,
@@ -294,21 +298,15 @@ impl<'a> ArchivedNode<'a> {
 
             match next {
                 Some(child) => node = child,
-                None => return Ok(None),
+                None => return Ok((node, steps)),
             }
         }
 
-        Ok(Some(node))
-    }
-
-    /// The field names of this object vnode, in name order.
-    pub(crate) fn object_keys(&self) -> AdbResult<Vec<String>> {
-        self.keys_if_object()?
-            .ok_or_else(|| AdbError::Corrupt("the entries of a non-object vnode were requested".into()))
+        Ok((node, at.len()))
     }
 
     /// The field names of this vnode, in name order, if it is an object, or `None` otherwise —
-    /// reading the discriminant byte **once**, unlike a `kind()` then `object_keys()` pair.
+    /// reading the discriminant byte **once**, which a `kind()` first would read twice.
     pub(crate) fn keys_if_object(&self) -> AdbResult<Option<Vec<String>>> {
         if self.tag()? != NODE {
             return Ok(None);
@@ -469,7 +467,7 @@ mod tests {
 
         let scores = root.get("scores").unwrap().unwrap();
         assert_eq!(scores.kind().unwrap(), NodeKind::List);
-        assert_eq!(scores.len().unwrap(), 3);
+        assert_eq!(scores.len_if_list().unwrap(), Some(3));
         assert_eq!(
             scores.at(1).unwrap().unwrap().scalar_if_leaf().unwrap(),
             Some(Scalar::I64(20))
@@ -499,12 +497,10 @@ mod tests {
         let root = view.root();
         let field = |name: &str| root.get(name).unwrap().unwrap();
 
-        // Each answers as the read of its own kind does, on a vnode of that kind.
+        // Each answers on a vnode of its own kind.
         let list = field("list");
         let object = field("object");
-        assert_eq!(list.len_if_list().unwrap(), Some(list.len().unwrap()));
         assert_eq!(list.len_if_list().unwrap(), Some(2));
-        assert_eq!(object.keys_if_object().unwrap(), Some(object.object_keys().unwrap()));
         assert_eq!(
             object.keys_if_object().unwrap(),
             Some(vec![String::from("a"), String::from("b")])
@@ -662,7 +658,7 @@ mod tests {
             let blob = list(off).unwrap();
             let root = ArchivedValue::new(&blob).unwrap().root();
 
-            assert_eq!(root.len().unwrap(), 1);
+            assert_eq!(root.len_if_list().unwrap(), Some(1));
             assert_corrupt(root.at(0));
             assert_corrupt(root.navigate(&VPath::root().child_index(0)));
             assert_corrupt(root.holds(&Value::List(vec![text.clone()])));

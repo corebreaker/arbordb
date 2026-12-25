@@ -5,7 +5,7 @@
 //! (just past the entry tag), and re-wraps that payload as an [`ArchivedValue`] per
 //! call, reading a field straight out of the bytes without materializing the rest.
 
-use super::{meter::Meter, Reader};
+use super::{meter::Meter, unexpected::read_at, Reader};
 use crate::{
     codec::{ArchivedNode, ArchivedValue},
     data::Scalar,
@@ -63,13 +63,19 @@ impl<B: Deref<Target = [u8]>> ArchivedReader<B> {
         Ok(ArchivedValue::with_root(payload, self.root).root())
     }
 
-    /// The vnode at `at`, or `None` if nothing is there.
+    /// The root vnode of the value, for one more read of it ([`Meter::begin`]).
     #[inline]
-    fn node(&self, at: &VPath) -> AdbResult<Option<ArchivedNode<'_>>> {
+    fn begin(&self) -> AdbResult<ArchivedNode<'_>> {
         let root = self.root()?;
         self.meter.begin(root)?;
 
-        root.navigate(at)
+        Ok(root)
+    }
+
+    /// The vnode at `at`, or `None` if nothing is there.
+    #[inline]
+    fn node(&self, at: &VPath) -> AdbResult<Option<ArchivedNode<'_>>> {
+        self.begin()?.navigate(at)
     }
 }
 
@@ -89,21 +95,23 @@ impl<B: Deref<Target = [u8]>> Reader for ArchivedReader<B> {
     }
 
     fn len_at(&self, at: &VPath) -> AdbResult<usize> {
-        match self.node(at)? {
-            Some(node) => node.len(),
-            None => Err(AdbError::PathNotFound(at.clone())),
-        }
+        read_at(self.begin()?, at, NodeKind::List, |node| node.len_if_list())
     }
 
     fn keys_at(&self, at: &VPath) -> AdbResult<Vec<String>> {
-        match self.node(at)? {
-            Some(node) => Ok(self.meter.names(node.object_keys()?)),
-            None => Err(AdbError::PathNotFound(at.clone())),
-        }
+        let keys = read_at(self.begin()?, at, NodeKind::Object, |node| node.keys_if_object())?;
+
+        Ok(self.meter.names(keys))
     }
 
     fn exists_at(&self, at: &VPath) -> AdbResult<bool> {
         Ok(self.node(at)?.is_some())
+    }
+
+    fn leaf_at(&self, at: &VPath) -> AdbResult<Scalar> {
+        let leaf = read_at(self.begin()?, at, NodeKind::Leaf, |node| node.leaf())?;
+
+        self.meter.decode(leaf)
     }
 }
 
@@ -138,6 +146,7 @@ mod tests {
         assert_eq!(r.kind_at(&vp("n")).unwrap(), Some(NodeKind::Leaf));
         assert_eq!(r.kind_at(&vp("xs")).unwrap(), Some(NodeKind::List));
         assert_eq!(r.kind_at(&VPath::root()).unwrap(), Some(NodeKind::Object));
+        assert_eq!(r.leaf_at(&vp("n")).unwrap(), Scalar::I64(5));
         assert_eq!(r.len_at(&vp("xs")).unwrap(), 2);
         assert_eq!(
             r.keys_at(&VPath::root()).unwrap(),
@@ -145,11 +154,12 @@ mod tests {
         );
         assert!(r.exists_at(&vp("n")).unwrap());
 
-        // A path that leads nowhere: scalar/kind report `None`, length/keys error.
+        // A path that leads nowhere: scalar/kind report `None`, leaf/length/keys error.
         let missing = vp("nope");
         assert!(r.scalar_at(&missing).unwrap().is_none());
         assert!(r.kind_at(&missing).unwrap().is_none());
         assert!(!r.exists_at(&missing).unwrap());
+        assert!(r.leaf_at(&missing).is_err());
         assert!(r.len_at(&missing).is_err());
         assert!(r.keys_at(&missing).is_err());
 

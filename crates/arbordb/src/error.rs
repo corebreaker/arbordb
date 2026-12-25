@@ -30,14 +30,22 @@ pub enum AdbError {
     #[error("value not found: {0}")]
     ValueNotFound(APath),
 
-    /// No vnode exists at the requested path inside a value.
+    /// No vnode exists at the requested path inside a value: an object lacks that field, say, or a list is too short.
+    ///
+    /// Where a vnode of another kind stands in place of the container that should hold it,
+    /// as a leaf in place of a struct, a `load` or an accessor tells of that vnode instead
+    /// ([`UnexpectedNode`](Self::UnexpectedNode)).
     #[error("path not found: {0}")]
     PathNotFound(VPath),
 
-    /// The vnode at a path was not of the kind the operation required.
+    /// The vnode at a path was not of the kind the operation required: a list is read where a leaf stands, say,
+    /// or a field of a struct, which only an object holds.
+    ///
+    /// The value is sound, and of another type than the one asked for,
+    /// as where the type of a field changed from one version of an application to the next.
     #[error("unexpected vnode at '{path}': expected {expected}, found {found}")]
     UnexpectedNode {
-        /// The path that was being accessed.
+        /// The path of that vnode: the one that was being accessed, or one on the way there.
         path:     VPath,
         /// The vnode kind the operation required.
         expected: &'static str,
@@ -64,6 +72,21 @@ pub enum AdbError {
         found:    &'static str,
     },
 
+    /// No variant of an enum takes the value that a `load` found.
+    ///
+    /// The value is sound, and of another type than the enum,
+    /// as where a later version of the application stored it as a variant that this one lacks.
+    #[error("no variant takes the value at '{path}'{}", tag_and_expecting(.tag.as_deref(), *.expecting))]
+    VariantNotFound {
+        /// The path of the value that the enum was loaded from.
+        path:      VPath,
+        /// The tag that the value holds, which is that of no variant:
+        /// `None` where the enum is untagged, or where the value, an empty object, holds none.
+        tag:       Option<String>,
+        /// What the enum says that it takes (`#[arbor(expecting = "...")]`), if it does.
+        expecting: Option<&'static str>,
+    },
+
     /// A list index referenced a position past the end of the list.
     #[error("list index out of range at '{path}': {index} (length {len})")]
     IndexOutOfRange {
@@ -80,6 +103,10 @@ pub enum AdbError {
     /// So does a read of what an earlier release stored, and this one no longer takes:
     /// a value past a depth of 128 steps (see [`Value`](crate::Value)), or a date or a time that ArborDb 1.0 held
     /// and [`Scalar`](crate::data::Scalar) does not, as one of a year past 9999, or a leap second.
+    ///
+    /// A sound value of another type than the one that it is loaded as fails by another error:
+    /// [`UnexpectedNode`](Self::UnexpectedNode), [`PathNotFound`](Self::PathNotFound),
+    /// [`TypeMismatch`](Self::TypeMismatch) or [`VariantNotFound`](Self::VariantNotFound).
     #[error("corrupted data: {0}")]
     Corrupt(String),
 
@@ -180,6 +207,17 @@ impl AdbError {
     }
 }
 
+/// What the message of [`AdbError::VariantNotFound`] ends with: the tag that the value holds, if any,
+/// then what the enum expects, if it says so.
+fn tag_and_expecting(tag: Option<&str>, expecting: Option<&str>) -> String {
+    let tag = tag.map(|tag| format!(", tagged '{tag}'")).unwrap_or_default();
+    let expecting = expecting
+        .map(|expecting| format!(": expected {expecting}"))
+        .unwrap_or_default();
+
+    tag + &expecting
+}
+
 #[cfg(feature = "serde")]
 impl serde::ser::Error for AdbError {
     fn custom<T: std::fmt::Display>(msg: T) -> Self {
@@ -206,5 +244,31 @@ mod tests {
 
         assert_matches!(err, AdbError::Engine(_));
         assert!(err.to_string().contains("storage engine error"));
+    }
+
+    #[test]
+    fn a_value_that_no_variant_takes_is_told_with_its_tag_and_with_what_the_enum_expects() {
+        let message = |tag: Option<&str>, expecting| {
+            AdbError::VariantNotFound {
+                path: VPath::root().child_name("event"),
+                tag: tag.map(String::from),
+                expecting,
+            }
+            .to_string()
+        };
+
+        assert_eq!(message(None, None), "no variant takes the value at 'event'");
+        assert_eq!(
+            message(Some("Stop"), None),
+            "no variant takes the value at 'event', tagged 'Stop'"
+        );
+        assert_eq!(
+            message(None, Some("an event")),
+            "no variant takes the value at 'event': expected an event"
+        );
+        assert_eq!(
+            message(Some("Stop"), Some("an event")),
+            "no variant takes the value at 'event', tagged 'Stop': expected an event"
+        );
     }
 }

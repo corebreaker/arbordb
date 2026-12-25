@@ -106,7 +106,7 @@ pub(crate) fn expand_enum(
         }
     };
 
-    let accessors = accessors(&type_name, vis, &companions, &repr, generics);
+    let accessors = accessors(&type_name, vis, &companions, &repr, container, generics);
     let desc = desc_enum(vis, companions.desc_name(), &type_name, &variant_names);
 
     Ok(quote! {
@@ -342,7 +342,7 @@ fn load_body(
     if repr.is_untagged() {
         let attempts = variants.iter().map(|info| untagged_arm(info, repr));
         let mut attempts = quote! { #(#attempts)* };
-        let error = container.no_match_error(quote! { ::std::format!("no untagged variant matched at '{__at}'") });
+        let expecting = container.expecting();
 
         if may_come_back {
             let noted = loading::noted(&loading::own_constant());
@@ -355,14 +355,17 @@ fn load_body(
         }
 
         return quote! {
+            let mut __attempts = <::arbordb::data::Attempts as ::core::default::Default>::default();
             #attempts
 
-            ::core::result::Result::Err(#error)
+            ::core::result::Result::Err(
+                ::arbordb::data::Attempts::into_error(__attempts, __reader, __at, #expecting)
+            )
         };
     }
 
     let noted = may_come_back.then(|| loading::noted_or_failed(&loading::own_constant()));
-    let tag_load = repr.tag_load(quote! { __reader }, quote! { __at });
+    let tag_load = repr.tag_load(container, quote! { __reader }, quote! { __at });
 
     // The `other` variant is the match's catch-all, so it gets no arm of its own.
     let load_arms = variants
@@ -375,7 +378,7 @@ fn load_body(
             _ => ::core::result::Result::Ok(Self::#id),
         },
         None => {
-            let error = container.no_match_error(quote! { ::std::format!("unknown enum variant tag: {__tag}") });
+            let error = container.no_variant(&quote! { __at }, &quote! { ::core::option::Option::Some(__tag) });
 
             quote! {
                 _ => ::core::result::Result::Err(#error),
@@ -402,10 +405,11 @@ fn accessors(
     vis: &Visibility,
     companions: &Companions,
     repr: &EnumRepr,
+    container: &ContainerAttrs,
     generics: &Generics,
 ) -> TokenStream {
-    let ref_variant = repr.tag_load(quote! { &self.reader }, quote! { &self.base });
-    let mut_variant = repr.tag_load(quote! { &self.writer }, quote! { &self.base });
+    let ref_variant = repr.tag_load(container, quote! { &self.reader }, quote! { &self.base });
+    let mut_variant = repr.tag_load(container, quote! { &self.writer }, quote! { &self.base });
 
     let (ref_name, mut_name) = (companions.ref_name(), companions.mut_name());
     let accessor_impl = generics.accessor_impl();

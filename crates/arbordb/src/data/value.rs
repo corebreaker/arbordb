@@ -208,10 +208,7 @@ macro_rules! scalar_adata {
             }
 
             fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
-                match reader.scalar_at(at)? {
-                    Some(scalar) => <$t>::from_scalar_owned(scalar),
-                    None => Err(AdbError::PathNotFound(at.clone())),
-                }
+                <$t>::from_scalar_owned(reader.leaf_at(at)?)
             }
 
             fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {

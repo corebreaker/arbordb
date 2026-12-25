@@ -205,7 +205,8 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   `rename_all`, `tag`, `content`, `untagged`, `expecting` and `index` fail to compile on it,
   as any attribute does on one of its variants or fields, a misspelled one included.
 - **Enum representation:** external (default), `tag = "..."` (internal), `tag` + `content` (adjacent), `untagged`, 
-  plus a variant `other` catch-all and `expecting = "..."`.
+  plus a variant `other` catch-all and `expecting = "..."`, which says what the enum takes
+  in the error of a value that none of its variants does (see [Values of another type](#values-of-another-type)).
   An enum with no variant takes any of them, as Serde's does: it has no value to store, and no value loads as one.
 - **Generics:** supported, with an optional `bound = "..."`.
   A lifetime parameter is one of them: a type may borrow what it stores, and own what it loads,
@@ -652,6 +653,27 @@ A binary built *without* `permissions` refuses to open a protected database (`Ad
 one built without `entry-timestamps` opens a timestamped database and ignores the timestamps.
 
 See [`examples/permissions.rs`](crates/arbordb/examples/permissions.rs).
+
+---
+
+## Values of another type
+
+The types of an application change from one version to the next, and the values that it stored stay as they are.
+A `load`, or a read through an accessor, that finds a value of another type fails,
+and its error tells what stands there:
+
+| Error                       | What the read finds                                                                      |
+|-----------------------------|------------------------------------------------------------------------------------------|
+| `AdbError::UnexpectedNode`  | a vnode of another kind: a list in place of a map, say, or a scalar in place of a struct |
+| `AdbError::TypeMismatch`    | a scalar of another type                                                                 |
+| `AdbError::PathNotFound`    | nothing: an object lacks the field, or a list ends before the element                    |
+| `AdbError::VariantNotFound` | a value that no variant of the enum takes, told with its tag, if it has one              |
+| `AdbError::Conversion`      | a value that the `try_from` of the type refuses                                          |
+
+All but `TypeMismatch` and `Conversion` name the path at which the value parts from the type, as in
+`unexpected vnode at 'pages[1]/size': expected object, found list`.
+
+The value is sound: another error, `AdbError::Corrupt`, tells of damage.
 
 ---
 
