@@ -83,3 +83,30 @@ impl UnderlyingTimestamps {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bytes that ArborDb 1.0 wrote, which took its times from `chrono`.
+    #[test]
+    fn timestamps_keep_the_bytes_of_arbordb_1_0() {
+        let bytes = [
+            [0, 0, 1, 158, 234, 40, 252, 210],
+            [255, 255, 255, 255, 255, 255, 253, 18],
+            [0, 0, 1, 159, 14, 25, 206, 0],
+        ]
+        .concat();
+
+        let times = UnderlyingTimestamps::decode(&bytes).unwrap();
+        assert_eq!(times.encode(), bytes);
+
+        let created = Timestamp::constant(1_782_045_015, 250_000_000);
+        let modified = Timestamp::constant(0, -750_000_000);
+        let accessed = Timestamp::constant(1_782_648_000, 0);
+        assert_eq!(
+            times.into_node_times().unwrap(),
+            NodeTimestamps::new(created, modified, accessed)
+        );
+    }
+}

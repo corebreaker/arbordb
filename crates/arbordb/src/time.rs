@@ -264,4 +264,13 @@ mod tests {
             assert_eq!(text.parse::<SignedDuration>().unwrap(), duration);
         }
     }
+
+    #[cfg(feature = "entry-timestamps")]
+    #[test]
+    fn the_time_now_is_in_milliseconds_since_the_unix_epoch() {
+        let clock = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+
+        // In any other unit, the two would be years apart.
+        assert!((timestamp_now() - clock).abs() < 60_000);
+    }
 }

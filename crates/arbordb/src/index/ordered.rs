@@ -519,6 +519,41 @@ mod tests {
         ]);
     }
 
+    /// The keys that ArborDb 1.0 wrote, which took its dates and its times from `chrono`:
+    /// an index that it filled is read, and kept up to date, through the keys written here.
+    #[test]
+    fn dates_and_times_keep_the_keys_of_arbordb_1_0() {
+        for (scalar, key) in [
+            (Scalar::Date(date(2026, 6, 21)), &[17, 128, 11, 73, 204][..]),
+            (Scalar::Date(date(-44, 3, 15)), &[17, 127, 255, 192, 22]),
+            (
+                Scalar::Time(time(23, 59, 59, 250_000_000)),
+                &[18, 0, 1, 81, 127, 14, 230, 178, 128],
+            ),
+            (
+                Scalar::DateTime(Timestamp::constant(1_782_045_015, 1)),
+                &[19, 128, 11, 73, 204, 0, 0, 175, 215, 0, 0, 0, 1],
+            ),
+            (
+                Scalar::DateTime(Timestamp::constant(0, -750_000_000)),
+                &[19, 128, 10, 249, 58, 0, 1, 81, 127, 14, 230, 178, 128],
+            ),
+            (
+                Scalar::Duration(SignedDuration::from_millis(-90_500)),
+                &[
+                    20, 127, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 234, 237, 199, 151, 0,
+                ],
+            ),
+            // More nanoseconds than an `i64` holds.
+            (
+                Scalar::Duration(SignedDuration::from_hours(3_000_000)),
+                &[20, 128, 0, 0, 0, 0, 0, 0, 0, 149, 225, 78, 199, 118, 56, 0, 0],
+            ),
+        ] {
+            assert_eq!(asc(&scalar), key, "{scalar:?}");
+        }
+    }
+
     #[test]
     fn null_sorts_before_every_other_type() {
         let null = asc(&Scalar::Null);
