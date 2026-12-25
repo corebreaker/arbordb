@@ -55,7 +55,7 @@ fn a_release_requires_the_derive_made_for_it_and_no_other() {
 #[ignore = "asks crates.io for the release before this one"]
 fn a_project_that_stays_on_the_release_before_keeps_the_derive_of_that_one() {
     let project = tempfile::tempdir().unwrap();
-    let derive = Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("arbordb-derive");
+    let derive = Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("derive");
     let manifest = format!(
         r#"
             [package]

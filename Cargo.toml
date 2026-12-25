@@ -11,7 +11,7 @@ repository = "https://github.com/corebreaker/arbordb"
 readme = "README.md"
 
 [workspace.dependencies]
-arbordb-derive = { path = "crates/arbordb-derive", version = "=2.1.0" }
+arbordb-derive = { path = "crates/derive", version = "=2.1.0" }
 
 num-bigint = "0.5"
 num-bigfloat = "~1.7"
