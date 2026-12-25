@@ -8,6 +8,7 @@ use crate::{
     flatten::{flattened_types, names_checked},
     generics::Generics,
     loading,
+    missing::{self, container_checked, may_all_be_missing, may_not_end},
     place::on_type,
 };
 use proc_macro2::TokenStream;
@@ -18,6 +19,8 @@ use syn::Ident;
 /// The struct is stored as an object, whatever its fields: never as a scalar (`SCALAR`),
 /// so that the derive of an index refuses a column on a field that holds one (`index::indexed_impl`).
 /// Its flattened fields alone are loaded from its own vnode, by types that may lead back to it (`loading`).
+/// Where each of its fields may be missing, its `load` looks at that vnode first, which must be an object,
+/// and it fails below the depth that a value reaches, rather than go down without end where nothing stands (`missing`).
 /// `packed` says whether the struct is (`packed::is_packed`), which has each of its fields read through a copy.
 /// `checks` are the assertions that no two fields sharing the struct's object are stored at one name
 /// (`flatten::shadowing_checks`), which the `store` and `load` of a generic struct evaluate.
@@ -113,6 +116,22 @@ pub(crate) fn a_data_impl(
         .then(|| loading::noted_or_failed(&loading::own_constant()));
     let comes_back = comes_back.unwrap_or_else(|| quote! { false });
 
+    let parts = || fields.iter().map(Field::part);
+    let may_not_end = may_not_end(parts());
+    let missing = missing::constants(|constant| may_all_be_missing(parts(), constant), may_not_end.as_ref());
+    let within_reach = may_not_end.is_some().then(|| {
+        quote! {
+            if <Self as ::arbordb::data::AData>::MAY_NOT_END {
+                ::arbordb::data::within_reach::<Self>(__at)?;
+            }
+        }
+    });
+    let container = container_checked(
+        &quote! { <Self as ::arbordb::data::AData>::MAY_BE_MISSING },
+        &quote! { Object },
+        &object,
+    );
+
     quote! {
         #[automatically_derived]
         impl #impl_generics ::arbordb::data::AData for #name #ty_generics #where_clause {
@@ -121,6 +140,7 @@ pub(crate) fn a_data_impl(
 
             const SCALAR: ::core::primitive::bool = false;
             const COMES_BACK: ::core::primitive::bool = #comes_back;
+            #missing
 
             fn store<__W: ::arbordb::access::Writer>(
                 &self,
@@ -140,6 +160,8 @@ pub(crate) fn a_data_impl(
             ) -> ::arbordb::AdbResult<Self> {
                 #checked
                 #noted
+                #within_reach
+                #container
                 ::core::result::Result::Ok(Self {
                     #(#loads)*
                 })

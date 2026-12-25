@@ -47,6 +47,8 @@ impl AData for BigInt {
     type Ref<'t> = Leaf<'t, Bytes>;
 
     const COMES_BACK: bool = false;
+    const MAY_BE_MISSING: bool = false;
+    const MAY_NOT_END: bool = false;
 
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
         writer.put_scalar(at, Scalar::Bytes(self.to_signed_bytes_be()))
@@ -63,6 +65,8 @@ impl AData for BigRational {
     type Ref<'t> = Leaf<'t, Bytes>;
 
     const COMES_BACK: bool = false;
+    const MAY_BE_MISSING: bool = false;
+    const MAY_NOT_END: bool = false;
 
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
         let mut bytes = Vec::new();
@@ -86,6 +90,8 @@ impl AData for BigFloat {
     type Ref<'t> = Leaf<'t, Bytes>;
 
     const COMES_BACK: bool = false;
+    const MAY_BE_MISSING: bool = false;
+    const MAY_NOT_END: bool = false;
 
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
         writer.put_scalar(at, Scalar::Bytes(bigfloat::to_bytes(self)))

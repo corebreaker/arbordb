@@ -27,6 +27,8 @@ impl<T: AData> AData for BTreeMap<String, T> {
     type Ref<'t> = Map<'t, T>;
 
     const COMES_BACK: bool = false;
+    const MAY_BE_MISSING: bool = false;
+    const MAY_NOT_END: bool = false;
     const SCALAR: bool = false;
 
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {

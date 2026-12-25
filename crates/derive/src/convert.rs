@@ -10,7 +10,8 @@
 //! `U` may hold the type in its turn, at its own vnode: an untagged enum does in a newtype variant.
 //! So the constants of the type read none of `U` that may read them back, which the compiler refuses (E0391):
 //! `SCALAR` takes the one of `U` that stops at a type stored as another one (`AData::SCALAR_OR_DELEGATED`),
-//! and `AData::COMES_BACK` is `true`, whatever `U` is.
+//! as `AData::MAY_BE_MISSING` does (`AData::MAY_BE_MISSING_OR_DELEGATED`),
+//! and `AData::COMES_BACK` and `AData::MAY_NOT_END` are `true`, whatever `U` is.
 //! The `load` of the type notes itself where that of `U` may lead back to it (`loading`).
 //!
 //! So the type takes no attribute that describes how it would be stored itself ([`refuse_layout`]):
@@ -119,12 +120,18 @@ pub(crate) fn convert_impl(
     };
 
     let may_come_back = quote_spanned! { on(source) => <#source as ::arbordb::data::AData>::COMES_BACK };
+    let may_be_missing = quote_spanned! { on(source) =>
+        const MAY_BE_MISSING: ::core::primitive::bool =
+            <#source as ::arbordb::data::AData>::MAY_BE_MISSING_OR_DELEGATED;
+        const MAY_BE_MISSING_OR_DELEGATED: ::core::primitive::bool = true;
+    };
     let noted = loading::noted_or_failed(&may_come_back);
 
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics ::arbordb::data::AData for #name #ty_generics #where_clause {
             #accessors
+            #may_be_missing
 
             fn store<__W: ::arbordb::access::Writer>(
                 &self,

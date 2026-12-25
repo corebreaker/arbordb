@@ -10,6 +10,14 @@
 //! stores loads as that variant. A value of the variant that leads back loads as the value it holds,
 //! which is stored just as it is: a struct variant, which names its field, tells the two apart.
 //!
+//! A type may lead back to itself where nothing stands as well, one step further down each time:
+//! an untagged enum whose variants hold structs that hold it in turn does, as the nodes of a formula do.
+//! It tries each of them on a value of any other variant, where the struct finds nothing in place of the enum:
+//! the enum would try the same ones again there, and no read would ever stop it.
+//! So, where nothing stands, it tries none that may lead back to it.
+//! A struct that holds itself, whatever its value, has no such choice, and has no value either:
+//! its `load` fails there, once it is further down than any value goes.
+//!
 //! The recursion that goes down into the value, through a list, a map or a field, is told in `recursive_types.rs`.
 
 #![cfg(feature = "derive")]
@@ -503,6 +511,405 @@ fn an_untagged_enum_holds_another_instance_of_its_generic_type_bare() {
     assert_loads_back(OneOrMany::One(boxed(OneOrMany::One(boxed(1_i64)))));
     assert_loads_back(OneOrMany::One(boxed(OneOrMany::Many(vec![1_i64, 2]))));
     assert_no_variant::<_, OneOrMany<OneOrMany<i64>>>(&true);
+}
+
+/// A formula, each node of which is a struct that holds formulas, in a box: they come before the variants that end.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(untagged)]
+enum Formula {
+    Sum(Boxed<Sum>),
+    Labelled(Boxed<Labelled>),
+    Power(Boxed<Power>),
+    Number(i64),
+    Name(String),
+}
+
+/// A node that holds formulas alone.
+#[derive(AData, Clone, Debug, PartialEq)]
+struct Sum {
+    left:  Formula,
+    right: Formula,
+}
+
+/// A node that holds a formula, before a field that must be there.
+#[derive(AData, Clone, Debug, PartialEq)]
+struct Labelled {
+    of:    Formula,
+    label: String,
+}
+
+/// A node that holds a formula, after a field that may be missing.
+#[derive(AData, Clone, Debug, PartialEq)]
+struct Power {
+    exponent: Option<i64>,
+    base:     Formula,
+}
+
+fn sum(left: Formula, right: Formula) -> Formula {
+    Formula::Sum(boxed(Sum {
+        left,
+        right,
+    }))
+}
+
+fn labelled(of: Formula, label: &str) -> Formula {
+    Formula::Labelled(boxed(Labelled {
+        of,
+        label: String::from(label),
+    }))
+}
+
+fn power(base: Formula, exponent: Option<i64>) -> Formula {
+    Formula::Power(boxed(Power {
+        exponent,
+        base,
+    }))
+}
+
+/// An object whose fields hold the numbers of `fields`.
+fn numbers<const N: usize>(fields: [(&str, i64); N]) -> BTreeMap<String, i64> {
+    fields.map(|(name, n)| (String::from(name), n)).into()
+}
+
+#[test]
+fn an_untagged_enum_loads_a_value_through_structs_that_hold_it_in_turn() {
+    let (number, name) = (Formula::Number, |name: &str| Formula::Name(String::from(name)));
+
+    // A leaf is tried as each node first, and none of them finds a formula in it.
+    assert_loads_back(number(1));
+    assert_loads_back(name("x"));
+
+    // A node is tried as each of those before it.
+    assert_loads_back(sum(number(1), name("x")));
+    assert_loads_back(labelled(number(1), "one"));
+    assert_loads_back(power(name("x"), Some(2)));
+    assert_loads_back(power(name("x"), None));
+    assert_loads_back(sum(
+        labelled(sum(number(1), number(2)), "three"),
+        power(sum(name("x"), number(4)), Some(5)),
+    ));
+
+    // The deepest formula that a value holds: each node stands one step below the one before it.
+    let deepest = (0..128).fold(number(0), |formula, step| match step % 3 {
+        0 => sum(number(1), formula),
+        1 => labelled(formula, "label"),
+        _ => power(formula, None),
+    });
+    assert_loads_back(deepest);
+}
+
+#[test]
+fn an_untagged_enum_ends_where_a_struct_that_holds_it_lacks_it() {
+    assert_no_variant::<_, Formula>(&numbers([]));
+    assert_no_variant::<_, Formula>(&numbers([("left", 1)]));
+    assert_no_variant::<_, Formula>(&numbers([("exponent", 1)]));
+    assert_no_variant::<_, Formula>(&true);
+    assert_no_variant::<_, Formula>(&vec![1_i64]);
+
+    // Asked for alone, the struct tells of what it lacks.
+    let refused = |value: &BTreeMap<String, i64>| load_from::<_, Sum>(value).unwrap_err().to_string();
+
+    assert_eq!(refused(&numbers([])), "path not found: left");
+    assert_eq!(refused(&numbers([("left", 1)])), "path not found: right");
+}
+
+/// Declares the untagged enum of nodes, each of which holds two values of the enum, and nothing else.
+macro_rules! nodes {
+    ($($node:ident { $left:ident, $right:ident })*) => {
+        /// An enum of many nodes, tried in turn before the variant that ends.
+        #[derive(AData, Clone, Debug, PartialEq)]
+        #[arbor(untagged)]
+        enum Node {
+            $($node(Boxed<$node>),)*
+            Leaf(i64),
+        }
+
+        $(
+            #[derive(AData, Clone, Debug, PartialEq)]
+            struct $node {
+                $left:  Node,
+                $right: Node,
+            }
+        )*
+    };
+}
+
+nodes! {
+    N0 { a0, b0 }
+    N1 { a1, b1 }
+    N2 { a2, b2 }
+    N3 { a3, b3 }
+    N4 { a4, b4 }
+    N5 { a5, b5 }
+    N6 { a6, b6 }
+    N7 { a7, b7 }
+    N8 { a8, b8 }
+    N9 { a9, b9 }
+    N10 { a10, b10 }
+    N11 { a11, b11 }
+}
+
+#[test]
+fn an_untagged_enum_of_many_nodes_does_not_try_each_of_them_in_each_other_where_nothing_stands() {
+    // A load that tried each of them once within each other would make more than a billion attempts.
+    assert_loads_back(Node::Leaf(1));
+    assert_loads_back((0..50).fold(Node::Leaf(1), |a11, _| {
+        Node::N11(boxed(N11 {
+            a11,
+            b11: Node::Leaf(2),
+        }))
+    }));
+    assert_no_variant::<_, Node>(&numbers([("a11", 1)]));
+}
+
+/// A filter that holds others through types stored as another one: the derive writes each `load` that leads back to it.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(untagged)]
+enum Filter {
+    Not(Not),
+    Except(Except),
+    Field(String),
+}
+
+/// A struct that holds a type stored as the enum.
+#[derive(AData, Clone, Debug, PartialEq)]
+struct Except {
+    except: BoxedFilter,
+}
+
+/// A filter, in a box stored as the filter is.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(from = "Filter", into = "Filter")]
+struct BoxedFilter(Box<Filter>);
+
+impl From<Filter> for BoxedFilter {
+    fn from(filter: Filter) -> Self {
+        Self(Box::new(filter))
+    }
+}
+
+impl From<BoxedFilter> for Filter {
+    fn from(filter: BoxedFilter) -> Self {
+        *filter.0
+    }
+}
+
+/// The negation of a filter, stored as a struct that holds the enum.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(from = "StoredNot", into = "StoredNot")]
+struct Not(Box<Filter>);
+
+/// The negation of a filter, as it is stored.
+#[derive(AData, Clone, Debug, PartialEq)]
+struct StoredNot {
+    not: Filter,
+}
+
+impl From<StoredNot> for Not {
+    fn from(stored: StoredNot) -> Self {
+        Self(Box::new(stored.not))
+    }
+}
+
+impl From<Not> for StoredNot {
+    fn from(not: Not) -> Self {
+        Self {
+            not: *not.0,
+        }
+    }
+}
+
+/// Stores what a box holds, as it is: with [`load_boxed`], a field needs no type of its own around the box.
+#[expect(clippy::borrowed_box, reason = "the derive passes the field as it is, a box")]
+fn store_boxed<T: AData, W: Writer>(value: &Box<T>, writer: &W, at: &VPath) -> AdbResult<()> {
+    T::store(value, writer, at)
+}
+
+/// Loads what a box holds.
+fn load_boxed<T: AData, R: Reader>(reader: &R, at: &VPath) -> AdbResult<Box<T>> {
+    T::load(reader, at).map(Box::new)
+}
+
+/// A tree of values of `T`, whose forks two functions of its own store and load.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(untagged)]
+enum Tree<T> {
+    Fork(#[arbor(store_with = "store_boxed", load_with = "load_boxed")] Box<Fork<T>>),
+    Leaf(T),
+}
+
+/// Two trees.
+#[derive(AData, Clone, Debug, PartialEq)]
+struct Fork<T> {
+    left:  Tree<T>,
+    right: Tree<T>,
+}
+
+/// A statement, which holds operands, each of which may hold a statement: two enums lead back to each other.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(untagged)]
+enum Statement {
+    When(Boxed<When>),
+    Value(Operand),
+}
+
+/// A statement that depends on an operand.
+#[derive(AData, Clone, Debug, PartialEq)]
+struct When {
+    test: Operand,
+    then: Statement,
+}
+
+/// An operand, which a block of its own may give.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(untagged)]
+enum Operand {
+    Block(Boxed<Block>),
+    Number(i64),
+}
+
+/// A block, which a struct that flattens it stores as its own fields.
+#[derive(AData, Clone, Debug, PartialEq)]
+struct Block {
+    #[arbor(flatten)]
+    of: Boxed<Body>,
+}
+
+/// The statement of a block.
+#[derive(AData, Clone, Debug, PartialEq)]
+struct Body {
+    body: Statement,
+}
+
+#[test]
+fn an_untagged_enum_ends_whatever_leads_back_to_it_where_nothing_stands() {
+    // A type stored as another one, which is the enum or a struct that holds it.
+    let field = || Filter::Field(String::from("name"));
+    let not = |filter| Filter::Not(Not(Box::new(filter)));
+    let except = |filter: Filter| {
+        Filter::Except(Except {
+            except: filter.into(),
+        })
+    };
+
+    assert_loads_back(field());
+    assert_loads_back(not(except(not(except(field())))));
+    assert_no_variant::<_, Filter>(&numbers([]));
+    assert_no_variant::<_, Filter>(&numbers([("not", 1)]));
+    assert_no_variant::<_, Filter>(&numbers([("except", 1)]));
+
+    // A function, in a generic enum.
+    let fork = |left, right| {
+        Tree::Fork(Box::new(Fork {
+            left,
+            right,
+        }))
+    };
+
+    assert_loads_back(Tree::Leaf(1_i64));
+    assert_loads_back(fork(Tree::Leaf(1_i64), fork(Tree::Leaf(2), Tree::Leaf(3))));
+    assert_no_variant::<_, Tree<i64>>(&numbers([("left", 1)]));
+    assert_no_variant::<_, Tree<i64>>(&true);
+
+    // Another enum, through a flattened struct.
+    let block = |body| {
+        Operand::Block(boxed(Block {
+            of: boxed(Body {
+                body,
+            }),
+        }))
+    };
+    let when = |test, then| {
+        Statement::When(boxed(When {
+            test,
+            then,
+        }))
+    };
+
+    assert_loads_back(Operand::Number(1));
+    assert_loads_back(Statement::Value(Operand::Number(1)));
+    assert_loads_back(when(
+        Operand::Number(1),
+        Statement::Value(block(Statement::Value(Operand::Number(2)))),
+    ));
+    assert_no_variant::<_, Statement>(&numbers([("test", 1)]));
+    assert_no_variant::<_, Operand>(&numbers([]));
+}
+
+/// A struct that holds itself, whatever its value, and so has none.
+#[derive(AData, Debug)]
+struct Ring {
+    next: Boxed<Ring>,
+}
+
+/// The same, with a field that must be there after it.
+#[derive(AData, Debug)]
+struct NamedRing {
+    next: Boxed<NamedRing>,
+    #[expect(dead_code, reason = "no value has one")]
+    name: String,
+}
+
+/// A choice between a number and a struct that holds another choice, written by hand,
+/// which loads the struct where it finds no number, without a look at what stands there.
+#[derive(Debug, PartialEq)]
+enum Choice {
+    Number(i64),
+    Chosen(Box<Chosen>),
+}
+
+/// A struct that holds a choice.
+#[derive(AData, Debug, PartialEq)]
+struct Chosen {
+    choice: Choice,
+}
+
+impl AData for Choice {
+    type Mut<'t> = LeafMut<'t, i64>;
+    type Ref<'t> = Leaf<'t, i64>;
+
+    fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+        match self {
+            Self::Number(n) => n.store(writer, at),
+            Self::Chosen(chosen) => chosen.store(writer, at),
+        }
+    }
+
+    fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
+        if let Some(Scalar::I64(n)) = reader.scalar_at(at)? {
+            return Ok(Self::Number(n));
+        }
+
+        Chosen::load(reader, at).map(|chosen| Self::Chosen(Box::new(chosen)))
+    }
+}
+
+#[test]
+fn a_struct_that_leads_back_to_itself_where_nothing_stands_fails_to_load() {
+    let endless = |name: &str, error: AdbError| {
+        let error = error.to_string();
+
+        assert!(
+            error.starts_with("impossible access: the load of `")
+                && error.contains(&format!("{name}` leads back to it")),
+            "{error}"
+        );
+    };
+
+    endless("Ring", load_from::<_, Ring>(&numbers([])).unwrap_err());
+    endless("NamedRing", load_from::<_, NamedRing>(&numbers([])).unwrap_err());
+    endless("NamedRing", load_from::<_, NamedRing>(&1_i64).unwrap_err());
+    endless("Chosen", load_from::<_, Choice>(&numbers([])).unwrap_err());
+
+    // A value that ends does so before, the deepest one included.
+    let chosen = |choice| {
+        Choice::Chosen(Box::new(Chosen {
+            choice,
+        }))
+    };
+
+    assert_loads_back(Choice::Number(1));
+    assert_loads_back((0..128).fold(Choice::Number(1), |choice, _| chosen(choice)));
 }
 
 /// A task ordered by its level, which a type stored as the level may hold: the column reads the scalar there.

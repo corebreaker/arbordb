@@ -19,6 +19,10 @@
 //! [`AData::COMES_BACK`](super::AData::COMES_BACK) tells the types whose `load` may come back:
 //! any other goes unnoted, and pays nothing for the check.
 //!
+//! A type may lead back to itself from a child of its vnode as well, and from a child of that one in turn.
+//! The value ends such a `load` where it holds the type, and nothing does where it does not:
+//! [`AData::MAY_NOT_END`](super::AData::MAY_NOT_END) tells the types that it concerns.
+//!
 //! A `load` written by hand is not noted. One that comes back to itself through no type of the derive's own,
 //! that reads each time through another reader, or that leaves its vnode for another one, is left to its author.
 

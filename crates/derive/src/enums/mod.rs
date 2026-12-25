@@ -18,6 +18,8 @@
 //! it tries its variants in declaration order, as Serde does, and one that an earlier one hides never loads.
 //! Nor does one that holds the enum bare, and so leads back to it at its own vnode:
 //! the enum gives it up there, and tries the next one ([`loading`](crate::loading)).
+//! Where nothing stands, it tries none that may lead back to it, a step further down each time
+//! ([`missing`](crate::missing)).
 //! Where none loads, it fails with `VariantNotFound` too, unless one of them could not read the value,
 //! whose error it then passes on (`::arbordb::data::Attempts`).
 //!

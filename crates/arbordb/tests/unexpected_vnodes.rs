@@ -12,6 +12,10 @@
 //! - [`VariantNotFound`](AdbError::VariantNotFound): no variant of an enum takes the value;
 //! - [`Corrupt`](AdbError::Corrupt): the bytes of the value cannot be decoded (`corrupted_entries.rs`).
 //!
+//! A type whose parts may all be missing needs a vnode of its own kind, as any other does:
+//! none of them would tell of another one, so it looks at its vnode itself (`missing_parts.rs`).
+//! Where nothing stands, it loads all the same, each of them by default.
+//!
 //! Each read stands here against each kind of vnode, then against none, at the root of a value and in a field of it.
 
 #![cfg(feature = "derive")]
@@ -208,17 +212,15 @@ fn assert_loads<T: AData>(answers: Answers) {
     assert_answers(what, "", answers, |vnode| vnode, load::<T>);
     assert_answers(what, "at", answers, held, load::<Held<T>>);
 
-    // In place of the struct that holds the field, a leaf or a list is told, rather than the field that it lacks.
-    // Only a type that loads where nothing stands, as an option does, asks nothing of the vnode above it.
-    if !matches!(answers[3], Reads) {
-        let [leaf, list, ..] = vnodes();
-        for (kind, vnode) in [leaf, list] {
-            assert_eq!(
-                load::<Held<T>>(&table_of(&vnode.unwrap())),
-                Needs("object").refusal("", kind),
-                "{what}: a field of a {kind}"
-            );
-        }
+    // In place of the struct that holds the field, a leaf or a list is told, rather than the field that it lacks,
+    // whether the field may be missing or not.
+    let [leaf, list, ..] = vnodes();
+    for (kind, vnode) in [leaf, list] {
+        assert_eq!(
+            load::<Held<T>>(&table_of(&vnode.unwrap())),
+            Needs("object").refusal("", kind),
+            "{what}: a field of a {kind}"
+        );
     }
 }
 
@@ -308,6 +310,161 @@ enum Untagged {
     Named { y: i64 },
 }
 
+/// The value seven, the default of a field that names a function.
+fn seven() -> i64 {
+    7
+}
+
+/// Loads the number at `at`, or zero where there is none: the function of a field that may be missing.
+fn or_zero<R: Reader>(reader: &R, at: &VPath) -> AdbResult<i64> {
+    Ok(match reader.scalar_at(at)? {
+        Some(Scalar::I64(n)) => n,
+        _ => 0,
+    })
+}
+
+/// A struct none of whose fields must be there, each for a reason of its own.
+#[derive(AData, Clone, Debug)]
+#[expect(dead_code, reason = "nothing reads a field that is never stored")]
+struct Optional {
+    option:    Option<i64>,
+    #[arbor(alias = "x")]
+    aliased:   Option<i64>,
+    #[arbor(default)]
+    default:   i64,
+    #[arbor(default = "seven")]
+    path:      i64,
+    #[arbor(skip)]
+    skipped:   i64,
+    #[arbor(skip_store)]
+    unstored:  i64,
+    #[arbor(skip_load)]
+    unloaded:  i64,
+    #[arbor(load_with = "or_zero")]
+    function:  i64,
+    nested:    Empty,
+    #[arbor(flatten)]
+    flattened: Bare,
+}
+
+/// A struct with no field.
+#[derive(AData, Clone, Debug)]
+struct Empty {}
+
+/// A struct that another one flattens, whose field may be missing.
+#[derive(AData, Clone, Debug)]
+struct Bare {
+    bare: Option<i64>,
+}
+
+/// A type stored as such a struct.
+#[derive(AData, Clone, Debug)]
+#[arbor(from = "Bare", into = "Bare")]
+struct Delegated(Option<i64>);
+
+impl From<Bare> for Delegated {
+    fn from(stored: Bare) -> Self {
+        Self(stored.bare)
+    }
+}
+
+impl From<Delegated> for Bare {
+    fn from(delegated: Delegated) -> Self {
+        Self {
+            bare: delegated.0,
+        }
+    }
+}
+
+/// Declares an enum whose variants need nothing of what they hold, each for a reason of its own,
+/// but the list or the object that holds it.
+macro_rules! optional_enum {
+    ($(#[$attribute:meta])* $name:ident) => {
+        #[derive(AData, Debug)]
+        #[expect(dead_code, reason = "nothing reads an element, nor a field, that is never stored")]
+        $(#[$attribute])*
+        enum $name {
+            Unit,
+            Unstored(#[arbor(skip)] i64),
+            Nothing(),
+            Pair(
+                Option<i64>,
+                #[arbor(default)] i64,
+                #[arbor(skip)] i64,
+                #[arbor(skip_load)] i64,
+                #[arbor(load_with = "or_zero")] i64,
+                Empty,
+            ),
+            Bare {},
+            Named {
+                option:    Option<i64>,
+                #[arbor(default = "seven")]
+                path:      i64,
+                #[arbor(skip)]
+                skipped:   i64,
+                #[arbor(load_with = "or_zero")]
+                function:  i64,
+                #[arbor(flatten)]
+                flattened: Bare,
+            },
+            Newtype(Optional),
+        }
+    };
+}
+
+optional_enum! {
+    /// Such an enum, which stores each variant at the name of its tag.
+    OptionalExternal
+}
+
+optional_enum! {
+    /// The same, whose tag stands beside what the variant holds.
+    #[arbor(tag = "kind")]
+    OptionalInternal
+}
+
+optional_enum! {
+    /// The same, whose tag and payload each have a field.
+    #[arbor(tag = "kind", content = "of")]
+    OptionalAdjacent
+}
+
+/// An enum with a value by default where nothing stands.
+#[derive(AData, Debug)]
+#[arbor(untagged)]
+enum Fallback {
+    Number(#[arbor(default)] i64),
+}
+
+/// An enum that holds itself in a struct, in a box written by hand,
+/// before the variant that takes the leaf of [`vnodes`].
+#[derive(AData, Debug)]
+#[arbor(untagged)]
+enum Chain {
+    Link(Boxed<Held<Chain>>),
+    End(i64),
+}
+
+/// A box written by hand, which holds what loads where it does.
+#[derive(Debug)]
+struct Boxed<T>(Box<T>);
+
+impl<T: AData> AData for Boxed<T> {
+    type Mut<'t> = T::Mut<'t>;
+    type Ref<'t> = T::Ref<'t>;
+
+    fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+        self.0.store(writer, at)
+    }
+
+    fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
+        T::load(reader, at).map(|value| Self(Box::new(value)))
+    }
+}
+
+/// What a read of a type whose parts may all be missing answers: it needs an object, or nothing.
+const OPTIONAL: Answers = [Needs("object"), Needs("object"), Reads, Reads];
+
 /// What a read that needs the fields of a [`Point`] answers.
 const POINT: Answers = [Needs("object"), Needs("object"), Reads, Lacks("/x")];
 
@@ -335,11 +492,27 @@ fn a_load_tells_the_vnode_that_stands_in_place_of_the_one_that_its_type_needs() 
     assert_loads::<Option<i64>>([Reads, Needs("leaf"), Needs("leaf"), Reads]);
     assert_loads::<Option<Vec<i64>>>([Needs("list"), Reads, Needs("list"), Reads]);
 
+    // A struct whose fields may all be missing needs its object, whatever holds it, and whatever it holds.
+    assert_loads::<Optional>(OPTIONAL);
+    assert_loads::<Empty>(OPTIONAL);
+    assert_loads::<Delegated>(OPTIONAL);
+    assert_loads::<Boxed<Optional>>(OPTIONAL);
+    assert_loads::<Option<Optional>>(OPTIONAL);
+    assert_loads::<Held<Option<i64>>>(OPTIONAL);
+    assert_loads::<Held<Held<Delegated>>>(OPTIONAL);
+    assert_loads::<Held<Boxed<Optional>>>(OPTIONAL);
+
+    // One field that must be there is enough: the struct needs its object, then the field.
+    assert_loads::<Held<Celsius>>([Needs("object"), Needs("object"), Lacks("/at"), Lacks("/at")]);
+    assert_loads::<Held<Held<i64>>>([Needs("object"), Needs("object"), Lacks("/at/at"), Lacks("/at/at")]);
+
     // The tag of an external enum is the first name of the object, whatever it names.
     assert_loads::<External>([Needs("object"), Needs("object"), NoVariant(Some("x")), Lacks("")]);
     assert_loads::<Internal>(TAGGED);
     assert_loads::<Adjacent>(TAGGED);
     assert_loads::<Untagged>([NoVariant(None), NoVariant(None), NoVariant(None), Lacks("")]);
+    assert_loads::<Chain>([Reads, NoVariant(None), NoVariant(None), Lacks("")]);
+    assert_loads::<Fallback>([Reads, NoVariant(None), NoVariant(None), Reads]);
 
     // A type with no value takes no vnode.
     let none = Needs("none, as `!` has no value");
@@ -358,6 +531,31 @@ fn the_payload_of_a_variant_is_told_as_the_type_of_what_it_holds() {
 
         assert_answers(name, name, answers, external, load::<External>);
         assert_answers(name, "of", answers, adjacent, load::<Adjacent>);
+    }
+
+    // A payload whose parts may all be missing is needed as a whole, an object or a list,
+    // unless none stands beside the tag. A variant that stores none asks nothing of what stands there.
+    let any = [Reads; 4];
+    let list = [Needs("list"), Reads, Needs("list"), Reads];
+
+    for (name, answers) in [
+        ("Unit", any),
+        ("Unstored", any),
+        ("Nothing", list),
+        ("Pair", list),
+        ("Bare", OPTIONAL),
+        ("Named", OPTIONAL),
+        ("Newtype", OPTIONAL),
+    ] {
+        let external = |vnode: Option<Value>| vnode.map(|vnode| object([(name, Some(vnode))]));
+        let adjacent = |vnode| Some(object([("kind", Some(text(name))), ("of", vnode)]));
+
+        assert_answers(name, name, answers, external, load::<OptionalExternal>);
+        assert_answers(name, "of", answers, adjacent, load::<OptionalAdjacent>);
+
+        // Under internal tagging, the parts stand in the object that the tag was read from, an element by its number.
+        let alone = table_of(&object([("kind", Some(text(name)))]));
+        assert_eq!(load::<OptionalInternal>(&alone), None, "{name}");
     }
 
     let first = |vnode| Some(object([("kind", Some(text("Newtype"))), ("0", vnode)]));
@@ -571,5 +769,22 @@ fn a_value_that_an_earlier_version_stored_is_told_where_its_type_parts_from_the_
     assert_eq!(
         refused(page(object([("w", Some(int(1)))]), object([]))).unwrap(),
         "path not found: pages[1]/size/h"
+    );
+
+    // A type whose parts may all be missing tells as much: in a list, in a map,
+    // and in place of the `None` of an option.
+    let numbers = || list([int(1)]);
+
+    assert_eq!(
+        load::<Vec<Optional>>(&table_of(&numbers())).unwrap(),
+        "unexpected vnode at '[0]': expected object, found leaf"
+    );
+    assert_eq!(
+        load::<BTreeMap<String, Optional>>(&table_of(&object([("a", Some(numbers()))]))).unwrap(),
+        "unexpected vnode at 'a': expected object, found list"
+    );
+    assert_eq!(
+        load::<Held<Optional>>(&table_of(&held(Some(Value::Leaf(Scalar::Null))).unwrap())).unwrap(),
+        "unexpected vnode at 'at': expected object, found leaf"
     );
 }

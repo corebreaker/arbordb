@@ -24,6 +24,7 @@ mod flatten;
 mod generics;
 mod index;
 mod loading;
+mod missing;
 mod packed;
 mod parameters;
 mod path_name;
@@ -50,10 +51,19 @@ use proc_macro::TokenStream;
 /// the variant is stored as the value that it holds is, and so loads as it, where a struct variant tells the two apart.
 /// A `load` that comes back to the type, at the vnode that it was given, fails rather than never end:
 /// such an enum then tries its next variant, and a struct that flattens itself, which has no value, loads none.
+/// Nor does a `load` go down without end where nothing stands: for a field that is missing,
+/// an untagged enum tries no variant around a type written by hand, around one stored as another one,
+/// or around a struct that holds either, since each may hold the enum in turn.
 /// The definition may name the type itself as `Self`, in the type of a field or in a bound:
 /// its accessors read it as the type, rather than as themselves.
 /// It may declare any parameter, a lifetime included, which its accessors take after a lifetime of their own, `'__t`,
 /// but a type parameter with the name of the type, or with that of one of its accessors, which it would hide.
+///
+/// A struct whose fields may all be missing, each an `Option` or with a `default`, say, may be missing itself:
+/// each of its fields then loads by default. It needs its object as any other struct does,
+/// and fails to load from a scalar, from a `None` or from a list.
+/// It takes any object, since a struct ignores the fields that it does not know:
+/// in an untagged enum, whose first variant that loads wins, it goes after the other structs, and after a map.
 ///
 /// The names in the definition are free, and so are those of the items around it:
 /// the code of the derive names what it uses by its whole path.
