@@ -32,7 +32,7 @@ rather than shredding every scalar into its own keyed node.
   unaligned reader) navigates to a field and reads it in place — no decode of the whole value, no alignment requirement.
 - **Partial reads that don't scale with the value.** Reaching one field or one list element is a jump straight
   to it, so it stays ~flat as the value grows — where a decode-the-whole-blob store grows linearly
-  (over 500× behind at 10 240 list elements). See [Benchmarks](#benchmarks).
+  (over 300× behind at 10 240 list elements). See [Benchmarks](#benchmarks).
 - **A virtual filesystem.** A table is a tree of **directories** and **files**.
   Filesystem operations — `ls` / `mv` / `cp` / `mkdir` / `rm` — sit alongside `store` / `load` / `get`.
 - **Stable identity.** Every **arbor-node** carries an opaque 16-byte `AKey` that survives renames and moves:
@@ -741,6 +741,12 @@ so each release of `arbordb` requires the derive at its own version, and at no o
   with each other and with a writer.
 - `table.write()` opens the single active write transaction; changes are visible to that transaction immediately
   and become durable — and visible to new readers — only on `commit()`. Dropping it discards them.
+- A commit returns once its writes are on the disk, which takes most of the time of a small one.
+  With `table.write()?.with_durability(Durability::None)`, it does not wait for that:
+  a crash may then lose the last commits, but never damages the database.
+  It suits data that can be built again, and a database in memory, which no crash spares.
+  Each such commit leaves about 40 bytes in memory until the next durable one,
+  so a process that makes millions of them should make a durable one from time to time, such as one in a thousand.
 - A write transaction reads with the same methods as a read transaction, over its own uncommitted state.
   It never uses the caches, yet copies no more than a reader: each read borrows the entries it walks in place,
   so a partial read stays flat as the value grows, and only `fetch` copies the entry its accessor keeps.
@@ -771,8 +777,9 @@ ArborDb is measured against the databases in its own class — typed, indexed do
 (**native_db**, its predecessor **StratoDb**, **PoloDB**) — and against the bare key-value engines it is
 built on or compared to (**redb** + `bincode`/`rkyv`, **sled**, **fjall**, **persy**, **jammdb**, **canopydb**,
 **heed**/LMDB). Every backend runs the *same* operations on the *same* record with the same harness.
-The short version: **among document stores ArborDb leads on nearly every operation, and against the bare
-engines it matches them on point operations and beats them outright the moment a read is partial.**
+The short version: **among document stores ArborDb leads, or is level with the leader, on nearly every operation.
+It reads a whole record as fast as the engine it is built on,
+and beats the bare engines outright the moment a read is partial.**
 
 The record shared by every backend:
 
@@ -787,24 +794,26 @@ list element** is a jump straight to it (an O(log n) field lookup, an O(1) eleme
 place. A flat-blob store has no partial decode: to read one field it must deserialize the *whole* record. So
 ArborDb stays **flat as the value grows** while the flat blob grows linearly.
 
-**Read one field of an *N*-field record** (`wide`, on-disk):
+**Read one field of an *N*-field record** (`wide`):
 
 | Fields in record | ArborDb    | redb + bincode | StratoDb |
 |------------------|------------|----------------|----------|
-| 8                | **375 ns** | 826 ns         | 1.63 µs  |
-| 32               | **1.43 µs**| 3.55 µs        | 2.96 µs  |
-| 128              | **1.40 µs**| 12.1 µs        | 3.22 µs  |
+| 8                | **389 ns** | 1.04 µs        | 1.51 µs  |
+| 32               | **397 ns** | 1.86 µs        | 1.54 µs  |
+| 128              | **405 ns** | 5.92 µs        | 1.69 µs  |
 
-**Read one element of an *N*-element list** (`lists`, one `Vec` field, on-disk):
+**Read one element of an *N*-element list** (`lists`, one `Vec` field):
 
-| List length | ArborDb    | StratoDb | redb + bincode |
-|-------------|------------|----------|----------------|
-| 256         | **374 ns** | 1.91 µs  | 9.56 µs        |
-| 1 024       | **1.36 µs**| 4.11 µs  | 74.0 µs        |
-| 10 240      | **1.38 µs**| 9.82 µs  | 714 µs         |
+| List length | ArborDb     | StratoDb | redb + bincode |
+|-------------|-------------|----------|----------------|
+| 256         | **399 ns**  | 1.82 µs  | 10.2 µs        |
+| 1 024       | **397 ns**  | 2.13 µs  | 36.2 µs        |
+| 10 240      | **1.05 µs** | 4.67 µs  | 347 µs         |
 
-ArborDb's cost is essentially constant across a 40× range of data, while decoding the whole blob costs more
-the bigger the value gets — **8.6× behind at 128 fields, and over 500× behind at 10 240 list elements**.
+ArborDb's cost barely moves across a 40× range of data, while decoding the whole blob costs more
+the bigger the value gets — **about 14× behind at 128 fields, and over 300× behind at 10 240 list elements**.
+Its one step, at 10 240 elements, is that of an entry too large for the cache,
+which each read takes from the engine's page instead (see [Warm and cold reads](#warm-and-cold-reads)).
 (`redb + rkyv`, also zero-copy, jumps in place too but must first copy the whole unaligned engine blob into an
 aligned buffer on every read, where ArborDb reads the bytes where they lie — the engine's page, or its cached copy
 of a small value — so it lands between ArborDb and `redb + bincode`.)
@@ -837,24 +846,24 @@ through a long-lived write transaction, and through a mutable accessor opened on
 
 | List length | Entry size | Warm   | Cold    | Write txn | Mutable accessor |
 |-------------|------------|--------|---------|-----------|------------------|
-| 16          | 0.2 KiB    | 126 ns | 1.26 µs | 789 ns    | 640 ns           |
-| 256         | 3.5 KiB    | 127 ns | 1.28 µs | 777 ns    | 630 ns           |
-| 4 096       | 56 KiB     | 126 ns | 2.38 µs | 874 ns    | 683 ns           |
-| 8 192       | 112 KiB    | 181 ns | 1.28 µs | 866 ns    | 672 ns           |
+| 16          | 0.2 KiB    | 112 ns | 1.21 µs | 763 ns    | 634 ns           |
+| 256         | 3.5 KiB    | 112 ns | 1.26 µs | 765 ns    | 634 ns           |
+| 4 096       | 56 KiB     | 112 ns | 2.28 µs | 840 ns    | 674 ns           |
+| 8 192       | 112 KiB    | 167 ns | 1.24 µs | 836 ns    | 672 ns           |
 
 Within the limit, a warm read stays flat and the cold one pays for the copy;
 past it, the cold read stays flat and every warm one pays for the engine lookup instead.
 A read through a write transaction stays flat at every size: it pays for the engine lookups, but never for a copy.
 So does a read through a mutable accessor, which spares the walk of the path as well.
 On the `User` record (`cargo bench -p arbordb --features derive --bench reads -- get_one_field`),
-one field reads in 155 ns warm, 339 ns on a new snapshot with warm caches, 2.93 µs cold —
+one field reads in 139 ns warm, 348 ns on a new snapshot with warm caches, 2.70 µs cold —
 a cold read that also copies the `users` directory its path walks through (2 000 children, 54 KiB),
-sparing the next reads of other users an engine lookup — and 1.28 µs through a write transaction,
+sparing the next reads of other users an engine lookup — and 1.14 µs through a write transaction,
 which reads that directory in place. Every comparison table in this README measures warm reads:
 each backend reads the same value in a loop, with no commit in between.
 
 Listing those 2 000 users (`cargo bench -p arbordb --features derive --bench reads -- ls`)
-takes 110 µs warm, 555 µs cold and 508 µs through a write transaction:
+takes 101 µs warm, 525 µs cold and 466 µs through a write transaction:
 a cold listing reads each child's tag in place, as a write transaction does, and caches its kind,
 which spares the next listings an engine lookup per child.
 
@@ -878,26 +887,27 @@ let db = ArborDb::builder()
 The `typed` axis runs every redb-backed layer **in-memory**, isolating what each typed layer adds over the raw
 engine (one `User` record):
 
-| Operation                       | ArborDb     | StratoDb | native_db | raw redb + bincode\* |
-|---------------------------------|-------------|----------|-----------|----------------------|
-| `get` (read + full decode)      | **693 ns**  | 1.17 µs  | 1.32 µs   | 665 ns               |
-| `insert`                        | **15.2 µs** | 20.4 µs  | 17.0 µs   | 12.4 µs              |
-| `update_score` (one field)      | **16.1 µs** | 18.7 µs  | 18.2 µs   | 12.7 µs              |
-| `remove`                        | 15.3 µs     | 16.3 µs  | **12.0 µs** | 11.2 µs            |
-| `bulk_insert` (1 000 in one txn)| **2.30 ms** | 2.41 ms  | 5.96 ms   | 367 µs               |
+| Operation                        | ArborDb     | StratoDb | native_db   | raw redb + bincode\* |
+|----------------------------------|-------------|----------|-------------|----------------------|
+| `get` (read + full decode)       | **626 ns**  | 876 ns   | 1.05 µs     | 650 ns               |
+| `insert`                         | **8.58 µs** | 19.3 µs  | 16.2 µs     | 6.50 µs              |
+| `update_score` (one field)       | **9.44 µs** | 17.7 µs  | 17.1 µs     | 6.70 µs              |
+| `remove`                         | 11.5 µs     | 15.8 µs  | **11.2 µs** | 7.00 µs              |
+| `bulk_insert` (1 000 in one txn) | **2.28 ms** | 2.32 ms  | 5.76 ms     | 325 µs               |
 
 \* raw redb is the bare engine ArborDb is built on, with no typed / indexed / document layer — the *floor*,
 not a competing product.
 
-ArborDb is the fastest of the typed document stores on every operation but `remove`, and its full-decode read
-rides **within ~4 % of the raw engine** while beating native_db by 1.9× and StratoDb by 1.7×. Its
-`bulk_insert` is **2.6× faster than native_db**, the closest similar project.
+ArborDb's full-decode read is **level with that of the raw engine**, and beats native_db by 1.7× and StratoDb by 1.4×.
+Its `bulk_insert` is **2.5× faster than native_db**, the closest similar project, and level with StratoDb.
+An `insert` or an `update_score` takes about half the time of either, and a `remove` is level with native_db:
+these three commit with no durability, which neither of the two others offers,
+and ArborDb is behind both at its default one (see [How to read these numbers](#how-to-read-these-numbers)).
 
 ### Partial writes — the same-width leaf patch
 
 Overwriting a scalar with one of the same byte width patches the blob's bytes **in place** — no decode, no
-re-encode. On `update_score` (a fixed-width `i64`) that puts ArborDb ahead of every other typed document store
-(16.1 µs vs native_db's 18.2 µs and StratoDb's 18.7 µs). This is a *targeted* win: a variable-width or
+re-encode —, as `update_score` does above with a fixed-width `i64`. This is a *targeted* win: a variable-width or
 structural edit re-encodes the one blob, so updating one element of a large packed list trades write cost for
 the read speed above — a deliberate design tradeoff, not a free lunch.
 
@@ -905,16 +915,15 @@ the read speed above — a deliberate design tradeoff, not a free lunch.
 
 The `indexed` axis, in-memory, on a 1 000-row dataset:
 
-| Query                              | ArborDb  | native_db | StratoDb | redb hand-rolled\* |
-|------------------------------------|----------|-----------|----------|--------------------|
-| `find_by_age` (point, 10 hits)     | 6.62 µs  | 6.37 µs   | 10.0 µs  | 3.45 µs            |
-| `find_by_email` (point, 1 hit)     | 2.54 µs  | 2.50 µs   | 3.04 µs  | 1.12 µs            |
-| `scan_by_age_desc` (1 000 rows)    | 483 µs   | 386 µs    | 815 µs   | 237 µs             |
+| Query                           | ArborDb | native_db | StratoDb | redb hand-rolled\* |
+|---------------------------------|---------|-----------|----------|--------------------|
+| `find_by_age` (point, 10 hits)  | 5.96 µs | 5.99 µs   | 9.48 µs  | 3.38 µs            |
+| `find_by_email` (point, 1 hit)  | 2.28 µs | 2.42 µs   | 2.91 µs  | 1.06 µs            |
+| `scan_by_age_desc` (1 000 rows) | 373 µs  | 385 µs    | 746 µs   | 230 µs             |
 
 \* a secondary index maintained by hand directly on redb — no query abstraction; the floor.
 
-ArborDb **matches native_db** on point lookups (within ~4 %) and beats StratoDb by up to 1.7×; native_db leads
-the full reverse scan.
+ArborDb **matches native_db** on all three (within ~6 %), and beats StratoDb by up to 2×.
 
 ### How to read these numbers
 
@@ -922,10 +931,13 @@ the full reverse scan.
   (flat vs linear) as the durable signal, not the absolute times.
 - **Reads are measured warm.** Every backend reads the same value repeatedly with no commit in between; see
   [Warm and cold reads](#warm-and-cold-reads) for a read right after a commit.
-- **Axes aren't cross-comparable.** `typed` / `indexed` run in-memory; `wide` / `lists` run on-disk. Compare
-  within an axis; redb appears in both to calibrate the gap.
-- **Durability is relaxed where possible** so fsync latency doesn't dominate and flatten everything, and it
-  differs per engine — compare within a durability class.
+- **Every table is measured in memory,** so that no disk hides the rest:
+  a durable commit to a file takes about half a millisecond on this machine, nearly all of it to flush its writes.
+- **ArborDb and raw redb commit with `Durability::None`,** which suits a database that no crash spares.
+  StratoDb and native_db have no such setting: each of their commits also writes down what only a crash would call for.
+  ArborDb does so too at its default durability, and takes about 16 µs more for each commit,
+  which puts it behind them: an `insert`, an `update_score` or a `remove` then takes 25 to 28 µs.
+- **Compare within a table.** Each has records and operations of its own.
 - **The bulk-insert cost is ~O(N²) by design.** Inserting N files under one directory re-links each into that
   directory's blob, which grows; this is a real property of the filesystem model, not a harness artifact.
 

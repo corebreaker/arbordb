@@ -73,7 +73,8 @@ impl ArborDbBuilder {
         ArborDb::wrap(EngineDb::open(path.as_ref())?, self.blob_cache)
     }
 
-    /// Creates a database kept entirely in memory (useful for tests).
+    /// Creates a database kept entirely in memory (useful for tests) — see
+    /// [`ArborDb::create_in_memory`].
     pub fn create_in_memory(&self) -> AdbResult<ArborDb> {
         ArborDb::wrap(EngineDb::create_in_memory()?, self.blob_cache)
     }

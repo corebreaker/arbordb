@@ -30,7 +30,7 @@
 //! (and `--features "derive permissions parallel"` to seal across threads).
 
 mod common;
-use common::{ArborUserMut, User, RING};
+use common::{begin_write, ArborUserMut, User, RING};
 
 use arbordb::{
     data::{LeafMut, Scalar},
@@ -88,7 +88,7 @@ impl Fixture {
 
         let table = db.open_table("users").expect("open table");
         {
-            let w = table.write().expect("begin write");
+            let w = begin_write(&table);
             for i in 0..RING {
                 w.store::<User>(format!("users/{i}"), &User::sample(i))
                     .expect("store user");
@@ -106,14 +106,14 @@ impl Fixture {
 
     /// Removes `path` and its subtree in a transaction of its own: the untimed reset between two timed transactions.
     fn remove(&self, path: &str) {
-        let w = self.table.write().expect("begin write");
+        let w = begin_write(&self.table);
         w.rm(path).expect("rm");
         w.commit().expect("commit");
     }
 
     /// Stores `i` at the `i`-th of `paths`, in a transaction of its own: the untimed set-up of timed transactions.
     fn seed(&self, paths: &[String]) {
-        let w = self.table.write().expect("begin write");
+        let w = begin_write(&self.table);
         for (i, path) in paths.iter().enumerate() {
             w.store::<i64>(path, &(i as i64)).expect("store");
         }
@@ -133,7 +133,7 @@ fn list_value(n: usize) -> Value {
 
 /// Edits in place, through `fetch_mut`, every value at `paths` in one transaction of `table`, then commits.
 fn edit_all(table: &Table, paths: &[String], round: i64) {
-    let w = table.write().expect("begin write");
+    let w = begin_write(table);
     for (i, path) in paths.iter().enumerate() {
         let value: LeafMut<'_, i64> = w.fetch_mut(black_box(path)).expect("fetch_mut").expect("present");
         value.set(black_box(&(i as i64 + round))).expect("set");
@@ -144,7 +144,7 @@ fn edit_all(table: &Table, paths: &[String], round: i64) {
 
 /// Overwrites, through `store`, every value at `paths` in one transaction of `table`, then commits.
 fn store_all(table: &Table, paths: &[String], round: i64) {
-    let w = table.write().expect("begin write");
+    let w = begin_write(table);
     for (i, path) in paths.iter().enumerate() {
         w.store::<i64>(black_box(path), black_box(&(i as i64 + round)))
             .expect("store");
@@ -155,7 +155,7 @@ fn store_all(table: &Table, paths: &[String], round: i64) {
 
 /// Reads, through the writer, every value at `paths` in one transaction of `table`, then commits.
 fn read_all(table: &Table, paths: &[String], _round: i64) {
-    let w = table.write().expect("begin write");
+    let w = begin_write(table);
     for path in paths {
         let value: Option<i64> = w.load(black_box(path)).expect("load");
         black_box(value);
@@ -178,7 +178,7 @@ fn permissions(c: &mut Criterion) {
         group.bench_function("unprotected", |b| {
             b.iter(|| {
                 let slot = i % RING;
-                let w = plain.table.write().expect("begin write");
+                let w = begin_write(&plain.table);
                 w.store::<User>(black_box(&plain.paths[slot]), black_box(&plain.users[slot]))
                     .expect("store");
                 w.commit().expect("commit");
@@ -190,7 +190,7 @@ fn permissions(c: &mut Criterion) {
         group.bench_function("protected", |b| {
             b.iter(|| {
                 let slot = j % RING;
-                let w = protected.table.write().expect("begin write");
+                let w = begin_write(&protected.table);
                 w.store::<User>(black_box(&protected.paths[slot]), black_box(&protected.users[slot]))
                     .expect("store");
                 w.commit().expect("commit");
@@ -211,7 +211,7 @@ fn permissions(c: &mut Criterion) {
         group.bench_function("unprotected", |b| {
             b.iter(|| {
                 let slot = i % RING;
-                let w = plain.table.write().expect("begin write");
+                let w = begin_write(&plain.table);
                 w.fetch_mut::<ArborUserMut>(black_box(&plain.paths[slot]))
                     .expect("fetch_mut")
                     .expect("present")
@@ -227,7 +227,7 @@ fn permissions(c: &mut Criterion) {
         group.bench_function("protected", |b| {
             b.iter(|| {
                 let slot = j % RING;
-                let w = protected.table.write().expect("begin write");
+                let w = begin_write(&protected.table);
                 w.fetch_mut::<ArborUserMut>(black_box(&protected.paths[slot]))
                     .expect("fetch_mut")
                     .expect("present")
@@ -260,7 +260,7 @@ fn permissions(c: &mut Criterion) {
                     for _ in 0..iters {
                         let start = Instant::now();
 
-                        let w = fixture.table.write().expect("begin write");
+                        let w = begin_write(&fixture.table);
                         for (i, path) in paths.iter().enumerate() {
                             w.store::<User>(black_box(path), black_box(&fixture.users[i % RING]))
                                 .expect("store");
@@ -295,7 +295,7 @@ fn permissions(c: &mut Criterion) {
                     for _ in 0..iters {
                         let start = Instant::now();
 
-                        let w = fixture.table.write().expect("begin write");
+                        let w = begin_write(&fixture.table);
                         w.cp(black_box("users"), black_box("copy")).expect("cp");
                         w.commit().expect("commit");
                         elapsed += start.elapsed();
@@ -409,7 +409,7 @@ fn permissions(c: &mut Criterion) {
         for size in LIST_SIZES {
             let at = format!("items[{}]", size / 2);
             for (arm, fixture) in [("unprotected", &plain), ("protected", &protected)] {
-                let w = fixture.table.write().expect("begin write");
+                let w = begin_write(&fixture.table);
                 w.store_value("list/0", &list_value(size)).expect("store list");
                 w.commit().expect("commit");
 

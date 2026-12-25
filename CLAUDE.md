@@ -101,6 +101,8 @@ Rules rustfmt alone does not enforce:
 - **Patterns in tests:** `assert_matches!(value, pattern)`, from `std`, never `assert!(matches!(…))`:
   it prints the value that does not match, so its message, if any, tells the case alone.
   A value with no `Debug` is dropped first: `assert_matches!(db.open_table("").map(drop), Err(…))`.
+- **Benches:** a database in memory, each write of which commits with `Durability::None` (`begin_write`):
+  the engine writes down, at each durable commit, what only a crash would call for, and none of it outlives the process.
 
 ---
 

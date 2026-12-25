@@ -7,12 +7,15 @@
 //! benches use a `#[derive(AData)]` entity), so they run with `cargo bench
 //! --features derive`.
 //!
+//! Every database of the suite lives in memory, and every write commits there with no durability
+//! (see [`begin_write`]).
+//!
 //! Each target uses a subset of these helpers, hence the crate-wide `dead_code`
 //! allowance.
 
 #![allow(dead_code)]
 
-use arbordb::{AData, ArborDb, Table};
+use arbordb::{txn::WriteTxn, AData, ArborDb, Durability, Table};
 
 /// Entities in a read-oriented fixture — enough for a realistic B-tree, small
 /// enough that building it once per bench group (a single transaction) stays fast.
@@ -47,6 +50,12 @@ impl User {
     }
 }
 
+/// Begins a write that commits with [`Durability::None`]: nothing of a database in memory survives a crash,
+/// yet the engine would write down, at each durable commit, what it would need after one.
+pub fn begin_write(table: &Table) -> WriteTxn {
+    table.write().expect("begin write").with_durability(Durability::None)
+}
+
 /// An in-memory database holding `count` users at `users/{i}`, written in a single
 /// transaction. When `indexed`, the `by_age` index is created first, so every write
 /// also pays index maintenance.
@@ -58,7 +67,7 @@ pub fn populated(count: usize, indexed: bool) -> (ArborDb, Table) {
         table.create_indexes::<User>("users/*").expect("create indexes");
     }
 
-    let w = table.write().expect("begin write");
+    let w = begin_write(&table);
     for i in 0..count {
         w.store::<User>(format!("users/{i}"), &User::sample(i))
             .expect("store user");

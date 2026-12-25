@@ -82,6 +82,12 @@ impl ArborDb {
     }
 
     /// Creates a database kept entirely in memory (useful for tests).
+    ///
+    /// Nothing of it outlives the process, yet each commit writes down what the engine would need after a crash,
+    /// unless it is made with [`Durability::None`](crate::Durability::None):
+    /// a small write is then about three times faster.
+    /// A process that makes millions of such commits should still make a durable one from time to time,
+    /// for the reason that the docs of that level give.
     pub fn create_in_memory() -> AdbResult<Self> {
         Self::builder().create_in_memory()
     }

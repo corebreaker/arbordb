@@ -6,7 +6,7 @@
 //! Run with: `cargo bench -p arbordb --features derive --bench deletes`.
 
 mod common;
-use common::User;
+use common::{begin_write, User};
 
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
 use std::hint::black_box;
@@ -27,7 +27,7 @@ fn deletes(c: &mut Criterion) {
                     let path = format!("users/{i}");
                     i += 1;
 
-                    let w = table.write().expect("begin write");
+                    let w = begin_write(&table);
                     w.store::<User>(&path, &User::sample(i)).expect("store");
                     w.commit().expect("commit");
 
@@ -35,7 +35,7 @@ fn deletes(c: &mut Criterion) {
                 },
                 |path| {
                     // Timed: the cascading remove and its commit.
-                    let w = table.write().expect("begin write");
+                    let w = begin_write(&table);
                     let removed = w.rm(&path).expect("rm");
                     w.commit().expect("commit");
 

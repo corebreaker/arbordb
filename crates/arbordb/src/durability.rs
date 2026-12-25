@@ -24,7 +24,13 @@ pub enum Durability {
     /// No flush on commit: the fastest, but a crash may lose an unbounded suffix of
     /// recent commits — they persist only once a later [`Immediate`](Self::Immediate)
     /// commit or a clean shutdown flushes them. For rebuildable, replayable, or
-    /// bulk-loaded data where throughput outweighs the last writes' crash-survival.
+    /// bulk-loaded data where throughput outweighs the last writes' crash-survival,
+    /// and for a database kept [in memory](crate::ArborDb::create_in_memory),
+    /// which no crash spares.
+    ///
+    /// Each such commit leaves about 40 bytes in memory until the next
+    /// [`Immediate`](Self::Immediate) one, so a process that makes millions of them
+    /// should make one of those from time to time, such as one in a thousand.
     None,
 
     /// The commit is flushed to disk before it returns: full durability, and the

@@ -32,7 +32,7 @@
 //! Run with: `cargo bench -p arbordb --features derive --bench reads`.
 
 mod common;
-use common::{ArborUser, User, DATASET};
+use common::{begin_write, ArborUser, User, DATASET};
 
 use arbordb::{txn::ReadTxn, Table};
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
@@ -46,7 +46,7 @@ use std::{
 fn cold_reads(table: &Table, iters: u64, read: impl Fn(&ReadTxn)) -> Duration {
     let mut elapsed = Duration::ZERO;
     for i in 0..iters {
-        let w = table.write().expect("write txn");
+        let w = begin_write(table);
         w.store::<User>("bump", &User::sample(i as usize)).expect("store");
         w.commit().expect("commit");
 

@@ -23,14 +23,16 @@
 //!   benched as `writes::set_field`), so it sidesteps this cost.
 //!
 //! It drives the dynamic `Value` API directly (no derived entity), so — unlike the
-//! rest of the suite — it needs no `derive` feature.
+//! rest of the suite — it needs no `derive` feature. Each commit is made with no durability,
+//! as suits a database in memory (see `begin_write`).
 //!
 //! Run with: `cargo bench -p arbordb --bench scaling`.
 
 use arbordb::{
     data::{LeafMut, MapMut, Scalar, SeqMut},
-    txn::ReadTxn,
+    txn::{ReadTxn, WriteTxn},
     ArborDb,
+    Durability,
     Table,
     Value,
 };
@@ -73,12 +75,18 @@ fn mid_index(n: usize) -> String {
     format!("[{}]", n / 2)
 }
 
+/// Begins a write that commits with [`Durability::None`]: nothing of a database in memory survives a crash,
+/// yet the engine would write down, at each durable commit, what it would need after one.
+fn begin_write(table: &Table) -> WriteTxn {
+    table.write().expect("write").with_durability(Durability::None)
+}
+
 /// An in-memory table holding `value` as the single file `x`.
 fn stored(value: &Value) -> (ArborDb, Table) {
     let db = ArborDb::create_in_memory().expect("db");
     let table = db.open_table("t").expect("table");
 
-    let w = table.write().expect("write");
+    let w = begin_write(&table);
     w.store_value("x", value).expect("store_value");
     w.commit().expect("commit");
 
@@ -91,7 +99,7 @@ fn stored(value: &Value) -> (ArborDb, Table) {
 fn cold_reads(table: &Table, iters: u64, read: impl Fn(&ReadTxn)) -> Duration {
     let mut elapsed = Duration::ZERO;
     for i in 0..iters {
-        let w = table.write().expect("write");
+        let w = begin_write(table);
         w.store_value("bump", &Value::new_leaf(Scalar::U64(i)))
             .expect("store_value");
         w.commit().expect("commit");
@@ -180,7 +188,7 @@ fn objects(c: &mut Criterion) {
                 value.set_value(&field, Value::new_leaf(Scalar::U64(ctr)));
                 ctr = ctr.wrapping_add(1);
 
-                let w = table.write().expect("write");
+                let w = begin_write(&table);
                 w.store_value("x", &value).expect("store_value");
                 w.commit().expect("commit");
             })
@@ -264,7 +272,7 @@ fn lists(c: &mut Criterion) {
                 value.set_value(&at, Value::new_leaf(Scalar::U64(ctr)));
                 ctr = ctr.wrapping_add(1);
 
-                let w = table.write().expect("write");
+                let w = begin_write(&table);
                 w.store_value("x", &value).expect("store_value");
                 w.commit().expect("commit");
             })
