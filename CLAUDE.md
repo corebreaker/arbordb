@@ -320,6 +320,19 @@ The name of an index is any text, which is never read as a path.
 Every check of a definition, a new one included, runs from `IndexDef::validate` (`index/definitions/validation.rs`),
 before the registry registers anything: an index registered already is never validated, and stays until it is deleted.
 
+**Check and repair of an index.** `check_index` and `check_indexes` compare the rows of an index
+with the entries that the data implies (`index/check/`), found as its back-fill finds them:
+by the walk of its pattern (`Pattern::walk`), and by `maintenance::physical_entry`.
+So what an index holds is told in one place, and a repair leaves what `create_index` would build.
+`PhysicalEntry::held_at` tells the row that holds an entry: a new form of entry goes there.
+The legacy form of 1.0.0 is no damage, though a repair writes it anew.
+A check reads one snapshot, whatever its principal may read, checks no seal, and records no access time.
+`repair_index` writes the differences alone, in one transaction, and keeps the id and the definition of the index.
+It refuses a unique index of which several entities hold one key (`SharedKeys`, with the report), and changes nothing.
+Both require an index manager (`Principal::require_index_manager`) before they look for the index:
+a report names entities that a user may not read.
+The tests make each kind of damage through redb, since no operation is meant to (`tests/index_check.rs`).
+
 **Export (JSON/YAML).** A read-only, hand-written renderer (the `export` module — no external JSON/YAML crate,
 mirroring the hand-rolled codec) turns a stored value into text.
 The `JsonExporter` / `YamlExporter` traits (each generic over its path type)

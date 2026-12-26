@@ -119,7 +119,7 @@ fn read_note(table: &Table) {
 }
 
 /// Every write that a handle may ask of `db`, each beside its name: a write transaction on the table of the note,
-/// the registration and the deletion of its indexes, whether they would change any or not,
+/// the registration, the deletion and the repair of its indexes, whether they would change any or not,
 /// the flush of the access times, with none buffered, and the change of a password.
 fn writes(db: &ArborDb) -> Vec<(&'static str, AdbResult<()>)> {
     let table = db.open_table("t").unwrap();
@@ -136,6 +136,7 @@ fn writes(db: &ArborDb) -> Vec<(&'static str, AdbResult<()>)> {
         ("create_indexes (no-op)", table.create_indexes::<Plain>(NOTES)),
         ("ensure_indexes (no-op)", table.ensure_indexes::<Plain>(NOTES)),
         ("delete_indexes (no-op)", table.delete_indexes::<Plain>().map(|_| ())),
+        ("repair_index (no-op)", table.repair_index("by_count").map(|_| ())),
     ];
 
     #[cfg(feature = "entry-timestamps")]
@@ -169,11 +170,14 @@ fn a_database_whose_file_is_read_only_opens_read_only() {
             return;
         }
 
-        // Every handle that shares the database reads it, and is refused every write.
+        // Every handle that shares the database reads it, and checks its index, and is refused every write.
         for db in [db.clone(), db] {
             assert!(db.is_readonly());
 
-            read_note(&db.open_table("t").unwrap());
+            let table = db.open_table("t").unwrap();
+            read_note(&table);
+            assert!(table.check_index("by_count").unwrap().is_sound());
+
             assert_refused(writes(&db));
         }
     }

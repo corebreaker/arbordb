@@ -17,6 +17,9 @@
 //! returns exactly the matching entities on that path's root-to-a-node line — the
 //! only ones whose indexed columns the mutation could have changed. The walk is
 //! pruned to that line, so it visits only nodes the mutation could affect.
+//!
+//! The check of an index takes every entity that its pattern matches instead,
+//! each with the path that names it ([`Pattern::entities`]).
 
 use crate::{
     codec::ArchivedDir,
@@ -108,6 +111,25 @@ impl Pattern {
     pub(crate) fn affected_entities<R>(&self, data: &R, scope: &APath) -> AdbResult<Vec<AKey>>
     where
         R: ReadableTable<u128, EntryBytes>, {
+        // A mutation has no use for the paths of its entities, and builds none.
+        let entities = self.walk(data, scope, (), |(), _| ())?;
+
+        Ok(entities.into_iter().map(|((), entity)| entity).collect())
+    }
+
+    /// Every entity this pattern matches, each with the access path that leads to it, in the order of these paths.
+    pub(super) fn entities<R>(&self, data: &R) -> AdbResult<Vec<(APath, AKey)>>
+    where
+        R: ReadableTable<u128, EntryBytes>, {
+        self.walk(data, &APath::root(), APath::root(), |path, name| path.child_name(name))
+    }
+
+    /// The entities this pattern matches that lie on the root-to-a-node line of `scope`, in the order of their paths,
+    /// each with what `child` makes of the names that lead to it:
+    /// from `root`, what stands for the root, it takes what stands for a directory, and the name of a child there.
+    fn walk<R, T>(&self, data: &R, scope: &APath, root: T, child: impl Fn(&T, &str) -> T) -> AdbResult<Vec<(T, AKey)>>
+    where
+        R: ReadableTable<u128, EntryBytes>, {
         let scope = scope.names();
 
         let mut entities = Vec::new();
@@ -115,11 +137,11 @@ impl Pattern {
 
         // The a-nodes left to visit, each with the number of segments that lead to it: no call for each step down,
         // since nothing limits how deep a pattern goes, nor how deep directories are nested.
-        let mut left = vec![(AKey::ROOT, 0)];
-        while let Some((akey, depth)) = left.pop() {
+        let mut left = vec![(root, AKey::ROOT, 0)];
+        while let Some((trail, akey, depth)) = left.pop() {
             // Every pattern segment consumed: `akey` is a matched entity.
             let Some(seg) = self.segs.get(depth) else {
-                entities.push(akey);
+                entities.push((trail, akey));
 
                 continue;
             };
@@ -134,7 +156,7 @@ impl Pattern {
                 // Past the mutation's path: it sits above these entities, so
                 // every child is in scope, the first one next.
                 (PatternSeg::Star, None) => {
-                    let children = Self::children(data, akey)?;
+                    let children = Self::children(data, akey, |name| child(&trail, name))?;
 
                     // No other arm notes where it goes: it follows one name, and the walk ends with the pattern.
                     // This one takes every child: where several names lead to one directory,
@@ -143,23 +165,24 @@ impl Pattern {
                         reached.enter(akey)?;
                     }
 
-                    left.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
+                    left.extend(children.into_iter().rev().map(|(trail, akey)| (trail, akey, depth + 1)));
 
                     continue;
                 }
             };
 
-            left.extend(child_of(data, akey, name)?.map(|child| (child, depth + 1)));
+            left.extend(child_of(data, akey, name)?.map(|akey| (child(&trail, name), akey, depth + 1)));
         }
 
         Ok(entities)
     }
 
-    /// The child keys of directory `akey` (empty if it is absent or not a directory).
-    fn children<R>(data: &R, akey: AKey) -> AdbResult<Vec<AKey>>
+    /// The child keys of directory `akey`, each with what `named` makes of its name
+    /// (none if the directory is absent, or is not one).
+    fn children<R, T>(data: &R, akey: AKey, named: impl Fn(&str) -> T) -> AdbResult<Vec<(T, AKey)>>
     where
         R: ReadableTable<u128, EntryBytes>, {
-        // Borrowed in place: only the child keys are kept.
+        // Borrowed in place: only the child keys are kept, and what `named` makes of the names.
         let Some(entry) = data.get(u128::from(akey))? else {
             return Ok(Vec::new());
         };
@@ -172,7 +195,7 @@ impl Pattern {
         Ok(ArchivedDir::new(payload)?
             .entries()?
             .into_iter()
-            .map(|(_, child)| child)
+            .map(|(name, child)| (named(name), child))
             .collect())
     }
 }
@@ -233,13 +256,12 @@ mod tests {
         assert!(Pattern::parse("").unwrap().reaches(&path("staff/bob")));
     }
 
-    #[test]
-    fn a_pattern_finds_entities_only_on_the_lines_of_the_scopes_it_reaches() {
+    /// Hands `test` a table that holds three files: `users/alice`, `users/bob` and `staff/carol`.
+    fn with_files(test: impl FnOnce(&redb::Table<'_, u128, EntryBytes>)) {
         let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
         let txn = db.begin_write().unwrap();
         let mut data = txn.open_table(data_def("t")).unwrap();
 
-        // `users/alice`, `users/bob` and `staff/carol`, three files.
         let [alice, bob, carol, users, staff] = [(); 5].map(|()| AKey::generate());
         let file = file_entry(&encode(&Value::Leaf(Scalar::Null), Depth::default()).unwrap());
         for akey in [alice, bob, carol] {
@@ -262,6 +284,11 @@ mod tests {
                 .unwrap();
         }
 
+        test(&data);
+    }
+
+    #[test]
+    fn a_pattern_finds_entities_only_on_the_lines_of_the_scopes_it_reaches() {
         let scopes = [
             "",
             "users",
@@ -272,24 +299,57 @@ mod tests {
             "staff/carol",
             "teams",
         ];
-        let mut found = 0;
 
-        for pattern in ["", "*", "users/*", "users/bob", "*/carol", "staff/*/x"] {
-            let parsed = Pattern::parse(pattern).unwrap();
+        with_files(|data| {
+            let mut found = 0;
 
-            for scope in scopes {
-                let entities = parsed.affected_entities(&data, &path(scope)).unwrap();
-                assert!(
-                    entities.is_empty() || parsed.reaches(&path(scope)),
-                    "'{pattern}' finds entities on the line of '{scope}', which it does not reach"
+            for pattern in ["", "*", "users/*", "users/bob", "*/carol", "staff/*/x"] {
+                let parsed = Pattern::parse(pattern).unwrap();
+
+                for scope in scopes {
+                    let entities = parsed.affected_entities(data, &path(scope)).unwrap();
+                    assert!(
+                        entities.is_empty() || parsed.reaches(&path(scope)),
+                        "'{pattern}' finds entities on the line of '{scope}', which it does not reach"
+                    );
+
+                    found += entities.len();
+                }
+            }
+
+            // Entities were found, on the lines of the scopes reached.
+            assert!(found > 0);
+        });
+    }
+
+    #[test]
+    fn every_entity_of_a_pattern_comes_with_the_path_that_leads_to_it() {
+        let cases: [(&str, &[&str]); 8] = [
+            ("", &[""]),
+            ("*", &["staff", "users"]),
+            ("users/*", &["users/alice", "users/bob"]),
+            ("users/bob", &["users/bob"]),
+            ("*/*", &["staff/carol", "users/alice", "users/bob"]),
+            ("*/carol", &["staff/carol"]),
+            ("users/dan", &[]),
+            ("*/*/*", &[]),
+        ];
+
+        with_files(|data| {
+            for (pattern, paths) in cases {
+                let parsed = Pattern::parse(pattern).unwrap();
+                let (found, entities): (Vec<_>, Vec<_>) = parsed.entities(data).unwrap().into_iter().unzip();
+                assert_eq!(
+                    found,
+                    paths.iter().map(|at| path(at)).collect::<Vec<_>>(),
+                    "'{pattern}'"
                 );
 
-                found += entities.len();
+                // They are those that a mutation of the root affects, in the same order.
+                let affected = parsed.affected_entities(data, &APath::root()).unwrap();
+                assert_eq!(affected, entities, "'{pattern}'");
             }
-        }
-
-        // Entities were found, on the lines of the scopes reached.
-        assert!(found > 0);
+        });
     }
 
     #[test]

@@ -586,10 +586,10 @@ fn entity_file(src: &dyn Grab, entity: AKey) -> AdbResult<Option<EntryBlob<'_>>>
         // no-coverage:stop
     }
 
+    // Index maintenance drops the entries of an entity with its a-node:
+    // only an index out of step, which a check tells, leads to one that is gone.
     let Some(blob) = src.entry_blob(entity)? else {
-        // no-coverage:start — index maintenance drops an entity's entries with its a-node
         return Ok(None);
-        // no-coverage:stop
     };
 
     #[cfg(feature = "permissions")]

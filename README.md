@@ -43,7 +43,8 @@ rather than shredding every scalar into its own keyed node.
 - **Typed access.** Implement `AData` by hand, or `#[derive(AData)]` with Serde-style `#[arbor(...)]` attributes
   (rename, skip, default, custom (de)serialization, `from`/`into`/`try_from`, enum representations, generics, flatten).
 - **Secondary indexes.** Named, composite, per-column ASC/DESC, optionally unique, scoped to a path pattern (`users/*`).
-  The key encoding is order-preserving, so prefix queries are correct; write-time maintenance keeps them in sync.
+  The key encoding is order-preserving, so prefix queries are correct; write-time maintenance keeps them in sync,
+  and a check tells one that is not, for a repair to bring it back.
 - **Rooted views.** A view that makes every path relative to a fixed root, and scopes index queries to that subtree.
 - **JSON / YAML export.** Render a stored value — or an in-memory `Value` subtree — to JSON or YAML
   with a hand-written, dependency-free, read-only writer.
@@ -494,6 +495,60 @@ An index that 1.0.0 registered over a field with an alias reads the field at its
 declared again, it is another schema, which `create_indexes` refuses (`AdbError::SchemaMismatch`)
 and `ensure_indexes` keeps as it is. Delete it and create it again, so that it reads the alias.
 
+### Check and repair
+
+ArborDb 1.0.0 could leave an index out of step with the data:
+a write that a unique index refused stayed in its transaction, with no entry, for a commit to persist,
+a directory that `mkdir` created had none, and the values of a removed user left their entries behind.
+This release does no such damage, but leaves in place the one that it finds.
+**Once upgraded, check each database that 1.0.0 wrote.** Do so as well wherever a query misses a value,
+or a unique index refuses a key that no value seems to hold:
+
+```rust
+use arbordb::{AdbError, AdbResult, Table};
+
+fn repair(table: &Table) -> AdbResult<()> {
+    for found in table.check_indexes()? {
+        if found.is_sound() {
+            continue;
+        }
+
+        match table.repair_index(found.index()) {
+            // Several values hold one key of a unique index: which one keeps it is for you to tell.
+            Err(AdbError::SharedKeys { report }) => {
+                for key in report.shared() {
+                    println!("{}: {:?} hold one key", report.index(), key.entities());
+                }
+            }
+            repaired => drop(repaired?),
+        }
+    }
+
+    Ok(())
+}
+```
+
+`check_index` checks one index, by its name, and `check_indexes` every index of the table, as of one snapshot.
+They only read, wait for no writer, and compare the entries of an index with those that the data implies,
+one for each entity that its pattern selects. A report (`IndexReport`) names each entity by its path:
+
+- `missing()`: the entities with no entry.
+  Queries miss them, and a unique index may let another entity take their key.
+- `stale()`: the entries that no entity implies, whose entity is gone, or holds other values now.
+  Queries find such an entity where it no longer belongs, and a unique index refuses the key to every other one.
+- `shared()`: the keys that several entities hold under a unique index, which leads to one of them at most.
+
+`repair_index` gives each entity its entry, and takes out the stale ones, in one transaction:
+the index then holds what its creation over the same data would give it, and keeps its definition.
+It cannot tell which entity should keep a key that several hold: it refuses such an index (`AdbError::SharedKeys`),
+and changes nothing. Change these entities, or remove them, until one alone holds each key, then repair the index.
+
+The entry that ArborDb 1.0.0 wrote for a `Null` under a unique index, in a form of its own, is no damage:
+the check reports none, and a repair writes it in the form of this release.
+
+Under `permissions`, only the master user and the members of the master group check or repair an index,
+since a report names entities of every owner, whatever their rights.
+
 ---
 
 ## Rooted views
@@ -620,10 +675,10 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   Changing an ACL needs `Modify` on the a-node — there is no separate admin right.
   The **master user** bypasses all ACLs;
   the **master group** administers users and groups (without bypassing value ACLs);
-  only the master user and the master group register or drop an index, which spans the values of every owner
-  (see [Secondary indexes](#secondary-indexes));
+  only the master user and the master group register, drop, check or repair an index,
+  which spans the values of every owner (see [Secondary indexes](#secondary-indexes));
   the **guest** is strictly read-only (it may only `Access`):
-  `Table::write` and the calls that register or drop an index refuse it (`AdbError::PermissionDenied`),
+  `Table::write` and the calls that manage the indexes refuse it (`AdbError::PermissionDenied`),
   as `flush_access_times` does, and its reads record no access time.
 - **Integrity.** Every value carries two tamper tags over the same bytes — the value *and* its ACL:
   a keyed BLAKE3 MAC an authenticated reader verifies (fast, unforgeable without `K`),
@@ -728,7 +783,7 @@ a disk may have changed them, and an application may open a file that anyone mad
   and each of its reads fails from then on where the value is corrupted.
 - **Directories that make no tree** — one that holds itself, or two that hold the same one —
   are listed and read a step at a time, but nothing goes down the whole of them:
-  an `rm`, a `cp`, or the creation of an index whose pattern does fails, and changes nothing.
+  an `rm`, a `cp`, or the creation, the check or the repair of an index whose pattern does fails, and changes nothing.
 - **As deep as your application allows.** A read goes no deeper into a value, sound or not,
   than [the limit](#the-data-model) that your application sets: the stack of its thread must hold it.
 - **What still decodes goes unnoticed:** another letter in a text, or another number.

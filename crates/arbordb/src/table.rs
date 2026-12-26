@@ -3,29 +3,30 @@
 use crate::{
     cache::PathCache,
     db::DbInner,
-    engine::{self, INDEX_TABLE, META_TABLE},
-    error::AdbResult,
+    engine::{data_def, open_existing, INDEX_TABLE, META_TABLE},
+    error::{AdbError, AdbResult},
     index::{
+        check::Comparison,
         declared_indexes,
         maintenance,
         registry::{self, IndexEntry, MetaTable},
         requirement,
         AIndexed,
         IndexDef,
+        IndexReport,
     },
     path::APath,
     txn::{ReadTxn, WriteTxn},
 };
 
-use redb::WriteTransaction;
+use redb::{ReadTransaction, ReadableTable, WriteTransaction};
 use std::sync::Arc;
 
 #[cfg(feature = "permissions")]
-use crate::perm::{Principal, PrincipalCell};
-
-// The errors that the docs name, which no code of this module builds.
-#[cfg(doc)]
-use crate::error::AdbError;
+use crate::{
+    db::Snapshot,
+    perm::{Principal, PrincipalCell},
+};
 
 /// A handle to one named table. Cheap to clone; reads are concurrent, writes are
 /// serialized by the engine.
@@ -77,9 +78,7 @@ impl Table {
         let snapshot = self.inner.begin_read()?;
 
         #[cfg(feature = "permissions")]
-        let principal = self
-            .principal
-            .at_with(snapshot.principals, || Ok(snapshot.txn.open_table(META_TABLE)?))?;
+        let principal = self.principal_at(&snapshot)?;
 
         ReadTxn::new(
             snapshot.txn,
@@ -281,6 +280,132 @@ impl Table {
         self.unregister(&names)
     }
 
+    /// Checks the index named `name` against the data that it covers, and reports where the two are out of step:
+    /// the entities with no entry, the entries that no entity implies,
+    /// and, under a unique index, the keys that several entities hold.
+    /// The [module docs](crate::index#check-and-repair) tell when to run it, and what each finding means.
+    ///
+    /// It only reads, as of one snapshot, which waits for no writer:
+    /// a check runs beside them, and on a database opened read-only. It records no access time.
+    /// It goes through every entity that the pattern of the index selects, and every entry of the index,
+    /// and keeps the path and the entry of each entity in memory for as long as it runs.
+    ///
+    /// It fails with [`IndexNotFound`](AdbError::IndexNotFound) if no index of that name exists here.
+    /// Where a column cannot be read from the value of an entity, it fails with an error that names the entity:
+    /// [`Corrupt`](AdbError::Corrupt) for bytes that cannot be decoded,
+    /// or [`SchemaMismatch`](AdbError::SchemaMismatch) for a value in another format than the one of this release.
+    ///
+    /// Under `permissions`, only the master user and the members of the master group check an index,
+    /// since the report names entities of every owner, whatever their rights:
+    /// it fails with [`PermissionDenied`](AdbError::PermissionDenied) for any other user, and for the guest,
+    /// even where no index of that name exists. A check reads the values as they are stored,
+    /// and leaves it to the reads of a transaction to verify their integrity.
+    pub fn check_index(&self, name: &str) -> AdbResult<IndexReport> {
+        let txn = self.begin_check()?;
+        let entry = self.registered(&txn.open_table(META_TABLE)?, name)?;
+
+        self.check(&txn, &entry)
+    }
+
+    /// Checks every index of this table, as [`check_index`](Self::check_index) does each, all as of one snapshot:
+    /// one report for each index, in the order of their registration, and none where the table has no index.
+    ///
+    /// It fails where `check_index` fails on any of them, and then reports none.
+    /// Under `permissions`, it refuses whom `check_index` refuses, even where the table has no index.
+    pub fn check_indexes(&self) -> AdbResult<Vec<IndexReport>> {
+        let txn = self.begin_check()?;
+        let entries = registry::for_table(&txn.open_table(META_TABLE)?, &self.name)?;
+
+        entries.iter().map(|entry| self.check(&txn, entry)).collect()
+    }
+
+    /// Repairs the index named `name`: checks it, as [`check_index`](Self::check_index) does,
+    /// and brings it in step with the data that it covers, in one transaction.
+    /// Returns what the check found, each finding of which is repaired.
+    ///
+    /// It gives each entity with none its entry, and takes out each entry that no entity implies:
+    /// the index then holds what its creation over the same data would give it, and keeps its definition.
+    /// It writes these entries alone, and nothing where the index is in step already.
+    ///
+    /// It fails with [`SharedKeys`](AdbError::SharedKeys), and changes nothing,
+    /// where several entities hold one key of a unique index, which can give it to one of them alone:
+    /// the error holds the whole report, which names them.
+    /// Change these entities, or remove them, until one alone holds each key, then repair the index again.
+    ///
+    /// It fails where `check_index` fails, and then changes nothing.
+    /// It refuses a read-only handle, as [`write`](Self::write) does, even where the index is in step
+    /// ([`PermissionDenied`](AdbError::PermissionDenied)): one on a database opened read-only,
+    /// or, under `permissions`, the guest of a protected database.
+    /// Under `permissions`, only the master user and the members of the master group repair an index,
+    /// as they alone check one.
+    pub fn repair_index(&self, name: &str) -> AdbResult<IndexReport> {
+        self.require_writer()?;
+
+        let txn = self.inner.db().begin_write()?;
+
+        #[cfg(feature = "permissions")]
+        self.confirmed_writer(&txn)?.require_index_manager()?;
+
+        let entry = self.registered(&txn.open_table(META_TABLE)?, name)?;
+
+        let (report, keeps_null_distinct) = {
+            let data = txn.open_table(data_def(&self.name))?;
+            let mut index = txn.open_table(INDEX_TABLE)?;
+
+            let comparison = Comparison::new(&entry, Some(&data), Some(&index))?;
+            if comparison.is_in_step() {
+                // Nothing to write, so nothing to commit.
+                return Ok(comparison.into_report());
+            }
+
+            comparison.repair(&mut index)?
+        };
+
+        self.commit_entries(txn, keeps_null_distinct)?;
+
+        Ok(report)
+    }
+
+    /// The index named `name` on this table, as `meta` registers it:
+    /// it fails with [`IndexNotFound`](AdbError::IndexNotFound) if the table has none of that name.
+    fn registered<M>(&self, meta: &M, name: &str) -> AdbResult<IndexEntry>
+    where
+        M: ReadableTable<&'static str, &'static [u8]>, {
+        registry::lookup(meta, &self.name, name)?.ok_or_else(|| AdbError::IndexNotFound {
+            index: name.to_string(),
+        })
+    }
+
+    /// Begins the snapshot that a check of the indexes of this table reads.
+    /// Under `permissions`, it refuses a principal that manages no index (`Principal::require_index_manager`),
+    /// before the check looks for any.
+    fn begin_check(&self) -> AdbResult<ReadTransaction> {
+        let snapshot = self.inner.begin_read()?;
+
+        #[cfg(feature = "permissions")]
+        self.principal_at(&snapshot)?.require_index_manager()?;
+
+        Ok(snapshot.txn)
+    }
+
+    /// Checks index `entry` of this table, as of the snapshot `txn`.
+    /// A table that the file lacks reads as an empty one, as it does for a query.
+    fn check(&self, txn: &ReadTransaction, entry: &IndexEntry) -> AdbResult<IndexReport> {
+        let data = open_existing(txn, data_def(&self.name))?;
+        let index = open_existing(txn, INDEX_TABLE)?;
+
+        Ok(Comparison::new(entry, data.as_ref(), index.as_ref())?.into_report())
+    }
+
+    /// The principal that this handle acts as in `snapshot`:
+    /// the one current at its epoch, which reads a change that committed before it began.
+    /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) once the user of the handle was removed.
+    #[cfg(feature = "permissions")]
+    fn principal_at(&self, snapshot: &Snapshot) -> AdbResult<Arc<Principal>> {
+        self.principal
+            .at_with(snapshot.principals, || Ok(snapshot.txn.open_table(META_TABLE)?))
+    }
+
     /// Requires a handle that may write: it fails with [`PermissionDenied`](AdbError::PermissionDenied)
     /// on a database opened read-only, whatever the principal (`EngineDb::require_writable`),
     /// and, under `permissions`, for the guest of a protected database, which is read-only
@@ -362,14 +487,10 @@ impl Table {
             fresh
         };
 
-        let recorded = self.backfill(&txn, &fresh)? && requirement::require_unique_nulls_distinct(&txn, &self.inner)?;
+        let keeps_null_distinct = self.backfill(&txn, &fresh)?;
 
-        txn.commit()?;
+        self.commit_entries(txn, keeps_null_distinct)?;
         self.inner.mark_has_index();
-
-        if recorded {
-            self.inner.mark_requires_unique_nulls_distinct();
-        }
 
         Ok(())
     }
@@ -382,10 +503,25 @@ impl Table {
             return Ok(false);
         }
 
-        let data = txn.open_table(engine::data_def(&self.name))?;
+        let data = txn.open_table(data_def(&self.name))?;
         let mut index = txn.open_table(INDEX_TABLE)?;
 
         maintenance::insert(&data, &mut index, entries, &APath::root(), None)
+    }
+
+    /// Commits `txn`, which wrote entries of the indexes of this table, and no value.
+    /// Where one of them keeps a `Null` distinct in a unique index (see [`maintenance::insert`]),
+    /// the commit records the `unique-nulls-distinct` requirement with it.
+    fn commit_entries(&self, txn: WriteTransaction, keeps_null_distinct: bool) -> AdbResult<()> {
+        let recorded = keeps_null_distinct && requirement::require_unique_nulls_distinct(&txn, &self.inner)?;
+
+        txn.commit()?;
+
+        if recorded {
+            self.inner.mark_requires_unique_nulls_distinct();
+        }
+
+        Ok(())
     }
 
     /// Drops each index of `names` registered here, all in one write transaction:
