@@ -150,7 +150,7 @@ const fn share(first: &[&str], second: &[&str]) -> bool {
 }
 
 /// The order of two names, that of their bytes, as `Ord` has it for two `str`, which a constant cannot call.
-const fn compared(first: &str, second: &str) -> Ordering {
+pub(super) const fn compared(first: &str, second: &str) -> Ordering {
     let (first, second) = (first.as_bytes(), second.as_bytes());
 
     let mut index = 0;

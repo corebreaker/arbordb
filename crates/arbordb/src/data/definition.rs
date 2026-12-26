@@ -3,6 +3,8 @@
 use super::{
     refs::{AMut, ARef},
     NodeEncoder,
+    Stored,
+    StoredField,
 };
 
 use crate::{
@@ -25,32 +27,43 @@ pub trait AData: Sized {
     /// Read accessor produced by `ReadTxn::fetch` (an `ArborXxx` or [`Leaf`](super::Leaf)).
     type Ref<'t>: ARef<'t>;
 
-    /// Whether [`store`](Self::store) may write a scalar other than `Null` at its vnode,
-    /// the leaf that an index column reads its value from.
-    /// It is `false` for a type stored as a container, or as a `Null` leaf, whatever its value:
-    /// a list, a map, a derived struct, and a derived enum, but for an untagged one,
-    /// which stores the element of a newtype variant bare, as a scalar where the element's type may be one;
-    /// an `Option` and a type stored as another one (`into`) take that of the type they store
-    /// ([`SCALAR_OR_DELEGATED`](Self::SCALAR_OR_DELEGATED), for the latter).
-    /// The derive of an index refuses a column on a field of such a type, which would read `Null` for every value
-    /// (see [`AIndexed`](crate::index::AIndexed)).
-    /// An impl written by hand keeps the default, `true`, which refuses no column.
-    /// Public only so that the code the derive generates can declare and check it from the user's crate;
-    /// it is **not** part of the stable API.
-    #[doc(hidden)]
-    const SCALAR: bool = true;
-
-    /// [`SCALAR`](Self::SCALAR), told without a look into the type that another one is stored as (`into`):
-    /// `true` for a type stored as another one, and for one that may store such a type at its own vnode.
-    /// A type stored as this one takes it for its own `SCALAR`: this one may hold it in turn,
-    /// as an untagged enum does in a newtype variant,
-    /// and two constants that read each other fail to compile, by an error about neither definition (E0391).
-    /// So a column on a type stored as an untagged enum, which holds bare another type stored as another one,
-    /// compiles even where none of them is ever stored as a scalar.
+    /// The fields that a derived struct stores, with the names of each ([`StoredField`]):
+    /// both [`STORED`](Self::STORED) and [`STORED_OR_DELEGATED`](Self::STORED_OR_DELEGATED) tell them.
+    /// Any other type has none.
     /// Public only so that the code the derive generates can declare and read it from the user's crate;
     /// it is **not** part of the stable API.
     #[doc(hidden)]
-    const SCALAR_OR_DELEGATED: bool = Self::SCALAR;
+    const FIELDS: &'static [StoredField] = &[];
+
+    /// How [`store`](Self::store) stores a value ([`Stored`]): what an index column finds at its vnode.
+    /// It is [`Stored::Struct`] for a derived struct, which tells its fields,
+    /// and [`Stored::Container`] for any other type stored as a container, or as a `Null` leaf, whatever its value:
+    /// a list, a map, and a derived enum, but for an untagged one,
+    /// which stores the element of a newtype variant bare, as a scalar where the element's type may be one.
+    /// An `Option` and a type stored as another one (`into`) take that of the type they store
+    /// ([`STORED_OR_DELEGATED`](Self::STORED_OR_DELEGATED), for the latter).
+    /// The derive of an index refuses a column on a field that is never stored as a scalar other than `Null`,
+    /// which would read `Null` for every value, and one that goes through a field to another that it does not store
+    /// (see [`AIndexed`](crate::index::AIndexed)).
+    /// A scalar keeps the default, [`Stored::Any`], and so does an impl written by hand:
+    /// a column on a field of its type is taken, whatever it stores, but none goes through that field.
+    /// Public only so that the code the derive generates can declare and check it from the user's crate;
+    /// it is **not** part of the stable API.
+    #[doc(hidden)]
+    const STORED: Stored = Stored::Any;
+
+    /// [`STORED`](Self::STORED), told without a look into the type that another one is stored as (`into`):
+    /// [`Stored::Any`] for a type stored as another one, wherever it stands, at the vnode of this type or below it.
+    /// A type stored as this one takes it for its own `STORED`: this one may hold it in turn,
+    /// as an untagged enum does in a newtype variant, or a struct in a field,
+    /// and two constants that read each other fail to compile, by an error about neither definition (E0391).
+    /// So a column on a type stored as an untagged enum, which holds bare another type stored as another one,
+    /// compiles even where none of them is ever stored as a scalar,
+    /// and none goes through a type stored as another one that such a type holds in turn.
+    /// Public only so that the code the derive generates can declare and read it from the user's crate;
+    /// it is **not** part of the stable API.
+    #[doc(hidden)]
+    const STORED_OR_DELEGATED: Stored = Self::STORED;
 
     /// Whether [`load`](Self::load) may come back to this type, at the vnode that it was given,
     /// through another type that it loads there: the derive then notes it, so that it fails rather than never end
@@ -92,7 +105,7 @@ pub trait AData: Sized {
     /// (`from`): `true` for a type stored as another one.
     /// A type stored as this one takes it for its own `MAY_BE_MISSING`: this one may hold it in turn,
     /// and two constants that read each other fail to compile
-    /// ([`SCALAR_OR_DELEGATED`](Self::SCALAR_OR_DELEGATED)).
+    /// ([`STORED_OR_DELEGATED`](Self::STORED_OR_DELEGATED)).
     /// Public only so that the code the derive generates can declare and read it from the user's crate;
     /// it is **not** part of the stable API.
     #[doc(hidden)]

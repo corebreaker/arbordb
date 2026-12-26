@@ -22,7 +22,7 @@ pub(super) enum Item {
         /// The index name.
         value: LitStr,
     },
-    /// `columns(a, b desc, …)`.
+    /// `columns(a, b.c desc, …)`.
     Columns {
         /// The key, as written: `columns`.
         key:   Ident,

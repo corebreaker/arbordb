@@ -4,6 +4,7 @@
 use super::{misc::read_string, Direction};
 use crate::{
     codec::{self, Reader},
+    data::Stored,
     error::AdbResult,
     path::VPath,
 };
@@ -23,6 +24,7 @@ const ALIASED: u8 = 0x80;
 /// A derived type loads a field missing at its name from the first of its aliases present,
 /// where a value stored before the field was renamed holds it.
 /// A column of an index that the type declares reads the field's aliases in the same order,
+/// and those of the fields that it goes through to reach it (`columns(order.id)`),
 /// so that such a value is indexed under the value it loads with, rather than under `Null`.
 /// It never reads the field's `default`, though, which the type falls back to where the value misses the field:
 /// such a value is indexed under `Null` (see the [module docs](crate::index#defaults)).
@@ -71,6 +73,22 @@ impl IndexColumn {
             path,
             aliases: Vec::new(),
             direction: Direction::Desc,
+        }
+    }
+
+    /// The column of an index that a type declares, on the last of `fields`:
+    /// the identifiers of a field of the type, then of one of the struct that it holds, and so on.
+    /// `stored` tells how the type stores its values, and so the path of the column, and its aliases.
+    /// Public only so that the code the derive generates can build it from the user's crate, once it has checked,
+    /// in a constant, that each struct on the way stores its field; it is **not** part of the stable API.
+    #[doc(hidden)]
+    pub fn of_field(stored: Stored, fields: &[&str], direction: Direction) -> Self {
+        let mut paths = stored.paths(fields).into_iter();
+
+        Self {
+            path: paths.next().expect("a field has a path at least"),
+            aliases: paths.collect(),
+            direction,
         }
     }
 

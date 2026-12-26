@@ -62,7 +62,7 @@ mod deprecated {
 
     #[deprecated]
     #[derive(AData, Debug, PartialEq)]
-    #[arbor(index(name = "by_id", columns(id)))]
+    #[arbor(index(name = "by_id", columns(id, audit.author)))]
     pub struct Generic<T> {
         pub id:    T,
         #[arbor(flatten)]
@@ -71,7 +71,7 @@ mod deprecated {
 
     #[deprecated]
     #[derive(AData, Debug, PartialEq)]
-    #[arbor(index(name = "by_id", columns(id)))]
+    #[arbor(index(name = "by_id", columns(id, audit.author)))]
     pub struct Indexed {
         pub id:    i64,
         #[arbor(flatten)]

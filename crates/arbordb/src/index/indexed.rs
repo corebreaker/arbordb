@@ -8,10 +8,10 @@ use std::{any::type_name, collections::BTreeSet};
 /// A type that declares secondary indexes, via `#[derive(AData)]`'s
 /// `#[arbor(index(...))]` attributes.
 ///
-/// Each attribute reads `index(name = "...", columns(a, b desc), unique)`: a column
-/// names a field, `asc` unless followed by `desc`, and `unique` is optional —
-/// `unique(nulls-not-distinct)` makes its `Null`s compare equal (see
-/// [`Nulls`](super::Nulls)).
+/// Each attribute reads `index(name = "...", columns(a, b.c desc), unique)`: a column
+/// names a field, or one of the struct that a field holds, `asc` unless followed by `desc`,
+/// and `unique` is optional — `unique(nulls-not-distinct)` makes its `Null`s compare equal
+/// (see [`Nulls`](super::Nulls)).
 /// It takes each key once, every column in one `columns(...)`: a key given twice fails to compile.
 ///
 /// An index names one column at least: an empty `columns()` fails to compile,
@@ -33,7 +33,17 @@ use std::{any::type_name, collections::BTreeSet};
 /// So it must name a field stored there: one that `skip` or `skip_store` never stores,
 /// or a flattened one, whose fields are stored in the object of the struct, fails to compile,
 /// since the index would hold every entity under `Null`, whatever the value of the field.
-/// An [`IndexDef`] built by hand can still index a field of a flattened struct, at the name at which it is stored.
+///
+/// It may name a field of the struct that a field holds, at any depth: `columns(order.id)` names each one
+/// by its identifier, and reads the vnode that the accessor of the type reaches so (`trade.order().id()`).
+/// It reads each field on the way as `load` does too, at its name, else at the first of its aliases present,
+/// and goes through a flattened one, whose fields it finds in the object of the struct.
+/// Each field on the way holds a derived struct, an `Option` of one, or a type stored as one (`into`),
+/// though only one such type in a column: the derive knows the fields of no other type.
+/// So a column that goes through a scalar, a list, a map, an enum, a type whose [`AData`](crate::data::AData) impl
+/// is written by hand, or a field that a function of its own stores (`with`, `store_with`), fails to compile,
+/// and so does one that names no field that the struct there stores.
+/// An [`IndexDef`] built by hand can index any vnode of a value, at its path.
 ///
 /// It must name as well a field whose type may be stored as a scalar other than `Null`, which the column reads:
 /// one on a struct, a list, a map, an `Option` of one of them, or an enum, even one of unit variants alone,
@@ -55,9 +65,10 @@ use std::{any::type_name, collections::BTreeSet};
 /// A table refuses to create an index whose [`IndexDef`], built by hand, has two columns at one path,
 /// whatever their directions and aliases ([`SchemaMismatch`](crate::AdbError::SchemaMismatch)).
 ///
-/// A column never reads the field's `default`, which `load` falls back to where the value misses the field:
+/// A column never reads the `default` of a field, which `load` falls back to where the value misses the field:
 /// a value stored before the field existed, or whose field `skip_store_if` left out,
 /// loads with the default, but is indexed under `Null` (see the [module docs](crate::index#defaults)).
+/// So is one that misses a field on the way, or that holds `None` there.
 ///
 /// The attributes fix each index's **schema** — its name, columns (in priority
 /// order, each ASC or DESC) and uniqueness. [`index_defs`](AIndexed::index_defs)

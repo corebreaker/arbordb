@@ -10,6 +10,7 @@ use super::{
     leaf::{Leaf, LeafMut},
     value::AValue,
     Scalar,
+    Stored,
 };
 
 use crate::{
@@ -43,7 +44,7 @@ impl AData for ! {
     const COMES_BACK: bool = false;
     const MAY_BE_MISSING: bool = false;
     const MAY_NOT_END: bool = false;
-    const SCALAR: bool = false;
+    const STORED: Stored = Stored::Container;
 
     // no-coverage:start — there is no value to call it on
     fn store<W: Writer>(&self, _writer: &W, _at: &VPath) -> AdbResult<()> {

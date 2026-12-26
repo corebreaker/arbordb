@@ -31,6 +31,9 @@
 //! and so does one on the type parameter of a generic struct, once it is known (`tests/ui/index/generic`).
 //! An untagged enum, a type stored as a string, a field that a function of its own stores,
 //! and a typed key that names its struct as `Self`, are indexed by the scalar that they store.
+//!
+//! A column that goes through a field to one of the struct that it holds (`columns(order.id)`)
+//! is told in `nested_columns.rs`.
 
 #![cfg(feature = "derive")]
 
@@ -1093,12 +1096,13 @@ fn a_column_on_a_field_whose_type_names_its_struct_as_self_finds_a_value_by_the_
 #[test]
 fn each_index_or_column_that_the_derive_refuses_fails_to_compile_where_it_is_written() {
     // An index with no column, or named as another; a column on a field with no vnode of its own, or named twice,
-    // or on a field whose type is never stored as a scalar other than `Null`.
+    // or on a field whose type is never stored as a scalar other than `Null`;
+    // and one that goes through a field to another that no struct stores there.
     trybuild::TestCases::new().compile_fail("tests/ui/index/*.rs");
 }
 
 #[test]
-fn a_generic_struct_whose_column_is_never_stored_as_a_scalar_fails_to_build_where_its_indexes_are_taken() {
+fn a_generic_struct_whose_column_its_parameter_refuses_fails_to_build_where_its_indexes_are_taken() {
     // A case that must pass has trybuild build the cases, as `cargo build` does, rather than check them:
     // a column on a field of a generic struct is refused once its type parameter is known,
     // which `cargo check` never evaluates.
@@ -1106,6 +1110,7 @@ fn a_generic_struct_whose_column_is_never_stored_as_a_scalar_fails_to_build_wher
 
     cases.pass("tests/ui/index/generic/scalar.rs");
     cases.compile_fail("tests/ui/index/generic/unscalar.rs");
+    cases.compile_fail("tests/ui/index/generic/nested_fields.rs");
 }
 
 /// A contact whose `AIndexed` impl, written by hand, declares an index named `by_name`,

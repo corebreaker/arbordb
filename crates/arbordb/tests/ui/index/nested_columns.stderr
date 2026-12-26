@@ -1,0 +1,59 @@
+error: index column `plce.city` goes through `plce`, which is not a field of `Shop`
+  --> tests/ui/index/nested_columns.rs:20:41
+   |
+20 | #[arbor(index(name = "by_city", columns(plce.city)))]
+   |                                         ^^^^
+
+error: index column `palce.city` goes through `palce`, which is not a field of `Shop`
+  --> tests/ui/index/nested_columns.rs:21:52
+   |
+21 | #[arbor(index(name = "by_name_city", columns(name, palce.city desc)))]
+   |                                                    ^^^^^
+
+error: index column `cached.city` goes through a field that `skip` never stores: the index would hold every entity under `Null`
+  --> tests/ui/index/nested_columns.rs:22:43
+   |
+22 | #[arbor(index(name = "by_cached", columns(cached.city)))]
+   |                                           ^^^^^^
+
+error: index column `former.city` goes through a field that `skip_store` never stores: the index would hold every entity under `Null`
+  --> tests/ui/index/nested_columns.rs:23:43
+   |
+23 | #[arbor(index(name = "by_former", columns(former.city)))]
+   |                                           ^^^^^^
+
+error: index column `place.city` is already a column of "by_city": an earlier one orders the entries by it, so this one would order nothing, and only key each entry by its value again
+  --> tests/ui/index/nested_columns.rs:36:59
+   |
+36 | #[arbor(index(name = "by_city", columns(place.city, name, place.city desc)))]
+   |                                                           ^^^^^^^^^^
+
+error: index column `r#place.r#zip` is already a column of "by_zip": an earlier one orders the entries by it, so this one would order nothing, and only key each entry by its value again
+  --> tests/ui/index/nested_columns.rs:37:51
+   |
+37 | #[arbor(index(name = "by_zip", columns(place.zip, r#place.r#zip)))]
+   |                                                   ^^^^^^^^^^^^^
+
+error: unexpected end of input, expected identifier
+  --> tests/ui/index/nested_columns.rs:47:50
+   |
+47 | #[arbor(index(name = "by_nothing", columns(place.)))]
+   |                                                  ^
+
+error: expected identifier
+  --> tests/ui/index/nested_columns.rs:54:51
+   |
+54 | #[arbor(index(name = "by_position", columns(place.0)))]
+   |                                                   ^
+
+error: expected `,`
+  --> tests/ui/index/nested_columns.rs:61:46
+   |
+61 | #[arbor(index(name = "by_path", columns(place/city)))]
+   |                                              ^
+
+error: expected identifier
+  --> tests/ui/index/nested_columns.rs:68:41
+   |
+68 | #[arbor(index(name = "by_text", columns("place.city")))]
+   |                                         ^^^^^^^^^^^^

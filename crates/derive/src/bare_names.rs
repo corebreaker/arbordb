@@ -24,6 +24,7 @@ const DEFINITIONS: [&str; 9] = [
         #[arbor(rename_all = "camelCase")]
         #[arbor(index(name = "by_id", columns(user_id, user_rank desc), unique(nulls-not-distinct)))]
         #[arbor(index(name = "by_rank", columns(user_rank)))]
+        #[arbor(index(name = "by_note", columns(user_note.user_text, user_hint.user_note.user_text desc)))]
         pub struct UserRow {
             pub user_id: UserId,
             #[allow(dead_code)]
@@ -65,7 +66,7 @@ const DEFINITIONS: [&str; 9] = [
         }
     "#,
     r#"
-        #[arbor(index(name = "by_id", columns(user_id)))]
+        #[arbor(index(name = "by_id", columns(user_id, user_flat.user_rank)))]
         struct UserGeneric<'user, UserT: UserTrait<'user>, const USER_N: UserSize>
         where
             Self: UserListed,

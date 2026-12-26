@@ -289,8 +289,9 @@ struct Tracked<T> {
     history: History<T>,
 }
 
-/// A report that flattens its history through another struct.
+/// A report that flattens its history through another struct, a field of which its index names.
 #[derive(AData, Debug, PartialEq)]
+#[arbor(index(name = "by_version", columns(tracked.version)))]
 struct Report {
     title:   String,
     #[arbor(flatten)]
@@ -305,8 +306,9 @@ struct Tagged<T> {
     inner: T,
 }
 
-/// A memo that flattens its history as the parameter that another struct flattens.
+/// A memo that flattens its history as the parameter that another struct flattens, beside a tag that its index names.
 #[derive(AData, Debug, PartialEq)]
+#[arbor(index(name = "by_tag", columns(tagged.tag)))]
 struct Memo {
     text:   String,
     #[arbor(flatten)]
@@ -336,6 +338,12 @@ fn a_struct_flattens_a_history_of_itself_through_another_flattened_struct() {
     assert_eq!(draft.title().get().unwrap(), "draft");
     assert_eq!(draft.tracked().version().get().unwrap(), 1);
 
+    table.create_indexes::<Report>("*").unwrap();
+    let r = table.read().unwrap();
+    let latest = r.find::<Report>("by_version", &[2_i64.to_scalar()]).unwrap();
+
+    assert_eq!(latest, [report("final", 2, vec![report("draft", 1, Vec::new())])]);
+
     let memo = |text: &str, tag: &str, previous| Memo {
         text:   String::from(text),
         tagged: Tagged {
@@ -349,6 +357,12 @@ fn a_struct_flattens_a_history_of_itself_through_another_flattened_struct() {
 
     assert_eq!(text_at(&table, "previous[0]/text"), "one");
     assert_eq!(text_at(&table, "previous[0]/tag"), "a");
+
+    table.create_indexes::<Memo>("*").unwrap();
+    let r = table.read().unwrap();
+    let tagged = r.find::<Memo>("by_tag", &[String::from("b").to_scalar()]).unwrap();
+
+    assert_eq!(tagged, [memo("two", "b", vec![memo("one", "a", Vec::new())])]);
 }
 
 /// The replies to a value of another type than `T`, which flattens them.
