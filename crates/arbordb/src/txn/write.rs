@@ -1244,7 +1244,7 @@ mod tests {
         // Creating the index the raw way skips `Table::create_index`, which is what
         // primes the write path's fast-path flag; set it by hand so the stores below
         // take the index-maintaining path, as they would through the public API.
-        w.inner.mark_has_index();
+        w.inner.mark_has_index(&w.txn);
 
         // Each store under the pattern adds one entry.
         w.store_value("users/alice", &user(30)).unwrap();
@@ -1287,7 +1287,7 @@ mod tests {
 
             registry::create(&mut meta, "t", &def).unwrap();
         }
-        w.inner.mark_has_index();
+        w.inner.mark_has_index(&w.txn);
 
         // Its index maintenance reads the engine, so the buffered directories are written there first:
         // the entity it indexes is found, and the value stored before stays reachable.
@@ -1369,7 +1369,7 @@ mod tests {
 
             // See `store_and_rm_maintain_a_registered_index`: the raw registry write
             // skips the flag `Table::create_index` normally sets, so prime it by hand.
-            w.inner.mark_has_index();
+            w.inner.mark_has_index(&w.txn);
 
             w.store_value("users/alice", &user(30)).unwrap();
             assert_eq!(index_entries(&w), 1);
@@ -1580,7 +1580,7 @@ mod tests {
             registry::create(&mut meta, "t", &def).unwrap();
         }
 
-        w.inner.mark_has_index();
+        w.inner.mark_has_index(&w.txn);
         w.store_value("users/alice", &user(30)).unwrap();
         assert_eq!(index_entries(&w), 1);
 

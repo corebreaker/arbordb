@@ -75,7 +75,8 @@
 //! Each mutation keeps the indexes of its table in step with the data, but ArborDb 1.0 could leave them out of step:
 //! a write that a unique index refused stayed in its transaction with no entry, for a commit to persist,
 //! a directory that `mkdir` created had none, the next write of either could take the entry of another entity out,
-//! and the values of a removed user left theirs behind.
+//! the values of a removed user left theirs behind, and a write that began just as another thread registered
+//! the first index of the database could miss that index: a value stored had no entry, one removed left its own.
 //! This release does no such damage, but leaves in place the one that it finds.
 //!
 //! [`Table::check_index`](crate::Table::check_index) finds it out,

@@ -643,9 +643,109 @@ impl ArborDb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{data::Scalar, AdbError, Value};
+    use crate::{
+        data::Scalar,
+        index::{AIndexed, IndexColumn, IndexDef},
+        path::VPath,
+        AdbError,
+        Value,
+    };
 
-    use std::assert_matches;
+    use redb::{backends::InMemoryBackend, BackendError, Database, StorageBackend};
+    use std::{
+        assert_matches,
+        collections::BTreeMap,
+        sync::{OnceLock, Weak},
+    };
+
+    /// A storage in memory that notes, each time a commit syncs it,
+    /// whether its database is marked as one that holds an index.
+    #[derive(Debug)]
+    struct Watched {
+        /// The storage.
+        memory: InMemoryBackend,
+        /// What it notes, shared with the test.
+        notes:  Arc<Notes>,
+    }
+
+    /// What a [`Watched`] storage notes.
+    #[derive(Debug, Default)]
+    struct Notes {
+        /// The database that the storage holds, once it is open.
+        database: OnceLock<Weak<DbInner>>,
+        /// Whether the database was marked, at each sync since the last [`take`](Self::take).
+        marked:   Mutex<Vec<bool>>,
+    }
+
+    impl Notes {
+        /// Whether the database was marked at the syncs since the last call: one answer for those in a row that agree.
+        fn take(&self) -> Vec<bool> {
+            let mut marked = std::mem::take(&mut *self.marked.lock().unwrap());
+            marked.dedup();
+
+            marked
+        }
+    }
+
+    impl StorageBackend for Watched {
+        fn len(&self) -> Result<u64, BackendError> {
+            self.memory.len()
+        }
+
+        fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
+            self.memory.read(offset, out)
+        }
+
+        fn set_len(&self, len: u64) -> Result<(), BackendError> {
+            self.memory.set_len(len)
+        }
+
+        fn sync_data(&self) -> Result<(), BackendError> {
+            if let Some(database) = self.notes.database.get().and_then(Weak::upgrade) {
+                self.notes.marked.lock().unwrap().push(database.has_any_index());
+            }
+
+            self.memory.sync_data()
+        }
+
+        fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
+            self.memory.write(offset, data)
+        }
+    }
+
+    /// A database in a [`Watched`] storage, with what the storage notes.
+    fn watched_db() -> (ArborDb, Arc<Notes>) {
+        let notes = Arc::<Notes>::default();
+        let storage = Watched {
+            memory: InMemoryBackend::new(),
+            notes:  Arc::clone(&notes),
+        };
+
+        let engine = Database::builder().create_with_backend(storage).unwrap();
+        let db = ArborDb::wrap(EngineDb::Writable(engine), Settings::default()).unwrap();
+        notes.database.set(Arc::downgrade(&db.inner)).unwrap();
+
+        (db, notes)
+    }
+
+    /// The index `by_age` over the users that `pattern` selects.
+    fn by_age(pattern: &str, unique: bool) -> IndexDef {
+        let columns = vec![IndexColumn::asc(VPath::root().child_name("age"))];
+
+        IndexDef::new(String::from("by_age"), String::from(pattern), columns, unique)
+    }
+
+    /// A type that declares the index [`by_age`].
+    struct User;
+
+    impl AIndexed for User {
+        fn index_defs(pattern: &str) -> Vec<IndexDef> {
+            vec![by_age(pattern, false)]
+        }
+    }
+
+    /// A call that registers the index of a table.
+    type Registration = fn(&Table) -> AdbResult<()>;
 
     #[test]
     fn open_table_rejects_empty_and_reserved_names() {
@@ -709,5 +809,38 @@ mod tests {
 
         let refused = table.write();
         assert_matches!(refused.map(drop), Err(AdbError::PermissionDenied(_)));
+    }
+
+    #[test]
+    fn the_registration_of_an_index_marks_its_database_before_it_commits() {
+        // Each call that registers an index.
+        let registrations: [(&str, Registration); 4] = [
+            ("create_index", |table| table.create_index(&by_age("*", false))),
+            ("ensure_index", |table| table.ensure_index(&by_age("*", false))),
+            ("create_indexes", |table| table.create_indexes::<User>("*")),
+            ("ensure_indexes", |table| table.ensure_indexes::<User>("*")),
+        ];
+
+        for (call, register) in registrations {
+            let (db, notes) = watched_db();
+            let table = db.open_table("t").unwrap();
+
+            // Two users of one age, stored where there is no index.
+            let w = table.write().unwrap();
+            for name in ["ann", "bob"] {
+                w.store(name, &BTreeMap::from([(String::from("age"), 30_i64)])).unwrap();
+            }
+            w.commit().unwrap();
+            assert_eq!(notes.take(), [false], "{call}");
+
+            // A registration that fails before it commits, as that of a unique index over them, leaves no mark.
+            let refused = table.create_index(&by_age("*", true));
+            assert_matches!(refused, Err(AdbError::UniqueViolation { .. }), "{call}");
+            assert!(!db.inner.has_any_index(), "{call}");
+
+            // The commit of one that succeeds finds the mark, and so does the writer that it lets in.
+            register(&table).unwrap();
+            assert_eq!(notes.take(), [true], "{call}");
+        }
     }
 }
