@@ -11,7 +11,17 @@ use crate::{
     codec::{ArchivedDir, Depth},
     data::{AData, ARef, AValue, Scalar},
     db::DbInner,
-    engine::{data_def, entry_split, fetch_entry_kind, get_entry_kind, EntryBlob, EntryBytes, INDEX_TABLE, META_TABLE},
+    engine::{
+        data_def,
+        entry_split,
+        fetch_entry_kind,
+        get_entry_kind,
+        open_existing,
+        EntryBlob,
+        EntryBytes,
+        INDEX_TABLE,
+        META_TABLE,
+    },
     entry::{Entry, EntryKind},
     error::AdbResult,
     index::{
@@ -24,7 +34,7 @@ use crate::{
     AKey,
 };
 
-use redb::{ReadOnlyTable, ReadTransaction, ReadableTable, TableError};
+use redb::{ReadOnlyTable, ReadTransaction, ReadableTable};
 use std::sync::{Arc, OnceLock};
 
 #[cfg(any(feature = "permissions", feature = "entry-timestamps"))]
@@ -226,13 +236,7 @@ impl ReadTxn {
             return Ok(slot.as_ref());
         }
 
-        let opened = match self.txn.open_table(data_def(&self.table)) {
-            Ok(table) => Some(table),
-            Err(TableError::TableDoesNotExist(_)) => None,
-            // no-coverage:start — a non-"missing table" engine error is an I/O-level failure
-            Err(err) => return Err(err.into()),
-            // no-coverage:stop
-        };
+        let opened = open_existing(&self.txn, data_def(&self.table))?;
 
         // On a race another thread may have set it first; keep whichever won.
         let _ = self.data_table.set(opened);
@@ -299,13 +303,7 @@ impl ReadTxn {
             return Ok(slot.as_ref());
         }
 
-        let opened = match self.txn.open_table(INODES_TABLE) {
-            Ok(table) => Some(table),
-            Err(TableError::TableDoesNotExist(_)) => None,
-            // no-coverage:start — a non-"missing table" engine error is an I/O-level failure
-            Err(err) => return Err(err.into()),
-            // no-coverage:stop
-        };
+        let opened = open_existing(&self.txn, INODES_TABLE)?;
 
         let _ = self.inodes_table.set(opened);
 
@@ -724,12 +722,8 @@ impl Grab for ReadTxn {
     }
 
     fn scan_index(&self, entry: &IndexEntry, cols: &[u8]) -> AdbResult<Vec<AKey>> {
-        let index_table = match self.txn.open_table(INDEX_TABLE) {
-            Ok(table) => table,
-            Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-            // no-coverage:start — a non-"missing table" engine error is an I/O-level failure
-            Err(err) => return Err(err.into()),
-            // no-coverage:stop
+        let Some(index_table) = open_existing(&self.txn, INDEX_TABLE)? else {
+            return Ok(Vec::new());
         };
 
         scan::scan_prefix(&index_table, entry.id(), cols, entry.def().unique())
@@ -824,12 +818,8 @@ impl Grab for ReadTxn {
 
     #[cfg(feature = "entry-timestamps")]
     fn timestamps_of(&self, akey: AKey) -> AdbResult<Option<NodeTimestamps>> {
-        let inodes = match self.txn.open_table(INODES_TABLE) {
-            Ok(inodes) => inodes,
-            Err(TableError::TableDoesNotExist(_)) => return Ok(None),
-            // no-coverage:start — a non-"missing table" engine error is an I/O-level failure
-            Err(err) => return Err(err.into()),
-            // no-coverage:stop
+        let Some(inodes) = open_existing(&self.txn, INODES_TABLE)? else {
+            return Ok(None);
         };
 
         read_timestamps(&inodes, &self.table, akey)

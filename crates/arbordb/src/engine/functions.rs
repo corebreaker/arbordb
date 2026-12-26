@@ -15,7 +15,7 @@ use crate::{
     AKey,
 };
 
-use redb::{ReadableTable, TableDefinition, TableError};
+use redb::{Key, ReadOnlyTable, ReadTransaction, ReadableTable, TableDefinition, TableError, Value};
 
 /// The value type of a data table: an a-node's entry blob. redb hands back a slice
 /// borrowing the page, which is exactly the zero-copy read path.
@@ -34,6 +34,23 @@ pub(crate) fn data_def(name: &str) -> TableDefinition<'_, u128, EntryBytes> {
 /// (`index-id · encoded-columns · entity`) → an entity key (unique) or nothing.
 pub(crate) const INDEX_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new(INDEX_TABLE_NAME);
 
+/// Opens the table `def` as the snapshot `txn` holds it, or returns `None` where it holds none of that name:
+/// a table exists once a write transaction that opened it has committed.
+/// It fails where the table of that name holds other types than `def` tells, as one that ArborDb did not write may.
+pub(crate) fn open_existing<K, V>(
+    txn: &ReadTransaction,
+    def: TableDefinition<'_, K, V>,
+) -> AdbResult<Option<ReadOnlyTable<K, V>>>
+where
+    K: Key + 'static,
+    V: Value + 'static, {
+    match txn.open_table(def) {
+        Ok(table) => Ok(Some(table)),
+        Err(TableError::TableDoesNotExist(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Checks the format version that the database records, and the features it requires,
 /// and records the format version on a fresh database.
 ///
@@ -44,14 +61,7 @@ pub(crate) const INDEX_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::n
 pub(crate) fn bootstrap_metadata(db: &EngineDb) -> AdbResult<()> {
     {
         let txn = db.begin_read()?;
-
-        let meta = match txn.open_table(META_TABLE) {
-            Ok(meta) => Some(meta),
-            Err(TableError::TableDoesNotExist(_)) => None,
-            // no-coverage:start — a non-"missing table" engine error is an I/O-level failure
-            Err(error) => return Err(error.into()),
-            // no-coverage:stop
-        };
+        let meta = open_existing(&txn, META_TABLE)?;
 
         // An existing database records its format version. Past it, reject a file that requires an optional feature
         // this build lacks — e.g. a protected (`permissions`) file opened by a binary compiled without it.
@@ -146,7 +156,7 @@ where
 mod tests {
     use super::*;
 
-    use redb::{backends::InMemoryBackend, Database, ReadOnlyDatabase};
+    use redb::{backends::InMemoryBackend, Database, ReadOnlyDatabase, ReadableDatabase};
     use std::assert_matches;
 
     /// The format version that `db` records.
@@ -156,6 +166,23 @@ mod tests {
         let version = meta.get(META_FORMAT_VERSION_KEY).unwrap();
 
         version.map(|guard| u64::from_be_bytes(guard.value().try_into().unwrap()))
+    }
+
+    #[test]
+    fn a_table_that_is_missing_opens_as_none_and_one_of_other_types_fails() {
+        let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
+        let txn = db.begin_write().unwrap();
+        txn.open_table(TableDefinition::<&str, u64>::new("t")).unwrap();
+        txn.commit().unwrap();
+
+        let snapshot = db.begin_read().unwrap();
+        assert!(open_existing(&snapshot, data_def("other")).unwrap().is_none());
+
+        // Read as a missing one, this table would pass for an empty one.
+        assert_matches!(
+            open_existing(&snapshot, data_def("t")).map(drop),
+            Err(AdbError::Engine(_))
+        );
     }
 
     #[test]
