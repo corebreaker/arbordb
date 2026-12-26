@@ -181,7 +181,7 @@ impl Pattern {
 mod tests {
     use super::*;
     use crate::{
-        codec::{encode, encode_dir},
+        codec::{encode, encode_dir, Depth},
         data::Scalar,
         engine::{data_def, dir_entry, file_entry},
         value::Value,
@@ -241,7 +241,7 @@ mod tests {
 
         // `users/alice`, `users/bob` and `staff/carol`, three files.
         let [alice, bob, carol, users, staff] = [(); 5].map(|()| AKey::generate());
-        let file = file_entry(&encode(&Value::Leaf(Scalar::Null)).unwrap());
+        let file = file_entry(&encode(&Value::Leaf(Scalar::Null), Depth::default()).unwrap());
         for akey in [alice, bob, carol] {
             data.insert(u128::from(akey), file.as_slice()).unwrap();
         }

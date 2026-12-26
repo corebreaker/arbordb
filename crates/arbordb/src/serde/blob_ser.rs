@@ -10,7 +10,12 @@
 //! support: a unit variant is a string leaf, and every other variant is a one-field
 //! object `{ variant: payload }`.
 
-use crate::{codec::NodeEncoder, data::Scalar, error::AdbError, error::AdbResult};
+use crate::{
+    codec::{Depth, NodeEncoder},
+    data::Scalar,
+    error::{AdbError, AdbResult},
+};
+
 use serde::{
     ser::{
         Error as _,
@@ -29,9 +34,9 @@ use serde::{
 
 use std::collections::BTreeMap;
 
-/// Serializes `value` straight into a value blob (header included).
-pub(super) fn to_blob<T: Serialize + ?Sized>(value: &T) -> AdbResult<Vec<u8>> {
-    NodeEncoder::blob(|enc| {
+/// Serializes `value`, whose root stands at `depth`, straight into a value blob (header included).
+pub(super) fn to_blob<T: Serialize + ?Sized>(value: &T, depth: Depth) -> AdbResult<Vec<u8>> {
+    NodeEncoder::blob(depth, |enc| {
         value.serialize(BlobSerializer {
             enc,
         })
@@ -625,7 +630,7 @@ mod tests {
 
     #[test]
     fn a_map_value_before_its_key_is_rejected() {
-        let refused = NodeEncoder::blob(|enc| {
+        let refused = NodeEncoder::blob(Depth::default(), |enc| {
             let serializer = BlobSerializer {
                 enc,
             };

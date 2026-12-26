@@ -22,9 +22,10 @@
 //! (see [`bounds`](super::bounds)), so that a corrupted blob fails it with [`AdbError::Corrupt`].
 
 use super::{
-    bounds::{leads_back, too_deep_to_read, Unread, MAX_DEPTH},
+    bounds::{leads_back, Unread},
     layout::{Element, Field, FORMAT_VERSION, LEAF, LIST, NODE},
     read::{find, read_name, read_table, read_u8, read_u32, walk_name},
+    Depth,
     Reader,
 };
 
@@ -36,9 +37,9 @@ use crate::{
     value::Value,
 };
 
-/// Decodes a whole blob back into an owned [`Value`].
-pub(crate) fn decode(blob: &[u8]) -> AdbResult<Value> {
-    ArchivedValue::new(blob)?.root().to_value()
+/// Decodes a whole blob back into an owned [`Value`], whose root stands at `depth`.
+pub(crate) fn decode(blob: &[u8], depth: Depth) -> AdbResult<Value> {
+    ArchivedValue::new(blob, depth)?.root().to_value()
 }
 
 /// A validated, zero-copy view over a value blob.
@@ -48,14 +49,16 @@ pub(crate) fn decode(blob: &[u8]) -> AdbResult<Value> {
 /// out of the borrowed bytes.
 pub(crate) struct ArchivedValue<'a> {
     /// The borrowed value blob.
-    blob: &'a [u8],
+    blob:  &'a [u8],
     /// Offset of the root vnode within `blob`.
-    root: u32,
+    root:  u32,
+    /// Where the root vnode stands, and how many steps below it one may stand.
+    depth: Depth,
 }
 
 impl<'a> ArchivedValue<'a> {
-    /// Validates the header of `blob` and captures its root offset.
-    pub(crate) fn new(blob: &'a [u8]) -> AdbResult<Self> {
+    /// Validates the header of `blob` and captures its root offset: the root stands at `depth`.
+    pub(crate) fn new(blob: &'a [u8], depth: Depth) -> AdbResult<Self> {
         let version = *blob
             .first()
             .ok_or_else(|| AdbError::Corrupt("empty value blob".into()))?;
@@ -71,6 +74,7 @@ impl<'a> ArchivedValue<'a> {
         Ok(Self {
             blob,
             root,
+            depth,
         })
     }
 
@@ -78,10 +82,11 @@ impl<'a> ArchivedValue<'a> {
     /// re-check — for a cursor (an [`ArchivedReader`](crate::access::ArchivedReader))
     /// that validated the header once at construction and re-views the same blob on
     /// every field read.
-    pub(crate) fn with_root(blob: &'a [u8], root: u32) -> Self {
+    pub(crate) fn with_root(blob: &'a [u8], root: u32, depth: Depth) -> Self {
         Self {
             blob,
             root,
+            depth,
         }
     }
 
@@ -96,7 +101,7 @@ impl<'a> ArchivedValue<'a> {
         ArchivedNode {
             blob:  self.blob,
             off:   self.root,
-            depth: 0,
+            depth: self.depth,
         }
     }
 
@@ -118,14 +123,20 @@ pub(crate) struct ArchivedNode<'a> {
     blob:  &'a [u8],
     /// Offset of this vnode within `blob`.
     off:   u32,
-    /// How many steps below the root of the value this vnode stands.
-    depth: u32,
+    /// How many steps below the root of the value this vnode stands, and how many one may.
+    depth: Depth,
 }
 
 impl<'a> ArchivedNode<'a> {
     /// The length of the whole blob this vnode belongs to.
     pub(crate) fn blob_len(&self) -> usize {
         self.blob.len()
+    }
+
+    /// Where this vnode stands in its value.
+    #[cfg(feature = "serde")]
+    pub(crate) fn depth(&self) -> Depth {
+        self.depth
     }
 
     /// The discriminant of this vnode, its first byte.
@@ -156,38 +167,32 @@ impl<'a> ArchivedNode<'a> {
         read_table(self.blob, self.off as usize + 1)
     }
 
-    /// The child at `off`, an offset that the table of this vnode holds: every step down a value is taken here.
+    /// The offset of the child of this vnode that `entry`, an entry of its table, ends with:
+    /// every step down a value is taken here.
     ///
     /// The encoder writes a container after its children: an offset that leads anywhere else is corrupted,
     /// and one that led back to a vnode above this one would make a value without end.
-    /// So is one that leads deeper than a store writes, where a walk could overflow the stack.
     #[inline]
-    fn child(&self, off: u32) -> AdbResult<ArchivedNode<'a>> {
+    fn step<const N: usize>(&self, entry: &[u8; N]) -> AdbResult<u32> {
+        let off = read_u32(entry, N - size_of::<u32>())?;
         if off >= self.off {
             return Err(leads_back());
         }
 
-        if self.depth >= MAX_DEPTH {
-            return Err(too_deep_to_read());
-        }
+        Ok(off)
+    }
 
+    /// The child of this vnode that `entry`, an entry of its table, leads to, for a walk that goes on from there.
+    ///
+    /// One that stands deeper than the database takes a value is refused, since the walk could overflow the stack
+    /// there: the value may be sound, stored where the limit was higher.
+    #[inline]
+    pub(super) fn child<const N: usize>(&self, entry: &[u8; N]) -> AdbResult<ArchivedNode<'a>> {
         Ok(ArchivedNode {
-            blob: self.blob,
-            off,
-            depth: self.depth + 1,
+            blob:  self.blob,
+            off:   self.step(entry)?,
+            depth: self.depth.down()?,
         })
-    }
-
-    /// The element of this list that `entry`, an entry of its table, leads to.
-    #[inline]
-    pub(super) fn element(&self, entry: &Element) -> AdbResult<ArchivedNode<'a>> {
-        self.child(u32::from_be_bytes(*entry))
-    }
-
-    /// The vnode of the field of this object that `entry`, an entry of its table, leads to.
-    #[inline]
-    pub(super) fn field(&self, entry: &Field) -> AdbResult<ArchivedNode<'a>> {
-        self.child(read_u32(entry, 8)?)
     }
 
     /// The name of the field of this object that `entry`, an entry of its table, stands for,
@@ -251,32 +256,6 @@ impl<'a> ArchivedNode<'a> {
         Ok(Some(table.len()))
     }
 
-    /// The list element at `index`, or `None` if this is not a list or `index` is
-    /// out of range.
-    pub(crate) fn at(&self, index: usize) -> AdbResult<Option<ArchivedNode<'a>>> {
-        if self.tag()? != LIST {
-            return Ok(None);
-        }
-
-        match self.table()?.get(index) {
-            Some(entry) => self.element(entry).map(Some),
-            None => Ok(None),
-        }
-    }
-
-    /// The object field named `name`, or `None` if this is not an object or the
-    /// field is absent. Found by binary search over the name-sorted entry table.
-    pub(crate) fn get(&self, name: &str) -> AdbResult<Option<ArchivedNode<'a>>> {
-        if self.tag()? != NODE {
-            return Ok(None);
-        }
-
-        match find(self.blob, self.table()?, name)? {
-            Some(entry) => self.field(entry).map(Some),
-            None => Ok(None),
-        }
-    }
-
     /// Follows a [`VPath`] from this vnode, returning the vnode it lands on, or
     /// `None` if a segment leads nowhere.
     #[inline]
@@ -288,21 +267,54 @@ impl<'a> ArchivedNode<'a> {
 
     /// Follows a [`VPath`] from this vnode as far as it leads, returning the last vnode on the way,
     /// and how many of its segments lead there: all of them, unless one leads nowhere.
+    ///
+    /// It takes no more stack at each step down: how deep the vnode stands is checked once, on arrival.
+    #[inline]
     pub(crate) fn follow(self, at: &VPath) -> AdbResult<(ArchivedNode<'a>, usize)> {
+        let (off, steps) = self.walk_along(at)?;
+        let depth = self.depth.below(steps);
+        depth.check()?;
+
+        let last = ArchivedNode {
+            blob: self.blob,
+            off,
+            depth,
+        };
+
+        Ok((last, steps))
+    }
+
+    /// The offset of the vnode that [`follow`](Self::follow) returns, and how many segments of `at` lead there:
+    /// what the walk alone changes. The whole vnode, handed back through memory, would slow each read by a tenth.
+    fn walk_along(self, at: &VPath) -> AdbResult<(u32, usize)> {
         let mut node = self;
-        for (steps, segment) in at.segments().iter().enumerate() {
-            let next = match segment {
-                Segment::Name(name) => node.get(name.as_str())?,
-                Segment::Index(index) => node.at(*index as usize)?,
+        let mut steps = 0;
+        for segment in at.segments() {
+            // An index leads to an element of a list, and a name, found by binary search, to a field of an object.
+            node.off = match (node.tag()?, segment) {
+                (LIST, Segment::Index(index)) => {
+                    let table: &[Element] = node.table()?;
+                    let Some(entry) = table.get(*index as usize) else {
+                        break;
+                    };
+
+                    node.step(entry)?
+                }
+                (NODE, Segment::Name(name)) => {
+                    let table: &[Field] = node.table()?;
+                    let Some(entry) = find(node.blob, table, name.as_str())? else {
+                        break;
+                    };
+
+                    node.step(entry)?
+                }
+                _ => break,
             };
 
-            match next {
-                Some(child) => node = child,
-                None => return Ok((node, steps)),
-            }
+            steps += 1;
         }
 
-        Ok((node, at.len()))
+        Ok((node.off, steps))
     }
 
     /// The field names of this vnode, in name order, if it is an object, or `None` otherwise —
@@ -346,13 +358,13 @@ impl<'a> ArchivedNode<'a> {
                 Ok(self.body().starts_with(encoded))
             }
             (LIST, Value::List(items)) => {
-                let table = self.table()?;
+                let table: &[Element] = self.table()?;
                 if table.len() != items.len() {
                     return Ok(false);
                 }
 
                 for (entry, item) in table.iter().zip(items) {
-                    if !self.element(entry)?.holds_with(item, scratch)? {
+                    if !self.child(entry)?.holds_with(item, scratch)? {
                         return Ok(false);
                     }
                 }
@@ -360,7 +372,7 @@ impl<'a> ArchivedNode<'a> {
                 Ok(true)
             }
             (NODE, Value::Node(fields)) => {
-                let table = self.table()?;
+                let table: &[Field] = self.table()?;
                 if table.len() != fields.len() {
                     return Ok(false);
                 }
@@ -368,7 +380,7 @@ impl<'a> ArchivedNode<'a> {
                 // The entry table is sorted by name bytes, as a `BTreeMap` of `String`s orders its keys.
                 for (entry, (name, field)) in table.iter().zip(fields) {
                     if read_name(self.blob, entry)? != name.as_bytes()
-                        || !self.field(entry)?.holds_with(field, scratch)?
+                        || !self.child(entry)?.holds_with(field, scratch)?
                     {
                         return Ok(false);
                     }
@@ -389,13 +401,18 @@ mod tests {
     use std::assert_matches;
 
     fn roundtrip(value: Value) {
-        let blob = encode(&value).unwrap();
+        let blob = encode(&value, Depth::default()).unwrap();
 
-        assert_eq!(decode(&blob).unwrap(), value);
+        assert_eq!(decode(&blob, Depth::default()).unwrap(), value);
     }
 
     fn node(pairs: &[(&str, Value)]) -> Value {
         Value::Node(pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect())
+    }
+
+    /// The vnode that `path` leads to from `node`, if any.
+    fn vnode_at<'a>(node: ArchivedNode<'a>, path: &str) -> Option<ArchivedNode<'a>> {
+        node.navigate(&VPath::parse(path).unwrap()).unwrap()
     }
 
     #[test]
@@ -456,26 +473,56 @@ mod tests {
             ),
         ]);
 
-        let blob = encode(&value).unwrap();
-        let view = ArchivedValue::new(&blob).unwrap();
+        let blob = encode(&value, Depth::default()).unwrap();
+        let view = ArchivedValue::new(&blob, Depth::default()).unwrap();
         let root = view.root();
 
         assert_eq!(root.kind().unwrap(), NodeKind::Object);
 
-        let name = root.get("who").unwrap().unwrap().get("name").unwrap().unwrap();
+        let name = vnode_at(root, "who/name").unwrap();
         assert_eq!(name.scalar_if_leaf().unwrap(), Some(Scalar::Str(String::from("alice"))));
 
-        let scores = root.get("scores").unwrap().unwrap();
+        let scores = vnode_at(root, "scores").unwrap();
         assert_eq!(scores.kind().unwrap(), NodeKind::List);
         assert_eq!(scores.len_if_list().unwrap(), Some(3));
         assert_eq!(
-            scores.at(1).unwrap().unwrap().scalar_if_leaf().unwrap(),
+            vnode_at(scores, "[1]").unwrap().scalar_if_leaf().unwrap(),
             Some(Scalar::I64(20))
         );
 
-        // Absent field and out-of-range element resolve to `None`.
-        assert!(root.get("missing").unwrap().is_none());
-        assert!(scores.at(9).unwrap().is_none());
+        // An absent field, an out-of-range element, and a step into a vnode of another kind lead nowhere.
+        for (node, path) in [
+            (root, "missing"),
+            (scores, "[9]"),
+            (root, "[0]"),
+            (scores, "name"),
+            (name, "x"),
+        ] {
+            assert!(vnode_at(node, path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_path_is_followed_as_far_as_it_leads() {
+        let value = node(&[("list", Value::new_list(vec![Value::Leaf(Scalar::I64(1))]))]);
+        let blob = encode(&value, Depth::default()).unwrap();
+        let root = ArchivedValue::new(&blob, Depth::default()).unwrap().root();
+
+        // How many segments of each path lead somewhere, and what the last vnode on the way holds.
+        for (path, steps, last) in [
+            ("", 0, value.clone()),
+            ("none/x", 0, value.clone()),
+            ("list", 1, value.get_value("list").unwrap()),
+            ("list[1]/x", 1, value.get_value("list").unwrap()),
+            ("list[0]", 2, Value::Leaf(Scalar::I64(1))),
+            ("list[0]/x/y", 2, Value::Leaf(Scalar::I64(1))),
+        ] {
+            let (found, followed) = root.follow(&VPath::parse(path).unwrap()).unwrap();
+
+            assert_eq!(followed, steps, "{path}");
+            assert_eq!(found.to_value().unwrap(), last, "{path}");
+            assert_eq!(found.depth, root.depth.below(steps), "{path}");
+        }
     }
 
     #[test]
@@ -492,10 +539,10 @@ mod tests {
             ),
         ]);
 
-        let blob = encode(&value).unwrap();
-        let view = ArchivedValue::new(&blob).unwrap();
+        let blob = encode(&value, Depth::default()).unwrap();
+        let view = ArchivedValue::new(&blob, Depth::default()).unwrap();
         let root = view.root();
-        let field = |name: &str| root.get(name).unwrap().unwrap();
+        let field = |name: &str| vnode_at(root, name).unwrap();
 
         // Each answers on a vnode of its own kind.
         let list = field("list");
@@ -511,8 +558,8 @@ mod tests {
         );
 
         // And `None` on a vnode of any other kind, empty containers included.
-        let empty_list = object.get("b").unwrap().unwrap();
-        let empty_object = list.at(1).unwrap().unwrap();
+        let empty_list = vnode_at(object, "b").unwrap();
+        let empty_object = vnode_at(list, "[1]").unwrap();
         assert_eq!(empty_list.len_if_list().unwrap(), Some(0));
         assert_eq!(empty_object.keys_if_object().unwrap(), Some(Vec::new()));
 
@@ -546,12 +593,12 @@ mod tests {
             ("nan", Value::Leaf(Scalar::F64(f64::NAN))),
         ]);
 
-        let blob = encode(&value).unwrap();
-        let view = ArchivedValue::new(&blob).unwrap();
+        let blob = encode(&value, Depth::default()).unwrap();
+        let view = ArchivedValue::new(&blob, Depth::default()).unwrap();
         let root = view.root();
 
         // The value it was encoded from, a NaN included, though a NaN is not equal to itself, and its parts as well.
-        let list = root.get("list").unwrap().unwrap();
+        let list = vnode_at(root, "list").unwrap();
 
         assert!(root.holds(&value).unwrap());
         assert!(list.holds(&value.get_value("list").unwrap()).unwrap());
@@ -609,22 +656,25 @@ mod tests {
 
     #[test]
     fn a_bad_version_is_rejected() {
-        let mut blob = encode(&Value::Leaf(Scalar::Null)).unwrap();
+        let mut blob = encode(&Value::Leaf(Scalar::Null), Depth::default()).unwrap();
         blob[0] = 0xFF;
 
-        assert_matches!(ArchivedValue::new(&blob).map(drop), Err(AdbError::SchemaMismatch(_)));
+        assert_matches!(
+            ArchivedValue::new(&blob, Depth::default()).map(drop),
+            Err(AdbError::SchemaMismatch(_))
+        );
     }
 
     #[test]
     fn a_truncated_blob_is_rejected() {
-        let blob = encode(&node(&[("a", Value::Leaf(Scalar::I64(1)))])).unwrap();
+        let blob = encode(&node(&[("a", Value::Leaf(Scalar::I64(1)))]), Depth::default()).unwrap();
 
-        assert!(decode(&blob[..blob.len() - 1]).is_err());
+        assert!(decode(&blob[..blob.len() - 1], Depth::default()).is_err());
 
         // One that holds no more than a part of the header holds no root.
         for len in 0..HEADER_LEN {
             assert_matches!(
-                ArchivedValue::new(&blob[..len]).map(drop),
+                ArchivedValue::new(&blob[..len], Depth::default()).map(drop),
                 Err(AdbError::Corrupt(_)),
                 "{len}"
             );
@@ -643,7 +693,7 @@ mod tests {
 
         // The leaf, at 5, then the list, at 13, whose only offset leads to the leaf, to the list itself, or past it.
         let list = |off: u32| {
-            NodeEncoder::blob(|enc| {
+            NodeEncoder::blob(Depth::default(), |enc| {
                 enc.begin()?;
                 enc.leaf(&Scalar::Str(String::from("ab")))?;
 
@@ -652,45 +702,52 @@ mod tests {
         };
 
         let sound = list(5).unwrap();
-        assert_eq!(decode(&sound).unwrap(), Value::List(vec![text.clone()]));
+        assert_eq!(
+            decode(&sound, Depth::default()).unwrap(),
+            Value::List(vec![text.clone()])
+        );
 
         for off in [13, 14, u32::MAX] {
             let blob = list(off).unwrap();
-            let root = ArchivedValue::new(&blob).unwrap().root();
+            let root = ArchivedValue::new(&blob, Depth::default()).unwrap().root();
 
             assert_eq!(root.len_if_list().unwrap(), Some(1));
-            assert_corrupt(root.at(0));
             assert_corrupt(root.navigate(&VPath::root().child_index(0)));
             assert_corrupt(root.holds(&Value::List(vec![text.clone()])));
         }
     }
 
     #[test]
-    fn a_step_leads_no_deeper_than_a_store_writes() {
+    fn a_step_leads_no_deeper_than_the_database_takes_a_value() {
+        // A leaf in `depth` lists, one in the other, stored where the limit was higher.
         let lists = |depth: u32| {
-            NodeEncoder::blob(|enc| {
+            NodeEncoder::blob(Depth::unlimited(), |enc| {
+                for _ in 0..depth {
+                    enc.begin()?;
+                }
+
                 let innermost = enc.leaf(&Scalar::Null)?;
 
-                Ok((0..depth).fold(innermost, |child, _| {
-                    // As a store does, but for the depth that it checks.
-                    let _ = enc.begin();
-
-                    enc.list(&[child])
-                }))
+                Ok((0..depth).fold(innermost, |child, _| enc.list(&[child])))
             })
             .unwrap()
         };
 
         let steps = |count: u32| (0..count).fold(VPath::root(), |at, _| at.child_index(0));
 
-        let blob = lists(MAX_DEPTH + 1);
-        let root = ArchivedValue::new(&blob).unwrap().root();
-        assert!(root.navigate(&steps(MAX_DEPTH)).unwrap().is_some());
-        assert_corrupt(root.navigate(&steps(MAX_DEPTH + 1)));
-        assert_corrupt(root.to_value());
+        for max in [0, 1, 128, 200] {
+            let depth = Depth::root(max);
+            assert!(decode(&lists(max), depth).is_ok());
 
-        let blob = lists(MAX_DEPTH);
-        assert!(decode(&blob).is_ok());
+            // The value reads down to the limit, and is told to be too deep past it, not to be corrupted.
+            let blob = lists(max + 1);
+            let root = ArchivedValue::new(&blob, depth).unwrap().root();
+            assert!(root.navigate(&steps(max)).unwrap().is_some());
+
+            for refused in [root.navigate(&steps(max + 1)).map(drop), root.to_value().map(drop)] {
+                assert_matches!(refused, Err(AdbError::TooDeep { max_depth }) if max_depth == max);
+            }
+        }
     }
 
     #[test]
@@ -715,21 +772,25 @@ mod tests {
             ),
         ]);
 
+        // Whatever the limit: no value of so few bytes is nested deeper than a stack goes.
         let at = VPath::parse("list[1]").unwrap();
-        for blob in flipped(&encode(&value).unwrap()) {
-            let read = ArchivedValue::new(&blob).and_then(|view| {
-                let root = view.root();
-                root.holds(&value)?;
-                root.navigate(&at)?;
-                view.leaf_scalar_span(&at)?;
+        for blob in flipped(&encode(&value, Depth::default()).unwrap()) {
+            for depth in [Depth::default(), Depth::unlimited()] {
+                let read = ArchivedValue::new(&blob, depth).and_then(|view| {
+                    let root = view.root();
+                    root.holds(&value)?;
+                    root.navigate(&at)?;
+                    root.check()?;
+                    view.leaf_scalar_span(&at)?;
 
-                root.to_value()
-            });
+                    root.to_value()
+                });
 
-            assert_matches!(
-                read,
-                Ok(_) | Err(AdbError::Corrupt(_)) | Err(AdbError::SchemaMismatch(_))
-            );
+                assert_matches!(
+                    read,
+                    Ok(_) | Err(AdbError::Corrupt(_)) | Err(AdbError::SchemaMismatch(_))
+                );
+            }
         }
     }
 }

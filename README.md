@@ -86,12 +86,10 @@ uses a `VPath` (`home/city`, `tags[2]`), read zero-copy over the blob.
 A map (`BTreeMap<String, T>`) takes any key: its accessors, its `store` and its `load` reach an entry at its key whole,
 `.` and `..` included, which the text of a path and `VPath::child_name` take for steps.
 
-A stored value is at most 128 steps deep: no path in it has more than 128 segments.
-A store refuses a deeper one (`AdbError::CannotAccess`), and writes nothing:
+A stored value is at most 128 steps deep, unless your application sets another limit: no path in it has more segments.
+A store refuses a deeper one (`AdbError::TooDeep`), and writes nothing:
 the code that stores a value, loads it or drops it calls itself at each step down,
 and a stack that overflows ends the process.
-A value that an earlier release stored deeper is read down to there, a field at a time;
-it can be moved, copied, replaced and removed, but a `load` of it fails (`AdbError::Corrupt`).
 Nothing limits how deep directories are nested.
 
 The 128 steps of a value fit in 1 MiB, the stack of a main thread on Windows, even in a build that is not optimized.
@@ -109,7 +107,29 @@ fn main() {
 }
 ```
 
-A larger stack leaves the limit where it is: a value deeper than 128 steps is refused all the same.
+A larger stack moves no limit by itself. An application whose values go deeper, such as syntax trees or long chains,
+sets the one that its stacks hold, each time that it creates or opens its database:
+
+```rust
+# use arbordb::ArborDb;
+# fn main() -> arbordb::AdbResult<()> {
+let db = ArborDb::builder()
+    .max_depth(1_000) // each thread that handles such a value has a stack of 16 MiB
+    .create_in_memory()?;
+# let _ = db;
+# Ok(())
+# }
+```
+
+A stack twice as large goes twice as deep: each MiB holds some 140 steps of the heaviest type measured
+in a build that is not optimized, and 800 in an optimized one.
+Stay well below: past what the stack holds, a deep value ends the process again,
+and so does a corrupted one, in a file that anyone may have made.
+The docs of `ArborDbBuilder::max_depth` tell more, the time and the memory that a deep `load` takes included.
+
+The file records no limit. A value stored where it was higher, or by ArborDb 1.0, which had none,
+is read down to the limit, a field at a time; it can be moved, copied, replaced and removed,
+but a `load` that goes further down fails (`AdbError::TooDeep`).
 
 ---
 
@@ -121,7 +141,8 @@ or `ArborDb::open(path)`, which only opens one.
 Neither commits anything to a database already there, nor empties it: to start afresh, remove the file first.
 `open` also opens read-only a file that the process may not write, such as one on a read-only mount or medium:
 its handles read, but refuse every write (`is_readonly`); `create` fails there.
-`ArborDb::builder()` configures the caches first (see [Warm and cold reads](#warm-and-cold-reads)).
+`ArborDb::builder()` configures the caches first (see [Warm and cold reads](#warm-and-cold-reads)),
+and how deep a value may be nested (see [The data model](#the-data-model)).
 
 ```rust
 use std::collections::BTreeMap;
@@ -689,6 +710,7 @@ if it has a `default`, or if it holds a struct whose own fields may all be missi
 A field that is no longer an `Option` finds a scalar where a `None` was stored: the `Null` that stands for it.
 
 The value is sound: another error, `AdbError::Corrupt`, tells of damage.
+So is one that `AdbError::TooDeep` refuses, nested deeper than [the limit](#the-data-model) of the database.
 
 ---
 
@@ -707,6 +729,9 @@ a disk may have changed them, and an application may open a file that anyone mad
 - **Directories that make no tree** — one that holds itself, or two that hold the same one —
   are listed and read a step at a time, but nothing goes down the whole of them:
   an `rm`, a `cp`, or the creation of an index whose pattern does fails, and changes nothing.
+- **As deep as your application allows.** A read goes no deeper into a value, sound or not,
+  than [the limit](#the-data-model) that your application sets: the stack of its thread must hold it,
+  and the higher it is, the more time and memory a deep value may take.
 - **What still decodes goes unnoticed:** another letter in a text, or another number.
   Under `permissions`, each a-node is sealed, and any change of it is detected (`AdbError::Tampered`).
 

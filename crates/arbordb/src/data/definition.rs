@@ -156,7 +156,7 @@ pub trait AData: Sized {
     /// default). An override MUST produce the byte-for-byte blob the default would.
     #[doc(hidden)]
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
-        let writer = MemWriter::new();
+        let writer = MemWriter::new(enc.depth());
         self.store(&writer, &VPath::root())?;
 
         enc.value(&writer.into_value())

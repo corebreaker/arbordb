@@ -87,6 +87,7 @@ Rules rustfmt alone does not enforce:
 
 - **Field alignment:** in struct/enum definitions, struct-variant literals, and constructor calls with ≥ 2 named fields,
   pad names so types/values form a column (`path:     VPath`, `expected: &'static str`).
+  A literal that holds a shorthand field (`depth,`) stays unaligned: the formatter takes the padding out.
 - **Statement groups:** separate logical groups with a blank line — after a guard/early-return,
   before a trailing `Ok(…)` or a final expression inside a long match arm,
   between a "header" block and a following loop.
@@ -176,8 +177,8 @@ An `ArchivedValue<'a>` borrows the entry bytes — the redb page, or the cached 
 and reads scalars in place — no decode into an owned tree,
 no alignment requirement (all reads are explicit `from_be_bytes` over unaligned slices).
 Every blob is written through one `NodeEncoder`, whatever it comes from (a `Value`, a typed value, a Serde one):
-the children of a container before it, the root last, and no vnode more than 128 steps below the root,
-where no read would reach it (see the invariant on corrupted entries below).
+the children of a container before it, the root last, and no vnode deeper than the database takes a value,
+where no read of it would go (see the invariant on the depth of a value below).
 
 **Flows.** *Read:* APath → (walk dirs, cache-amortized) `AKey` →
 borrowed file blob (the redb page, or the cached copy of a small entry) → `ArchivedValue` →
@@ -477,8 +478,9 @@ Deferred to the end: the benchmark-comparison tool.
     `read_table` reads that of an offset table, and `Reader::count` that of records read in order,
     given the fewest bytes that one of them takes.
     Where an element takes more room in memory than in its entry, `capacity` makes 1 MiB of it at once at most;
-  - an **offset** leads to a vnode that stands before the one that holds it, as the encoder lays them out,
-    and that is at most `MAX_DEPTH` (128) steps below the root: `ArchivedNode::child` takes every step down a value;
+  - an **offset** leads to a vnode that stands before the one that holds it, as the encoder lays them out:
+    `ArchivedNode::step` takes every step down a value,
+    and a walk that calls itself at each goes no deeper than the database takes a value (see the next invariant);
   - a walk over a whole value reads each byte of its blob **once** (`codec::bounds::Unread`),
     and so does one over the keys of an object, or the names of a directory:
     where several offsets lead to one vnode, a few hundred bytes would make billions of them;
@@ -490,28 +492,48 @@ Deferred to the end: the benchmark-comparison tool.
     since nothing limits how deep they are nested (`txn/context/subtree.rs`, `Pattern::affected_entities`).
     One that removes them reads the whole subtree first: a failure leaves every a-node where it was.
 
-  A store refuses in turn what no read would take, a vnode more than `MAX_DEPTH` steps deep (`CannotAccess`):
-  in `NodeEncoder`, and in `Value::try_set_value` for a write at a path.
-  The code that stores a value, loads it or drops it calls itself at each step down:
-  the limit keeps it within 1 MiB, the stack of a main thread on Windows, in a build that is not optimized.
-  The heaviest shape measured there, the store of a newtype variant around itself, would go 132 steps deep;
-  an optimized build goes six times further.
-  ArborDb 1.0.0 had no limit: a value that it stored deeper is read down to there, moves and goes,
-  but no `load` takes it whole.
   On the hot reads, a check stands before the bytes that it guards are decoded, and its refusal
   in a function of its own, `#[cold]`: a check after the decoding of a scalar has it copied,
   which cost a load through Serde 6 to 15 %.
+  Nor is a vnode handed back whole through memory there, or its address given to a cold path:
+  the walk of `ArchivedNode::follow` returns an offset and a count of steps alone,
+  which spares a read through an accessor a tenth of its time.
   These are left alone:
   - the pages of redb, and the bytes that still decode once changed, which `permissions` alone detects;
-  - a type of a user whose code takes more stack at each step than those measured,
-    a Serde one that holds itself bare in an untagged enum, which calls itself inside the code of Serde,
-    and an untagged enum whose variants all take the same values, whose `load` takes a time exponential in the depth;
-  - a `Value` in memory deeper than the stack of its thread, which its owner drops, clones, compares or exports;
+  - an untagged enum whose variants all take the same values, whose `load` takes a time exponential in the depth;
   - a name that leads to what another directory holds, where a walk goes down one of the two alone:
     an `rm` of the one takes what the other holds;
   - a value whose indexed column cannot be read: no write replaces it, nor removes it, until its index is deleted;
   - a count that sizes nothing, and ends with the bytes, read as any `u32`
     (`IndexDef::decode_name`, the aliases of a column, the groups of an ACL).
+- **A database takes a value as deep as its application allows, for a store and a read alike.**
+  The code that stores a value, loads it or drops it calls itself at each step down, and the application alone knows
+  what the stacks of its threads hold: it sets the limit each time it opens the database
+  (`ArborDbBuilder::max_depth`), to any number, and the file records none.
+  The 128 steps that it has by default fit in 1 MiB, the stack of a main thread on Windows,
+  in a build that is not optimized: the heaviest shape measured there,
+  the Serde `load` of a chain of structs in options, would go 140 steps deep, and an optimized build six times further.
+  `codec::Depth` carries the limit with the steps taken so far, from `DbInner::root_depth` down to each check:
+  `ArchivedNode::child` for a walk over a stored value, `ArchivedNode::follow` for the vnode at the end of a path,
+  `NodeEncoder` for a store, and `Value::try_set_value` for a write at a path.
+  Each function of the codec takes it from its caller, so that none goes by the default limit unawares:
+  only `Value::from_serde_value` and `to_serde_value`, which belong to no database, choose it.
+  `Reader::max_depth` tells the limit to a type written by hand, and a reader that wraps another one passes it on.
+  A vnode past the limit fails with `TooDeep`, never with `Corrupt`: the value may be sound,
+  stored where the limit was higher, or by ArborDb 1.0.0, which had none.
+  Such a value is read down to the limit, is copied, moved, replaced and removed, but no `load` takes it whole.
+  So whatever a write or an accessor does on the way takes one of any depth, and calls itself at no step down:
+  the column of an index is read under no limit (`index::maintenance::column_scalar`), since a refusal there
+  would keep the value from being replaced, or removed; and the check of a whole value (`ArchivedNode::check`)
+  keeps the containers that it goes through in a list, and leaves the vnodes past the limit, which no read reaches.
+  These are left alone:
+  - a limit past what the stack of a thread holds, which brings the overflow back, on a sound value
+    as on a corrupted one, and a type of a user whose code takes more of it at each step than those measured:
+    the docs of the setting tell how deep each size of stack goes;
+  - the time and the memory that a typed `load` takes, or the `store` of an enum,
+    which grow with the square of the depth, since each vnode is reached by its path from the root;
+  - a Serde type that holds itself bare in an untagged enum, which calls itself inside the code of Serde;
+  - a `Value` in memory deeper than the stack of its thread, which its owner drops, clones, compares or exports.
 - **A read that finds a sound value of another type tells what it finds, never that the value is damaged.**
   An application acts on `AdbError::Corrupt`, as by restoring a backup: it stands for bytes that cannot be decoded.
   A read that needs a vnode of a given kind (`Reader::leaf_at`, `len_at`, `keys_at`) fails with `UnexpectedNode`
@@ -580,7 +602,8 @@ Deferred to the end: the benchmark-comparison tool.
   So, where nothing stands, an untagged enum tries no variant whose element has it:
   it looks there once, before the first of them (`data::Attempts::on_nothing`),
   and a missing field of such an enum is an error, unless it has a `default`.
-  A struct has no other variant to try: its `load` fails at a path longer than any in a value (`data::within_reach`).
+  A struct has no other variant to try: its `load` fails at a path longer than any in a value of the database
+  (`data::within_reach`).
   A limit of that kind would not do for the enum, which tries each of its variants again at each step down.
 - **A definition compiles under the derive, or fails with an error about the definition.**
   An error about the code that the derive writes tells its user nothing: an enum with no variant once failed

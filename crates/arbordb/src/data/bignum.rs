@@ -170,7 +170,7 @@ mod bigfloat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{access::MemWriter, ArborDb};
+    use crate::{access::MemWriter, codec::Depth, ArborDb};
 
     use std::assert_matches;
 
@@ -190,7 +190,7 @@ mod tests {
 
     #[test]
     fn a_number_stored_as_data_stands_in_a_leaf_of_bytes_alone() {
-        let writer = MemWriter::new();
+        let writer = MemWriter::new(Depth::default());
         let refusal = |path: &str| {
             let at = VPath::parse(path).unwrap();
 

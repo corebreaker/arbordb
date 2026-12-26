@@ -16,7 +16,7 @@
 
 use super::context::table::set_scalar_in;
 use crate::{
-    codec::{encode, ArchivedNode, ArchivedValue},
+    codec::{encode, ArchivedNode, ArchivedValue, Depth},
     data::Scalar,
     engine::{entry_split, file_entry},
     error::AdbResult,
@@ -37,14 +37,17 @@ pub(crate) struct Draft {
     original: Arc<Vec<u8>>,
     /// The entry as the writes of the store left it, once one wrote it.
     edited:   Option<Vec<u8>>,
+    /// Where the root of the value stands, and so how deep a read or a write goes into it.
+    depth:    Depth,
 }
 
 impl Draft {
-    /// A draft of `entry`, the entry of a file.
-    pub(super) fn new(entry: Arc<Vec<u8>>) -> Self {
+    /// A draft of `entry`, the entry of a file, the root of whose value stands at `depth`.
+    pub(super) fn new(entry: Arc<Vec<u8>>, depth: Depth) -> Self {
         Self {
             original: entry,
-            edited:   None,
+            edited: None,
+            depth,
         }
     }
 
@@ -53,13 +56,13 @@ impl Draft {
         let entry = self.edited.as_deref().unwrap_or(self.original.as_slice());
         let (_, payload) = entry_split(entry)?;
 
-        read(ArchivedValue::new(payload)?.root())
+        read(ArchivedValue::new(payload, self.depth)?.root())
     }
 
     /// Replaces the value the draft holds with `value`, encoded.
-    /// One that no read would take, nested too deep, is refused, and the value the draft holds is left as it was.
+    /// One nested deeper than the database takes is refused, and the value the draft holds is left as it was.
     pub(crate) fn write(&mut self, value: &Value) -> AdbResult<()> {
-        self.edited = Some(file_entry(&encode(value)?));
+        self.edited = Some(file_entry(&encode(value, self.depth)?));
 
         Ok(())
     }
@@ -71,7 +74,7 @@ impl Draft {
         let original = &self.original;
         let edited = self.edited.get_or_insert_with(|| Vec::clone(original));
 
-        set_scalar_in(edited, path, at, scalar)
+        set_scalar_in(edited, path, at, scalar, self.depth)
     }
 
     /// The entry the draft was taken from, and the one its writes left in its place, unless they left it as it was.

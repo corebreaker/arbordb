@@ -6,7 +6,8 @@
 //!
 //! A write adds to the value under construction, or fails and changes nothing.
 //! One that the value has no room for — through a leaf or a container of the other kind, or past the end of a list —
-//! fails with `UnexpectedNode` or `IndexOutOfRange`, as through a mutable accessor.
+//! fails with `UnexpectedNode` or `IndexOutOfRange`, as through a mutable accessor,
+//! and one deeper than the database takes a value, with `TooDeep`.
 //! So does one that would replace a vnode that an earlier write placed, which the value would then lose:
 //! a scalar or a container of the other kind, stored at the object of a struct by a field flattened into it, say,
 //! or a second scalar at a leaf (`NodeWrittenTwice`), written by a field that a flattened type shadows,
@@ -20,6 +21,7 @@
 
 use super::{unexpected, Reader, Writer};
 use crate::{
+    codec::Depth,
     data::Scalar,
     error::{AdbError, AdbResult},
     vnode::NodeKind,
@@ -29,21 +31,24 @@ use crate::{
 
 use std::cell::{Cell, RefCell};
 
-/// A value being assembled in memory.
+/// A value being assembled in memory, or a part of one.
 pub(crate) struct MemWriter {
     /// The value under construction; `RefCell` lets the `Writer` methods take `&self`.
     value:   RefCell<Value>,
     /// Whether a write has placed a vnode yet. Until one has, the root is a placeholder,
     /// the empty object a fresh builder starts from, which a first write at the root replaces whatever its kind.
     started: Cell<bool>,
+    /// Where the root of what is built stands: at that of the value, or further down, for a part of it.
+    depth:   Depth,
 }
 
 impl MemWriter {
-    /// A fresh builder rooted at an empty object.
-    pub(crate) fn new() -> Self {
+    /// A fresh builder rooted at an empty object, which stands at `depth`.
+    pub(crate) fn new(depth: Depth) -> Self {
         Self {
-            value:   RefCell::new(Value::new_empty_node()),
+            value: RefCell::new(Value::new_empty_node()),
             started: Cell::new(false),
+            depth,
         }
     }
 
@@ -103,6 +108,10 @@ impl Reader for MemWriter {
     fn exists_at(&self, at: &VPath) -> AdbResult<bool> {
         Ok(self.value.borrow().subtree(at).is_some())
     }
+
+    fn max_depth(&self) -> u32 {
+        self.depth.left()
+    }
 }
 
 impl Writer for MemWriter {
@@ -115,7 +124,7 @@ impl Writer for MemWriter {
             return Err(refusal(at, NodeKind::Leaf, found));
         }
 
-        value.try_set_value(at, Value::Leaf(scalar))?;
+        value.try_set_value(at, Value::Leaf(scalar), self.depth)?;
         self.started.set(true);
 
         Ok(())
@@ -138,7 +147,7 @@ impl Writer for MemWriter {
                     Value::new_empty_node()
                 };
 
-                value.try_set_value(at, empty)?;
+                value.try_set_value(at, empty, self.depth)?;
             }
         }
 
@@ -168,7 +177,7 @@ mod tests {
 
     /// Builds `{ n: 5, xs: [1] }` through the writer methods.
     fn built() -> MemWriter {
-        let w = MemWriter::new();
+        let w = MemWriter::new(Depth::default());
         w.put_scalar(&vp("n"), Scalar::I64(5)).unwrap();
         w.ensure_container(&vp("xs"), true).unwrap();
         w.put_scalar(&vp("xs[0]"), Scalar::I64(1)).unwrap();
@@ -231,11 +240,11 @@ mod tests {
     #[test]
     fn the_first_write_replaces_the_root_a_fresh_builder_starts_from_whatever_its_kind() {
         // A scalar or a list stored as the whole value takes the place of the empty object the builder starts from.
-        let scalar = MemWriter::new();
+        let scalar = MemWriter::new(Depth::default());
         scalar.put_scalar(&VPath::root(), Scalar::I64(1)).unwrap();
         assert_eq!(scalar.into_value(), Value::Leaf(Scalar::I64(1)));
 
-        let list = MemWriter::new();
+        let list = MemWriter::new(Depth::default());
         list.ensure_container(&VPath::root(), true).unwrap();
         list.put_scalar(&vp("[0]"), Scalar::I64(1)).unwrap();
         assert_eq!(list.into_value(), Value::List(vec![Value::Leaf(Scalar::I64(1))]));
@@ -290,7 +299,7 @@ mod tests {
 
         // A second scalar at a leaf, at the root or inside it, is a write twice at one vnode;
         // a container there would replace the leaf. Both are refused, naming the leaf, rather than dropping it.
-        let root = MemWriter::new();
+        let root = MemWriter::new(Depth::default());
         root.put_scalar(&VPath::root(), Scalar::I64(1)).unwrap();
 
         let refusals = [
@@ -340,7 +349,7 @@ mod tests {
         assert_eq!(w.kind_at(&vp("n")).unwrap(), Some(NodeKind::List));
 
         // Removing the root leaves a placeholder that the next write replaces, as an untagged unit variant does.
-        let root = MemWriter::new();
+        let root = MemWriter::new(Depth::default());
         root.put_scalar(&VPath::root(), Scalar::I64(1)).unwrap();
         assert!(root.remove(&VPath::root()).unwrap());
         root.put_scalar(&VPath::root(), Scalar::Null).unwrap();
@@ -357,7 +366,7 @@ mod tests {
             let at = vp(path);
             let refusal = built()
                 .into_value()
-                .try_set_value(&at, Value::Leaf(Scalar::Null))
+                .try_set_value(&at, Value::Leaf(Scalar::Null), Depth::default())
                 .unwrap_err()
                 .to_string();
 
@@ -426,5 +435,22 @@ mod tests {
         assert_eq!(arced_reader.len_at(&vp("xs")).unwrap(), 1);
         assert_eq!(arced_reader.keys_at(&VPath::root()).unwrap().len(), 2);
         assert!(arced_reader.exists_at(&vp("n")).unwrap());
+
+        // Each passes on how much further down the vnodes may go, rather than what a reader answers by default:
+        // here, from two steps below the root of a value which goes five steps down.
+        let part = || MemWriter::new(Depth::root(5).below(2));
+        let boxed: Box<dyn Writer> = Box::new(part());
+        let arced: Arc<dyn Writer> = Arc::new(part());
+        let boxed_reader: Box<dyn Reader> = Box::new(part());
+        let arced_reader: Arc<dyn Reader> = Arc::new(part());
+
+        let told = [
+            boxed.max_depth(),
+            arced.max_depth(),
+            boxed_reader.max_depth(),
+            arced_reader.max_depth(),
+        ];
+
+        assert_eq!(told, [3; 4]);
     }
 }

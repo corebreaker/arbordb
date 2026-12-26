@@ -1,7 +1,7 @@
 //! Read access to one value's tree, addressed by an intra-value [`VPath`].
 
 use super::unexpected;
-use crate::{data::Scalar, error::AdbResult, vnode::NodeKind, path::VPath};
+use crate::{codec::DEFAULT_MAX_DEPTH, data::Scalar, error::AdbResult, vnode::NodeKind, path::VPath};
 use std::sync::Arc;
 
 /// Read access to the vnode tree of a single stored value.
@@ -44,6 +44,20 @@ pub trait Reader {
             None => Err(unexpected(self, at, NodeKind::Leaf.as_str())),
         }
     }
+
+    /// How many steps below the root of the value a vnode stands at most: how many segments its path has.
+    ///
+    /// It is the limit that the application gave the database when it opened it
+    /// ([`ArborDbBuilder::max_depth`](crate::ArborDbBuilder::max_depth)): a vnode further down is neither read
+    /// nor written ([`TooDeep`](crate::AdbError::TooDeep)). An [`AData`](crate::data::AData) written by hand
+    /// that calls itself, where nothing stands in the value to stop it, may stop there.
+    ///
+    /// By default, it is 128, the limit of a database whose application sets none.
+    /// A reader that wraps another one passes on its answer: under a higher limit,
+    /// what is loaded or stored through it would otherwise be refused past 128 steps.
+    fn max_depth(&self) -> u32 {
+        DEFAULT_MAX_DEPTH
+    }
 }
 
 impl Reader for Box<dyn Reader + '_> {
@@ -70,6 +84,10 @@ impl Reader for Box<dyn Reader + '_> {
     fn leaf_at(&self, at: &VPath) -> AdbResult<Scalar> {
         (**self).leaf_at(at)
     }
+
+    fn max_depth(&self) -> u32 {
+        (**self).max_depth()
+    }
 }
 
 impl Reader for Arc<dyn Reader + '_> {
@@ -95,5 +113,9 @@ impl Reader for Arc<dyn Reader + '_> {
 
     fn leaf_at(&self, at: &VPath) -> AdbResult<Scalar> {
         (**self).leaf_at(at)
+    }
+
+    fn max_depth(&self) -> u32 {
+        (**self).max_depth()
     }
 }

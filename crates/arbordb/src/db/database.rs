@@ -1,8 +1,7 @@
 //! The database handle and the database-wide shared state behind it.
 
-use super::{ArborDbBuilder, DbInner};
+use super::{ArborDbBuilder, DbInner, Settings};
 use crate::{
-    cache::BlobCacheLimits,
     constants::{is_reserved_table_name, UNIQUE_NULLS_DISTINCT_FEATURE},
     engine::{self, EngineDb},
     error::{AdbError, AdbResult},
@@ -49,7 +48,7 @@ pub struct ArborDb {
 }
 
 impl ArborDb {
-    /// A builder to configure a database — its caches — before creating or opening
+    /// A builder to configure a database — its caches, how deep a value may be nested — before creating or opening
     /// it. The constructors below use the default configuration.
     pub fn builder() -> ArborDbBuilder {
         ArborDbBuilder::new()
@@ -127,10 +126,10 @@ impl ArborDb {
         self.inner.db().is_read_only()
     }
 
-    /// Bootstraps the metadata table then wraps the engine handle, each table's blob
-    /// cache bounded by `blob_cache`. A protected database opens as the guest
+    /// Bootstraps the metadata table then wraps the engine handle, for a database that works
+    /// by `settings`. A protected database opens as the guest
     /// principal; an unprotected one is unrestricted.
-    pub(super) fn wrap(db: EngineDb, blob_cache: BlobCacheLimits) -> AdbResult<Self> {
+    pub(super) fn wrap(db: EngineDb, settings: Settings) -> AdbResult<Self> {
         engine::bootstrap_metadata(&db)?;
 
         // Prime the write-path flags from `$metadata`: whether any index exists, so an
@@ -169,7 +168,7 @@ impl ArborDb {
                 AtomicU64::new(0),
                 RwLock::new(()),
                 Mutex::new(HashMap::new()),
-                blob_cache,
+                settings,
                 AtomicBool::new(has_indexes),
                 AtomicBool::new(requires_unique_nulls_distinct),
             )),
@@ -692,7 +691,7 @@ mod tests {
 
         // The engine's read-only database, as `open` opens it where the system refuses to let the process write it.
         let engine = EngineDb::ReadOnly(redb::ReadOnlyDatabase::open(&path).unwrap());
-        let db = ArborDb::wrap(engine, BlobCacheLimits::default()).unwrap();
+        let db = ArborDb::wrap(engine, Settings::default()).unwrap();
         let table = db.open_table("t").unwrap();
         assert!(db.is_readonly());
 

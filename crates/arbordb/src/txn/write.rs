@@ -12,7 +12,7 @@ use super::{
 
 use crate::{
     access::{MutCursor, Writer},
-    codec::{ArchivedNode, ArchivedValue},
+    codec::{encode, ArchivedNode, ArchivedValue, Depth},
     data::{AData, AMut, ARef, AValue, Scalar},
     db::DbInner,
     durability::Durability,
@@ -205,6 +205,12 @@ impl WriteTxn {
         &self.table
     }
 
+    /// Where the root of each value of the database stands: a read or a write goes as many steps below it
+    /// as the application allows ([`ArborDbBuilder::max_depth`](crate::ArborDbBuilder::max_depth)).
+    pub(crate) fn root_depth(&self) -> Depth {
+        self.inner.root_depth()
+    }
+
     /// The write-back cache of the directories and files this transaction changed.
     pub(super) fn dirs(&self) -> &WriteBuffer {
         &self.dirs
@@ -255,13 +261,14 @@ impl WriteTxn {
     /// Stores a typed value as a file at `path`, creating parent directories as
     /// needed and replacing whatever was there. The value is decomposed into an
     /// in-memory tree, then encoded to one blob.
-    /// One deeper than a read goes, 128 steps, is refused ([`AdbError::CannotAccess`]), and nothing is written
-    /// (see [`Value`]).
+    /// One nested deeper than the database takes a value — 128 steps, unless the application sets another limit
+    /// ([`ArborDbBuilder::max_depth`](crate::ArborDbBuilder::max_depth)) — is refused ([`AdbError::TooDeep`]),
+    /// and nothing is written.
     pub fn store<T: AData>(&self, path: impl IntoArborPath, value: &T) -> AdbResult<()> {
         // Encode straight into the value blob through the typed direct encoder,
         // bypassing the intermediate `Value` tree and its second walk.
         let path = path.into_arbor_path()?;
-        let blob = crate::data::encode_data(value)?;
+        let blob = crate::data::encode_data(value, self.root_depth())?;
 
         self.store_blob_at(&path, &blob)
     }
@@ -278,7 +285,7 @@ impl WriteTxn {
         value: &T,
     ) -> AdbResult<()> {
         let path = path.into_arbor_path()?;
-        let blob = crate::serde::to_blob(value)?;
+        let blob = crate::serde::to_blob(value, self.root_depth())?;
 
         self.store_blob_at(&path, &blob)
     }
@@ -286,25 +293,19 @@ impl WriteTxn {
     /// Stores a dynamic [`Value`] as a file at `path`, creating parent directories
     /// as needed. Replaces whatever was there: a file overwrite keeps the a-node's
     /// identity; a directory is removed with its whole subtree first.
-    /// One deeper than a read goes is refused, as [`store`](Self::store) refuses it.
+    /// One nested too deep is refused, as [`store`](Self::store) refuses it.
     pub fn store_value(&self, path: impl IntoArborPath, value: &Value) -> AdbResult<()> {
         self.store_value_at(&path.into_arbor_path()?, value)
     }
 
     /// Stores `value` as a file at an already-parsed access path.
     pub(crate) fn store_value_at(&self, path: &APath, value: &Value) -> AdbResult<()> {
-        if path.is_root() {
-            return Err(AdbError::CannotAccess(String::from("cannot store a file at the root")));
-        }
-
-        self.reindex_around(std::slice::from_ref(path), Some(path), |ctx| {
-            table::store_value_into(ctx, path, value)
-        })
+        self.store_blob_at(path, &encode(value, self.root_depth())?)
     }
 
     /// Stores an already-encoded value blob at an already-parsed access path — the
-    /// shared tail of the typed direct encoder ([`store`](Self::store)) and the direct
-    /// Serde write path, both of which skip the intermediate [`Value`].
+    /// shared tail of every store: a dynamic one, and those of the typed direct encoder ([`store`](Self::store))
+    /// and of Serde, both of which skip the intermediate [`Value`].
     pub(crate) fn store_blob_at(&self, path: &APath, value_blob: &[u8]) -> AdbResult<()> {
         if path.is_root() {
             return Err(AdbError::CannotAccess(String::from("cannot store a file at the root")));
@@ -336,8 +337,10 @@ impl WriteTxn {
         at: &VPath,
         scalar: Scalar,
     ) -> AdbResult<()> {
+        let depth = self.root_depth();
+
         self.reindex_around(std::slice::from_ref(path), Some(path), |ctx| {
-            table::put_scalar_into(ctx, path, hint, at, &scalar)
+            table::put_scalar_into(ctx, path, hint, at, &scalar, depth)
         })
     }
 
@@ -357,7 +360,9 @@ impl WriteTxn {
         #[cfg(feature = "permissions")]
         state.authorize(akey, Rights::Modify)?;
 
-        Self::accessor_entry(&state, path, akey, |entry| Ok(Draft::new(entry.into_edit())))
+        Self::accessor_entry(&state, path, akey, |entry| {
+            Ok(Draft::new(entry.into_edit(), state.root_depth()))
+        })
     }
 
     /// Writes `draft` in place of the entry of the file at `path`, which [`open_draft_at`](Self::open_draft_at)
@@ -402,8 +407,8 @@ impl WriteTxn {
     /// with [`AdbError::ValueNotFound`], as `fetch_mut` answers `None` for a missing file: none recreates the file.
     /// A write the value has no room for — through a leaf, or a container of the other kind,
     /// or past the end of a list — fails with [`AdbError::UnexpectedNode`] or [`AdbError::IndexOutOfRange`],
-    /// and writes nothing. So does one that would nest the value deeper than a read goes,
-    /// with [`AdbError::CannotAccess`] (see [`Value`]).
+    /// and writes nothing. So does one that would nest the value deeper than the database takes one,
+    /// with [`AdbError::TooDeep`].
     /// A write that a unique index refuses fails with [`AdbError::UniqueViolation`], and writes nothing either.
     /// Each operation of the accessor is one mutation of the transaction, whatever the shape of the value it stores:
     /// [`MapMut::insert`](crate::data::MapMut::insert), [`OptMut::set`](crate::data::OptMut::set)
@@ -543,7 +548,7 @@ impl WriteTxn {
         Self::accessor_entry(state, path, akey, |entry| {
             let (_, payload) = entry_split(&entry)?;
 
-            read(ArchivedValue::new(payload)?.root())
+            read(ArchivedValue::new(payload, state.root_depth())?.root())
         })
     }
 
@@ -1178,7 +1183,7 @@ impl WriteTxn {
 mod tests {
     use super::*;
     use crate::{
-        codec::{decode, encode},
+        codec::decode,
         engine::file_entry,
         index::{registry, IndexColumn, IndexDef},
         data::Scalar,
@@ -1281,35 +1286,37 @@ mod tests {
 
     #[test]
     fn patch_scalar_replaces_a_same_width_leaf_in_place() {
-        let mut entry = file_entry(&encode(&user(30)).unwrap());
+        let mut entry = file_entry(&encode(&user(30), Depth::default()).unwrap());
         let len_before = entry.len();
         let age = VPath::root().child_name("age");
 
         // I64 → I64 keeps the width, so the blob is patched without changing length.
-        assert!(table::patch_scalar(&mut entry, &age, &Scalar::I64(31)).unwrap());
+        assert!(table::patch_scalar(&mut entry, &age, &Scalar::I64(31), Depth::default()).unwrap());
         assert_eq!(entry.len(), len_before);
 
         let (kind, payload) = entry_split(&entry).unwrap();
         assert_eq!(kind, EntryKind::File);
-        assert_eq!(decode(payload).unwrap(), user(31));
+        assert_eq!(decode(payload, Depth::default()).unwrap(), user(31));
     }
 
     #[test]
     fn patch_scalar_declines_a_width_change_or_non_leaf() {
-        let mut entry = file_entry(&encode(&user(30)).unwrap());
+        let mut entry = file_entry(&encode(&user(30), Depth::default()).unwrap());
 
         // A width change (I64 → Str), a non-leaf path (the object root), and an absent
         // field all decline, leaving the caller to re-encode.
         let age = VPath::root().child_name("age");
-        assert!(!table::patch_scalar(&mut entry, &age, &Scalar::Str(String::from("thirty"))).unwrap());
-        assert!(!table::patch_scalar(&mut entry, &VPath::root(), &Scalar::I64(1)).unwrap());
+        assert!(
+            !table::patch_scalar(&mut entry, &age, &Scalar::Str(String::from("thirty")), Depth::default()).unwrap()
+        );
+        assert!(!table::patch_scalar(&mut entry, &VPath::root(), &Scalar::I64(1), Depth::default()).unwrap());
 
         let missing = VPath::root().child_name("missing");
-        assert!(!table::patch_scalar(&mut entry, &missing, &Scalar::I64(1)).unwrap());
+        assert!(!table::patch_scalar(&mut entry, &missing, &Scalar::I64(1), Depth::default()).unwrap());
 
         // A declined patch leaves the entry byte-for-byte unchanged.
         let (_, payload) = entry_split(&entry).unwrap();
-        assert_eq!(decode(payload).unwrap(), user(30));
+        assert_eq!(decode(payload, Depth::default()).unwrap(), user(30));
     }
 
     #[test]

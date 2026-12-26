@@ -40,7 +40,19 @@ pub(super) fn read_at<'a, T>(
         return Ok(answer);
     }
 
-    Err(stopped(at, steps, node.kind()?, needed.as_str()))
+    Err(refused(at, steps, node, needed))
+}
+
+/// The error of a read that needs, at `at`, a vnode of the kind `needed`,
+/// where `at` leads `steps` steps down the value, to `last`, and no further.
+///
+/// It takes the vnode itself: a reference to it would have each read that passes write the vnode to the stack.
+#[cold]
+fn refused(at: &VPath, steps: usize, last: ArchivedNode<'_>, needed: NodeKind) -> AdbError {
+    match last.kind() {
+        Ok(found) => stopped(at, steps, found, needed.as_str()),
+        Err(error) => error,
+    }
 }
 
 /// The error of a read through `reader` that needs, at `at`, a vnode of the kind that `expected` names, and found none:
@@ -84,7 +96,7 @@ mod tests {
     use super::*;
     use crate::{
         access::{ArchivedReader, MemWriter, Writer},
-        codec,
+        codec::{self, Depth},
         data::Scalar,
     };
 
@@ -124,7 +136,7 @@ mod tests {
 
     /// `{ n: 5, xs: [1, { k: true }] }`, built through a writer.
     fn sample() -> MemWriter {
-        let writer = MemWriter::new();
+        let writer = MemWriter::new(Depth::default());
         let xs = VPath::root().child_name("xs");
         writer
             .put_scalar(&VPath::root().child_name("n"), Scalar::I64(5))
@@ -156,8 +168,8 @@ mod tests {
     #[test]
     fn each_reader_tells_the_vnode_that_stands_where_a_read_needs_one_of_another_kind() {
         let built = sample();
-        let blob = codec::encode(&sample().into_value()).unwrap();
-        let stored = ArchivedReader::new(blob, 0).unwrap();
+        let blob = codec::encode(&sample().into_value(), Depth::default()).unwrap();
+        let stored = ArchivedReader::new(blob, 0, Depth::default()).unwrap();
         let own = Own(Some(&stored));
 
         // A vnode of another kind at the path itself, or on the way there, whatever the read needs at the path.
@@ -219,12 +231,12 @@ mod tests {
     #[test]
     fn a_read_that_finds_a_vnode_which_cannot_be_decoded_tells_so() {
         let at = VPath::root().child_name("n");
-        let mut blob = codec::encode(&sample().into_value()).unwrap();
+        let mut blob = codec::encode(&sample().into_value(), Depth::default()).unwrap();
 
         // The leaf at `n` comes first, past the 5 bytes of the header:
         // its first byte, 0, takes a value that tells no kind.
         assert_eq!(mem::replace(&mut blob[5], 9), 0);
-        let damaged = ArchivedReader::new(blob, 0).unwrap();
+        let damaged = ArchivedReader::new(blob, 0, Depth::default()).unwrap();
 
         for reader in [&damaged as &dyn Reader, &Own(Some(&damaged))] {
             for path in [&at, &at.child_name("x"), &at.child_index(0)] {

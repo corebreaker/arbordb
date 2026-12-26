@@ -1,9 +1,10 @@
 //! The database handle and the database-wide shared state behind it.
 
-use super::Snapshot;
+use super::{Settings, Snapshot};
 use crate::{
     error::{AdbError, AdbResult},
-    cache::{BlobCacheLimits, PathCache},
+    cache::PathCache,
+    codec::Depth,
     engine::EngineDb,
 };
 
@@ -32,8 +33,8 @@ pub(crate) struct DbInner {
     version_lock:                   RwLock<()>,
     /// Per-table caches, created lazily on first use.
     caches:                         Mutex<HashMap<String, Arc<PathCache>>>,
-    /// How much each table's blob cache keeps.
-    blob_cache:                     BlobCacheLimits,
+    /// What the application chose when it opened the database.
+    settings:                       Settings,
     /// Whether any secondary index exists anywhere in the database. Primed at open
     /// and set on index creation; lets a mutation on an index-free database skip the
     /// registry read entirely. Only ever set (never cleared), so it is a conservative
@@ -71,7 +72,7 @@ impl DbInner {
         generation: AtomicU64,
         version_lock: RwLock<()>,
         caches: Mutex<HashMap<String, Arc<PathCache>>>,
-        blob_cache: BlobCacheLimits,
+        settings: Settings,
         has_indexes: AtomicBool,
         requires_unique_nulls_distinct: AtomicBool,
     ) -> Self {
@@ -80,7 +81,7 @@ impl DbInner {
             generation,
             version_lock,
             caches,
-            blob_cache,
+            settings,
             has_indexes,
             requires_unique_nulls_distinct,
             #[cfg(feature = "entry-timestamps")]
@@ -93,6 +94,12 @@ impl DbInner {
     /// The underlying engine handle.
     pub(crate) fn db(&self) -> &EngineDb {
         &self.db
+    }
+
+    /// Where the root of each value of the database stands: a vnode stands at most as many steps below it
+    /// as the application allows ([`ArborDbBuilder::max_depth`](crate::ArborDbBuilder::max_depth)).
+    pub(crate) fn root_depth(&self) -> Depth {
+        Depth::root(self.settings.max_depth)
     }
 
     /// The current generation (bumped on every committed write).
@@ -221,7 +228,7 @@ impl DbInner {
 
         let cache = caches
             .entry(name.to_string())
-            .or_insert_with(|| Arc::new(PathCache::new(self.blob_cache)));
+            .or_insert_with(|| Arc::new(PathCache::new(self.settings.blob_cache)));
 
         Ok(Arc::clone(cache))
     }
@@ -327,7 +334,7 @@ mod tests {
             AtomicU64::new(0),
             RwLock::new(()),
             Mutex::new(HashMap::new()),
-            BlobCacheLimits::default(),
+            Settings::default(),
             AtomicBool::new(false),
             AtomicBool::new(false),
         )

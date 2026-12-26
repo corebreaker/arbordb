@@ -8,6 +8,7 @@
 
 mod archived;
 mod bounds;
+mod depth;
 mod dir;
 mod encoder;
 mod layout;
@@ -21,7 +22,8 @@ mod flipped;
 
 pub(crate) use self::{
     archived::{ArchivedNode, ArchivedValue, decode},
-    bounds::{capacity, too_deep_to_store, MAX_DEPTH},
+    bounds::capacity,
+    depth::{Depth, DEFAULT_MAX_DEPTH},
     dir::{ArchivedDir, encode_dir},
     encoder::encode,
     putters::{put_bytes, put_u32},

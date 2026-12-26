@@ -6,10 +6,12 @@
 //!
 //! - a value whose offsets lead back to the vnode that holds them, or many of them to the same one;
 //! - a count that the bytes after it have no room for;
-//! - a value nested deeper than a stack goes, which a store refuses in turn;
+//! - a value nested deeper than a stack goes, which is sound, and [`AdbError::TooDeep`] past the limit of the database;
 //! - directories that make no tree: one that holds itself, or many names that lead to the same one.
 //!
 //! A read that trusted them would overflow the stack, ask for more memory than there is, or never end.
+//! It does so whatever the limit that the application sets, or were there none:
+//! what a store and a read of a sound value answer around it is told in `max_depth.rs`.
 
 use arbordb::{
     data::{Map, MapMut, Scalar, Seq, SeqMut},
@@ -27,7 +29,7 @@ use arbordb::{
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use tempfile::TempDir;
 
-use std::{assert_matches, collections::BTreeMap, fmt::Debug, mem::ManuallyDrop, path::PathBuf, thread};
+use std::{assert_matches, collections::BTreeMap, fmt::Debug, path::PathBuf, thread};
 
 /// The table `t`: the entry of each a-node, by its key.
 /// An entry is a byte that tells a directory (0) from a file (1), then what the one holds, or the value of the other.
@@ -38,6 +40,9 @@ const METADATA: TableDefinition<&'static str, &'static [u8]> = TableDefinition::
 
 /// The key of the root directory.
 const ROOT: u128 = 0;
+
+/// How deep a value may be nested in the database of an application that sets no limit, then in one that allows any.
+const LIMITS: [u32; 2] = [128, u32::MAX];
 
 /// The bytes of a value, laid out vnode by vnode as a store does, but for where the offsets lead.
 struct Blob(Vec<u8>);
@@ -181,6 +186,13 @@ impl Stored {
         ArborDb::open(&self.path).unwrap().open_table("t").unwrap()
     }
 
+    /// The table `t`, where the database takes a value `max` steps deep.
+    fn table_within(&self, max: u32) -> Table {
+        let db = ArborDb::builder().max_depth(max).open(&self.path).unwrap();
+
+        db.open_table("t").unwrap()
+    }
+
     /// Every entry of the table `t`.
     fn entries(&self) -> BTreeMap<u128, Vec<u8>> {
         let db = Database::open(&self.path).unwrap();
@@ -240,13 +252,6 @@ enum Nested {
     Text(String),
     List(Vec<Nested>),
     Map(BTreeMap<String, Nested>),
-}
-
-/// A struct around such a value.
-#[cfg(feature = "derive")]
-#[derive(arbordb::AData, Debug, PartialEq)]
-struct Holder {
-    value: Nested,
 }
 
 /// Each read of the whole value at `v`, whatever its kind.
@@ -320,14 +325,17 @@ fn each_text(len: usize, read: impl Fn(usize) -> AdbResult<String>) -> AdbResult
     (0..len).try_for_each(|index| read(index).map(drop))
 }
 
-/// Asserts that each of `reads` finds `blob`, the value at `v`, corrupted.
+/// Asserts that each of `reads` finds `blob`, the value at `v`, corrupted, whatever the limit of its depth.
 #[track_caller]
 fn assert_unreadable(what: &str, blob: &[u8], reads: &[&[(&str, Operation)]]) {
     let stored = Stored::of(blob);
-    let table = stored.table();
 
-    for (name, read) in reads.concat() {
-        assert_corrupt(&format!("{name} of {what}"), read(&table));
+    for max in LIMITS {
+        let table = stored.table_within(max);
+
+        for (name, read) in reads.concat() {
+            assert_corrupt(&format!("{name} of {what}, within {max} steps"), read(&table));
+        }
     }
 }
 
@@ -544,78 +552,17 @@ fn steps(depth: usize) -> String {
 
 #[track_caller]
 fn assert_too_deep<T: Debug>(what: &str, result: AdbResult<T>) {
-    match result {
-        Err(AdbError::CannotAccess(message)) if message.contains("128 steps") => {}
-        other => panic!("{what}: {other:?}"),
-    }
+    assert_matches!(
+        result,
+        Err(AdbError::TooDeep {
+            max_depth: 128,
+        }),
+        "{what}"
+    );
 }
 
 #[test]
-fn a_store_takes_a_value_as_deep_as_a_read_goes_and_no_deeper() {
-    let table = ArborDb::create_in_memory().unwrap().open_table("t").unwrap();
-    let w = table.write().unwrap();
-
-    w.store_value("v", &nested(128)).unwrap();
-    assert_eq!(w.load_value("v").unwrap(), Some(nested(128)));
-    assert_eq!(w.get("v", steps(128)).unwrap(), Some(Scalar::Str(String::from("ab"))));
-
-    // One step more is refused, wherever the value comes from, and the one in its place stays.
-    assert_too_deep("store_value", w.store_value("v", &nested(129)));
-
-    let objects = (0..129).fold(Value::new_empty_list(), |value, _| {
-        Value::Node(BTreeMap::from([(String::from("k"), value)]))
-    });
-
-    assert_too_deep("store_value of objects", w.store_value("v", &objects));
-
-    // Nor does a store go down one that no stack would hold, whose drop here would overflow this one.
-    let deep = ManuallyDrop::new(nested(100_000));
-    assert_too_deep("store_value of a deep one", w.store_value("v", &deep));
-
-    #[cfg(feature = "serde")]
-    {
-        w.store_serde_value("s", &nested(128)).unwrap();
-        assert_eq!(w.load_serde_value::<Value>("s").unwrap(), Some(nested(128)));
-        assert_too_deep("store_serde_value", w.store_serde_value("v", &nested(129)));
-        assert_too_deep("from_serde_value", Value::from_serde_value(&nested(129)));
-        assert_too_deep("to_serde_value", nested(129).to_serde_value::<Value>());
-    }
-
-    #[cfg(feature = "derive")]
-    {
-        let typed = |depth| (0..depth).fold(Nested::Text(String::from("ab")), |value, _| Nested::List(vec![value]));
-
-        w.store("n", &typed(128)).unwrap();
-        assert_eq!(w.load::<Nested>("n").unwrap(), Some(typed(128)));
-        assert_too_deep("store", w.store("v", &typed(129)));
-
-        // A list, a map or a struct around it takes one step of the depth.
-        let named = |value| BTreeMap::from([(String::from("k"), value)]);
-        let held = |value| Holder {
-            value,
-        };
-
-        w.store("n", &vec![typed(127)]).unwrap();
-        assert_too_deep("store of a list", w.store("v", &vec![typed(128)]));
-        w.store("n", &named(typed(127))).unwrap();
-        assert_too_deep("store of a map", w.store("v", &named(typed(128))));
-        w.store("n", &held(typed(127))).unwrap();
-        assert_too_deep("store of a struct", w.store("v", &held(typed(128))));
-        assert_eq!(w.load::<Holder>("n").unwrap(), Some(held(typed(127))));
-
-        // Through an accessor, the value counts from the root of the one that holds it.
-        w.store("l", &vec![typed(127)]).unwrap();
-        let list: SeqMut<'_, Nested> = w.fetch_mut("l").unwrap().unwrap();
-        list.push(&typed(127)).unwrap();
-        assert_too_deep("push", list.push(&typed(128)));
-        assert_eq!(list.len().unwrap(), 2);
-    }
-
-    assert_eq!(w.load_value("v").unwrap(), Some(nested(128)));
-}
-
-#[test]
-fn a_value_that_a_stack_would_not_hold_is_corrupt_past_the_depth_of_a_read() {
+fn a_value_that_a_stack_would_not_hold_is_read_down_to_the_limit() {
     // A store of ArborDb 1.0.0 went as deep as the stack of its thread, which may have been larger than any here.
     for depth in [129, 100_000] {
         let mut blob = Blob::new();
@@ -624,27 +571,38 @@ fn a_value_that_a_stack_would_not_hold_is_corrupt_past_the_depth_of_a_read() {
             root = blob.list(&[root]);
         }
 
-        let blob = blob.rooted_at(root);
-        assert_unreadable("lists in lists", &blob, &[WHOLE_READS]);
+        // It is sound: a read that needs the whole of it does not tell that it is damaged.
+        let stored = Stored::of(&blob.rooted_at(root));
+        let table = stored.table();
+        for (name, read) in WHOLE_READS {
+            assert_too_deep(&format!("{name}, {depth} steps"), read(&table));
+        }
 
         // Down to there, it is read a step at a time, and it moves, and goes, as a whole.
-        let stored = Stored::of(&blob);
-        let table = stored.table();
         let w = table.write().unwrap();
 
         assert_eq!(w.get("v", steps(128)).unwrap(), None);
-        assert_corrupt("get", w.get("v", steps(129)));
+        assert_too_deep("get", w.get("v", steps(129)));
 
         w.cp("v", "copy").unwrap();
         w.mv("copy", "moved").unwrap();
         assert!(w.rm("v").unwrap());
         w.store_value("moved", &nested(1)).unwrap();
         assert_eq!(w.load_value("moved").unwrap(), Some(nested(1)));
+        drop(w);
+        drop(table);
+
+        // Where the application allows any depth, a read along one path takes no more stack at each step down.
+        let table = stored.table_within(u32::MAX);
+        let r = table.read().unwrap();
+        let text = Scalar::Str(String::from("ab"));
+        assert_eq!(r.get("v", steps(depth)).unwrap(), Some(text));
     }
 }
 
 /// Reads and writes a tree for each bit of an entry, where that bit is flipped, in a database that has an index or
-/// none: the entry of a file, then that of the directory that holds it.
+/// none: the entry of a file, then that of the directory that holds it. It takes a value one step deep alone,
+/// less than that of the file, then one as deep as each of the [`LIMITS`].
 fn assert_every_read_ends(index: Option<IndexDef>) {
     // `{ "k": ["ab", {}, null], "x": 1 }`, at `v` in a directory that holds an empty one as well, `e`.
     let mut blob = Blob::new();
@@ -690,34 +648,40 @@ fn assert_every_read_ends(index: Option<IndexDef>) {
     stored.put([(ROOT, directory(&trees))]);
     stored.put((1..).zip(flips).flat_map(|(n, flip)| tree(n, flip)));
 
-    let table = stored.table();
-    for name in &names {
-        let at = format!("{name}/v");
-
-        // A value or an error, whichever it is.
-        let r = table.read().unwrap();
-        let _ = r.ls(name.as_str());
-        let _ = r.kind(at.as_str());
-        let _ = r.load_value(at.as_str());
-        let _ = r.load::<BTreeMap<String, Vec<String>>>(at.as_str());
-        let _ = r.get(at.as_str(), "k[1]");
-        let _ = r.export_to_json(at.as_str(), None);
-        #[cfg(feature = "serde")]
-        let _ = r.load_serde_value::<BTreeMap<String, Option<Vec<String>>>>(at.as_str());
-        #[cfg(feature = "serde")]
-        let _ = r.load_serde_value::<Value>(at.as_str());
-
-        let w = table.write().unwrap();
-        if let Ok(Some(map)) = w.fetch_mut::<MapMut<'_, i64>>(at.as_str()) {
-            let _ = map.keys();
-            let _ = map.insert("m", &1);
+    for max in [1].into_iter().chain(LIMITS) {
+        let table = stored.table_within(max);
+        for name in &names {
+            assert_reads_end(&table, name);
         }
-
-        // The transaction is dropped, not committed: each tree is left as it is, and the test waits for no disk.
-        let _ = w.cp(name.as_str(), "copy");
-        let _ = w.store_value(at.as_str(), &nested(1));
-        let _ = w.rm(name.as_str());
     }
+}
+
+/// Reads and writes the tree at `name`: each call ends with a value or an error, whichever it is.
+fn assert_reads_end(table: &Table, name: &str) {
+    let at = format!("{name}/v");
+
+    let r = table.read().unwrap();
+    let _ = r.ls(name);
+    let _ = r.kind(at.as_str());
+    let _ = r.load_value(at.as_str());
+    let _ = r.load::<BTreeMap<String, Vec<String>>>(at.as_str());
+    let _ = r.get(at.as_str(), "k[1]");
+    let _ = r.export_to_json(at.as_str(), None);
+    #[cfg(feature = "serde")]
+    let _ = r.load_serde_value::<BTreeMap<String, Option<Vec<String>>>>(at.as_str());
+    #[cfg(feature = "serde")]
+    let _ = r.load_serde_value::<Value>(at.as_str());
+
+    let w = table.write().unwrap();
+    if let Ok(Some(map)) = w.fetch_mut::<MapMut<'_, i64>>(at.as_str()) {
+        let _ = map.keys();
+        let _ = map.insert("m", &1);
+    }
+
+    // The transaction is dropped, not committed: each tree is left as it is, and the test waits for no disk.
+    let _ = w.cp(name, "copy");
+    let _ = w.store_value(at.as_str(), &nested(1));
+    let _ = w.rm(name);
 }
 
 #[test]

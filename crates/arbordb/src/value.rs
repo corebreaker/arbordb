@@ -11,7 +11,7 @@
 //! containers as needed and never silently destroy data along the way.
 
 use crate::{
-    codec::{too_deep_to_store, MAX_DEPTH},
+    codec::Depth,
     data::Scalar,
     error::{AdbError, AdbResult},
     path::{IntoValuePath, Segment, VPath},
@@ -23,8 +23,9 @@ use std::{collections::BTreeMap, mem::replace};
 /// A dynamic document: a scalar leaf, an ordered list, or a named map of values —
 /// the faithful in-memory form of a stored value.
 ///
-/// A stored value is at most 128 steps deep: no path in it has more than 128 segments.
-/// A store refuses a deeper one ([`AdbError::CannotAccess`]), whatever it is made from.
+/// A stored value is at most 128 steps deep — no path in it has more than 128 segments —,
+/// unless the application sets another limit ([`ArborDbBuilder::max_depth`](crate::ArborDbBuilder::max_depth)).
+/// A store refuses a deeper one ([`AdbError::TooDeep`]), whatever it is made from.
 /// The code that stores a value, loads it or drops it calls itself at each step down,
 /// and a stack that overflows ends the process: so would dropping a `Value` of a few thousand steps,
 /// which nothing keeps from being built in memory.
@@ -68,11 +69,12 @@ impl Value {
     /// lists, and scalar leaves — so it is indexable and navigable by `VPath`, just
     /// like a value built through [`AData`](crate::AData). The inverse of
     /// [`to_serde_value`](Self::to_serde_value).
-    /// Errors if `v` is deeper than a stored value goes, 128 steps.
+    /// Errors if `v` is more than 128 steps deep ([`AdbError::TooDeep`]), the limit of a database by default:
+    /// a `Value` belongs to none, and knows no other.
     ///
     /// To store a Serde value, prefer
     /// [`WriteTxn::store_serde_value`](crate::txn::WriteTxn::store_serde_value), which
-    /// encodes straight to the blob without this intermediate tree.
+    /// encodes straight to the blob without this intermediate tree, as deep as its database takes a value.
     #[cfg(feature = "serde")]
     pub fn from_serde_value<T: serde::Serialize + ?Sized>(v: &T) -> AdbResult<Self> {
         crate::serde::to_value(v)
@@ -80,7 +82,8 @@ impl Value {
 
     /// Reconstructs a [`serde::de::DeserializeOwned`] value from this `Value` tree —
     /// the inverse of [`from_serde_value`](Self::from_serde_value).
-    /// Errors if this value is deeper than a stored one goes, 128 steps.
+    /// Errors, as it does, if this value is more than 128 steps deep:
+    /// [`ReadTxn::load_serde_value`](crate::txn::ReadTxn::load_serde_value) goes as deep as its database takes a value.
     #[cfg(feature = "serde")]
     pub fn to_serde_value<T: serde::de::DeserializeOwned>(&self) -> AdbResult<T> {
         crate::serde::from_value(self)
@@ -326,11 +329,10 @@ impl Value {
     /// leaving `self` untouched: [`AdbError::UnexpectedNode`] at a vnode along `at` that is a leaf,
     /// or a container of the other kind than the segment after it steps into,
     /// and [`AdbError::IndexOutOfRange`] at an element past the end of its list (a list `at` creates holds none yet).
-    /// It refuses as well a path that no stored value has, deeper than a read goes ([`MAX_DEPTH`]).
-    pub(crate) fn try_set_value(&mut self, at: &VPath, value: Value) -> AdbResult<()> {
-        if at.segments().len() > MAX_DEPTH as usize {
-            return Err(too_deep_to_store());
-        }
+    /// It refuses as well, with [`AdbError::TooDeep`], a path that leads deeper than the database takes a value,
+    /// from the root of this one, which stands at `depth`.
+    pub(crate) fn try_set_value(&mut self, at: &VPath, value: Value, depth: Depth) -> AdbResult<()> {
+        depth.below(at.len()).check()?;
 
         set_in(self, at, 0, value)
     }
@@ -805,7 +807,7 @@ mod tests {
             ("xs/k", "unexpected vnode at 'xs': expected object, found list"),
             ("obj/a/b/c", "unexpected vnode at 'obj/a': expected object, found leaf"),
         ] {
-            let error = root.try_set_value(&vp(at), leaf(9)).unwrap_err();
+            let error = root.try_set_value(&vp(at), leaf(9), Depth::default()).unwrap_err();
 
             assert_matches!(error, AdbError::UnexpectedNode { .. }, "setting '{at}'");
             assert_eq!(error.to_string(), refusal);
@@ -815,22 +817,28 @@ mod tests {
 
         // A scalar at the root holds no field.
         let mut scalar = leaf(1);
-        let error = scalar.try_set_value(&vp("a"), leaf(2)).unwrap_err();
+        let error = scalar.try_set_value(&vp("a"), leaf(2), Depth::default()).unwrap_err();
         assert_eq!(error.to_string(), "unexpected vnode at '': expected object, found leaf");
         assert_eq!(scalar, leaf(1));
     }
 
     #[test]
-    fn try_set_value_refuses_a_path_deeper_than_a_read_goes() {
-        let below = |steps: usize| vp(&vec!["k"; steps].join("/"));
+    fn try_set_value_refuses_a_path_deeper_than_the_database_takes_a_value() {
+        let below = |steps: u32| (0..steps).fold(VPath::root(), |at, _| at.child_name("k"));
 
-        let mut value = Value::new_empty_node();
-        value.try_set_value(&below(128), leaf(1)).unwrap();
-        let expected = value.clone();
+        // From the root of the value, then from that of a part of it, which stands two steps below.
+        for (max, above) in [(0, 0), (128, 0), (200, 0), (128, 2)] {
+            let depth = Depth::root(max).below(above as usize);
+            let deepest = max - above;
 
-        let refused = value.try_set_value(&below(129), leaf(1));
-        assert_matches!(refused, Err(AdbError::CannotAccess(_)));
-        assert_eq!(value, expected);
+            let mut value = Value::new_empty_node();
+            value.try_set_value(&below(deepest), leaf(1), depth).unwrap();
+            let expected = value.clone();
+
+            let refused = value.try_set_value(&below(deepest + 1), leaf(1), depth);
+            assert_matches!(refused, Err(AdbError::TooDeep { max_depth }) if max_depth == max);
+            assert_eq!(value, expected);
+        }
 
         // A value in memory goes as deep as its owner has it go: a store alone refuses it.
         assert!(Value::new_empty_node().set_value(below(129), leaf(1)));
@@ -849,7 +857,7 @@ mod tests {
             ("new[3]", "list index out of range at 'new[3]': 3 (length 0)"),
             ("new/b[1]/c", "list index out of range at 'new/b[1]': 1 (length 0)"),
         ] {
-            let error = root.try_set_value(&vp(at), leaf(9)).unwrap_err();
+            let error = root.try_set_value(&vp(at), leaf(9), Depth::default()).unwrap_err();
 
             assert_matches!(error, AdbError::IndexOutOfRange { .. }, "setting '{at}'");
             assert_eq!(error.to_string(), refusal);
@@ -858,12 +866,12 @@ mod tests {
         assert_eq!(root, before);
 
         // An element appended at the end of a list, or one starting a fresh list, lands; so does the root.
-        root.try_set_value(&vp("xs[1]"), leaf(2)).unwrap();
-        root.try_set_value(&vp("new[0]/b"), leaf(3)).unwrap();
+        root.try_set_value(&vp("xs[1]"), leaf(2), Depth::default()).unwrap();
+        root.try_set_value(&vp("new[0]/b"), leaf(3), Depth::default()).unwrap();
         assert_eq!(root.get_value("xs[1]"), Some(leaf(2)));
         assert_eq!(root.get_value("new[0]/b"), Some(leaf(3)));
 
-        root.try_set_value(&VPath::root(), leaf(4)).unwrap();
+        root.try_set_value(&VPath::root(), leaf(4), Depth::default()).unwrap();
         assert_eq!(root, leaf(4));
     }
 

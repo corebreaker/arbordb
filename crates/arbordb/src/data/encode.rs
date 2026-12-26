@@ -9,12 +9,16 @@
 //! override `encode_node` to take this path; anything with a custom or flattened
 //! store falls back to the (still correct) `Value`-based default.
 
-use crate::{codec::NodeEncoder, data::AData, error::AdbResult};
+use crate::{
+    codec::{Depth, NodeEncoder},
+    data::AData,
+    error::AdbResult,
+};
 
-/// Encodes `value` straight into a value blob, bypassing the intermediate [`Value`](crate::Value)
-/// tree — the fast path behind `WriteTxn::store`.
-pub(crate) fn encode_data<T: AData>(value: &T) -> AdbResult<Vec<u8>> {
-    NodeEncoder::blob(|enc| value.encode_node(enc))
+/// Encodes `value`, whose root stands at `depth`, straight into a value blob, bypassing the intermediate
+/// [`Value`](crate::Value) tree — the fast path behind `WriteTxn::store`.
+pub(crate) fn encode_data<T: AData>(value: &T, depth: Depth) -> AdbResult<Vec<u8>> {
+    NodeEncoder::blob(depth, |enc| value.encode_node(enc))
 }
 
 #[cfg(test)]
@@ -26,16 +30,16 @@ mod tests {
     /// The reference blob: the pre-direct-encoder path — decompose into a `Value`
     /// through `store`, then encode that tree.
     fn reference<T: AData>(value: &T) -> Vec<u8> {
-        let writer = MemWriter::new();
+        let writer = MemWriter::new(Depth::default());
         value.store(&writer, &VPath::root()).unwrap();
 
-        encode(&writer.into_value()).unwrap()
+        encode(&writer.into_value(), Depth::default()).unwrap()
     }
 
     /// Every `AData::encode_node` override MUST emit the byte-for-byte blob the
     /// `Value`-based default produces, so the direct path is a faithful replacement.
     fn assert_matches<T: AData>(value: &T) {
-        assert_eq!(encode_data(value).unwrap(), reference(value));
+        assert_eq!(encode_data(value, Depth::default()).unwrap(), reference(value));
     }
 
     #[test]

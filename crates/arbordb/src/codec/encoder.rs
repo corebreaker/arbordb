@@ -4,20 +4,20 @@
 //! or from one that Serde serializes. Whatever it comes from, each of its vnodes is written here,
 //! the children of a container before it, and returns its offset, which the container records.
 //!
-//! A value nested deeper than a read takes ([`MAX_DEPTH`]) is so refused here, wherever it comes from:
-//! a store never writes what no read would return.
+//! A value nested deeper than the database takes one ([`Depth`]) is so refused here, wherever it comes from:
+//! a store never writes what a read of the same database would refuse.
 
 use super::{
-    bounds::{too_deep_to_store, MAX_DEPTH},
     layout::{FORMAT_VERSION, HEADER_LEN, LEAF, LIST, NODE},
     put_u32,
+    Depth,
 };
 
 use crate::{data::Scalar, error::AdbResult, value::Value};
 
-/// Serialises `value` into a self-contained value blob.
-pub(crate) fn encode(value: &Value) -> AdbResult<Vec<u8>> {
-    NodeEncoder::blob(|enc| enc.value(value))
+/// Serialises `value`, whose root stands at `depth`, into a self-contained value blob.
+pub(crate) fn encode(value: &Value, depth: Depth) -> AdbResult<Vec<u8>> {
+    NodeEncoder::blob(depth, |enc| enc.value(value))
 }
 
 /// A sink that emits one value blob's vnodes children-first, driven by
@@ -28,13 +28,14 @@ pub(crate) fn encode(value: &Value) -> AdbResult<Vec<u8>> {
 pub struct NodeEncoder {
     /// The blob being built.
     buf:   Vec<u8>,
-    /// How many containers have begun and not ended yet: how many steps below the root the next vnode stands.
-    depth: u32,
+    /// Where the next vnode stands: one step further down for each container that has begun and not ended yet.
+    depth: Depth,
 }
 
 impl NodeEncoder {
-    /// Builds a value blob: `emit` writes the vnodes of the value, its root last, and returns the offset of the root.
-    pub(crate) fn blob(emit: impl FnOnce(&mut Self) -> AdbResult<u32>) -> AdbResult<Vec<u8>> {
+    /// Builds a value blob: `emit` writes the vnodes of the value, its root last, and returns the offset of the root,
+    /// which stands at `depth`.
+    pub(crate) fn blob(depth: Depth, emit: impl FnOnce(&mut Self) -> AdbResult<u32>) -> AdbResult<Vec<u8>> {
         // The header holds the offset of the root, known only once the root is written.
         let mut buf = Vec::with_capacity(HEADER_LEN);
         buf.push(FORMAT_VERSION);
@@ -42,7 +43,7 @@ impl NodeEncoder {
 
         let mut enc = Self {
             buf,
-            depth: 0,
+            depth,
         };
 
         let root = emit(&mut enc)?;
@@ -51,11 +52,16 @@ impl NodeEncoder {
         Ok(enc.buf)
     }
 
+    /// Where the next vnode stands.
+    pub(crate) fn depth(&self) -> Depth {
+        self.depth
+    }
+
     /// Emits a leaf vnode holding `scalar`, returning its offset.
-    /// Fails where it would stand too deep in the value for a read.
+    /// Fails where it would stand deeper than the database takes a value.
     #[doc(hidden)]
     pub fn leaf(&mut self, scalar: &Scalar) -> AdbResult<u32> {
-        self.check_depth()?;
+        self.depth.check()?;
 
         let off = self.offset();
         self.buf.push(LEAF);
@@ -66,11 +72,11 @@ impl NodeEncoder {
 
     /// Begins a list or an object, before any of its children is emitted:
     /// each stands one step below it, until [`list`](Self::list) or [`object`](Self::object) ends it.
-    /// Fails where it would stand too deep in the value for a read.
+    /// Fails where it would stand deeper than the database takes a value.
     #[doc(hidden)]
     pub fn begin(&mut self) -> AdbResult<()> {
-        self.check_depth()?;
-        self.depth += 1;
+        self.depth.check()?;
+        self.depth = self.depth.below(1);
 
         Ok(())
     }
@@ -79,7 +85,7 @@ impl NodeEncoder {
     /// emits its vnode over `children` (their already-emitted offsets, in order), returning its offset.
     #[doc(hidden)]
     pub fn list(&mut self, children: &[u32]) -> u32 {
-        self.depth -= 1;
+        self.depth = self.depth.above();
 
         let off = self.offset();
         self.buf.push(LIST);
@@ -97,7 +103,7 @@ impl NodeEncoder {
     /// The bytes of the names come first, then the vnode.
     #[doc(hidden)]
     pub fn object(&mut self, entries: &[(&str, u32)]) -> u32 {
-        self.depth -= 1;
+        self.depth = self.depth.above();
 
         let mut records: Vec<(u32, u32, u32)> = Vec::with_capacity(entries.len());
         for (name, child_off) in entries {
@@ -162,15 +168,6 @@ impl NodeEncoder {
         }
     }
 
-    /// Fails where the next vnode would stand too deep in the value for a read.
-    fn check_depth(&self) -> AdbResult<()> {
-        if self.depth > MAX_DEPTH {
-            return Err(too_deep_to_store());
-        }
-
-        Ok(())
-    }
-
     /// The current write position as a `u32` offset (values stay far below 4 GiB).
     fn offset(&self) -> u32 {
         debug_assert!(
@@ -205,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vnode_is_written_as_deep_as_a_read_goes_and_no_deeper() {
+    fn a_vnode_is_written_as_deep_as_the_database_takes_a_value_and_no_deeper() {
         let vnodes: [fn(&mut NodeEncoder) -> AdbResult<u32>; 2] = [
             |enc| enc.leaf(&Scalar::Null),
             |enc| {
@@ -215,30 +212,38 @@ mod tests {
             },
         ];
 
-        for vnode in vnodes {
-            let blob = NodeEncoder::blob(|enc| below(MAX_DEPTH, enc, vnode)).unwrap();
-            assert!(decode(&blob).is_ok());
+        for (vnode, max) in vnodes
+            .into_iter()
+            .flat_map(|vnode| [0, 1, 128, 200].map(|max| (vnode, max)))
+        {
+            let depth = Depth::root(max);
+            let blob = NodeEncoder::blob(depth, |enc| below(max, enc, vnode)).unwrap();
+            assert!(decode(&blob, depth).is_ok());
 
-            let refused = NodeEncoder::blob(|enc| below(MAX_DEPTH + 1, enc, vnode));
-            assert_matches!(refused, Err(AdbError::CannotAccess(_)));
+            let refused = NodeEncoder::blob(depth, |enc| below(max + 1, enc, vnode));
+            assert_matches!(refused, Err(AdbError::TooDeep { max_depth }) if max_depth == max);
+
+            // A part of a value stands where the containers around it have led.
+            let refused = NodeEncoder::blob(depth.below(1), |enc| below(max, enc, vnode));
+            assert_matches!(refused, Err(AdbError::TooDeep { max_depth }) if max_depth == max);
         }
     }
 
     #[cfg(feature = "serde")]
     #[test]
     fn a_child_that_fails_ends_the_containers_that_it_began() {
-        let blob = NodeEncoder::blob(|enc| {
+        let blob = NodeEncoder::blob(Depth::default(), |enc| {
             enc.begin()?;
 
             let failed = enc.child(|enc| below(2, enc, |_| Err(AdbError::Serde(String::from("no value")))));
             assert_matches!(failed, Err(AdbError::Serde(_)));
 
             // The one written in its place goes as deep as it would have without it.
-            let child = enc.child(|enc| below(MAX_DEPTH - 1, enc, |enc| enc.leaf(&Scalar::Null)))?;
+            let child = enc.child(|enc| below(127, enc, |enc| enc.leaf(&Scalar::Null)))?;
 
             Ok(enc.list(&[child]))
         });
 
-        assert!(decode(&blob.unwrap()).is_ok());
+        assert!(decode(&blob.unwrap(), Depth::default()).is_ok());
     }
 }

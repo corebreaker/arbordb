@@ -73,7 +73,11 @@ impl From<Bytes> for Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{access::ArchivedReader, codec, value::Value};
+    use crate::{
+        access::ArchivedReader,
+        codec::{self, Depth},
+        value::Value,
+    };
 
     use std::{assert_matches, collections::BTreeMap};
 
@@ -99,8 +103,8 @@ mod tests {
 
     #[test]
     fn load_reports_an_absent_path() {
-        let entry = codec::encode(&Value::Node(BTreeMap::new())).unwrap();
-        let reader = ArchivedReader::new(entry, 0).unwrap();
+        let entry = codec::encode(&Value::Node(BTreeMap::new()), Depth::default()).unwrap();
+        let reader = ArchivedReader::new(entry, 0, Depth::default()).unwrap();
         let missing = VPath::root().child_name("b");
 
         assert_matches!(Bytes::load(&reader, &missing), Err(AdbError::PathNotFound(path)) if path == missing);
