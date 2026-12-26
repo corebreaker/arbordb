@@ -11,7 +11,7 @@
 //! `AData::STORED` takes the same constant of the type of each part, a field or an element,
 //! and `AData::STORED_OR_DELEGATED`, which looks into no type stored as another one, that one of theirs (`convert`).
 
-use crate::{field_code::data, fields::Field, missing::Part};
+use crate::{fields::Field, missing::Part};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::ext::IdentExt;
@@ -23,9 +23,8 @@ pub(crate) fn of_struct(fields: &[Field]) -> TokenStream {
     let stored = || fields.iter().filter(|field| field.attrs().in_shape());
 
     let named = stored().map(named);
-    let types = types(stored().map(Field::part));
-    let own = told(&types, &quote! { STORED });
-    let or_delegated = told(&types, &quote! { STORED_OR_DELEGATED });
+    let own = told(stored().map(Field::part), &quote! { STORED });
+    let or_delegated = told(stored().map(Field::part), &quote! { STORED_OR_DELEGATED });
 
     quote! {
         const FIELDS: &'static [::arbordb::data::StoredField] = &[#(#named),*];
@@ -48,10 +47,9 @@ pub(crate) fn of_tagged() -> TokenStream {
 /// The constants of an untagged enum, which stores the payload of its variant bare.
 /// It may so be stored as a scalar where one of `elements` may, those that its newtype variants store bare:
 /// any other variant stores a container, or a `Null` leaf.
-pub(crate) fn of_untagged<'p>(elements: impl Iterator<Item = Part<'p>>) -> TokenStream {
-    let types = types(elements);
-    let own = told(&types, &quote! { STORED });
-    let or_delegated = told(&types, &quote! { STORED_OR_DELEGATED });
+pub(crate) fn of_untagged<'p>(elements: impl Iterator<Item = Part<'p>> + Clone) -> TokenStream {
+    let own = told(elements.clone(), &quote! { STORED });
+    let or_delegated = told(elements, &quote! { STORED_OR_DELEGATED });
 
     quote! {
         const STORED: ::arbordb::data::Stored = ::arbordb::data::Stored::one_of(#own);
@@ -74,20 +72,17 @@ fn named(field: &Field) -> TokenStream {
     quote! { (#ident, &[#name, #(#aliases),*]) }
 }
 
-/// The types of `parts`, each as the code that names it as `AData`: it takes a while to build,
-/// so it is built once for the two constants. `None` for a part that a function of the user's own stores.
-fn types<'p>(parts: impl Iterator<Item = Part<'p>>) -> Vec<Option<TokenStream>> {
-    parts
-        .map(|(ty, attrs)| attrs.store_fn().is_none().then(|| data(ty)))
-        .collect()
-}
-
-/// How each of `types` stores its values, as its `constant` tells, an expression of type `&[Stored]`:
+/// How the type of each of `parts` stores its values, as its `constant` tells, an expression of type `&[Stored]`:
 /// a function of the user's own (`store_with`, `with`) may store anything in place of the type.
-fn told(types: &[Option<TokenStream>], constant: &TokenStream) -> TokenStream {
-    let types = types.iter().map(|data| match data {
-        Some(data) => quote! { #data::#constant },
-        None => quote! { ::arbordb::data::Stored::Any },
+fn told<'p>(parts: impl Iterator<Item = Part<'p>>, constant: &TokenStream) -> TokenStream {
+    let types = parts.map(|(ty, attrs)| {
+        if attrs.store_fn().is_some() {
+            return quote! { ::arbordb::data::Stored::Any };
+        }
+
+        let data = ty.data();
+
+        quote! { #data::#constant }
     });
 
     quote! { &[#(#types),*] }

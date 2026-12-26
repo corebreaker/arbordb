@@ -685,6 +685,8 @@ Deferred to the end: the benchmark-comparison tool.
   the type of the field, or the path or the type that the attribute gives (`place.rs`):
   a new use of either goes through `as_trait`, `over_type`, `on_type` or `on`,
   and takes a case under `tests/ui/definitions`.
+  The code that names the type of a field as `AData` goes through every token of the type, and serves nine times or so:
+  a new use takes it from `FieldType::data`, which builds it once.
   A default stands before the load that it stands in for: as a second arm, one of another type would be reported
   as an arm that the first does not match.
   Code that stands in the definition as if its user had written it, as an assertion that refuses it does,

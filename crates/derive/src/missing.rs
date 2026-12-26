@@ -16,17 +16,13 @@
 //! `AData::MAY_BE_MISSING`, and `AData::MAY_NOT_END`. Those of the type that the derive expands take them in turn,
 //! and so does `AData::MAY_BE_MISSING_OR_DELEGATED`, which looks into no type stored as another one (`convert`).
 
-use crate::{
-    attr::FieldAttrs,
-    field_code::{any, data},
-};
+use crate::{attr::FieldAttrs, field_code::any, field_type::FieldType};
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::Type;
 
 /// One part of a container, a field of an object or an element of a list: its type, and its attributes.
-pub(crate) type Part<'p> = (&'p Type, &'p FieldAttrs);
+pub(crate) type Part<'p> = (&'p FieldType<'p>, &'p FieldAttrs);
 
 /// The constants by which the impl of a type tells what its `load` does where nothing stands.
 /// `may_be_missing` gives whether it may load a value there, an expression of type `bool`,
@@ -55,7 +51,7 @@ pub(crate) fn may_all_be_missing<'p>(parts: impl IntoIterator<Item = Part<'p>>, 
         .into_iter()
         .filter(|(_, attrs)| told_by_its_type(attrs))
         .map(|(ty, _)| {
-            let data = data(ty);
+            let data = ty.data();
 
             quote! { #data::#constant }
         })
@@ -82,7 +78,7 @@ pub(crate) fn may_one_be_missing<'p>(parts: impl IntoIterator<Item = Part<'p>>, 
         .into_iter()
         .filter(|(_, attrs)| told_by_its_type(attrs))
         .map(|(ty, _)| {
-            let data = data(ty);
+            let data = ty.data();
 
             quote! { #data::#constant && !#data::MAY_NOT_END }
         })

@@ -4,20 +4,21 @@
 use crate::{
     attr::{table::FieldSite, ContainerAttrs, FieldAttrs, RenameRule},
     derived_name::used,
+    field_type::FieldType,
     missing::Part,
     path_name,
     refusal,
 };
 
 use proc_macro2::Span;
-use syn::{ext::IdentExt, Data, DeriveInput, Fields, FieldsNamed, Ident, LitStr, Type, Result as SynResult};
+use syn::{ext::IdentExt, Data, DeriveInput, Fields, FieldsNamed, Ident, LitStr, Result as SynResult};
 
 /// One named field of the derived struct, or of a struct variant of the derived enum.
 pub(crate) struct Field<'a> {
     /// The field identifier.
     ident: &'a Ident,
-    /// The field type.
-    ty:    &'a Type,
+    /// The field type, with the code by which the derive names it.
+    ty:    FieldType<'a>,
     /// The stored vnode name: an explicit `rename`, else the container's
     /// `rename_all` applied to the identifier, else the identifier verbatim — a raw one without its `r#`.
     name:  String,
@@ -36,9 +37,9 @@ impl<'a> Field<'a> {
         used(self.ident)
     }
 
-    /// The field type.
-    pub(crate) fn ty(&self) -> &'a Type {
-        self.ty
+    /// The field type, with the code by which the derive names it.
+    pub(crate) fn ty(&self) -> &FieldType<'a> {
+        &self.ty
     }
 
     /// The stored vnode name (rename-aware; see the struct docs).
@@ -53,7 +54,7 @@ impl<'a> Field<'a> {
 
     /// The field as one part of the object that holds it ([`Part`]).
     pub(crate) fn part(&self) -> Part<'_> {
-        (self.ty, &self.attrs)
+        (&self.ty, &self.attrs)
     }
 
     /// Whether the field is stored at its name, a child of the object that holds it:
@@ -113,7 +114,7 @@ fn resolve(named: &FieldsNamed, rename_all: RenameRule) -> SynResult<Vec<Field<'
 
         Ok(Field {
             ident,
-            ty: &field.ty,
+            ty: FieldType::of(&field.ty),
             name,
             attrs,
         })
