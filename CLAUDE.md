@@ -386,17 +386,14 @@ Deferred to the end: the benchmark-comparison tool.
   A commit that changes a data table or `$inodes` must go through `DbInner::commit`,
   which bumps the generation and retires the caches (outside the lock);
   one that skips it leaves the caches serving the pre-commit state.
-- **What a writer goes by in memory is set before the commit that lets it in.**
-  A commit releases the write lock: the next writer may begin before the line after it runs.
-  `DbInner::mark_has_index` tells that the database holds an index, and no writer maintains any without it:
-  set after the commit of the first index, it let one in between, which left that index out of step with the data.
-  So it takes the transaction that registers the index, which the commit consumes: after it, the mark does not compile.
-  `DbInner::commit_principals` moves the epoch of the principals on in the same order.
-  A commit that fails leaves either behind, which must then cost time alone.
-  `mark_requires_unique_nulls_distinct` is left after its commit:
-  a writer that misses it records the same requirement again, which changes nothing.
-  Left to chance, a writer comes in there once in thousands of registrations:
-  `tests/first_index.rs` has the thread that registers the index give way to it, each time that it frees memory.
+- **In-memory state that a writer relies on is set before the commit, never after it.**
+  The commit releases the write lock, so the next writer may begin before the line after it runs.
+  The mark that the database holds an index was once set there:
+  a writer that came in between maintained no index, and left the first one out of step with the data (#161).
+  `DbInner::mark_has_index` now comes before the commit, as the new epoch of `DbInner::commit_principals` does.
+  A commit that fails leaves them set, so a state set for nothing must cost time alone.
+  Left alone: `mark_requires_unique_nulls_distinct`, set after its commit,
+  since a writer that misses it only records the same requirement again.
 - **A transaction keeps its database open for as long as it lives, and lets it go last.**
   The engine closes a database once its last `Arc<DbInner>` is dropped. It waits for a live writer, but for no snapshot:
   each read that one then asks of the engine fails (`DatabaseClosed`),
