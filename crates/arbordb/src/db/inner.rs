@@ -35,10 +35,11 @@ pub(crate) struct DbInner {
     caches:                         Mutex<HashMap<String, Arc<PathCache>>>,
     /// What the application chose when it opened the database.
     settings:                       Settings,
-    /// Whether any secondary index exists anywhere in the database. Primed at open
-    /// and set on index creation; lets a mutation on an index-free database skip the
-    /// registry read entirely. Only ever set (never cleared), so it is a conservative
-    /// hint — a stale `true` merely takes the slower, still-correct path.
+    /// Whether any secondary index exists anywhere in the database. Primed at open,
+    /// and set by each registration of an index, before it commits ([`mark_has_index`](Self::mark_has_index));
+    /// lets a mutation on an index-free database skip the registry read entirely.
+    /// Only ever set (never cleared), so it is a conservative hint —
+    /// a stale `true` merely takes the slower, still-correct path.
     has_indexes:                    AtomicBool,
     /// Whether the file records the `unique-nulls-distinct` requirement. Primed at
     /// open and set once a commit records it, so only the first commit writing a
@@ -194,14 +195,20 @@ impl DbInner {
     }
 
     /// Whether any secondary index might exist — a conservative hint the write path
-    /// checks before reading the registry (a `false` is exact: no index exists).
+    /// checks before reading the registry. To a write transaction, which keeps every other one out,
+    /// a `false` is exact: no index exists, and none is registered for as long as it lives.
     pub(crate) fn has_any_index(&self) -> bool {
         self.has_indexes.load(Ordering::Acquire)
     }
 
-    /// Records that a secondary index now exists, so later mutations take the
-    /// index-maintaining path.
-    pub(crate) fn mark_has_index(&self) {
+    /// Marks the database as one that holds an index, so that later mutations take the index-maintaining path:
+    /// `_registration` is the transaction that registers the index, about to commit.
+    ///
+    /// Its commit releases the write lock. Were the mark to come after, the writer that takes the lock next
+    /// could still find none: it would maintain no index, and leave this one out of step with the data.
+    /// So the mark asks for the transaction, which the commit consumes: made after the commit, it does not compile.
+    /// A commit that fails leaves the mark behind, a hint that costs later mutations time alone.
+    pub(crate) fn mark_has_index(&self, _registration: &WriteTransaction) {
         self.has_indexes.store(true, Ordering::Release);
     }
 

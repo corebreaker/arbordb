@@ -130,6 +130,9 @@ impl Table {
     /// distinct, unless built with [`Nulls::NotDistinct`](crate::index::Nulls::NotDistinct)
     /// (see [`IndexDef`]).
     ///
+    /// Other threads may write meanwhile: the registration is one more write transaction, serialized against theirs.
+    /// The index covers what they committed before it, and each of theirs that begins after it keeps the index in step.
+    ///
     /// It fails with [`InvalidPath`](AdbError::InvalidPath), and registers nothing,
     /// if the pattern of `def` can select no value: the empty string, which selects the root of the table alone,
     /// where no value is ever stored, or a pattern with a segment `.` or `..`,
@@ -444,6 +447,8 @@ impl Table {
     /// a failure takes back every registration, with the requirements it recorded.
     /// Every registration comes first, so that a definition the registry refuses fails before any back-fill runs.
     /// With the indexes, the commit records the `unique-nulls-distinct` requirement when an entry needs it.
+    /// The database is marked as one that holds an index before the commit (`DbInner::mark_has_index`),
+    /// so that each write transaction that begins after it maintains the indexes.
     ///
     /// It refuses a read-only handle before anything else ([`require_writer`](Self::require_writer)),
     /// even where it would register nothing.
@@ -489,10 +494,11 @@ impl Table {
 
         let keeps_null_distinct = self.backfill(&txn, &fresh)?;
 
-        self.commit_entries(txn, keeps_null_distinct)?;
-        self.inner.mark_has_index();
+        // Before the commit, which lets the next writer in, but after the registrations and the back-fill,
+        // which may fail: a database marked for an index that it does not hold is slower to write until it is reopened.
+        self.inner.mark_has_index(&txn);
 
-        Ok(())
+        self.commit_entries(txn, keeps_null_distinct)
     }
 
     /// Back-fills the freshly-registered indexes `entries`: indexes every pre-existing entity each one matches,

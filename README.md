@@ -382,6 +382,8 @@ fn main() -> arbordb::AdbResult<()> {
 `create_indexes` and `ensure_indexes` register every index of the type, and back-fill it, in one transaction:
 a call that fails on one of them, such as a unique index over duplicate values, registers none of them,
 nor records that the database requires a feature for them (see below).
+Other threads may write meanwhile: an index covers what they committed before its registration,
+and each write transaction that begins after keeps it in step.
 
 Under `permissions`, an index spans the values of every owner, whatever their rights,
 so only the master user and the members of the master group register or drop one:
@@ -499,7 +501,8 @@ and `ensure_indexes` keeps as it is. Delete it and create it again, so that it r
 
 ArborDb 1.0.0 could leave an index out of step with the data:
 a write that a unique index refused stayed in its transaction, with no entry, for a commit to persist,
-a directory that `mkdir` created had none, and the values of a removed user left their entries behind.
+a directory that `mkdir` created had none, the values of a removed user left their entries behind,
+and a write that began just as another thread registered the first index of the database could miss that index.
 This release does no such damage, but leaves in place the one that it finds.
 **Once upgraded, check each database that 1.0.0 wrote.** Do so as well wherever a query misses a value,
 or a unique index refuses a key that no value seems to hold:
