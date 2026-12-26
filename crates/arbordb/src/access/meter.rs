@@ -29,7 +29,7 @@ const LEAST: usize = 1 << 16;
 /// The bytes that the reads of a cursor have taken.
 /// The count is atomic for the cursor to be `Sync`; two reads that raced for it would only lose the bytes of one.
 #[derive(Default)]
-pub(super) struct Meter {
+pub(crate) struct Meter {
     /// The bytes read since the value was last checked.
     read: AtomicUsize,
 }

@@ -119,6 +119,28 @@ fn accepts_prebuilt_arbor_and_value_paths() {
 }
 
 #[test]
+fn a_text_that_is_no_path_is_refused_where_one_that_leads_nowhere_answers_nothing() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    let w = table.write().unwrap();
+    w.store_value("users/alice", &user("Alice", 30)).unwrap();
+
+    // The path of the file, then that of the scalar in its value, even where no file is there.
+    assert_eq!(w.get("users/bob", "age").unwrap(), None);
+    assert_eq!(w.get("users/alice", "size").unwrap(), None);
+    assert_matches!(w.get("users//alice", "age"), Err(AdbError::InvalidPath(_)));
+    assert_matches!(w.get("users/alice", "age[x]"), Err(AdbError::InvalidPath(_)));
+    assert_matches!(w.get("users/bob", "age[x]"), Err(AdbError::InvalidPath(_)));
+    w.commit().unwrap();
+
+    let r = table.read().unwrap();
+    assert_matches!(r.get("users//alice", "age"), Err(AdbError::InvalidPath(_)));
+    assert_matches!(r.get("users/alice", "age[x]"), Err(AdbError::InvalidPath(_)));
+    assert_matches!(r.get_as::<u32>("users/bob", "age[x]"), Err(AdbError::InvalidPath(_)));
+}
+
+#[test]
 fn overwrites_a_file_then_removes_it() {
     let db = ArborDb::create_in_memory().unwrap();
     let table = db.open_table("t").unwrap();

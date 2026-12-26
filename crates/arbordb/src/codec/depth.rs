@@ -8,7 +8,8 @@
 //! Whatever goes down a value carries the limit with the depth that it has reached, and counts its steps here:
 //! a read of a blob ([`ArchivedNode`](super::ArchivedNode)), the encoder that writes one
 //! ([`NodeEncoder`](super::NodeEncoder)), and the writes of a value in memory
-//! ([`Value::try_set_value`](crate::Value::try_set_value)), those of a `store` that builds one included.
+//! ([`Value::try_set_value`](crate::Value::try_set_value), and [`Tree::put`](crate::access::Tree::put)
+//! for those of a `store`).
 
 use crate::error::{AdbError, AdbResult};
 
@@ -83,10 +84,16 @@ impl Depth {
         }
     }
 
+    /// Whether a vnode may stand there.
+    #[inline]
+    pub(super) fn is_allowed(self) -> bool {
+        self.steps <= self.max
+    }
+
     /// Fails with [`TooDeep`](AdbError::TooDeep) where no vnode may stand.
     #[inline]
     pub(crate) fn check(self) -> AdbResult<()> {
-        if self.steps > self.max {
+        if !self.is_allowed() {
             return Err(self.too_deep());
         }
 
@@ -114,7 +121,7 @@ impl Depth {
     /// The refusal of a vnode that stands past the limit.
     #[cold]
     #[inline(never)]
-    fn too_deep(self) -> AdbError {
+    pub(super) fn too_deep(self) -> AdbError {
         AdbError::TooDeep {
             max_depth: self.max,
         }

@@ -38,9 +38,12 @@ use std::{
     ptr,
 };
 
+/// How many of its last segments name a long path in the error of a `load` that comes back.
+const NAMED: usize = 32;
+
 thread_local! {
     /// The loads noted on this thread, each of which runs within the one before it.
-    static RUNNING: RefCell<Vec<Load>> = const { RefCell::new(Vec::new()) };
+    static RUNNING: RefCell<Vec<Noted>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A `load`, by what tells it from any other: two that are equal read the same vnode, as the same type.
@@ -56,6 +59,14 @@ struct Load {
     /// The names of its type and of its reader's, which tell apart two instances of one definition
     /// (`OneOrMany<i64>`, which a `OneOrMany<OneOrMany<i64>>` holds bare) by their arguments.
     types:      &'static str,
+}
+
+/// A `load` that is noted.
+struct Noted {
+    /// The `load`.
+    load:    Load,
+    /// How many segments the longest path has, of its own and of those of the loads noted before it.
+    longest: usize,
 }
 
 /// A `load` that runs, until this is dropped, which the code of the derive does as the `load` returns.
@@ -91,13 +102,21 @@ impl Loading {
     /// Begins the `load` of a `T`, as [`begin`](Self::begin) does, or fails where the same one runs already.
     #[inline]
     pub fn begin_or_fail<D: 'static, T, R: Reader>(comes_back: bool, reader: &R, at: &VPath) -> AdbResult<Self> {
-        Self::begin::<D, T, R>(comes_back, reader, at).ok_or_else(|| {
-            AdbError::CannotAccess(format!(
-                "the load of `{}` comes back to it at '{at}', and would never end",
-                type_name::<T>()
-            ))
-        })
+        Self::begin::<D, T, R>(comes_back, reader, at).ok_or_else(|| back_at(type_name::<T>(), at))
     }
+}
+
+/// The error of the `load` of the type `name` that comes back to it at `at`.
+///
+/// An untagged enum drops it, and tries its next variant: a value may have it do so at each step down.
+/// So a long path is named by its last segments alone: the texts of whole ones would take, all together,
+/// a time that grows with the square of the depth.
+#[cold]
+fn back_at(name: &str, at: &VPath) -> AdbError {
+    AdbError::CannotAccess(format!(
+        "the load of `{name}` comes back to it at '{}', and would never end",
+        at.end(NAMED)
+    ))
 }
 
 impl Drop for Loading {
@@ -116,11 +135,21 @@ fn note(load: Load) -> Option<Loading> {
         .try_with(|running| {
             let mut running = running.borrow_mut();
 
-            if running.contains(&load) {
+            // The same one has a path of the same length: no `load` is looked at but the last ones,
+            // back to those noted before any path that long. A value is loaded from the top down,
+            // so that most often none is, however deep the value.
+            let len = load.at.len();
+            let mut candidates = running.iter().rev().take_while(|noted| noted.longest >= len);
+
+            if candidates.any(|noted| noted.load == load) {
                 return None;
             }
 
-            running.push(load);
+            let longest = running.last().map_or(len, |noted| noted.longest.max(len));
+            running.push(Noted {
+                load,
+                longest,
+            });
 
             Some(Loading {
                 noted: true,
@@ -228,6 +257,20 @@ mod tests {
                 type_name::<Option<i64>>()
             )
         );
+    }
+
+    #[test]
+    fn a_long_path_is_named_by_its_last_segments() {
+        let path = |len: u64| (0..len).fold(VPath::root(), |path, index| path.child_index(index));
+        let message = |at: &VPath| back_at("T", at).to_string();
+        let whole = path(NAMED as u64);
+
+        assert_eq!(
+            message(&whole),
+            format!("impossible access: the load of `T` comes back to it at '{whole}', and would never end")
+        );
+        assert!(message(&path(200)).contains("comes back to it at '…/[168][169]"));
+        assert!(message(&path(200)).contains("[198][199]', and"));
     }
 
     #[test]

@@ -1,0 +1,439 @@
+//! What a value costs, to store and to load, grows as its depth does, and no faster:
+//! a value twice as deep takes about twice the memory.
+//!
+//! A typed `load` reaches each part of a value by its path from the root, and a `store` that builds the value does too.
+//! Were each path a copy of the one above it, they would take a memory that grows with the square of the depth,
+//! and the time to fill it. So would the values stored through a mutable accessor
+//! (`access::store`, `MapMut::insert`, `OptMut::set`, `SeqMut::push`),
+//! were the whole file decoded, then encoded again, for each vnode that they write.
+//!
+//! The tests count the bytes that a thread asks the allocator for, which each run asks for alike,
+//! rather than measure a time, which no two runs take alike.
+
+#![cfg(feature = "derive")]
+
+use arbordb::{
+    access::{self, Reader, Writer},
+    data::{AIdentifiable, AMut, MapMut, OptMut, SeqMut},
+    path::VPath,
+    txn::WriteTxn,
+    AData,
+    AdbResult,
+    ArborDb,
+    Table,
+    Value,
+};
+
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
+    collections::BTreeMap,
+    sync::Arc,
+    thread,
+};
+
+/// The allocator of the system, which counts the bytes that each thread asks it for.
+struct Counting;
+
+thread_local! {
+    /// The bytes that this thread has asked for.
+    static ASKED: Cell<usize> = const { Cell::new(0) };
+}
+
+// SAFETY: each call goes to the allocator of the system as it came, and the count allocates nothing.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ASKED.set(ASKED.get() + layout.size());
+
+        // SAFETY: the caller keeps the promises of `alloc`.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        // SAFETY: the caller keeps the promises of `dealloc`, on a block that `alloc` took from the system.
+        unsafe { System.dealloc(block, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// How many bytes `run` asks for on this thread.
+fn asked<T>(run: impl FnOnce() -> T) -> usize {
+    let before = ASKED.get();
+    drop(run());
+
+    ASKED.get() - before
+}
+
+/// Asserts that what `cost` tells for a given depth, in bytes, grows about as much as the depth does.
+#[track_caller]
+fn assert_in_proportion(what: &str, cost: impl Fn(u32) -> usize) {
+    let (once, twice) = (cost(500), cost(1_000));
+
+    // One that grows with the square of the depth takes four times as many.
+    assert!(
+        2 * twice < 5 * once,
+        "{what}: {once} bytes for 500 steps, and {twice} for 1,000"
+    );
+}
+
+/// Runs `test` on a stack that holds a value a thousand steps deep, in a build that is not optimized.
+fn on_a_large_stack(test: impl FnOnce() + Send) {
+    thread::scope(|scope| {
+        thread::Builder::new()
+            .stack_size(32 << 20)
+            .spawn_scoped(scope, test)
+            .unwrap()
+            .join()
+            .unwrap();
+    });
+}
+
+/// The table `t` of a new database, which takes a value `max` steps deep.
+fn table(max: u32) -> Table {
+    let db = ArborDb::builder().max_depth(max).create_in_memory().unwrap();
+
+    db.open_table("t").unwrap()
+}
+
+/// A mutable accessor of the application's own, which holds the writer that it was opened on.
+struct Raw<'t> {
+    /// The writer.
+    writer: Arc<dyn Writer + 't>,
+    /// The path that it was opened at, the root of the value.
+    base:   VPath,
+}
+
+impl AIdentifiable for Raw<'_> {
+    fn path(&self) -> &VPath {
+        &self.base
+    }
+}
+
+impl<'t> AMut<'t> for Raw<'t> {
+    fn open(writer: Arc<dyn Writer + 't>, base: VPath) -> Self {
+        Self {
+            writer,
+            base,
+        }
+    }
+}
+
+/// A box written by hand, stored as what it holds: the derive does not see through it.
+#[derive(Clone, Debug, PartialEq)]
+struct Boxed<T>(Box<T>);
+
+impl<T: AData> AData for Boxed<T> {
+    type Mut<'t> = T::Mut<'t>;
+    type Ref<'t> = T::Ref<'t>;
+
+    fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+        self.0.store(writer, at)
+    }
+
+    fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
+        T::load(reader, at).map(|value| Self(Box::new(value)))
+    }
+}
+
+/// A box of `value`.
+fn boxed<T>(value: T) -> Boxed<T> {
+    Boxed(Box::new(value))
+}
+
+/// A number, or a list or a map of such values, by turns: each variant is tried at the path of the value.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(untagged)]
+enum Untagged {
+    Number(i64),
+    List(Vec<Untagged>),
+    Map(BTreeMap<String, Untagged>),
+}
+
+fn untagged(depth: u32) -> Untagged {
+    (0..depth).fold(Untagged::Number(1), |value, step| match step % 2 {
+        0 => Untagged::List(vec![value]),
+        _ => Untagged::Map(BTreeMap::from([(String::from("k"), value)])),
+    })
+}
+
+/// A value whose variants stand each under its name.
+#[derive(AData, Clone, Debug, PartialEq)]
+enum External {
+    End(i64),
+    List(Vec<External>),
+    Next { n: i64, next: Boxed<External> },
+}
+
+fn external(depth: u32) -> External {
+    (0..depth / 2).fold(External::End(1), |value, step| match step % 2 {
+        0 => External::List(vec![value]),
+        _ => External::Next {
+            n:    1,
+            next: boxed(value),
+        },
+    })
+}
+
+/// A value whose tag stands beside the fields of its variant.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(tag = "type")]
+enum Internal {
+    End { n: i64 },
+    Next { n: i64, next: Boxed<Internal> },
+}
+
+fn internal(depth: u32) -> Internal {
+    let end = Internal::End {
+        n: 1,
+    };
+
+    (0..depth).fold(end, |value, _| Internal::Next {
+        n:    1,
+        next: boxed(value),
+    })
+}
+
+/// A value whose tag stands beside the content of its variant.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(tag = "type", content = "content")]
+enum Adjacent {
+    End(i64),
+    Next(Boxed<Adjacent>),
+}
+
+fn adjacent(depth: u32) -> Adjacent {
+    (0..depth).fold(Adjacent::End(1), |value, _| Adjacent::Next(boxed(value)))
+}
+
+/// A struct that holds the next one in an option, or in a list, by turns.
+#[derive(AData, Clone, Debug, Default, PartialEq)]
+struct Chain {
+    n:    i64,
+    next: Option<Boxed<Chain>>,
+    list: Vec<Chain>,
+}
+
+fn chain(depth: u32) -> Chain {
+    (0..depth / 2).fold(Chain::default(), |value, step| match step % 2 {
+        0 => Chain {
+            n:    1,
+            next: Some(boxed(value)),
+            list: Vec::new(),
+        },
+        _ => Chain {
+            n:    1,
+            next: None,
+            list: vec![value],
+        },
+    })
+}
+
+/// A struct whose flattened part holds the next one: its `store` builds the value in memory.
+#[derive(AData, Clone, Debug, PartialEq)]
+struct Flattened {
+    n:    i64,
+    #[arbor(flatten)]
+    part: Part,
+}
+
+/// The part of a [`Flattened`].
+#[derive(AData, Clone, Debug, PartialEq)]
+struct Part {
+    next: Vec<Flattened>,
+}
+
+fn flattened(depth: u32) -> Flattened {
+    let holding = |next| Flattened {
+        n:    1,
+        part: Part {
+            next,
+        },
+    };
+
+    (0..depth / 2).fold(holding(Vec::new()), |value, _| holding(vec![value]))
+}
+
+/// A list stored as another type, which leads back to it: each `load` of one is noted while it runs.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(from = "Untransparent", into = "Untransparent")]
+struct Converted(Vec<Converted>);
+
+/// What a [`Converted`] is stored as.
+#[derive(AData, Clone, Debug, PartialEq)]
+struct Untransparent {
+    next: Vec<Converted>,
+}
+
+impl From<Untransparent> for Converted {
+    fn from(stored: Untransparent) -> Self {
+        Self(stored.next)
+    }
+}
+
+impl From<Converted> for Untransparent {
+    fn from(converted: Converted) -> Self {
+        Self {
+            next: converted.0,
+        }
+    }
+}
+
+fn converted(depth: u32) -> Converted {
+    (0..depth / 2).fold(Converted(Vec::new()), |value, _| Converted(vec![value]))
+}
+
+/// An enum that one of its variants holds bare, behind a type stored as it: each `load` comes back to the enum,
+/// at each step down, and is refused there, for the enum to try its next variant.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(untagged)]
+enum Ring {
+    Number(i64),
+    Linked(Link),
+    List(Vec<Link>),
+}
+
+/// A [`Ring`] behind a pointer, stored as it.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(from = "Ring", into = "Ring")]
+struct Link(Box<Ring>);
+
+impl From<Ring> for Link {
+    fn from(ring: Ring) -> Self {
+        Self(Box::new(ring))
+    }
+}
+
+impl From<Link> for Ring {
+    fn from(link: Link) -> Self {
+        *link.0
+    }
+}
+
+fn ring(depth: u32) -> Ring {
+    (0..depth).fold(Ring::Number(1), |value, _| Ring::List(vec![value.into()]))
+}
+
+/// Asserts that a value that `make` makes of a given depth costs as much more to load, whatever it is loaded through,
+/// as it is deeper.
+fn assert_loads_in_proportion<T: AData + Clone + std::fmt::Debug + PartialEq>(name: &str, make: fn(u32) -> T) {
+    // A few vnodes stand below the last step of some of these values.
+    let stored = |depth| {
+        let (table, value) = (table(depth + 4), make(depth));
+        let w = table.write().unwrap();
+        w.store("v", &value).unwrap();
+        w.commit().unwrap();
+        assert_eq!(table.read().unwrap().load("v").unwrap(), Some(value));
+
+        table
+    };
+
+    assert_in_proportion(&format!("load of {name}"), |depth| {
+        let r = stored(depth).read().unwrap();
+
+        asked(|| r.load::<T>("v").unwrap())
+    });
+
+    assert_in_proportion(&format!("load of {name} through a mutable accessor"), |depth| {
+        let table = stored(depth);
+        let w = table.write().unwrap();
+        let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
+
+        asked(|| T::load(&raw.writer, &raw.base).unwrap())
+    });
+}
+
+/// Stores a value in the file `v` through a mutable accessor, and returns the path at which the value then stands.
+type Operation<T> = fn(&WriteTxn, &T) -> VPath;
+
+/// Asserts that a value that `make` makes of a given depth costs as much more to store, whatever it is stored through,
+/// as it is deeper.
+fn assert_stores_in_proportion<T: AData + Clone + std::fmt::Debug + PartialEq>(name: &str, make: fn(u32) -> T) {
+    assert_in_proportion(&format!("store of {name}"), |depth| {
+        let (table, value) = (table(depth + 4), make(depth));
+        let w = table.write().unwrap();
+
+        asked(|| w.store("v", &value).unwrap())
+    });
+
+    // Each operation that stores a value through a mutable accessor, with what the file holds before the first one.
+    let operations: [(&str, Value, Operation<T>); 4] = [
+        ("access::store", Value::new_empty_node(), |w, value| {
+            let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
+            let at = raw.base.child_name("field");
+            access::store(&raw.writer, &at, value).unwrap();
+
+            at
+        }),
+        ("MapMut::insert", Value::new_empty_node(), |w, value| {
+            let map: MapMut<'_, T> = w.fetch_mut("v").unwrap().unwrap();
+            map.insert("field", value).unwrap();
+
+            map.path().child_name("field")
+        }),
+        // An option in a list: what makes way for the value there is a `Null` leaf, where it is a removal elsewhere.
+        ("OptMut::set", Value::List(vec![Value::default()]), |w, value| {
+            let options: SeqMut<'_, Option<T>> = w.fetch_mut("v").unwrap().unwrap();
+            let option: OptMut<'_, T> = options.get(0).unwrap().unwrap();
+            option.set(Some(value)).unwrap();
+
+            option.path().clone()
+        }),
+        ("SeqMut::push", Value::new_empty_list(), |w, value| {
+            let list: SeqMut<'_, T> = w.fetch_mut("v").unwrap().unwrap();
+            let end = list.len().unwrap() as u64;
+            list.push(value).unwrap();
+
+            list.path().child_index(end)
+        }),
+    ];
+
+    for (operation, held, store) in operations {
+        // The second time, an equal value stands there already, or before it for a push.
+        for times in [1, 2] {
+            assert_in_proportion(&format!("{operation} of {name}, {times} times"), |depth| {
+                let (table, value) = (table(depth + 5), make(depth));
+                let w = table.write().unwrap();
+                w.store_value("v", &held).unwrap();
+
+                let mut at = VPath::root();
+                let costs = (0..times).map(|_| asked(|| at = store(&w, &value)));
+                let last = costs.last().unwrap();
+
+                let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
+                assert_eq!(T::load(&raw.writer, &at).unwrap(), value);
+
+                last
+            });
+        }
+    }
+}
+
+#[test]
+fn a_load_costs_as_much_more_as_the_value_is_deeper() {
+    on_a_large_stack(|| {
+        assert_loads_in_proportion("an untagged enum", untagged);
+        assert_loads_in_proportion("an externally tagged enum", external);
+        assert_loads_in_proportion("an internally tagged enum", internal);
+        assert_loads_in_proportion("an adjacently tagged enum", adjacent);
+        assert_loads_in_proportion("a struct", chain);
+        assert_loads_in_proportion("a flattened struct", flattened);
+        assert_loads_in_proportion("a type stored as another one", converted);
+        assert_loads_in_proportion("an enum whose load comes back to it", ring);
+    });
+}
+
+#[test]
+fn a_store_costs_as_much_more_as_the_value_is_deeper() {
+    on_a_large_stack(|| {
+        assert_stores_in_proportion("an untagged enum", untagged);
+        assert_stores_in_proportion("an externally tagged enum", external);
+        assert_stores_in_proportion("an internally tagged enum", internal);
+        assert_stores_in_proportion("an adjacently tagged enum", adjacent);
+        assert_stores_in_proportion("a struct", chain);
+        assert_stores_in_proportion("a flattened struct", flattened);
+
+        // Not a type stored as another one: `into` takes it by value, so that each level clones all that it holds.
+    });
+}

@@ -1,14 +1,11 @@
 //! [`VPath`]: an intra-value navigation path of field names and list indices.
 
-use super::{
-    functions::parse_token,
-    segment::{Segment, Segments},
-    PathTail,
-};
+use super::{functions::read_steps, segment::Segment, steps::Steps, PathTail};
 
 use crate::error::{AdbError, AdbResult};
+use smallvec::SmallVec;
 use std::{
-    fmt::{Debug, Display, Formatter, Result as FmtResult},
+    fmt::{from_fn, Debug, Display, Formatter, Result as FmtResult},
     ops::{Div, DivAssign},
     str::FromStr,
 };
@@ -22,18 +19,21 @@ use std::{
 /// The path of an entry of a [`Map`](crate::data::Map) holds its key whole, as one name, whatever the key:
 /// `.` and `..` included, which [`push_name`](Self::push_name) takes for steps, as the text of a path does.
 /// The text of such a path (its [`Display`]) reads back as another path, or as none.
+///
+/// A path of more than a few segments shares those of the one it goes on from, rather than copy them:
+/// a path one step further down ([`child_name`](Self::child_name), [`child_index`](Self::child_index))
+/// takes the same time and the same memory, however deep it leads.
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct VPath {
     /// The path's segments (named fields and list indices), from root to leaf.
-    segments: Segments,
+    pub(super) steps: Steps,
 }
 
 impl VPath {
     /// The root path (empty), identifying the whole value.
+    #[inline]
     pub fn root() -> Self {
-        Self {
-            segments: Segments::new(),
-        }
+        Self::default()
     }
 
     /// Parses a path string such as `a/b[12]/x`.
@@ -42,28 +42,54 @@ impl VPath {
     }
 
     /// Returns `true` if this is the root (empty) path.
+    #[inline]
     pub fn is_root(&self) -> bool {
-        self.segments.is_empty()
+        self.steps.len() == 0
     }
 
     /// The number of segments.
+    #[inline]
     pub fn len(&self) -> usize {
-        self.segments.len()
+        self.steps.len()
     }
 
     /// Returns `true` if there are no segments (the root path).
+    #[inline]
     pub fn is_empty(&self) -> bool {
-        self.segments.is_empty()
+        self.is_root()
     }
 
     /// The path's segments, in order.
+    ///
+    /// A path that shares some with the one it goes on from gathers them all the first time that it is asked,
+    /// then keeps them for as long as it lives. [`len`](Self::len) and [`last`](Self::last) gather nothing.
     pub fn segments(&self) -> &[Segment] {
-        &self.segments
+        self.steps.all()
+    }
+
+    /// The path's segments, from the last one up to the first, gathered nowhere.
+    pub(crate) fn upward(&self) -> impl Iterator<Item = &Segment> {
+        self.steps.upward()
     }
 
     /// The last segment, if any.
+    #[inline]
     pub fn last(&self) -> Option<&Segment> {
-        self.segments.last()
+        self.steps.last()
+    }
+
+    /// The segment that leads down from the vnode `steps` steps along this path, unless the path ends there.
+    /// It takes as long as that segment stands far from the last one.
+    pub(crate) fn segment(&self, steps: usize) -> Option<&Segment> {
+        let after = self.len().checked_sub(steps + 1)?;
+
+        self.upward().nth(after)
+    }
+
+    /// Whether this path remembers where its vnode stands in a tree that a longer path was followed down.
+    #[cfg(test)]
+    pub(crate) fn remembers(&self) -> bool {
+        matches!(&self.steps, Steps::Below(step) if step.remembers())
     }
 
     /// Appends a named segment: `.` is a no-op, and `..` drops the preceding segment, if any.
@@ -74,23 +100,24 @@ impl VPath {
     pub fn push_name(&mut self, name: impl AsRef<str>) {
         match name.as_ref() {
             "." => {}
-            ".." => {
-                self.segments.pop();
-            }
-            name => self.segments.push(Segment::Name(name.into())),
+            ".." => _ = self.steps.pop(),
+            name => self.steps.push(Segment::Name(name.into())),
         }
     }
 
     /// Appends an indexed segment.
     pub fn push_index(&mut self, index: u64) {
-        self.segments.push(Segment::Index(index));
+        self.steps.push(Segment::Index(index));
     }
 
     /// Returns a copy of this path with a named segment appended, as [`push_name`](Self::push_name) appends it.
+    #[inline]
     pub fn child_name(&self, name: impl AsRef<str>) -> Self {
-        let mut path = self.clone();
-        path.push_name(name);
-        path
+        match name.as_ref() {
+            "." => self.clone(),
+            ".." => self.parent().unwrap_or_default(),
+            name => self.child(Segment::Name(name.into())),
+        }
     }
 
     /// Returns a copy of this path with a named segment appended that holds `key` whole, as one name:
@@ -98,52 +125,66 @@ impl VPath {
     /// A key is data, any string: unlike [`child_name`](Self::child_name), it takes none for a step,
     /// `.` and `..` included, at which a map would reach itself and the vnode that holds it.
     /// The text of such a path (its [`Display`]) reads back as another path, or as none.
+    #[inline]
     pub(crate) fn child_key(&self, key: impl AsRef<str>) -> Self {
-        let mut path = self.clone();
-        path.segments.push(Segment::Name(key.as_ref().into()));
-        path
+        self.child(Segment::Name(key.as_ref().into()))
     }
 
     /// Returns a copy of this path with an indexed segment appended.
+    #[inline]
     pub fn child_index(&self, index: u64) -> Self {
-        let mut path = self.clone();
-        path.push_index(index);
-        path
+        self.child(Segment::Index(index))
+    }
+
+    /// Returns a copy of this path with `segment` appended.
+    #[inline]
+    fn child(&self, segment: Segment) -> Self {
+        Self {
+            steps: self.steps.child(segment),
+        }
     }
 
     /// Appends `tail`'s segments in place.
     pub fn inplace_join(&mut self, tail: &VPath) {
-        self.segments.extend(tail.segments.iter().cloned());
+        for segment in tail.segments() {
+            self.steps.push(segment.clone());
+        }
     }
 
     /// Returns this path followed by `tail`'s segments — `tail` resolved relative
     /// to `self`. Joining segment lists (rather than path strings) keeps index
     /// segments unambiguous, since they attach to a name without a separator.
     pub fn join(&self, tail: &VPath) -> Self {
-        let mut segments = self.segments.clone();
-        segments.extend(tail.segments.iter().cloned());
+        let mut path = self.clone();
+        path.inplace_join(tail);
 
-        VPath {
-            segments,
-        }
+        path
     }
 
     /// The parent path, or `None` for the root.
     pub fn parent(&self) -> Option<VPath> {
-        if self.segments.is_empty() {
-            None
-        } else {
-            Some(VPath {
-                segments: self.segments[..self.segments.len() - 1].iter().cloned().collect(),
-            })
-        }
+        let len = self.len().checked_sub(1)?;
+
+        Some(self.prefix(len))
     }
 
     /// The path made of the first `len` segments of this one: the path of the vnode `len` steps down along it.
     pub(crate) fn prefix(&self, len: usize) -> VPath {
-        VPath {
-            segments: self.segments[..len].iter().cloned().collect(),
+        Self {
+            steps: self.steps.prefix(len),
         }
+    }
+
+    /// The text of the last `len` segments of this path, after a `…/` that stands for those above them,
+    /// or its whole text where it has no more. It takes no longer to write, however long the path is.
+    pub(crate) fn end(&self, len: usize) -> impl Display {
+        from_fn(move |f| {
+            if self.len() > len {
+                f.write_str("…/")?;
+            }
+
+            write_upward(self.upward().take(len), f)
+        })
     }
 
     /// Whether a vnode stands at this path in every value where one stands at `other`:
@@ -151,11 +192,11 @@ impl VPath {
     /// or it leads to an element of a list that comes before the one on the way to `other`.
     /// For any other path, some value holds a vnode at `other` and none at this one.
     pub(crate) fn stands_wherever(&self, other: &VPath) -> bool {
-        let Some((last, lead)) = self.segments.split_last() else {
+        let Some((last, lead)) = self.segments().split_last() else {
             return true;
         };
 
-        let Some(rest) = other.segments.strip_prefix(lead) else {
+        let Some(rest) = other.segments().strip_prefix(lead) else {
             return false;
         };
 
@@ -209,46 +250,38 @@ impl FromStr for VPath {
             return Ok(VPath::root());
         }
 
-        let mut segments = Segments::new();
-        for token in s.split('/') {
-            match token {
-                "" => return Err(AdbError::InvalidPath(format!("empty segment in '{s}'"))),
-                "." => {} // current path — a no-op
-                ".." => {
-                    // Parent — drop the preceding segment; a `..` past the root is invalid.
-                    if segments.pop().is_none() {
-                        return Err(AdbError::InvalidPath(format!("'{s}' rises above the root")));
-                    }
-                }
-                _ => parse_token(token, s, &mut segments)?,
-            }
-        }
-
         Ok(VPath {
-            segments,
+            steps: read_steps(s)?,
         })
     }
 }
 
 impl Display for VPath {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        let mut first = true;
-        for segment in &self.segments {
-            match segment {
-                Segment::Name(name) => {
-                    if !first {
-                        f.write_str("/")?;
-                    }
-                    f.write_str(name)?;
-                }
-                Segment::Index(index) => write!(f, "[{index}]")?,
-            }
+        write_upward(self.upward(), f)
+    }
+}
 
-            first = false;
+/// Writes the text of the path of `segments`, given from the last one up.
+fn write_upward<'a>(segments: impl Iterator<Item = &'a Segment>, f: &mut Formatter<'_>) -> FmtResult {
+    let segments: SmallVec<&Segment, 8> = segments.collect();
+
+    let mut first = true;
+    for segment in segments.into_iter().rev() {
+        match segment {
+            Segment::Name(name) => {
+                if !first {
+                    f.write_str("/")?;
+                }
+                f.write_str(name)?;
+            }
+            Segment::Index(index) => write!(f, "[{index}]")?,
         }
 
-        Ok(())
+        first = false;
     }
+
+    Ok(())
 }
 
 impl Debug for VPath {
@@ -266,6 +299,15 @@ mod tests {
 
     fn segs(path: &VPath) -> &[Segment] {
         path.segments()
+    }
+
+    /// The text of the path that `text` reads as, or what is wrong in it where it is none.
+    fn told(text: &str) -> String {
+        match VPath::parse(text) {
+            Ok(path) => path.to_string(),
+            Err(AdbError::InvalidPath(refusal)) => refusal,
+            Err(error) => unreachable!("{error}"),
+        }
     }
 
     /// The smallest value with a vnode at the path that `segments` make: each object on the way holds one field,
@@ -345,6 +387,45 @@ mod tests {
     }
 
     #[test]
+    fn dotdot_drops_the_segment_before_it_however_long_the_path_is() {
+        for (text, read) in [
+            ("a/b/c/..", "a/b"),
+            ("a/b/c/d/../../e", "a/b/e"),
+            ("a/b/c/../../..", ""),
+            ("a[0][1]/b/../..", "a[0]"),
+            ("a[0][1][2][3]/../x/../..", "a[0][1]"),
+            ("../a", "'../a' rises above the root"),
+            ("a/b/c/../../../../d", "'a/b/c/../../../../d' rises above the root"),
+        ] {
+            assert_eq!(told(text), read, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_text_that_is_no_path_is_refused_for_what_is_wrong_in_it() {
+        for (text, refusal) in [
+            ("/", "empty segment in '/'"),
+            ("a/", "empty segment in 'a/'"),
+            ("/a", "empty segment in '/a'"),
+            ("a//b", "empty segment in 'a//b'"),
+            ("]", "reserved character in segment ']' of ']'"),
+            ("a/b]c/d", "reserved character in segment 'b]c' of 'a/b]c/d'"),
+            ("a]b[0]", "reserved character in segment 'a]b' of 'a]b[0]'"),
+            (".[0]", "reserved segment '.' in '.[0]'"),
+            ("a/..[0]", "reserved segment '..' in 'a/..[0]'"),
+            ("a[0]x", "expected '[' in segment of 'a[0]x'"),
+            ("a[0]]", "expected '[' in segment of 'a[0]]'"),
+            ("a[0", "unclosed '[' in 'a[0'"),
+            ("a[0/b]", "unclosed '[' in 'a[0/b]'"),
+            ("a[]", "invalid index '' in 'a[]'"),
+            ("a[-1]", "invalid index '-1' in 'a[-1]'"),
+            ("[[0]]", "invalid index '[0' in '[[0]]'"),
+        ] {
+            assert_eq!(told(text), refusal, "{text}");
+        }
+    }
+
+    #[test]
     fn dotdot_above_the_root_is_rejected() {
         assert!(VPath::parse("..").is_err());
         assert!(VPath::parse("a/../..").is_err());
@@ -386,6 +467,28 @@ mod tests {
         assert_eq!(p.prefix(2).to_string(), "a/b");
         assert_eq!(p.prefix(3).to_string(), "a/b[3]");
         assert_eq!(p.prefix(4), p);
+    }
+
+    #[test]
+    fn the_end_of_a_path_tells_its_last_segments_alone() {
+        let p = VPath::parse("a/b[3]/c").unwrap();
+
+        for (len, end) in [
+            (0, "…/"),
+            (1, "…/c"),
+            (2, "…/[3]/c"),
+            (3, "…/b[3]/c"),
+            (4, "a/b[3]/c"),
+            (5, "a/b[3]/c"),
+        ] {
+            assert_eq!(p.end(len).to_string(), end, "{len} segments");
+        }
+
+        // Past the few segments that a path holds itself, each one below the path that it shares.
+        let long = (0..40).fold(VPath::root(), |path, index| path.child_index(index));
+        assert_eq!(long.end(3).to_string(), "…/[37][38][39]");
+        assert_eq!(long.end(40).to_string(), long.to_string());
+        assert_eq!(VPath::root().end(1).to_string(), "");
     }
 
     #[test]
@@ -443,7 +546,7 @@ mod tests {
             for at in longest.clone() {
                 for step in &steps {
                     let mut path = paths[at].clone();
-                    path.segments.push(step.clone());
+                    path.steps.push(step.clone());
                     paths.push(path);
                 }
             }
@@ -582,5 +685,21 @@ mod tests {
         path.push_name(".");
 
         assert_eq!(path.to_string(), "a");
+    }
+
+    #[test]
+    fn a_path_grows_in_place_into_the_one_made_below_it_however_long_it_is() {
+        // Up to the few segments that a path holds itself, then past them.
+        let mut path = VPath::root();
+        for index in 0..20 {
+            let below = path.child_name("t").child_index(index);
+            path.push_name("t");
+            path.push_index(index);
+
+            assert_eq!(path, below);
+        }
+
+        assert_eq!(path.len(), 40);
+        assert_eq!(path.end(4).to_string(), "…/t[18]/t[19]");
     }
 }

@@ -1,6 +1,6 @@
 //! A [`Writer`] that builds a value in memory, used by `store`.
 //!
-//! `AData::store` drives this to assemble an owned [`Value`]; the transaction then
+//! `AData::store` drives this to assemble a value, vnode by vnode, in a [`Tree`]; the transaction then
 //! encodes the finished value into one blob. Interior mutability (`RefCell`) lets
 //! the `Writer` methods take `&self`, matching the shared-cursor shape.
 //!
@@ -19,14 +19,17 @@
 //! So is the `Null` leaf with which a list or a map clears a container of its kind that holds more than it stores,
 //! where an earlier write placed that container: the store fails, rather than drop what that write put in it.
 
-use super::{unexpected, Reader, Writer};
+use super::{
+    tree::{Tree, Vnode},
+    Reader,
+    Writer,
+};
 use crate::{
-    codec::Depth,
+    codec::{Depth, NodeEncoder},
     data::Scalar,
     error::{AdbError, AdbResult},
     vnode::NodeKind,
     path::VPath,
-    value::Value,
 };
 
 use std::cell::{Cell, RefCell};
@@ -34,37 +37,61 @@ use std::cell::{Cell, RefCell};
 /// A value being assembled in memory, or a part of one.
 pub(crate) struct MemWriter {
     /// The value under construction; `RefCell` lets the `Writer` methods take `&self`.
-    value:   RefCell<Value>,
+    tree:    RefCell<Tree>,
     /// Whether a write has placed a vnode yet. Until one has, the root is a placeholder,
     /// the empty object a fresh builder starts from, which a first write at the root replaces whatever its kind.
     started: Cell<bool>,
-    /// Where the root of what is built stands: at that of the value, or further down, for a part of it.
-    depth:   Depth,
 }
 
 impl MemWriter {
-    /// A fresh builder rooted at an empty object, which stands at `depth`.
+    /// A fresh builder rooted at an empty object, which stands at `depth`:
+    /// that of the root of the value, or further down, for a part of it.
     pub(crate) fn new(depth: Depth) -> Self {
         Self {
-            value: RefCell::new(Value::new_empty_node()),
+            tree:    RefCell::new(Tree::new(depth)),
             started: Cell::new(false),
-            depth,
         }
     }
 
     /// Consumes the builder, yielding the assembled value.
-    pub(crate) fn into_value(self) -> Value {
-        self.value.into_inner()
+    pub(crate) fn into_tree(self) -> Tree {
+        self.tree.into_inner()
     }
 
-    /// The kind of the vnode that an earlier write placed at `at` in `value`, if one did:
-    /// a leaf, or a container that holds what other writes put in it, which a write that replaced it would drop.
-    fn placed(&self, value: &Value, at: &VPath) -> Option<NodeKind> {
-        if !self.started.get() {
-            return None;
+    /// The assembled value, as a [`Value`](crate::Value), for a test to compare it with one.
+    #[cfg(test)]
+    pub(crate) fn into_value(self) -> crate::Value {
+        self.into_tree().into_value()
+    }
+
+    /// Emits the assembled value into `enc`, and returns the offset of its root.
+    pub(crate) fn encode(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
+        self.tree.borrow().encode(enc)
+    }
+
+    /// Places `vnode`, which holds nothing, at `at`, where no earlier write placed one.
+    /// A container of the kind of `vnode` is kept, with what other writes put in it.
+    /// A leaf, or a container of the other kind, is not replaced: the value would lose what an earlier write stored.
+    fn place(&self, at: &VPath, vnode: Vnode) -> AdbResult<()> {
+        let mut tree = self.tree.borrow_mut();
+        let reached = tree.reach(at);
+
+        if self.started.get()
+            && let Some(found) = reached.found()
+        {
+            let wanted = vnode.kind();
+
+            return if found == wanted && wanted != NodeKind::Leaf {
+                Ok(())
+            } else {
+                Err(refusal(at, wanted, found))
+            };
         }
 
-        value.subtree(at).map(Value::node_kind)
+        tree.put(at, reached, vnode)?;
+        self.started.set(true);
+
+        Ok(())
     }
 }
 
@@ -84,76 +111,41 @@ fn refusal(at: &VPath, expected: NodeKind, found: NodeKind) -> AdbError {
 
 impl Reader for MemWriter {
     fn scalar_at(&self, at: &VPath) -> AdbResult<Option<Scalar>> {
-        Ok(self.value.borrow().subtree(at).and_then(|node| node.leaf().cloned()))
+        self.tree.borrow().scalar_at(at)
     }
 
     fn kind_at(&self, at: &VPath) -> AdbResult<Option<NodeKind>> {
-        Ok(self.value.borrow().subtree(at).map(Value::node_kind))
+        self.tree.borrow().kind_at(at)
     }
 
     fn len_at(&self, at: &VPath) -> AdbResult<usize> {
-        match self.value.borrow().subtree(at) {
-            Some(Value::List(list)) => Ok(list.len()),
-            _ => Err(unexpected(self, at, NodeKind::List.as_str())),
-        }
+        self.tree.borrow().len_at(at)
     }
 
     fn keys_at(&self, at: &VPath) -> AdbResult<Vec<String>> {
-        match self.value.borrow().subtree(at) {
-            Some(Value::Node(map)) => Ok(map.keys().cloned().collect()),
-            _ => Err(unexpected(self, at, NodeKind::Object.as_str())),
-        }
+        self.tree.borrow().keys_at(at)
     }
 
     fn exists_at(&self, at: &VPath) -> AdbResult<bool> {
-        Ok(self.value.borrow().subtree(at).is_some())
+        self.tree.borrow().exists_at(at)
+    }
+
+    fn leaf_at(&self, at: &VPath) -> AdbResult<Scalar> {
+        self.tree.borrow().leaf_at(at)
     }
 
     fn max_depth(&self) -> u32 {
-        self.depth.left()
+        self.tree.borrow().max_depth()
     }
 }
 
 impl Writer for MemWriter {
     fn put_scalar(&self, at: &VPath, scalar: Scalar) -> AdbResult<()> {
-        let mut value = self.value.borrow_mut();
-
-        // A vnode that an earlier write placed, a leaf or a container with what other writes put in it,
-        // is not replaced by a scalar.
-        if let Some(found) = self.placed(&value, at) {
-            return Err(refusal(at, NodeKind::Leaf, found));
-        }
-
-        value.try_set_value(at, Value::Leaf(scalar), self.depth)?;
-        self.started.set(true);
-
-        Ok(())
+        self.place(at, Vnode::Leaf(scalar))
     }
 
     fn ensure_container(&self, at: &VPath, list: bool) -> AdbResult<()> {
-        let wanted = if list { NodeKind::List } else { NodeKind::Object };
-        let mut value = self.value.borrow_mut();
-
-        match self.placed(&value, at) {
-            // A container of the wanted kind is kept, with what earlier writes put in it.
-            Some(found) if found == wanted => {}
-            // A leaf, or a container of the other kind with what other writes put in it, is not replaced.
-            Some(found) => return Err(refusal(at, wanted, found)),
-            // Nothing yet, or the placeholder root: an empty container takes its place.
-            None => {
-                let empty = if list {
-                    Value::new_empty_list()
-                } else {
-                    Value::new_empty_node()
-                };
-
-                value.try_set_value(at, empty, self.depth)?;
-            }
-        }
-
-        self.started.set(true);
-
-        Ok(())
+        self.place(at, Vnode::container(list))
     }
 
     fn remove(&self, at: &VPath) -> AdbResult<bool> {
@@ -162,13 +154,18 @@ impl Writer for MemWriter {
             self.started.set(false);
         }
 
-        Ok(self.value.borrow_mut().remove_value(at))
+        Ok(self.tree.borrow_mut().remove(at))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        access::edits::{assert_remembers, innermost},
+        value::Value,
+    };
+
     use std::{assert_matches, sync::Arc};
 
     fn vp(s: &str) -> VPath {
@@ -235,6 +232,24 @@ mod tests {
         assert!(!w.exists_at(&vp("n")).unwrap());
 
         assert_eq!(built().into_value().get_value("n"), Some(Value::Leaf(Scalar::I64(5))));
+    }
+
+    #[test]
+    fn each_read_and_each_write_has_the_paths_remember_where_the_vnodes_stand() {
+        let w = MemWriter::new(Depth::default());
+        w.ensure_container(&VPath::root(), true).unwrap();
+        w.ensure_container(&innermost(), true).unwrap();
+
+        let list = innermost();
+        w.put_scalar(&list.child_index(0), Scalar::I64(1)).unwrap();
+        assert!(list.remembers());
+
+        assert_remembers(&w);
+
+        // A removal follows the path of the container alone, through the one above it.
+        let list = innermost();
+        assert!(w.remove(&list.child_index(0)).unwrap());
+        assert!(list.parent().unwrap().remembers());
     }
 
     #[test]

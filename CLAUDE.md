@@ -151,6 +151,8 @@ The root is `AKey::ROOT`. A file's value is never shredded — it is one blob. r
   It is the successor to StratoDb's `SPath`.
   `child_name` takes `.` and `..` for steps; a map reaches each entry at its key whole, through `child_key`,
   `.` and `..` included (see the invariant on keys below).
+  Past 16 segments, it shares those of the path that it goes on from, rather than copy them (`path/steps.rs`),
+  and remembers where its vnode stands (see the invariant on what depth costs below).
 
 **Filesystem API + caching.** Public ops `ls` / `mv` (relink, O(1), identity preserved) /
 `cp` (deep copy under fresh AKeys) / `mkdir` / `rm` (cascade), plus value ops `store` / `load` / `get` / `kind`.
@@ -176,8 +178,8 @@ an object is a count + a name-sorted `(name, offset)` table (O(log n) field look
 An `ArchivedValue<'a>` borrows the entry bytes — the redb page, or the cached copy of a small entry —
 and reads scalars in place — no decode into an owned tree,
 no alignment requirement (all reads are explicit `from_be_bytes` over unaligned slices).
-Every blob is written through one `NodeEncoder`, whatever it comes from (a `Value`, a typed value, a Serde one):
-the children of a container before it, the root last, and no vnode deeper than the database takes a value,
+Every blob is written through one `NodeEncoder`, whatever it comes from (a `Value`, a `Tree`, a typed value,
+a Serde one): the children of a container before it, the root last, and no vnode deeper than the database takes a value,
 where no read of it would go (see the invariant on the depth of a value below).
 
 **Flows.** *Read:* APath → (walk dirs, cache-amortized) `AKey` →
@@ -186,9 +188,9 @@ an `ArborXxx` accessor whose `get()` methods walk the bytes zero-copy → `Scala
 An `ArborXxxMut` accessor from `fetch_mut` reads the same way, borrowing its transaction's own entry for each read.
 It follows its `APath`, not the `AKey` it was opened on: once no file is there (removed, moved away),
 each of its reads and writes fails with `ValueNotFound`, and none recreates the file.
-*Write:* `store(apath, &T)` drives `AData::store` into an in-memory `Value` builder, encodes it to one blob,
+*Write:* `store(apath, &T)` drives `AData::store` into a builder in memory, encodes what it built to one blob,
 writes the file node and links it into its parent directory.
-The builder (`MemWriter`) refuses a write the value has no room for, and one that would replace a vnode
+The builder (`MemWriter`, over a `Tree`) refuses a write the value has no room for, and one that would replace a vnode
 an earlier write placed (a container, or a leaf: a second scalar there is `NodeWrittenTwice`):
 the store then fails, and writes nothing, rather than drop what other fields wrote.
 The derive refuses at compile time two fields of a struct or of a struct variant stored at one name
@@ -435,16 +437,17 @@ Deferred to the end: the benchmark-comparison tool.
   Through `access::replace` (`access::append` for a push), the operation builds the vnode in a `MemWriter`,
   as `store` builds a value, and offers it, in a thread-local slot that names the writer by its address,
   with the write it asks for to vacate its place: a removal, or a `Null` leaf in place of an element of a list.
-  A `MutCursor` takes it there and puts it in place in one write, refused or failed whole;
-  any other writer leaves it, makes that write, and has the value stored through it.
+  A `MutCursor` takes it there and grafts it into the value of its file (`Tree::graft`), in one write,
+  refused or failed whole; any other writer leaves it, makes that write, and has the value stored through it.
   A new accessor operation that makes several writes must go through `replace`, or a refusal keeps the earlier ones;
   `Writer` stays as it is: a crate-only channel is no change of the public API.
   The public `access::store` does as much for a caller's own accessor, but writes into what is there,
   as `AData::store` does: it sends the writer errands on a read (`exists_at` at the root),
   for a `MutCursor` to open a `Draft` of its file's entry (`txn/draft.rs`), then to write it, or to drop it.
   In between, the value is stored through the cursor write by write, but each write edits the draft
-  as it would edit the file — a same-width scalar patched in place — and each read reads it;
-  the draft is then written in one mutation, unless its writes left it as it was,
+  as it would edit the file, and each read reads it: a same-width scalar is patched in place, in the bytes of the entry,
+  until a write of any other kind decodes them into a `Tree`, which that write and those after it edit;
+  the draft is then encoded once, and written in one mutation, unless its writes left it as it was,
   and only over the entry it was taken from: a change made to the file meanwhile refuses it.
   Any other writer answers the read, and has the value stored through it one write at a time.
 - **A vnode put in place of an element of a list keeps its index.**
@@ -514,8 +517,9 @@ Deferred to the end: the benchmark-comparison tool.
   in a build that is not optimized: the heaviest shape measured there,
   the Serde `load` of a chain of structs in options, would go 140 steps deep, and an optimized build six times further.
   `codec::Depth` carries the limit with the steps taken so far, from `DbInner::root_depth` down to each check:
-  `ArchivedNode::child` for a walk over a stored value, `ArchivedNode::follow` for the vnode at the end of a path,
-  `NodeEncoder` for a store, and `Value::try_set_value` for a write at a path.
+  `ArchivedNode::child` for a walk over a stored value, `ArchivedNode::is_within_reach` for the vnode at the end
+  of a path, which `follow` reaches whatever the limit, `NodeEncoder` for a store,
+  and `Value::try_set_value` and `Tree::put` for a write at a path.
   Each function of the codec takes it from its caller, so that none goes by the default limit unawares:
   only `Value::from_serde_value` and `to_serde_value`, which belong to no database, choose it.
   `Reader::max_depth` tells the limit to a type written by hand, and a reader that wraps another one passes it on.
@@ -530,16 +534,45 @@ Deferred to the end: the benchmark-comparison tool.
   - a limit past what the stack of a thread holds, which brings the overflow back, on a sound value
     as on a corrupted one, and a type of a user whose code takes more of it at each step than those measured:
     the docs of the setting tell how deep each size of stack goes;
-  - the time and the memory that a typed `load` takes, or the `store` of an enum,
-    which grow with the square of the depth, since each vnode is reached by its path from the root;
   - a Serde type that holds itself bare in an untagged enum, which calls itself inside the code of Serde;
   - a `Value` in memory deeper than the stack of its thread, which its owner drops, clones, compares or exports.
+- **A value costs what its size does, however deep it goes, and a path remembers a place only while it holds.**
+  A typed `load` reaches each vnode by its path from the root, and so does a `store` that builds a value:
+  were each path copied whole, or followed whole, both would take a time that grows with the square of the depth.
+  So a `VPath` past 16 segments holds its last one alone, beside the path above it, which it shares (`path/step.rs`).
+  Each path above remembers where its vnode stands, once a longer one was followed through it (`path/place.rs`),
+  and the next one starts from there (`VPath::follow`).
+  It remembers one place, in the last tree of vnodes that it was followed down, and in one state of that tree.
+  A `TreeId` tells both, and whatever may have a path lead elsewhere than to the place that it remembers
+  moves the tree on to another state:
+  - the bytes of a snapshot, or of a draft that is patched in place, have one state, since no vnode moves there;
+  - those that a `MutCursor` reads are in another one after each mutation of its transaction
+    (`WriteTxn::mutations`), which `reindex_around` counts: every write of an entry must go through it;
+  - a `Tree` (`access/tree.rs`) numbers its containers, and never gives a number twice: one that is replaced,
+    or removed, stands no more (`Vnodes::stands`), nor does what it held.
+    Its state changes (`shifts`) where a removal shifts the elements of a list, or has the numbers begin again.
+
+  A place that holds no more raises no error: the read answers for another vnode, and the write lands on it.
+  So a new edit of a `Tree`, or a new way to change the bytes that a cursor reads, goes into `access/edits.rs`:
+  the tests compare each edit, and long runs of them, with those of a `Value`, down which no path remembers anything.
+  A single read (`get`, the column of an index) passes no id (`ArchivedNode::navigate`), and remembers nothing.
+  `tests/cost_of_depth.rs` holds each shape of type to a memory that grows as the depth does, no faster:
+  a new container, or a new form of the derive, goes there.
+  These are left alone:
+  - the `store` of a type stored as another one (`into`) that holds values of itself, each of which is copied,
+    with all that it holds, for `into` to take: so does Serde;
+  - `AData::store` straight through a mutable accessor, each write of which is one mutation of the transaction,
+    where `access::store` makes one of them all;
+  - the text of a path, and the indentation of a pretty export, which are as long as the path is;
+  - a path of more than 16 segments read from a text, which each one a step below it copies,
+    and one whose `segments()` are asked for, which gathers them: `len` and `last` gather nothing.
 - **A read that finds a sound value of another type tells what it finds, never that the value is damaged.**
   An application acts on `AdbError::Corrupt`, as by restoring a backup: it stands for bytes that cannot be decoded.
   A read that needs a vnode of a given kind (`Reader::leaf_at`, `len_at`, `keys_at`) fails with `UnexpectedNode`
   where one of another kind stands, at its path or on the way there, and with `PathNotFound` where none does.
-  `access/unexpected.rs` answers for each reader: `read_at` over a blob, which goes down the value once,
-  whether the read passes or fails, and `unexpected` for any other.
+  `access/unexpected.rs` answers for each reader: `stopped` for those of this crate, whose `read_at`
+  (`access/in_place.rs`, `access/tree.rs`) goes down the value once, whether the read passes or fails,
+  and `unexpected` for any other.
   A type that one scalar holds loads through `leaf_at`, never through `scalar_at`,
   whose `None` does not tell a container from nothing.
   An enum none of whose variants takes the value fails with `VariantNotFound`.

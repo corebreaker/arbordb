@@ -149,7 +149,7 @@ pub trait AData: Sized {
     /// the direct encode path behind `WriteTxn::store`, which bypasses the
     /// intermediate [`Value`](crate::Value) tree.
     ///
-    /// The default builds a `Value` through [`store`](Self::store) and encodes that,
+    /// The default builds the value in memory through [`store`](Self::store) and encodes that,
     /// so every implementor is correct with no extra work; the scalars, containers,
     /// and simple derived structs override it to emit straight into the blob (a plain
     /// `#[derive(AData)]` struct with a `flatten` or `store_with` field keeps the
@@ -159,6 +159,6 @@ pub trait AData: Sized {
         let writer = MemWriter::new(enc.depth());
         self.store(&writer, &VPath::root())?;
 
-        enc.value(&writer.into_value())
+        writer.encode(enc)
     }
 }

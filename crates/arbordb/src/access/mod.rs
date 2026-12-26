@@ -8,20 +8,27 @@
 //! where `AData::store` writes it one vnode at a time.
 
 mod archived;
+#[cfg(test)]
+mod edits;
+mod in_place;
 mod mem;
 mod meter;
 mod mut_cursor;
 mod reader;
 mod replacement;
 mod store;
+mod tree;
 mod unexpected;
 mod writer;
 
 pub(crate) use self::{
     archived::ArchivedReader,
+    in_place::InPlace,
     mem::MemWriter,
+    meter::Meter,
     mut_cursor::MutCursor,
     replacement::{append, replace},
+    tree::{Tree, Vnode},
     unexpected::unexpected,
 };
 pub use self::{reader::Reader, store::store, writer::Writer};

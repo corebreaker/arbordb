@@ -5,13 +5,13 @@
 //! (just past the entry tag), and re-wraps that payload as an [`ArchivedValue`] per
 //! call, reading a field straight out of the bytes without materializing the rest.
 
-use super::{meter::Meter, unexpected::read_at, Reader};
+use super::{meter::Meter, InPlace, Reader};
 use crate::{
     codec::{ArchivedNode, ArchivedValue, Depth},
     data::Scalar,
     error::{AdbError, AdbResult},
     vnode::NodeKind,
-    path::VPath,
+    path::{TreeIds, VPath},
 };
 
 use std::ops::Deref;
@@ -31,6 +31,8 @@ pub(crate) struct ArchivedReader<B> {
     depth:  Depth,
     /// What the reads of the value have taken of its bytes.
     meter:  Meter,
+    /// What the paths remember the vnodes of the value by.
+    ids:    TreeIds,
 }
 
 impl<B: Deref<Target = [u8]>> ArchivedReader<B> {
@@ -50,6 +52,7 @@ impl<B: Deref<Target = [u8]>> ArchivedReader<B> {
             root,
             depth,
             meter: Meter::default(),
+            ids: TreeIds::default(),
         })
     }
 
@@ -66,55 +69,37 @@ impl<B: Deref<Target = [u8]>> ArchivedReader<B> {
         Ok(ArchivedValue::with_root(payload, self.root, self.depth).root())
     }
 
-    /// The root vnode of the value, for one more read of it ([`Meter::begin`]).
+    /// Begins one more read of the value.
     #[inline]
-    fn begin(&self) -> AdbResult<ArchivedNode<'_>> {
-        let root = self.root()?;
-        self.meter.begin(root)?;
-
-        Ok(root)
-    }
-
-    /// The vnode at `at`, or `None` if nothing is there.
-    #[inline]
-    fn node(&self, at: &VPath) -> AdbResult<Option<ArchivedNode<'_>>> {
-        self.begin()?.navigate(at)
+    fn begin(&self) -> AdbResult<InPlace<'_>> {
+        // The value never changes: it has one state.
+        InPlace::begin(self.root()?, &self.meter, self.ids.in_state(0))
     }
 }
 
 impl<B: Deref<Target = [u8]>> Reader for ArchivedReader<B> {
     fn scalar_at(&self, at: &VPath) -> AdbResult<Option<Scalar>> {
-        match self.node(at)? {
-            Some(node) => self.meter.scalar(node),
-            None => Ok(None),
-        }
+        self.begin()?.scalar_at(at)
     }
 
     fn kind_at(&self, at: &VPath) -> AdbResult<Option<NodeKind>> {
-        match self.node(at)? {
-            Some(node) => Ok(Some(node.kind()?)),
-            None => Ok(None),
-        }
+        self.begin()?.kind_at(at)
     }
 
     fn len_at(&self, at: &VPath) -> AdbResult<usize> {
-        read_at(self.begin()?, at, NodeKind::List, |node| node.len_if_list())
+        self.begin()?.len_at(at)
     }
 
     fn keys_at(&self, at: &VPath) -> AdbResult<Vec<String>> {
-        let keys = read_at(self.begin()?, at, NodeKind::Object, |node| node.keys_if_object())?;
-
-        Ok(self.meter.names(keys))
+        self.begin()?.keys_at(at)
     }
 
     fn exists_at(&self, at: &VPath) -> AdbResult<bool> {
-        Ok(self.node(at)?.is_some())
+        self.begin()?.exists_at(at)
     }
 
     fn leaf_at(&self, at: &VPath) -> AdbResult<Scalar> {
-        let leaf = read_at(self.begin()?, at, NodeKind::Leaf, |node| node.leaf())?;
-
-        self.meter.decode(leaf)
+        self.begin()?.leaf_at(at)
     }
 
     fn max_depth(&self) -> u32 {
@@ -125,7 +110,11 @@ impl<B: Deref<Target = [u8]>> Reader for ArchivedReader<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{codec, value::Value};
+    use crate::{
+        access::edits::{assert_remembers, far_down},
+        codec,
+        value::Value,
+    };
 
     use std::{collections::BTreeMap, sync::Arc};
 
@@ -172,6 +161,11 @@ mod tests {
 
         // A truncated offset past the entry is rejected at construction.
         assert!(ArchivedReader::new(codec::encode(&value, Depth::default()).unwrap(), 9999, Depth::default()).is_err());
+    }
+
+    #[test]
+    fn each_read_has_the_paths_remember_where_the_vnodes_stand() {
+        assert_remembers(&reader(&far_down()));
     }
 
     #[test]

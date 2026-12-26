@@ -125,7 +125,7 @@ A stack twice as large goes twice as deep: each MiB holds some 140 steps of the 
 in a build that is not optimized, and 800 in an optimized one.
 Stay well below: past what the stack holds, a deep value ends the process again,
 and so does a corrupted one, in a file that anyone may have made.
-The docs of `ArborDbBuilder::max_depth` tell more, the time and the memory that a deep `load` takes included.
+The docs of `ArborDbBuilder::max_depth` tell how deep each size of stack goes, and what depth costs.
 
 The file records no limit. A value stored where it was higher, or by ArborDb 1.0, which had none,
 is read down to the limit, a field at a time; it can be moved, copied, replaced and removed,
@@ -730,8 +730,7 @@ a disk may have changed them, and an application may open a file that anyone mad
   are listed and read a step at a time, but nothing goes down the whole of them:
   an `rm`, a `cp`, or the creation of an index whose pattern does fails, and changes nothing.
 - **As deep as your application allows.** A read goes no deeper into a value, sound or not,
-  than [the limit](#the-data-model) that your application sets: the stack of its thread must hold it,
-  and the higher it is, the more time and memory a deep value may take.
+  than [the limit](#the-data-model) that your application sets: the stack of its thread must hold it.
 - **What still decodes goes unnoticed:** another letter in a text, or another number.
   Under `permissions`, each a-node is sealed, and any change of it is detected (`AdbError::Tampered`).
 

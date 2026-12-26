@@ -13,56 +13,18 @@
 //! A read looks for the kind of what it found only once it failed: one that passes pays nothing for the answer.
 
 use super::Reader;
-use crate::{
-    codec::ArchivedNode,
-    error::{AdbError, AdbResult},
-    path::VPath,
-    vnode::NodeKind,
-};
+use crate::{error::AdbError, path::VPath, vnode::NodeKind};
 
-/// What `read` takes of the vnode at `at` below `root`, which must be of the kind `needed`:
-/// `read` answers `None` for a vnode of any other, and the read then fails, as it does where nothing stands.
-///
-/// It goes down the value once, whatever it answers: an untagged enum fails so for each variant that it gives up.
-/// It is inlined into each read of a scalar, and into each count of a list, which a call would slow by a tenth.
-#[inline(always)]
-pub(super) fn read_at<'a, T>(
-    root: ArchivedNode<'a>,
-    at: &VPath,
-    needed: NodeKind,
-    read: impl FnOnce(ArchivedNode<'a>) -> AdbResult<Option<T>>,
-) -> AdbResult<T> {
-    let (node, steps) = root.follow(at)?;
-
-    if steps == at.len()
-        && let Some(answer) = read(node)?
-    {
-        return Ok(answer);
-    }
-
-    Err(refused(at, steps, node, needed))
-}
-
-/// The error of a read that needs, at `at`, a vnode of the kind `needed`,
-/// where `at` leads `steps` steps down the value, to `last`, and no further.
-///
-/// It takes the vnode itself: a reference to it would have each read that passes write the vnode to the stack.
-#[cold]
-fn refused(at: &VPath, steps: usize, last: ArchivedNode<'_>, needed: NodeKind) -> AdbError {
-    match last.kind() {
-        Ok(found) => stopped(at, steps, found, needed.as_str()),
-        Err(error) => error,
-    }
-}
+use std::iter;
 
 /// The error of a read through `reader` that needs, at `at`, a vnode of the kind that `expected` names, and found none:
 /// it looks for the vnode at `at`, then for the last one on the way there.
 #[cold]
 pub(crate) fn unexpected<R: Reader + ?Sized>(reader: &R, at: &VPath, expected: &'static str) -> AdbError {
-    let last = (0..=at.len()).rev().find_map(|steps| {
-        let found = reader.kind_at(&at.prefix(steps)).transpose()?;
+    let last = iter::successors(Some(at.clone()), VPath::parent).find_map(|above| {
+        let found = reader.kind_at(&above).transpose()?;
 
-        Some((steps, found))
+        Some((above.len(), found))
     });
 
     match last {
@@ -76,8 +38,8 @@ pub(crate) fn unexpected<R: Reader + ?Sized>(reader: &R, at: &VPath, expected: &
 /// The error of a read that needs, at `at`, a vnode of the kind that `expected` names,
 /// where `at` leads `steps` steps down the value, to a vnode of the kind `found`, and no further.
 #[cold]
-fn stopped(at: &VPath, steps: usize, found: NodeKind, expected: &'static str) -> AdbError {
-    let expected = match at.segments().get(steps) {
+pub(super) fn stopped(at: &VPath, steps: usize, found: NodeKind, expected: &'static str) -> AdbError {
+    let expected = match at.segment(steps) {
         // A container of the kind that holds such a child, but not this one.
         Some(step) if NodeKind::container_of(step) == found => return AdbError::PathNotFound(at.clone()),
         Some(step) => NodeKind::container_of(step).as_str(),
@@ -98,6 +60,7 @@ mod tests {
         access::{ArchivedReader, MemWriter, Writer},
         codec::{self, Depth},
         data::Scalar,
+        error::AdbResult,
     };
 
     use std::{array, assert_matches, fmt::Debug, mem};

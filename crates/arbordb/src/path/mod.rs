@@ -20,11 +20,16 @@
 //! including one assembled with `/` — and a string literal are interchangeable.
 
 mod a_path;
+mod follow;
 mod functions;
 mod into_arbor_path;
 mod into_value_path;
+mod place;
 mod segment;
+mod step;
+mod steps;
 mod tail;
+mod tree_id;
 mod v_path;
 
 pub use self::{
@@ -34,4 +39,9 @@ pub use self::{
     segment::Segment,
     tail::PathTail,
     v_path::VPath,
+};
+
+pub(crate) use self::{
+    follow::{Arrival, Vnodes},
+    tree_id::{TreeId, TreeIds, TreeState},
 };
