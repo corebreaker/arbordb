@@ -108,6 +108,7 @@ pub(crate) fn reap_owned_in(
 }
 
 /// A write transaction over one table. Changes become durable on [`commit`](WriteTxn::commit).
+/// It keeps its database open for as long as it lives, as a [`ReadTxn`](super::ReadTxn) does.
 ///
 /// It reads its own uncommitted state, and navigates it the way a read transaction does:
 /// each read borrows the entries it walks through in place, for its span alone, and copies none of them —

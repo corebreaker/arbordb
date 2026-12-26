@@ -802,6 +802,9 @@ so each release of `arbordb` requires the derive at its own version, and at no o
   with each other and with a writer.
 - `table.write()` opens the single active write transaction; changes are visible to that transaction immediately
   and become durable — and visible to new readers — only on `commit()`. Dropping it discards them.
+- A transaction keeps its database open for as long as it lives, as a handle does: a function may hand out a snapshot,
+  and a thread read on, once every `ArborDb` and every `Table` of the database is dropped.
+  The last of them all to be dropped closes the database, whose file is locked until then.
 - A commit returns once its writes are on the disk, which takes most of the time of a small one.
   With `table.write()?.with_durability(Durability::None)`, it does not wait for that:
   a crash may then lose the last commits, but never damages the database.

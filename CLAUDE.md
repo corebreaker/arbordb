@@ -373,6 +373,15 @@ Deferred to the end: the benchmark-comparison tool.
   A commit that changes a data table or `$inodes` must go through `DbInner::commit`,
   which bumps the generation and retires the caches (outside the lock);
   one that skips it leaves the caches serving the pre-commit state.
+- **A transaction keeps its database open for as long as it lives, and lets it go last.**
+  The engine closes a database once its last `Arc<DbInner>` is dropped. It waits for a live writer, but for no snapshot:
+  each read that one then asks of the engine fails (`DatabaseClosed`),
+  and the file keeps the room of every value removed since the snapshot began.
+  So a `ReadTxn` holds an `Arc<DbInner>` whatever the features, as a `WriteTxn` does, and declares it last,
+  since fields are dropped in the order of their declaration:
+  a new field that reads the snapshot, as a table that it opened does, goes before it.
+  `tests/outliving_transactions.rs` asks for no feature, and must ask for none:
+  a snapshot once held its database under `entry-timestamps` alone, which every test run of the CI but one turns on.
 - **A change to the users, the groups or the protection reaches what depends on it before it returns.**
   Each administration commits through `ArborDb::administer`, and the promotion through `change_password`,
   with `DbInner::commit_principals`, which retires the caches, as `DbInner::commit` does,

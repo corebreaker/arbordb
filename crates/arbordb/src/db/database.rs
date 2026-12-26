@@ -35,6 +35,11 @@ use std::{
 
 /// An ArborDb database: one file (or an in-memory store) holding any number of
 /// named [`Table`]s.
+///
+/// The database stays open for as long as a handle of it, an `ArborDb` or a [`Table`], or a transaction lives:
+/// a transaction may outlive every handle (see [`ReadTxn`](crate::txn::ReadTxn)).
+/// The last of them to be dropped closes it: the commits made with [`Durability::None`](crate::Durability::None)
+/// have all reached the disk by then, and the file, locked until then, may be opened again.
 #[derive(Clone)]
 pub struct ArborDb {
     /// The database-wide shared state, shared by every clone of this handle.
@@ -63,7 +68,7 @@ impl ArborDb {
     ///
     /// Unlike `open`, it never opens a file read-only: where the system refuses to let this process write the file,
     /// it fails, as it does on a file that holds no database, which it leaves as it is,
-    /// or on a database that another handle holds open.
+    /// or on a database that another handle, or a transaction, holds open.
     pub fn create(path: impl AsRef<Path>) -> AdbResult<Self> {
         Self::builder().create(path)
     }
