@@ -5,6 +5,9 @@
 //! It refuses a file that holds no database, which it leaves as it is,
 //! and a database that another handle holds open.
 
+mod common;
+use common::assert_already_open;
+
 use arbordb::{data::Scalar, AdbError, ArborDb, Value};
 
 use std::{assert_matches, fs, path::PathBuf};
@@ -84,8 +87,7 @@ fn create_refuses_a_database_that_another_handle_holds_open() {
     let db = ArborDb::create(&path).unwrap();
     store_note(&db, 1);
 
-    let refused = ArborDb::create(&path).err();
-    assert_matches!(refused, Some(AdbError::Engine(source)) if source.to_string().contains("Database already open"));
+    assert_already_open(ArborDb::create(&path));
 
     // The handle that holds it open still reads and writes it.
     store_note(&db, 2);

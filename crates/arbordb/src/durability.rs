@@ -13,8 +13,9 @@ use redb::Durability as EngineDurability;
 /// committed transaction never leaves a torn or corrupt state, and an aborted one
 /// leaves nothing. They differ only in whether a power loss may roll back the most
 /// recent commits. Within a running process a committed write is always visible to
-/// later reads whatever the level, and a clean shutdown flushes everything; the
-/// distinction matters only for surviving an actual crash.
+/// later reads whatever the level, and a clean shutdown flushes everything: the
+/// database [closes](crate::ArborDb) once the last of its handles and of its
+/// transactions is dropped. The distinction matters only for surviving an actual crash.
 ///
 /// Why this is worth exposing: a workload of many small commits is bottlenecked by
 /// the per-commit disk flush, not the storage data structure. Batching writes into

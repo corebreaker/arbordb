@@ -84,11 +84,9 @@ impl Table {
         ReadTxn::new(
             snapshot.txn,
             self.name.clone(),
+            Arc::clone(&self.inner),
             Arc::clone(&self.cache),
             snapshot.generation,
-            self.inner.root_depth(),
-            #[cfg(feature = "entry-timestamps")]
-            Arc::clone(&self.inner),
             #[cfg(feature = "permissions")]
             principal,
         )

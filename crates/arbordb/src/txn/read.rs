@@ -10,6 +10,7 @@ use crate::{
     cache::PathCache,
     codec::{ArchivedDir, Depth},
     data::{AData, ARef, AValue, Scalar},
+    db::DbInner,
     engine::{data_def, entry_split, fetch_entry_kind, get_entry_kind, EntryBlob, EntryBytes, INDEX_TABLE, META_TABLE},
     entry::{Entry, EntryKind},
     error::AdbResult,
@@ -39,7 +40,6 @@ use crate::{
 
 #[cfg(feature = "entry-timestamps")]
 use crate::{
-    db::DbInner,
     inode::{read_timestamps, NodeTimestamps, INODES_TABLE},
     time::timestamp_now,
 };
@@ -51,6 +51,11 @@ use std::{collections::HashMap, sync::Mutex};
 use std::collections::HashSet;
 
 /// A read transaction over one table — a consistent, concurrent snapshot.
+///
+/// It keeps its database open for as long as it lives, as a handle does:
+/// a function may hand out a snapshot of a database that it opened itself,
+/// and a thread read on once every [`ArborDb`](crate::ArborDb) and every [`Table`](crate::Table) of it is dropped.
+/// The file of the database stays locked meanwhile.
 ///
 /// Path resolution and hot reads of small a-nodes are amortized through the table's shared caches,
 /// tagged with the snapshot's `generation` so a stale entry reads as a miss;
@@ -67,17 +72,11 @@ pub struct ReadTxn {
     cache:      Arc<PathCache>,
     /// The generation captured at snapshot start, tagging cache lookups.
     generation: u64,
-    /// Where the root of each value stands, and so how deep a read goes into one (see [`Grab::root_depth`]).
-    root_depth: Depth,
     /// The data table, opened **lazily** on the first read that actually misses the
     /// caches and memoised for the snapshot's lifetime — so a fully cache-served read
     /// opens nothing, while a scan of N entities still opens it at most once. The
     /// inner `None` means the table has never been written.
     data_table: OnceLock<Option<ReadOnlyTable<u128, EntryBytes>>>,
-
-    /// Shared state, held for depositing this snapshot's buffered access times.
-    #[cfg(feature = "entry-timestamps")]
-    inner: Arc<DbInner>,
 
     /// Access times recorded by content reads in this snapshot, keyed by a-node.
     /// Deposited into the database-wide log on drop.
@@ -120,16 +119,24 @@ pub struct ReadTxn {
     /// [`data_table`](Self::data_table)) so a protected read opens it at most once.
     #[cfg(feature = "permissions")]
     inodes_table: OnceLock<Option<ReadOnlyTable<&'static [u8], &'static [u8]>>>,
+
+    /// The database-wide shared state, which keeps the database open for as long as this snapshot lives,
+    /// even once every handle of it is gone.
+    ///
+    /// It must stay the last field, since fields are dropped in the order of their declaration.
+    /// The engine closes the database once nothing holds this state any more:
+    /// what then still reads this snapshot, its transaction or a table that it opened,
+    /// would keep in the file the room of every value removed since the snapshot began.
+    inner: Arc<DbInner>,
 }
 
 impl ReadTxn {
     pub(crate) fn new(
         txn: ReadTransaction,
         table: Arc<str>,
+        inner: Arc<DbInner>,
         cache: Arc<PathCache>,
         generation: u64,
-        root_depth: Depth,
-        #[cfg(feature = "entry-timestamps")] inner: Arc<DbInner>,
         #[cfg(feature = "permissions")] principal: Arc<Principal>,
     ) -> AdbResult<Self> {
         Ok(Self {
@@ -137,12 +144,9 @@ impl ReadTxn {
             table,
             cache,
             generation,
-            root_depth,
             // Opened on first cache-missing access (see [`data`](Self::data)), so a
             // fully cache-served read never touches the engine's table registry.
             data_table: OnceLock::new(),
-            #[cfg(feature = "entry-timestamps")]
-            inner,
             #[cfg(feature = "entry-timestamps")]
             access_log: Mutex::new(HashMap::new()),
             #[cfg(feature = "permissions")]
@@ -155,6 +159,7 @@ impl ReadTxn {
             verified: Mutex::new(HashSet::new()),
             #[cfg(feature = "permissions")]
             inodes_table: OnceLock::new(),
+            inner,
         })
     }
 
@@ -709,7 +714,7 @@ impl Grab for ReadTxn {
     }
 
     fn root_depth(&self) -> Depth {
-        self.root_depth
+        self.inner.root_depth()
     }
 
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>> {
