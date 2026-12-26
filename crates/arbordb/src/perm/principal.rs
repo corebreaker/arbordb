@@ -82,13 +82,15 @@ impl Principal {
         }
     }
 
-    /// Requires a principal that may change the indexes of a table, which span the values of every owner:
+    /// Requires a principal that may manage the indexes of a table, which span the values of every owner:
     /// any principal of an unprotected database, the master user, or a member of the master group,
     /// as the administration of users and groups requires.
     /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) for any other user, and for the guest,
-    /// which [`require_writer`](Self::require_writer) refuses before.
+    /// which [`require_writer`](Self::require_writer) refuses before any call that may write.
     /// A [`Table`](crate::Table) makes this check where a call would register or drop an index, and only there,
     /// so that any user may make a call that changes no index, such as the creation of an index registered already.
+    /// It makes it before it checks or repairs an index, whatever it would find:
+    /// the report names entities of every owner.
     pub(crate) fn require_index_manager(&self) -> AdbResult<()> {
         match self {
             Self::Unrestricted => Ok(()),

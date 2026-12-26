@@ -407,6 +407,14 @@ fn a_value_whose_indexed_column_is_corrupted_stays_until_its_index_is_deleted() 
     assert_corrupt("store", within(&table, |w| w.store_value("v", &nested(1))));
     assert_corrupt("rm", within(&table, |w| w.rm("v").map(drop)));
 
+    // A check cannot tell either, but names the value, among all those that its index covers.
+    for (call, answer) in [
+        ("check_index", table.check_index("by_x")),
+        ("repair_index", table.repair_index("by_x")),
+    ] {
+        assert_matches!(answer, Err(AdbError::Corrupt(reason)) if reason.starts_with("'v': "), "{call}");
+    }
+
     assert!(table.delete_index("by_x").unwrap());
     within(&table, |w| w.rm("v").map(drop)).unwrap();
     assert!(!table.read().unwrap().exists("v").unwrap());
@@ -710,6 +718,46 @@ fn index(pattern: &str, unique: bool) -> IndexDef {
     IndexDef::new(String::from("by_x"), String::from(pattern), vec![x], unique)
 }
 
+/// What makes no tree of the directory `a`, of `a/b`, and of the file `a/b/f`, from their keys: the entries to put.
+type Tangle = fn(u128, u128, u128) -> Vec<(u128, Vec<u8>)>;
+
+/// Each way for directories to make no tree, beside its name.
+const TANGLES: [(&str, Tangle); 4] = [
+    ("a directory in itself", |a, _, _| vec![(a, directory(&[("b", a)]))]),
+    ("a directory in the one that it holds", |a, b, _| {
+        vec![(b, directory(&[("f", a)]))]
+    }),
+    ("the root in a directory", |_, b, _| {
+        vec![(b, directory(&[("f", ROOT)]))]
+    }),
+    // Ten directories, each of which holds the next one ten times over: ten billion files.
+    ("a directory that ten names lead to", |_, b, f| {
+        let names = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+        let ten_times = |akey| directory(&names.map(|name| (name, akey)));
+
+        let mut entries = vec![(b, ten_times(1))];
+        entries.extend((1..10).map(|n| (n, ten_times(n + 1))));
+        entries.push((10, ten_times(f)));
+
+        entries
+    }),
+];
+
+impl Stored {
+    /// Puts the entries that `tangle` makes of `a/b/f`, which the table `t` holds.
+    fn tangle(&self, tangle: Tangle) {
+        let entries = self.entries();
+        let a = first_child(&entries[&ROOT]);
+        let b = first_child(&entries[&a]);
+        let f = first_child(&entries[&b]);
+
+        self.put(tangle(a, b, f));
+    }
+}
+
+/// A pattern that goes down the whole of the directory `a`, whichever of the [`TANGLES`] is made of it.
+const WHOLE_OF_A: &str = "a/*/*/*/*/*/*/*/*/*/*/*/*";
+
 #[test]
 fn directories_that_make_no_tree_are_corrupt() {
     // What goes down the whole of the directory `a`.
@@ -721,41 +769,13 @@ fn directories_that_make_no_tree_are_corrupt() {
             within(table, |w| w.store_value("a", &Value::new_empty_list()))
         }),
         ("create_index", |table| {
-            table.create_index(&index("a/*/*/*/*/*/*/*/*/*/*/*/*", false)).map(drop)
+            table.create_index(&index(WHOLE_OF_A, false)).map(drop)
         }),
     ];
 
-    // The keys of `a`, of `a/b`, and of the file `a/b/f`, and the entries that make no tree of them.
-    type Alter = fn(u128, u128, u128) -> Vec<(u128, Vec<u8>)>;
-
-    let shapes: [(&str, Alter); 4] = [
-        ("a directory in itself", |a, _, _| vec![(a, directory(&[("b", a)]))]),
-        ("a directory in the one that it holds", |a, b, _| {
-            vec![(b, directory(&[("f", a)]))]
-        }),
-        ("the root in a directory", |_, b, _| {
-            vec![(b, directory(&[("f", ROOT)]))]
-        }),
-        // Ten directories, each of which holds the next one ten times over: ten billion files.
-        ("a directory that ten names lead to", |_, b, f| {
-            let names = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
-            let ten_times = |akey| directory(&names.map(|name| (name, akey)));
-
-            let mut entries = vec![(b, ten_times(1))];
-            entries.extend((1..10).map(|n| (n, ten_times(n + 1))));
-            entries.push((10, ten_times(f)));
-
-            entries
-        }),
-    ];
-
-    for (what, alter) in shapes {
+    for (what, tangle) in TANGLES {
         let stored = Stored::holding(&["a/b/f", "v"]);
-        let entries = stored.entries();
-        let a = first_child(&entries[&ROOT]);
-        let b = first_child(&entries[&a]);
-        let f = first_child(&entries[&b]);
-        stored.put(alter(a, b, f));
+        stored.tangle(tangle);
 
         let altered = stored.entries();
         let table = stored.table();
@@ -768,6 +788,22 @@ fn directories_that_make_no_tree_are_corrupt() {
 
         drop(table);
         assert_eq!(stored.entries(), altered, "{what}");
+    }
+}
+
+#[test]
+fn the_check_of_an_index_over_directories_that_make_no_tree_is_corrupt() {
+    for (what, tangle) in TANGLES {
+        let stored = Stored::new(|db| {
+            let table = db.open_table("t").unwrap();
+            table.create_index(&index(WHOLE_OF_A, false)).unwrap();
+            within(&table, |w| w.store_value("a/b/f", &nested(1))).unwrap();
+        });
+        stored.tangle(tangle);
+
+        let table = stored.table();
+        assert_corrupt(what, table.check_index("by_x"));
+        assert_corrupt(what, table.repair_index("by_x"));
     }
 }
 

@@ -340,6 +340,7 @@ fn a_handle_loses_each_group_its_user_leaves() {
 
         alice.add_user("eve", "e", false).unwrap();
         table.create_index(&by_email()).unwrap();
+        assert!(table.check_index("by_email").unwrap().is_sound());
 
         master.remove_user_from_group("alice", "master").unwrap();
         master.remove_user_from_group("alice", "staff").unwrap();
@@ -357,6 +358,8 @@ fn a_handle_loses_each_group_its_user_leaves() {
         assert!(refused(alice.add_user("mallory", "x", false), ADMINS_ONLY));
         assert!(refused(clone.remove_user("eve"), ADMINS_ONLY));
         assert!(refused(table.delete_index("by_email"), MANAGERS_ONLY));
+        assert!(refused(table.check_index("by_email"), MANAGERS_ONLY));
+        assert!(refused(table.repair_index("by_email"), MANAGERS_ONLY));
         assert!(denied(alice.list_users()));
 
         assert_eq!(master.list_users().unwrap(), vec!["alice", "eve", "guest", "master"]);
@@ -454,6 +457,8 @@ fn a_handle_of_a_removed_user_is_refused_every_call() {
         assert!(refused(alice.open_table("t").unwrap().write(), REMOVED));
         assert!(refused(table.create_index(&by_email()), REMOVED));
         assert!(refused(table.delete_index("by_email"), REMOVED));
+        assert!(refused(table.check_indexes(), REMOVED));
+        assert!(refused(table.repair_index("by_email"), REMOVED));
         assert!(refused(alice.add_user("mallory", "x", false), REMOVED));
         assert!(refused(alice.list_groups(), REMOVED));
         assert!(refused(alice.flush_access_times(), REMOVED));
@@ -523,6 +528,8 @@ fn a_handle_kept_across_the_promotion_acts_as_the_guest() {
 
             assert!(refused(table.write(), GUEST_READ_ONLY));
             assert!(refused(table.create_index(&by_email()), GUEST_READ_ONLY));
+            assert!(refused(table.check_indexes(), MANAGERS_ONLY));
+            assert!(refused(table.repair_index("by_email"), GUEST_READ_ONLY));
         }
 
         assert!(refused(old.flush_access_times(), GUEST_READ_ONLY));

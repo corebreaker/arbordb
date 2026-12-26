@@ -69,6 +69,69 @@
 //! A unique index whose pattern spans entities that a user may write, and entities that it may not read,
 //! thus tells that user, one write at a time, which values the latter hold:
 //! register a unique index only where every user that may write an entity of its pattern may read all of them.
+//!
+//! # Check and repair
+//!
+//! Each mutation keeps the indexes of its table in step with the data, but ArborDb 1.0 could leave them out of step:
+//! a write that a unique index refused stayed in its transaction with no entry, for a commit to persist,
+//! a directory that `mkdir` created had none, the next write of either could take the entry of another entity out,
+//! and the values of a removed user left theirs behind.
+//! This release does no such damage, but leaves in place the one that it finds.
+//!
+//! [`Table::check_index`](crate::Table::check_index) finds it out,
+//! and [`Table::check_indexes`](crate::Table::check_indexes) does so for every index of a table.
+//! Once upgraded, run it on each database that ArborDb 1.0 wrote, and wherever a query misses a value,
+//! or a unique index refuses a key that no value seems to hold.
+//! It compares the entries of an index with those that the data implies, one for each entity that its pattern selects,
+//! and reports three kinds of findings ([`IndexReport`]):
+//!
+//! - An entity with no entry ([`missing`](IndexReport::missing)): queries on the index miss it, and a unique index may
+//!   let another entity take its key.
+//! - An entry that no entity implies ([`stale`](IndexReport::stale)): its entity is gone, or holds other values now.
+//!   Queries find such an entity where it no longer belongs, and a unique index refuses the key to every other one.
+//! - A key that several entities hold under a unique index ([`shared`](IndexReport::shared)): the data breaks the rule
+//!   of the index, which leads to one of them at most.
+//!
+//! [`Table::repair_index`](crate::Table::repair_index) brings the index in step with the data, in one transaction:
+//! it gives each entity its entry, and takes out the stale ones.
+//! It cannot tell which entity should keep a key that several hold:
+//! it refuses such an index, and changes nothing ([`SharedKeys`](crate::AdbError::SharedKeys)).
+//! Change these entities, or remove them, until one alone holds each key, then repair the index.
+//!
+//! ```
+//! use arbordb::{AdbError, Table};
+//!
+//! /// Repairs every index of `table`, but those with a key that several entities hold.
+//! fn repair(table: &Table) -> arbordb::AdbResult<()> {
+//!     for found in table.check_indexes()? {
+//!         if found.is_sound() {
+//!             continue;
+//!         }
+//!
+//!         match table.repair_index(found.index()) {
+//!             Err(AdbError::SharedKeys {
+//!                 report,
+//!             }) => {
+//!                 for key in report.shared() {
+//!                     eprintln!("{}: {:?} hold one key", report.index(), key.entities());
+//!                 }
+//!             }
+//!             repaired => drop(repaired?),
+//!         }
+//!     }
+//!
+//!     Ok(())
+//! }
+//! # let db = arbordb::ArborDb::create_in_memory().unwrap();
+//! # repair(&db.open_table("users").unwrap()).unwrap();
+//! ```
+//!
+//! ArborDb 1.0 wrote the entry of a unique index over a `Null` in a form of its own, which is no damage:
+//! the check reports none, and the index serves it as any other until its entity is next written.
+//! A repair writes it in the form of this release, for which the database then requires `unique-nulls-distinct`.
+//!
+//! Under `permissions`, only the master user and the members of the master group check or repair an index,
+//! as they alone register and drop one: a report names entities whatever their owners, and their rights.
 
 mod definitions;
 mod id;
@@ -79,6 +142,7 @@ mod ordered;
 mod pattern;
 mod physical;
 
+pub(crate) mod check;
 pub(crate) mod maintenance;
 pub(crate) mod registry;
 pub(crate) mod requirement;
@@ -87,6 +151,7 @@ pub(crate) mod scan;
 pub(crate) use self::{id::IndexId, indexed::declared_indexes, journal::IndexJournal, pattern::Pattern};
 
 pub use self::{
+    check::{IndexReport, SharedKey, StaleEntry},
     definitions::{Direction, IndexColumn, IndexDef, Nulls},
     indexed::AIndexed,
 };

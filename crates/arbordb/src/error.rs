@@ -1,6 +1,10 @@
 //! Error and result types for the public API.
 
-use crate::path::{APath, VPath};
+use crate::{
+    index::{IndexReport, SharedKey},
+    path::{APath, VPath},
+};
+
 use std::error::Error;
 
 /// Result type used throughout the public API.
@@ -132,7 +136,18 @@ pub enum AdbError {
         index: String,
     },
 
-    /// A query referenced an index that is not registered on the table.
+    /// [`Table::repair_index`](crate::Table::repair_index) refused a unique index, and changed nothing:
+    /// several entities hold one of its keys, which it can give to one of them alone.
+    ///
+    /// The report names the entities that hold each such key ([`IndexReport::shared`]), beside every other finding.
+    /// Change these entities, or remove them, until one alone holds each key, then repair the index again.
+    #[error("unique index '{}' cannot be repaired{}", .report.index(), holders_of_one_key(.report))]
+    SharedKeys {
+        /// What the check of the index found.
+        report: Box<IndexReport>,
+    },
+
+    /// A call named an index that is not registered on the table: a query, a check or a repair.
     #[error("index not found: {index}")]
     IndexNotFound {
         /// The index name that was requested.
@@ -232,6 +247,16 @@ fn tag_and_expecting(tag: Option<&str>, expecting: Option<&str>) -> String {
     tag + &expecting
 }
 
+/// What the message of [`AdbError::SharedKeys`] ends with: two of the entities that hold one key of the index,
+/// where its report, of any length, names them all.
+fn holders_of_one_key(report: &IndexReport) -> String {
+    match report.shared().first().map(SharedKey::entities) {
+        Some([one, other, ..]) => format!(": '{one}' and '{other}' hold the same key"),
+        // The report of an index with no such key, which only an application puts in this error.
+        _ => String::new(),
+    }
+}
+
 #[cfg(feature = "serde")]
 impl serde::ser::Error for AdbError {
     fn custom<T: std::fmt::Display>(msg: T) -> Self {
@@ -249,6 +274,10 @@ impl serde::de::Error for AdbError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        index::{IndexColumn, IndexDef},
+        ArborDb,
+    };
 
     use std::assert_matches;
 
@@ -258,6 +287,25 @@ mod tests {
 
         assert_matches!(err, AdbError::Engine(_));
         assert!(err.to_string().contains("storage engine error"));
+    }
+
+    #[test]
+    fn a_refused_repair_names_no_entity_where_its_report_tells_of_no_shared_key() {
+        let columns = vec![IndexColumn::asc(VPath::root().child_name("age"))];
+        let by_age = IndexDef::new(String::from("by_age"), String::from("*"), columns, true);
+
+        let table = ArborDb::create_in_memory().unwrap().open_table("t").unwrap();
+        table.create_index(&by_age).unwrap();
+
+        // Only an application puts the report of such an index in this error.
+        let report = Box::new(table.check_index("by_age").unwrap());
+        assert_eq!(
+            AdbError::SharedKeys {
+                report,
+            }
+            .to_string(),
+            "unique index 'by_age' cannot be repaired"
+        );
     }
 
     #[test]

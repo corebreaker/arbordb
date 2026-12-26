@@ -22,10 +22,10 @@ use super::{
     IndexId,
     IndexJournal,
     definitions::{IndexColumn, IndexDef},
-    key,
     pattern::Pattern,
     physical::{IndexTable, PhysicalEntry},
     registry::IndexEntry,
+    scan,
 };
 use crate::{
     codec::{ArchivedValue, Depth},
@@ -102,24 +102,10 @@ where
 }
 
 /// Removes every physical entry belonging to `entry`, across all indexed entities.
-/// Call when an index is dropped. Its entries occupy one contiguous key block (the
-/// same leading id), so a single forward range scan from that id's lower bound,
-/// stopping at the first differing id, covers exactly this index (ids are never
-/// reused, so no other index shares one).
+/// Call when an index is dropped.
 pub(crate) fn delete_all(index: &mut IndexTable<'_>, entry: &IndexEntry) -> AdbResult<()> {
-    let prefix = key::id_prefix(entry.id());
-
     let mut keys = Vec::new();
-    for item in index.range(prefix.as_slice()..)? {
-        let (k, _) = item?;
-        let bytes = k.value();
-
-        if !bytes.starts_with(&prefix) {
-            break;
-        }
-
-        keys.push(bytes.to_vec());
-    }
+    scan::each_row(index, entry.id(), |k, _| keys.push(k.to_vec()))?;
 
     for k in keys {
         index.remove(k.as_slice())?;
@@ -143,7 +129,7 @@ where
 
 /// The physical entry index `id`, defined by `def`, holds for `entity`, from the
 /// entity's current column values.
-fn physical_entry<R>(data: &R, id: IndexId, def: &IndexDef, entity: AKey) -> AdbResult<PhysicalEntry>
+pub(super) fn physical_entry<R>(data: &R, id: IndexId, def: &IndexDef, entity: AKey) -> AdbResult<PhysicalEntry>
 where
     R: ReadableTable<u128, EntryBytes>, {
     let values = def
@@ -195,7 +181,7 @@ mod tests {
     use crate::codec::{encode, encode_dir};
     use crate::engine::{data_def, dir_entry, file_entry, INDEX_TABLE, META_TABLE};
     use crate::error::AdbError;
-    use crate::index::{registry, scan, IndexColumn, IndexDef};
+    use crate::index::{registry, IndexColumn, IndexDef};
     use crate::path::VPath;
     use crate::value::Value;
 
@@ -218,13 +204,10 @@ mod tests {
 
     /// Counts the physical entries of index `id`.
     fn count(index: &IndexTable<'_>, id: IndexId) -> usize {
-        let prefix = key::id_prefix(id);
-        index
-            .range(prefix.as_slice()..)
-            .unwrap()
-            .map(|item| item.unwrap().0.value().to_vec())
-            .take_while(|k| k.starts_with(&prefix))
-            .count()
+        let mut count = 0;
+        scan::each_row(index, id, |_, _| count += 1).unwrap();
+
+        count
     }
 
     #[test]

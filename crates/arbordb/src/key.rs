@@ -71,6 +71,11 @@ impl AKey {
         *self.0.as_bytes()
     }
 
+    /// The raw 16-byte representation, borrowed (see [`into_bytes`](Self::into_bytes)).
+    pub(crate) fn as_bytes(&self) -> &[u8; 16] {
+        self.0.as_bytes()
+    }
+
     /// Rebuilds a key from its raw 16-byte representation.
     pub fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(Uuid::from_bytes(bytes))

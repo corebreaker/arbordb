@@ -10,7 +10,10 @@
 //! collides, while its value still carries the entity (see the `physical` module).
 
 use super::IndexId;
-use crate::AKey;
+use crate::{error::AdbResult, AKey};
+
+/// The byte length of the entity key that ends a tie-broken index key.
+pub(crate) const ENTITY_LEN: usize = 16;
 
 /// The 4-byte big-endian prefix shared by every entry of index `id`.
 pub(crate) fn id_prefix(id: IndexId) -> [u8; 4] {
@@ -21,7 +24,7 @@ pub(crate) fn id_prefix(id: IndexId) -> [u8; 4] {
 /// tie-breaker when given — for every entry but one a unique index compares on its
 /// columns alone (see the `physical` module).
 pub(crate) fn entry_key(id: IndexId, cols: &[u8], entity: Option<AKey>) -> Vec<u8> {
-    let mut key = Vec::with_capacity(4 + cols.len() + if entity.is_some() { 16 } else { 0 });
+    let mut key = Vec::with_capacity(4 + cols.len() + if entity.is_some() { ENTITY_LEN } else { 0 });
     key.extend_from_slice(&id_prefix(id));
     key.extend_from_slice(cols);
 
@@ -30,4 +33,18 @@ pub(crate) fn entry_key(id: IndexId, cols: &[u8], entity: Option<AKey>) -> Vec<u
     }
 
     key
+}
+
+/// The entity that the row at `key`, which holds `value`, leads to: the value is its key in a `unique` index,
+/// even where the tuple holds a `Null`, and so also ends the key of the row with the entity.
+/// In any other index, the entity ends the key of the row.
+/// It fails with [`BadKey`](crate::AdbError::BadKey) on a row that holds no such key.
+pub(crate) fn entity_of(key: &[u8], value: &[u8], unique: bool) -> AdbResult<AKey> {
+    let entity = if unique {
+        value
+    } else {
+        &key[key.len().saturating_sub(ENTITY_LEN)..]
+    };
+
+    AKey::try_from_bytes(entity)
 }
