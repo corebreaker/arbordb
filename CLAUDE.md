@@ -87,6 +87,7 @@ Rules rustfmt alone does not enforce:
 
 - **Field alignment:** in struct/enum definitions, struct-variant literals, and constructor calls with ≥ 2 named fields,
   pad names so types/values form a column (`path:     VPath`, `expected: &'static str`).
+  A literal that holds a shorthand field (`depth,`) stays unaligned: the formatter takes the padding out.
 - **Statement groups:** separate logical groups with a blank line — after a guard/early-return,
   before a trailing `Ok(…)` or a final expression inside a long match arm,
   between a "header" block and a following loop.
