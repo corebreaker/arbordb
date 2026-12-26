@@ -42,7 +42,8 @@ rather than shredding every scalar into its own keyed node.
   a `VPath` (names plus list indices) navigates *inside* a value down to a scalar leaf.
 - **Typed access.** Implement `AData` by hand, or `#[derive(AData)]` with Serde-style `#[arbor(...)]` attributes
   (rename, skip, default, custom (de)serialization, `from`/`into`/`try_from`, enum representations, generics, flatten).
-- **Secondary indexes.** Named, composite, per-column ASC/DESC, optionally unique, scoped to a path pattern (`users/*`).
+- **Secondary indexes.** Named, composite, per-column ASC/DESC, optionally unique, over fields at any depth,
+  scoped to a path pattern (`users/*`).
   The key encoding is order-preserving, so prefix queries are correct; write-time maintenance keeps them in sync,
   and a check tells one that is not, for a repair to bring it back.
 - **Rooted views.** A view that makes every path relative to a fixed root, and scopes index queries to that subtree.
@@ -431,12 +432,40 @@ The derive checks neither a field that a function of its own stores (`with`, `st
 nor a type whose `AData` impl is written by hand.
 To index a field by the variant of an enum, store the enum as a string, with `into` and `try_from`,
 or the field, with `with`.
-An `IndexDef` built by hand can still index a field of a flattened struct, at the name at which it is stored,
+An `IndexDef` built by hand can index any vnode, at its path in the value (`IndexColumn::asc`),
 and gives a column its aliases with `IndexColumn::with_alias`.
 The registry records the path of each column, and each of its aliases, as its text:
 a table refuses to create an index whose column reads a name that this text cannot carry (`AdbError::InvalidPath`),
 an empty one, or one with a `/`, a `[` or a `]`, which `VPath::child_name` takes as it comes,
 or the name `.` or `..`, which the path of the entry of a map at such a key holds.
+
+A column may also name a field of the struct that a field holds, at any depth, each by its identifier:
+
+```rust
+#[derive(AData)]
+struct Order {
+    id:  String,
+    qty: f64,
+}
+
+#[derive(AData)]
+#[arbor(index(name = "by_order", columns(order.id), unique))]
+#[arbor(index(name = "by_symbol", columns(symbol, order.qty desc)))]
+struct Trade {
+    order:  Order,
+    symbol: String,
+}
+```
+
+Such a column reads the vnode that the accessor of the type reaches through the same fields (`trade.order().id()`).
+It reads each field on the way as `load` does, at its name, else at the first of its aliases present,
+and goes through a flattened one, whose fields it finds in the object of the type.
+It reads `Null` where the value misses one of them, or holds `None` there.
+Each field on the way holds a derived struct, an `Option` of one, or a type stored as one (`into`),
+though only one such type in a column: the derive knows the fields of no other type.
+So a column that goes through a scalar, a list, a map, an enum, a type whose `AData` impl is written by hand,
+or a field that a function of its own stores, fails to compile,
+and so does one that names no field that the struct there stores.
 
 An index has one column at least: an `index(...)` whose `columns()` names none fails to compile,
 and a table refuses to create an index whose `IndexDef`, built by hand, has none (`AdbError::SchemaMismatch`),

@@ -277,21 +277,28 @@ succeeds for any user, so that an application may create its indexes at each sta
 A unique index still judges every entity of its pattern, whoever may read it:
 where its pattern spans what a user may write and what it may not read,
 its `UniqueViolation` tells that user which values are taken, as the README and the `index` module docs warn.
-A column of a derived index names a field that the struct stores at its name:
-the derive refuses one that `skip` or `skip_store` never stores, or a flattened one,
+A column of a derived index names a field that the struct stores at its name,
+or, through the fields that lead to it, one of a struct further down (`order.id`):
+the derive refuses one that `skip` or `skip_store` never stores, and one that ends on a flattened field,
 since the index would hold every entity under `Null`.
-It refuses as well one whose type is never stored as a scalar other than `Null`, which the index would read as `Null`:
-each `AData` type tells whether its `store` may write one (`AData::SCALAR`, hidden, `true` by default):
-not a list, a map, a derived struct, nor a derived enum but an untagged one whose newtype variant may;
-an `Option` and a type stored as another one take that of the type they store.
-The latter takes it through `AData::SCALAR_OR_DELEGATED` (hidden), which looks into no type stored as another one:
-the type it is stored as may hold it in turn, bare in an untagged enum,
+It refuses as well one whose type is never stored as a scalar other than `Null`, which the index would read as `Null`.
+It asks each `AData` type how its `store` writes a value (`AData::STORED`, hidden, a `data::Stored`):
+a derived struct tells its fields, and their names, so that a column goes through no other type;
+a list, a map and a derived enum, but an untagged one whose newtype variant may be a scalar, tell `Container`,
+as a new container type must, or a column on it would compile, and read `Null` alone;
+a scalar, and a type written by hand, tell nothing (`Any`, the default), and may so end a column.
+An `Option` and a type stored as another one tell what the type they store does.
+The latter takes it through `AData::STORED_OR_DELEGATED` (hidden), which looks into no type stored as another one:
+the type it is stored as may hold it in turn, bare in an untagged enum, or in a field of a struct,
 and two constants that read each other fail to compile (E0391).
+So a column goes through one such type at most.
 Each column is checked in a constant of its own: a free one for a type that is not generic,
 an inline one in `index_defs` for a generic one, evaluated once its parameters are known (`cargo build`);
-a field that `with` or `store_with` stores is not checked, since its function may store anything.
-It reads the field there, else at the first of the aliases present from which the field loads, as `load` does:
-the column carries those aliases (`IndexColumn::with_alias`), and the registry records them,
+a field that `with` or `store_with` stores tells nothing, since its function may store anything.
+It reads the field there, else at the first of the aliases present from which the field loads, as `load` does,
+and so each field on the way (`Stored::paths`): with an alias `purchase` on `order`,
+it reads `order/id`, `order`, then `purchase/id`, since a `load` that finds a vnode at `order` looks at no other name.
+It carries these paths as aliases (`IndexColumn::of_field`), and the registry records them,
 which makes the database require `index-column-aliases`, a feature ArborDb 1.0.0 lacks.
 It never reads the field's `default`, which `load` falls back to where the value misses the field:
 a value stored before the field existed, or whose field `skip_store_if` left out, is indexed under `Null`,
@@ -622,7 +629,7 @@ Deferred to the end: the benchmark-comparison tool.
   A type with one part that must be there does not: that part fails already, and the look would cost for nothing.
   A part may be missing by its attributes: one with a `default`, one never loaded,
   and one that a function of the user's own loads;
-  or by its type (`AData::MAY_BE_MISSING`, hidden, with a twin for a type stored as another one, as `SCALAR` has):
+  or by its type (`AData::MAY_BE_MISSING`, hidden, with a twin for a type stored as another one, as `STORED` has):
   an `Option`, or a type written by hand.
   Where nothing stands, each part takes its own default: a later version may add a field of such a type to another one.
   A `None` is a leaf: a field that is no longer an `Option` refuses the one stored there.
@@ -762,7 +769,7 @@ Deferred to the end: the benchmark-comparison tool.
   (`from = "v1::Config"`, on a deprecated `Config`), which nothing reports: `derived_everywhere` tells the type
   by its name alone, which a derive cannot resolve.
 - **A release of `arbordb` takes the derive made for it, and no other.**
-  The code of the derive names hidden items of `arbordb` (`AData::SCALAR`, `FieldNames`, `NodeEncoder`),
+  The code of the derive names hidden items of `arbordb` (`AData::STORED`, `FieldNames`, `NodeEncoder`),
   which change from one release to the next, with no change of the public API:
   with the derive of another release, a project fails to compile, on code that its author never wrote,
   or compiles, and fails when it runs: under the derive 1.0, whose code never calls `NodeEncoder::begin`,

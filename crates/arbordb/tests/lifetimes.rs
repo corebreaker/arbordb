@@ -225,9 +225,10 @@ fn an_enum_borrows_what_it_stores() {
     edit::<Note>(&table, |note| assert_eq!(note.variant().unwrap(), "Titled"));
 }
 
-/// A report that flattens a document, both of one lifetime, with an index on a field that borrows.
+/// A report that flattens a document, both of one lifetime, with an index on a field that borrows, in each of them.
 #[derive(AData, Debug, PartialEq)]
 #[arbor(index(name = "by_author", columns(author)))]
+#[arbor(index(name = "by_title", columns(doc.title)))]
 struct Report<'a> {
     author: Text<'a>,
     #[arbor(flatten)]
@@ -250,13 +251,11 @@ fn a_struct_with_a_lifetime_is_flattened_and_indexed() {
     assert_eq!(view::<Report>(&table).doc().title().get().unwrap(), "notes");
 
     let r = table.read().unwrap();
-    let by = |author: &str| {
-        r.find::<Report>("by_author", &[String::from(author).to_scalar()])
-            .unwrap()
-    };
+    let by = |index: &str, value: &str| r.find::<Report>(index, &[String::from(value).to_scalar()]).unwrap();
 
-    assert_eq!(by("ann"), [report]);
-    assert_eq!(by("bob"), []);
+    assert_eq!(by("by_author", "ann"), [report]);
+    assert_eq!(by("by_author", "bob"), []);
+    assert_eq!(by("by_title", "notes"), by("by_author", "ann"));
 }
 
 /// A document whose lifetime has the name that the lifetime of an accessor usually has.

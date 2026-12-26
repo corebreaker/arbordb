@@ -12,8 +12,3 @@ pub(crate) fn child_name(parent: &TokenStream, name: impl ToTokens) -> TokenStre
 pub(crate) fn child_index(parent: &TokenStream, index: u64) -> TokenStream {
     quote! { ::arbordb::path::VPath::child_index(#parent, #index) }
 }
-
-/// The path of the child `name` of the root of a value, an expression of type `VPath`.
-pub(crate) fn child_of_root(name: impl ToTokens) -> TokenStream {
-    child_name(&quote! { &::arbordb::path::VPath::root() }, name)
-}

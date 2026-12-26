@@ -162,7 +162,7 @@ mod items {
     struct value;
 
     #[derive(AData, Debug, PartialEq)]
-    #[arbor(index(name = "by_id", columns(id)))]
+    #[arbor(index(name = "by_id", columns(id, place.x)))]
     pub struct Record {
         #[arbor(alias = "key", default)]
         pub id:    i64,
@@ -369,6 +369,7 @@ mod primitives {
     }
 
     #[derive(AData, Debug, PartialEq)]
+    #[arbor(index(name = "by_text", columns(text.id)))]
     pub struct u32 {
         pub text: str,
         pub sure: bool,
@@ -398,6 +399,7 @@ fn a_type_or_a_parameter_has_the_name_of_a_primitive_type() {
 
     assert_eq!(view::<primitives::u32>(&table).text().id().get().unwrap(), 1);
     assert_eq!(indexes::<primitives::str>(), ["by_id"]);
+    assert_eq!(indexes::<primitives::u32>(), ["by_text"]);
     table_of(&primitives::bool::Yes);
     table_of(&Both {
         first:  1_i64,
@@ -412,7 +414,7 @@ mod bare {
     use ::std::{cmp::PartialEq, fmt::Debug, string::String, vec::Vec};
 
     #[derive(AData, Debug, PartialEq)]
-    #[arbor(index(name = "by_id", columns(id)))]
+    #[arbor(index(name = "by_id", columns(id, place.name)))]
     pub struct Record {
         #[arbor(alias = "key", default)]
         pub id:    i64,
@@ -494,7 +496,7 @@ mod methods {
     impl<T> Overloaded for T {}
 
     #[derive(AData, Debug, PartialEq)]
-    #[arbor(index(name = "by_id", columns(id), unique(nulls-not-distinct)))]
+    #[arbor(index(name = "by_id", columns(id, place.x), unique(nulls-not-distinct)))]
     pub struct Record {
         #[arbor(alias = "key")]
         pub id:    i64,

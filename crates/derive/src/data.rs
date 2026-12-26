@@ -10,14 +10,16 @@ use crate::{
     loading,
     missing::{self, container_checked, may_all_be_missing, may_not_end},
     place::on_type,
+    stored,
 };
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::Ident;
 
 /// Generates `impl AData for Struct`, storing/loading one child vnode per field.
-/// The struct is stored as an object, whatever its fields: never as a scalar (`SCALAR`),
-/// so that the derive of an index refuses a column on a field that holds one (`index::indexed_impl`).
+/// The struct is stored as an object, whatever its fields, and tells which it stores (`stored`):
+/// so the derive of an index refuses a column on a field that holds one, which it would never read as a scalar,
+/// but lets it go through that field, to one of those of the struct (`index::indexed_impl`).
 /// Its flattened fields alone are loaded from its own vnode, by types that may lead back to it (`loading`).
 /// Where each of its fields may be missing, its `load` looks at that vnode first, which must be an object,
 /// and it fails below the depth that a value reaches, rather than go down without end where nothing stands (`missing`).
@@ -116,6 +118,7 @@ pub(crate) fn a_data_impl(
         .then(|| loading::noted_or_failed(&loading::own_constant()));
     let comes_back = comes_back.unwrap_or_else(|| quote! { false });
 
+    let stored = stored::of_struct(fields);
     let parts = || fields.iter().map(Field::part);
     let may_not_end = may_not_end(parts());
     let missing = missing::constants(|constant| may_all_be_missing(parts(), constant), may_not_end.as_ref());
@@ -138,7 +141,7 @@ pub(crate) fn a_data_impl(
             type Ref<'__t> = #ref_name #accessor_ty;
             type Mut<'__t> = #mut_name #accessor_ty;
 
-            const SCALAR: ::core::primitive::bool = false;
+            #stored
             const COMES_BACK: ::core::primitive::bool = #comes_back;
             #missing
 

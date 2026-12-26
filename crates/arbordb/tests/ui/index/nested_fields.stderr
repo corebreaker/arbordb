@@ -1,0 +1,107 @@
+error[E0080]: evaluation panicked: index column `symbol.len` goes through `symbol`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`)
+   --> tests/ui/index/nested_fields.rs:140:43
+    |
+140 | #[arbor(index(name = "by_scalar", columns(symbol.len)))]
+    |                                           ^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `legs.id` goes through `legs`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`)
+   --> tests/ui/index/nested_fields.rs:141:41
+    |
+141 | #[arbor(index(name = "by_list", columns(legs.id)))]
+    |                                         ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `named.id` goes through `named`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`)
+   --> tests/ui/index/nested_fields.rs:142:40
+    |
+142 | #[arbor(index(name = "by_map", columns(named.id)))]
+    |                                        ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `side.limit` goes through `side`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`)
+   --> tests/ui/index/nested_fields.rs:143:41
+    |
+143 | #[arbor(index(name = "by_enum", columns(side.limit)))]
+    |                                         ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `spot.city` goes through `spot`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`)
+   --> tests/ui/index/nested_fields.rs:144:45
+    |
+144 | #[arbor(index(name = "by_untagged", columns(spot.city)))]
+    |                                             ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `units.count` goes through `units`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`)
+   --> tests/ui/index/nested_fields.rs:145:41
+    |
+145 | #[arbor(index(name = "by_hand", columns(units.count)))]
+    |                                         ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `stamp.at` goes through `stamp`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`)
+   --> tests/ui/index/nested_fields.rs:146:54
+    |
+146 | #[arbor(index(name = "by_flattened_by_hand", columns(stamp.at)))]
+    |                                                      ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `order.shop.city` goes through `order.shop`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`)
+   --> tests/ui/index/nested_fields.rs:147:51
+    |
+147 | #[arbor(index(name = "by_function", columns(order.shop.city)))]
+    |                                                   ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `order.idd`: the struct that `order` holds stores no field `idd`
+   --> tests/ui/index/nested_fields.rs:163:55
+    |
+163 | #[arbor(index(name = "by_slip", columns(symbol, order.idd desc)))]
+    |                                                       ^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `order.place.town`: the struct that `order.place` holds stores no field `town`
+   --> tests/ui/index/nested_fields.rs:164:59
+    |
+164 | #[arbor(index(name = "by_slip_below", columns(order.place.town)))]
+    |                                                           ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `order.number`: the struct that `order` holds stores no field `number`
+   --> tests/ui/index/nested_fields.rs:165:54
+    |
+165 | #[arbor(index(name = "by_stored_name", columns(order.number)))]
+    |                                                      ^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `order.cache`: the struct that `order` holds stores no field `cache`
+   --> tests/ui/index/nested_fields.rs:166:50
+    |
+166 | #[arbor(index(name = "by_skipped", columns(order.cache)))]
+    |                                                  ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `order.author`: the struct that `order` holds stores no field `author`
+   --> tests/ui/index/nested_fields.rs:167:52
+    |
+167 | #[arbor(index(name = "by_flattened", columns(order.author)))]
+    |                                                    ^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `order.place` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+   --> tests/ui/index/nested_fields.rs:176:48
+    |
+176 | #[arbor(index(name = "by_place", columns(order.place)))]
+    |                                                ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `maybe.tags` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+   --> tests/ui/index/nested_fields.rs:177:47
+    |
+177 | #[arbor(index(name = "by_tags", columns(maybe.tags, symbol)))]
+    |                                               ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `maybe.audit` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+   --> tests/ui/index/nested_fields.rs:178:48
+    |
+178 | #[arbor(index(name = "by_audit", columns(maybe.audit)))]
+    |                                                ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `order.stamp` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+   --> tests/ui/index/nested_fields.rs:179:48
+    |
+179 | #[arbor(index(name = "by_stamp", columns(order.stamp)))]
+    |                                                ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `next.next.name` goes through `next.next`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`)
+   --> tests/ui/index/nested_fields.rs:189:51
+    |
+189 | #[arbor(index(name = "by_next_next", columns(next.next.name)))]
+    |                                                   ^^^^ evaluation of `_` failed here

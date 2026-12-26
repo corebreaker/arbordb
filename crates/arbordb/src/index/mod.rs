@@ -14,6 +14,10 @@
 //! where a vnode stands, as a derived type loads a field missing at its name from the first of its aliases present:
 //! a column of an index that the type declares takes its field's aliases,
 //! so that a value stored before the field was renamed is indexed under the value it loads with.
+//! A column that goes through a field to one of the struct that it holds (`columns(order.id)`, see [`AIndexed`])
+//! takes those of both: with an `alias = "purchase"` on `order`, it reads `order/id`, `order`, then `purchase/id`.
+//! The vnode at `order` ends the search even where it holds no `id`, and reads as `Null`,
+//! since `load` never looks at an alias of a field that it finds at its name.
 //! A table refuses to create an index with an alias that its column would never read,
 //! such as one given twice, or one below a path that the column reads before it (see [`IndexColumn`]).
 //!

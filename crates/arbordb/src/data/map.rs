@@ -12,6 +12,7 @@ use super::{
     refs::{AIdentifiable, AMut, ARef},
     AData,
     NodeEncoder,
+    Stored,
 };
 
 use crate::{
@@ -29,7 +30,7 @@ impl<T: AData> AData for BTreeMap<String, T> {
     const COMES_BACK: bool = false;
     const MAY_BE_MISSING: bool = false;
     const MAY_NOT_END: bool = false;
-    const SCALAR: bool = false;
+    const STORED: Stored = Stored::Container;
 
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
         writer.ensure_container(at, false)?;

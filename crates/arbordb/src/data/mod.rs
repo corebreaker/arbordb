@@ -18,6 +18,7 @@ mod opt;
 mod refs;
 mod scalar;
 mod seq;
+mod stored;
 mod value;
 
 // Big-number `AData` via a `Bytes` leaf, only when a type is as-data but not as-scalar.
@@ -49,5 +50,6 @@ pub use self::{
     refs::{AIdentifiable, AMut, ARef},
     scalar::Scalar,
     seq::{Seq, SeqMut},
+    stored::{Stored, StoredField},
     value::AValue,
 };

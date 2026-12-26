@@ -1,0 +1,31 @@
+error[E0080]: evaluation panicked: index column `body.id`: the struct that `body` holds stores no field `id`
+  --> tests/ui/index/generic/nested_fields.rs:10:46
+   |
+10 | #[arbor(index(name = "by_body", columns(body.id)))]
+   |                                              ^^ evaluation of `<Letter<Address> as arbordb::index::AIndexed>::index_defs::{constant#0}` failed here
+
+note: erroneous constant encountered
+ --> tests/ui/index/generic/nested_fields.rs:9:10
+  |
+9 | #[derive(AData)]
+  |          ^^^^^
+  |
+  = note: this note originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+note: the above error was encountered while instantiating `fn <Letter<Address> as AIndexed>::index_defs`
+ --> src/index/indexed.rs
+  |
+  |     let defs = T::index_defs(pattern);
+  |                ^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0080]: evaluation panicked: index column `body.id` goes through `body`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`)
+  --> tests/ui/index/generic/nested_fields.rs:10:41
+   |
+10 | #[arbor(index(name = "by_body", columns(body.id)))]
+   |                                         ^^^^ evaluation of `<Letter<Item> as arbordb::index::AIndexed>::index_defs::{constant#0}` failed here
+
+note: the above error was encountered while instantiating `fn <Letter<Item> as AIndexed>::index_defs`
+ --> src/index/indexed.rs
+  |
+  |     let defs = T::index_defs(pattern);
+  |                ^^^^^^^^^^^^^^^^^^^^^^

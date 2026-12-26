@@ -27,6 +27,7 @@ use crate::{
     missing::{self, may_one_be_missing},
     path_name,
     refusal,
+    stored,
 };
 
 use proc_macro2::TokenStream;
@@ -59,8 +60,11 @@ pub(crate) fn expand_enum(
     let checked = names_checked(&checks, generics);
     let constants = check_constants(name, generics, &where_clause, &checks);
 
-    let scalar = |constant| scalar(&variants, &repr, &constant);
-    let (scalar, scalar_or_delegated) = (scalar(quote! { SCALAR }), scalar(quote! { SCALAR_OR_DELEGATED }));
+    let stored = if repr.is_untagged() {
+        stored::of_untagged(variants.iter().filter_map(VariantInfo::bare_element).map(Element::part))
+    } else {
+        stored::of_tagged()
+    };
     let comes_back = comes_back(&variants, &repr);
     let missing = missing::constants(|constant| may_be_missing(&variants, &repr, constant), None);
 
@@ -85,8 +89,7 @@ pub(crate) fn expand_enum(
             type Ref<'__t> = #ref_name #accessor_ty;
             type Mut<'__t> = #mut_name #accessor_ty;
 
-            const SCALAR: ::core::primitive::bool = #scalar;
-            const SCALAR_OR_DELEGATED: ::core::primitive::bool = #scalar_or_delegated;
+            #stored
             const COMES_BACK: ::core::primitive::bool = #comes_back;
             #missing
 
@@ -276,27 +279,6 @@ fn payload_beside_tag(variants: &[VariantInfo], repr: &EnumRepr) -> SynResult<()
     }
 
     Ok(())
-}
-
-/// The value of `constant`, the enum's `AData::SCALAR` or `AData::SCALAR_OR_DELEGATED`, an expression of type `bool`:
-/// whether it may store a scalar other than `Null` at its vnode, which an index column on a field that holds it reads.
-/// A tagged enum never does: it stores an object, whatever its variant, a unit one included,
-/// that holds the payload under the tag (external), or beside a field that holds the tag (internal, adjacent).
-/// An untagged one stores the payload of its variant bare: it may where one of its variants stores its element bare
-/// ([`VariantInfo::bare_element`]), and the element's type may, by the same constant,
-/// or a function of the user's own stores it (`store_with`, `with`), which may store anything.
-fn scalar(variants: &[VariantInfo], repr: &EnumRepr, constant: &TokenStream) -> TokenStream {
-    if !repr.is_untagged() {
-        return quote! { false };
-    }
-
-    let elements: Vec<&Element> = variants.iter().filter_map(VariantInfo::bare_element).collect();
-
-    if elements.iter().any(|element| element.attrs().store_fn().is_some()) {
-        return quote! { true };
-    }
-
-    any(elements.iter().map(|element| element.ty()), constant).unwrap_or_else(|| quote! { false })
 }
 
 /// The value of the enum's `AData::COMES_BACK`, an expression of type `bool`:

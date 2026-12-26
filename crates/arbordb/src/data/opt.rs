@@ -6,6 +6,7 @@ use super::{
     AData,
     NodeEncoder,
     Scalar,
+    Stored,
 };
 
 use crate::{
@@ -25,9 +26,9 @@ impl<T: AData> AData for Option<T> {
     // Where nothing stands, it is `None`, whatever the type of its value.
     const MAY_BE_MISSING: bool = true;
     const MAY_NOT_END: bool = false;
-    // `None` is a `Null` leaf: only a value may be a scalar of another kind.
-    const SCALAR: bool = T::SCALAR;
-    const SCALAR_OR_DELEGATED: bool = T::SCALAR_OR_DELEGATED;
+    // `None` is a `Null` leaf: only a value may be a scalar of another kind, or hold a field.
+    const STORED: Stored = T::STORED;
+    const STORED_OR_DELEGATED: Stored = T::STORED_OR_DELEGATED;
 
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
         match self {

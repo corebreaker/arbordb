@@ -31,6 +31,7 @@ mod path_name;
 mod place;
 mod refusal;
 mod self_type;
+mod stored;
 mod tokens;
 mod vpath;
 

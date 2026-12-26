@@ -5,11 +5,13 @@
 //! usual per-field / per-variant shredding — the shape of the type is never stored,
 //! so structs of any kind, enums and unions are all accepted. No `ArborXxx` /
 //! `ArborXxxDesc` is generated; the accessors ARE `U`'s,
-//! and so is `AData::SCALAR`: an index column on a field of the type reads what `U` stores.
+//! and so is `AData::STORED`: an index column on a field of the type reads what `U` stores,
+//! or goes through it to a field of `U`.
 //!
-//! `U` may hold the type in its turn, at its own vnode: an untagged enum does in a newtype variant.
+//! `U` may hold the type in its turn, at its own vnode, as an untagged enum does in a newtype variant,
+//! or below it, as a struct does in a field.
 //! So the constants of the type read none of `U` that may read them back, which the compiler refuses (E0391):
-//! `SCALAR` takes the one of `U` that stops at a type stored as another one (`AData::SCALAR_OR_DELEGATED`),
+//! `STORED` takes the one of `U` that stops at a type stored as another one (`AData::STORED_OR_DELEGATED`),
 //! as `AData::MAY_BE_MISSING` does (`AData::MAY_BE_MISSING_OR_DELEGATED`),
 //! and `AData::COMES_BACK` and `AData::MAY_NOT_END` are `true`, whatever `U` is.
 //! The `load` of the type notes itself where that of `U` may lead back to it (`loading`).
@@ -110,8 +112,8 @@ pub(crate) fn convert_impl(
         type Ref<'__t> = <#into_ty as ::arbordb::data::AData>::Ref<'__t>;
         type Mut<'__t> = <#into_ty as ::arbordb::data::AData>::Mut<'__t>;
 
-        const SCALAR: ::core::primitive::bool = <#into_ty as ::arbordb::data::AData>::SCALAR_OR_DELEGATED;
-        const SCALAR_OR_DELEGATED: ::core::primitive::bool = true;
+        const STORED: ::arbordb::data::Stored = <#into_ty as ::arbordb::data::AData>::STORED_OR_DELEGATED;
+        const STORED_OR_DELEGATED: ::arbordb::data::Stored = ::arbordb::data::Stored::Any;
     };
     let store_body = quote_spanned! { on(into_ty) =>
         let __target: #into_ty = ::core::convert::Into::into(::core::clone::Clone::clone(self));
