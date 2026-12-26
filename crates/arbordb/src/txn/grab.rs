@@ -17,7 +17,7 @@
 
 use crate::{
     access::{ArchivedReader, Reader},
-    codec::{decode, ArchivedDir, ArchivedValue},
+    codec::{decode, ArchivedDir, ArchivedValue, Depth},
     data::{AData, ARef, AValue, Scalar},
     engine::{entry_split, get_entry_kind, EntryBlob},
     entry::{Entry, EntryKind},
@@ -62,6 +62,10 @@ pub(crate) trait Grab {
     /// on its own or as the tag of a cached copy, and reads any other in place, caching that kind alone;
     /// a writer reads the tag where its write-back cache holds the entry, or else in place too.
     fn entry_kind(&self, akey: AKey) -> AdbResult<Option<EntryKind>>;
+
+    /// Where the root of each value of the database stands: a read goes as many steps below it
+    /// as the application allows ([`ArborDbBuilder::max_depth`](crate::ArborDbBuilder::max_depth)).
+    fn root_depth(&self) -> Depth;
 
     /// Looks up a registered index by name (empty registry ⇒ `None`).
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>>;
@@ -149,7 +153,7 @@ pub(crate) fn load<T: AData>(src: &dyn Grab, path: impl IntoArborPath) -> AdbRes
     match get_entry_kind(&blob)? {
         EntryKind::File => {
             // Skip the one-byte entry tag; the value payload starts at offset 1.
-            let reader = ArchivedReader::new(blob, 1)?;
+            let reader = ArchivedReader::new(blob, 1, src.root_depth())?;
 
             Ok(Some(T::load(&reader, &VPath::root())?))
         }
@@ -186,7 +190,7 @@ pub(crate) fn load_serde_value<T: serde::de::DeserializeOwned>(
 
     let (kind, payload) = entry_split(&blob)?;
     match kind {
-        EntryKind::File => Ok(Some(crate::serde::from_blob(payload)?)),
+        EntryKind::File => Ok(Some(crate::serde::from_blob(payload, src.root_depth())?)),
         EntryKind::Dir => Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file"))),
     }
 }
@@ -215,7 +219,7 @@ pub(crate) fn load_value(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<
 
     let (kind, payload) = entry_split(&blob)?;
     match kind {
-        EntryKind::File => Ok(Some(decode(payload)?)),
+        EntryKind::File => Ok(Some(decode(payload, src.root_depth())?)),
         EntryKind::Dir => Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file"))),
     }
 }
@@ -246,7 +250,7 @@ pub(crate) fn fetch<A: ARef<'static>>(src: &dyn Grab, path: impl IntoArborPath) 
 
     match get_entry_kind(&blob)? {
         EntryKind::File => {
-            let reader: Arc<dyn Reader> = Arc::new(ArchivedReader::new(blob.into_shared(), 1)?);
+            let reader: Arc<dyn Reader> = Arc::new(ArchivedReader::new(blob.into_shared(), 1, src.root_depth())?);
 
             Ok(Some(A::open(reader, VPath::root())))
         }
@@ -283,7 +287,7 @@ pub(crate) fn get(src: &dyn Grab, path: impl IntoArborPath, at: impl IntoValuePa
         return Ok(None);
     }
 
-    let Some(node) = ArchivedValue::new(payload)?.root().navigate(&at)? else {
+    let Some(node) = ArchivedValue::new(payload, src.root_depth())?.root().navigate(&at)? else {
         return Ok(None);
     };
 
@@ -545,7 +549,7 @@ pub(crate) fn execute_query<T: AData>(
             #[cfg(feature = "entry-timestamps")]
             read.push(entity);
 
-            let reader = ArchivedReader::new(blob, 1)?;
+            let reader = ArchivedReader::new(blob, 1, src.root_depth())?;
             out.push(T::load(&reader, &VPath::root())?);
         }
 

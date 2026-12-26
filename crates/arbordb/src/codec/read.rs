@@ -40,10 +40,12 @@ pub(super) fn read_u32(blob: &[u8], off: usize) -> AdbResult<u32> {
 /// or a [`Corrupt`](AdbError::Corrupt) error if the end of `blob` leaves no room for them.
 #[inline]
 pub(super) fn read_table<const N: usize>(blob: &[u8], off: usize) -> AdbResult<&[[u8; N]]> {
-    let count = read_u32(blob, off)?;
-    let left = blob.get(off + 4..).unwrap_or_default();
+    let (count, left) = blob
+        .get(off..)
+        .and_then(<[u8]>::split_first_chunk)
+        .ok_or_else(truncated)?;
 
-    Ok(room(count, N, left)?.as_chunks().0)
+    Ok(room(u32::from_be_bytes(*count), N, left)?.as_chunks().0)
 }
 
 /// Borrows the raw bytes of the name that `entry`, an entry of a table of `blob`, begins with:

@@ -134,7 +134,7 @@ fn note(load: Load) -> Option<Loading> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::access::MemWriter;
+    use crate::{access::MemWriter, codec::Depth};
 
     use std::{
         panic::{catch_unwind, AssertUnwindSafe},
@@ -160,7 +160,10 @@ mod tests {
 
     #[test]
     fn a_load_that_comes_back_is_refused_for_as_long_as_the_first_one_runs() {
-        let (reader, at) = (MemWriter::new(), VPath::root().child_name("a").child_index(1));
+        let (reader, at) = (
+            MemWriter::new(Depth::default()),
+            VPath::root().child_name("a").child_index(1),
+        );
         let first = begin(&reader, &at);
 
         assert!(first.is_some());
@@ -185,7 +188,11 @@ mod tests {
 
     #[test]
     fn a_load_of_another_type_or_reader_or_vnode_runs_within_the_first_one() {
-        let (reader, another, at) = (MemWriter::new(), MemWriter::new(), VPath::root().child_name("a"));
+        let (reader, another, at) = (
+            MemWriter::new(Depth::default()),
+            MemWriter::new(Depth::default()),
+            VPath::root().child_name("a"),
+        );
         let _first = begin(&reader, &at).unwrap();
 
         // Another definition, though its name and its arguments are the same, or another instance of the same one.
@@ -200,7 +207,7 @@ mod tests {
 
     #[test]
     fn a_load_that_cannot_come_back_is_not_noted() {
-        let (reader, at) = (MemWriter::new(), VPath::root());
+        let (reader, at) = (MemWriter::new(Depth::default()), VPath::root());
         let _first = Loading::begin::<Definition, i64, _>(false, &reader, &at).unwrap();
 
         assert_eq!(noted(), 0);
@@ -209,7 +216,7 @@ mod tests {
 
     #[test]
     fn a_load_that_comes_back_fails_by_an_error_that_names_its_type_and_its_vnode() {
-        let (reader, at) = (MemWriter::new(), VPath::root().child_name("a"));
+        let (reader, at) = (MemWriter::new(Depth::default()), VPath::root().child_name("a"));
         let first = Loading::begin_or_fail::<Definition, Option<i64>, _>(true, &reader, &at);
         let second = Loading::begin_or_fail::<Definition, Option<i64>, _>(true, &reader, &at);
 
@@ -225,7 +232,7 @@ mod tests {
 
     #[test]
     fn a_load_that_panics_is_no_longer_noted() {
-        let (reader, at) = (MemWriter::new(), VPath::root());
+        let (reader, at) = (MemWriter::new(Depth::default()), VPath::root());
         let run = AssertUnwindSafe(|| {
             let _first = begin(&reader, &at).unwrap();
             let _second = begin(&reader, &at.child_index(0)).unwrap();
@@ -244,7 +251,7 @@ mod tests {
 
         impl Drop for Last {
             fn drop(&mut self) {
-                let (reader, at) = (MemWriter::new(), VPath::root());
+                let (reader, at) = (MemWriter::new(Depth::default()), VPath::root());
                 let gone = RUNNING.try_with(|_| ()).is_err();
 
                 self.0.send((gone, begin(&reader, &at).is_some())).unwrap();
@@ -260,7 +267,7 @@ mod tests {
             // Its first use has the thread drop it, after what it uses next.
             LAST.set(Some(Last(sender)));
 
-            assert!(begin(&MemWriter::new(), &VPath::root()).is_some());
+            assert!(begin(&MemWriter::new(Depth::default()), &VPath::root()).is_some());
         });
 
         ended.join().unwrap();

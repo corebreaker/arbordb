@@ -6,23 +6,14 @@
 //! - a **count** sizes nothing until the bytes that follow it could hold that many entries ([`room`]), and makes no
 //!   more room at once than [`capacity`] allows;
 //! - an **offset** leads from a vnode to one that stands before it, as the encoder lays them out, children first, and
-//!   to none that stands more than [`MAX_DEPTH`] steps below the root of its value: each walk down a value so ends,
-//!   within the stack of its thread;
+//!   to none that stands deeper than the database takes a value ([`Depth`](super::Depth)): each walk down a value so
+//!   ends, within the stack that the application gives its threads;
 //! - a walk over a whole value reads each byte of its blob **once** ([`Unread`]): where two offsets led to one vnode, a
 //!   few hundred bytes would otherwise make a value of any size.
 
 use crate::error::{AdbError, AdbResult};
 
 use std::cell::Cell;
-
-/// How many steps below the root of its value a vnode stands at most: how many segments its path has.
-///
-/// The code that stores a value, loads it, or drops it, calls itself for each step down,
-/// and a stack that overflows ends the process, whoever built the value.
-/// The smallest stack that matters is the 1 MiB of a main thread on Windows,
-/// and a build that is not optimized takes the most of it: 128 steps fit there.
-/// `serde_json` sets about the same limit, for the same reason.
-pub(crate) const MAX_DEPTH: u32 = 128;
 
 /// The most room, in bytes, that a count makes at once ([`capacity`]).
 const MAX_ROOM: usize = 1 << 20;
@@ -49,24 +40,6 @@ fn too_many(count: u32, left: usize) -> AdbError {
 /// A collection of more elements grows as they come.
 pub(crate) fn capacity<T>(count: usize) -> usize {
     count.min(MAX_ROOM / size_of::<T>().max(1))
-}
-
-/// The refusal to store a vnode that no read would reach, more than [`MAX_DEPTH`] steps below the root of its value.
-#[cold]
-#[inline(never)]
-pub(crate) fn too_deep_to_store() -> AdbError {
-    AdbError::CannotAccess(format!(
-        "a vnode would stand more than {MAX_DEPTH} steps below the root of its value"
-    ))
-}
-
-/// The refusal to read a vnode that stands more than [`MAX_DEPTH`] steps below the root of its value.
-#[cold]
-#[inline(never)]
-pub(super) fn too_deep_to_read() -> AdbError {
-    AdbError::Corrupt(format!(
-        "a vnode stands more than {MAX_DEPTH} steps below the root of its value"
-    ))
 }
 
 /// The refusal of an offset that does not lead to a vnode before the one that holds it.

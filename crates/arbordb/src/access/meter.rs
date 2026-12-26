@@ -94,15 +94,16 @@ impl Meter {
 mod tests {
     use super::*;
     use crate::{
-        codec::{ArchivedValue, NodeEncoder},
+        codec::{ArchivedValue, Depth, NodeEncoder},
         error::AdbError,
+        path::VPath,
     };
 
     use std::assert_matches;
 
     /// The bytes of a list of `len` elements, each offset of which leads to the same text of a thousand bytes.
     fn list(len: usize) -> Vec<u8> {
-        NodeEncoder::blob(|enc| {
+        NodeEncoder::blob(Depth::default(), |enc| {
             enc.begin()?;
             let text = enc.leaf(&Scalar::Str("x".repeat(1_000)))?;
 
@@ -113,21 +114,42 @@ mod tests {
 
     /// How many reads of the first element of `blob` pass, of `times` of them.
     fn passed(blob: &[u8], times: usize) -> usize {
-        let root = ArchivedValue::new(blob).unwrap().root();
+        let root = ArchivedValue::new(blob, Depth::default()).unwrap().root();
         let meter = Meter::default();
+        let first = VPath::root().child_index(0);
 
         let reads = (0..times).map(|_| {
             meter.begin(root)?;
 
-            meter.scalar(root.at(0)?.unwrap())
+            meter.scalar(root.navigate(&first)?.unwrap())
         });
 
-        reads.filter(|read| !matches!(read, Err(AdbError::Corrupt(_)))).count()
+        reads
+            .inspect(|read| assert_matches!(read, Ok(_) | Err(AdbError::Corrupt(_))))
+            .filter(AdbResult::is_ok)
+            .count()
     }
 
     #[test]
     fn a_sound_value_is_read_any_number_of_times() {
         assert_eq!(passed(&list(1), 1_000), 1_000);
+
+        // So is one that goes deeper than the database takes a value: beside the text, two hundred lists,
+        // one in the other.
+        let deep = NodeEncoder::blob(Depth::unlimited(), |enc| {
+            enc.begin()?;
+            let text = enc.leaf(&Scalar::Str("x".repeat(1_000)))?;
+
+            for _ in 0..200 {
+                enc.begin()?;
+            }
+
+            let lists = (0..200).fold(text, |child, _| enc.list(&[child]));
+
+            Ok(enc.list(&[text, lists]))
+        });
+
+        assert_eq!(passed(&deep.unwrap(), 1_000), 1_000);
     }
 
     #[test]
@@ -141,7 +163,7 @@ mod tests {
     #[test]
     fn the_names_of_an_object_count_for_their_bytes() {
         let blob = list(3);
-        let root = ArchivedValue::new(&blob).unwrap().root();
+        let root = ArchivedValue::new(&blob, Depth::default()).unwrap().root();
         let meter = Meter::default();
         meter.begin(root).unwrap();
 

@@ -8,7 +8,7 @@ use super::{
 
 use crate::{
     cache::PathCache,
-    codec::ArchivedDir,
+    codec::{ArchivedDir, Depth},
     data::{AData, ARef, AValue, Scalar},
     engine::{data_def, entry_split, fetch_entry_kind, get_entry_kind, EntryBlob, EntryBytes, INDEX_TABLE, META_TABLE},
     entry::{Entry, EntryKind},
@@ -67,6 +67,8 @@ pub struct ReadTxn {
     cache:      Arc<PathCache>,
     /// The generation captured at snapshot start, tagging cache lookups.
     generation: u64,
+    /// Where the root of each value stands, and so how deep a read goes into one (see [`Grab::root_depth`]).
+    root_depth: Depth,
     /// The data table, opened **lazily** on the first read that actually misses the
     /// caches and memoised for the snapshot's lifetime — so a fully cache-served read
     /// opens nothing, while a scan of N entities still opens it at most once. The
@@ -126,6 +128,7 @@ impl ReadTxn {
         table: Arc<str>,
         cache: Arc<PathCache>,
         generation: u64,
+        root_depth: Depth,
         #[cfg(feature = "entry-timestamps")] inner: Arc<DbInner>,
         #[cfg(feature = "permissions")] principal: Arc<Principal>,
     ) -> AdbResult<Self> {
@@ -134,6 +137,7 @@ impl ReadTxn {
             table,
             cache,
             generation,
+            root_depth,
             // Opened on first cache-missing access (see [`data`](Self::data)), so a
             // fully cache-served read never touches the engine's table registry.
             data_table: OnceLock::new(),
@@ -702,6 +706,10 @@ impl Grab for ReadTxn {
         }
 
         Ok(kind)
+    }
+
+    fn root_depth(&self) -> Depth {
+        self.root_depth
     }
 
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>> {

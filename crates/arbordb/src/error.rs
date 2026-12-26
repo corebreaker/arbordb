@@ -98,15 +98,29 @@ pub enum AdbError {
         len:   u64,
     },
 
+    /// A vnode stands, or would stand, deeper in its value than the database takes one:
+    /// more than `max_depth` steps below the root ([`ArborDbBuilder::max_depth`](crate::ArborDbBuilder::max_depth)).
+    ///
+    /// A store of such a value is refused, and writes nothing.
+    /// A read finds one that was stored where the limit was higher, or by ArborDb 1.0, which had none.
+    /// The value is sound: a read that stays within the limit passes, as that of a single field,
+    /// and the value is copied, moved and removed as any other.
+    /// A `load`, or a write that rewrites it, needs the whole of it, and a database opened with a higher limit.
+    #[error("nested too deep: a vnode stands more than {max_depth} steps below the root of its value")]
+    TooDeep {
+        /// How many steps below the root of its value a vnode stands at most in the database.
+        max_depth: u32,
+    },
+
     /// Stored bytes could not be decoded (corruption or format skew):
     /// a read ends with this error, never with the process, whatever the bytes that the entries of a file hold.
-    /// So does a read of what an earlier release stored, and this one no longer takes:
-    /// a value past a depth of 128 steps (see [`Value`](crate::Value)), or a date or a time that ArborDb 1.0 held
-    /// and [`Scalar`](crate::data::Scalar) does not, as one of a year past 9999, or a leap second.
+    /// So does a read of a date or a time that ArborDb 1.0 held and [`Scalar`](crate::data::Scalar) does not,
+    /// as one of a year past 9999, or a leap second.
     ///
-    /// A sound value of another type than the one that it is loaded as fails by another error:
-    /// [`UnexpectedNode`](Self::UnexpectedNode), [`PathNotFound`](Self::PathNotFound),
-    /// [`TypeMismatch`](Self::TypeMismatch) or [`VariantNotFound`](Self::VariantNotFound).
+    /// A sound value fails by another error: one of another type than the one that it is loaded as,
+    /// by [`UnexpectedNode`](Self::UnexpectedNode), [`PathNotFound`](Self::PathNotFound),
+    /// [`TypeMismatch`](Self::TypeMismatch) or [`VariantNotFound`](Self::VariantNotFound),
+    /// and one nested deeper than the database takes, by [`TooDeep`](Self::TooDeep).
     #[error("corrupted data: {0}")]
     Corrupt(String),
 
@@ -143,8 +157,8 @@ pub enum AdbError {
     #[error("schema mismatch: {0}")]
     SchemaMismatch(String),
 
-    /// A data access cannot be fulfilled: a store of a value nested deeper than a read goes, for instance
-    /// (see [`Value`](crate::Value)), or a `load` that leads back to its own type, and would never end.
+    /// A data access cannot be fulfilled: a directory is read as a file, for instance,
+    /// or a `load` leads back to its own type, and would never end.
     #[error("impossible access: {0}")]
     CannotAccess(String),
 

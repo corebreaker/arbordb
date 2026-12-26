@@ -2,28 +2,35 @@
 //! codec; `to_value` / `from_value` bridge through an owned [`Value`] on top of them.
 
 use super::{blob_de, blob_ser};
-use crate::{codec, error::AdbResult, value::Value};
+use crate::{
+    codec::{self, Depth},
+    error::AdbResult,
+    value::Value,
+};
+
 use serde::{de::DeserializeOwned, Serialize};
 
-/// Serializes `value` straight into a value blob — no intermediate [`Value`] tree.
-pub(crate) fn to_blob<T: Serialize + ?Sized>(value: &T) -> AdbResult<Vec<u8>> {
-    blob_ser::to_blob(value)
+/// Serializes `value`, whose root stands at `depth`, straight into a value blob — no intermediate [`Value`] tree.
+pub(crate) fn to_blob<T: Serialize + ?Sized>(value: &T, depth: Depth) -> AdbResult<Vec<u8>> {
+    blob_ser::to_blob(value, depth)
 }
 
-/// Reconstructs a `T` straight from a value blob, reading it zero-copy — no
+/// Reconstructs a `T` straight from a value blob, whose root stands at `depth`, reading it zero-copy — no
 /// intermediate [`Value`] tree.
-pub(crate) fn from_blob<T: DeserializeOwned>(blob: &[u8]) -> AdbResult<T> {
-    blob_de::from_blob(blob)
+pub(crate) fn from_blob<T: DeserializeOwned>(blob: &[u8], depth: Depth) -> AdbResult<T> {
+    blob_de::from_blob(blob, depth)
 }
 
-/// Maps `value` into an owned [`Value`] tree (through the blob codec).
+/// Maps `value` into an owned [`Value`] tree (through the blob codec),
+/// which belongs to no database, and goes as deep as one takes a value by default.
 pub(crate) fn to_value<T: Serialize + ?Sized>(value: &T) -> AdbResult<Value> {
-    codec::decode(&to_blob(value)?)
+    codec::decode(&to_blob(value, Depth::default())?, Depth::default())
 }
 
-/// Reconstructs a `T` from an owned [`Value`] tree (through the blob codec).
+/// Reconstructs a `T` from an owned [`Value`] tree (through the blob codec),
+/// no deeper than [`to_value`] makes one.
 pub(crate) fn from_value<T: DeserializeOwned>(value: &Value) -> AdbResult<T> {
-    from_blob(&codec::encode(value)?)
+    from_blob(&codec::encode(value, Depth::default())?, Depth::default())
 }
 
 #[cfg(test)]
@@ -79,8 +86,8 @@ mod tests {
 
     #[test]
     fn to_blob_round_trips_directly() {
-        let blob = to_blob(&sample()).unwrap();
-        let back: Record = from_blob(&blob).unwrap();
+        let blob = to_blob(&sample(), Depth::default()).unwrap();
+        let back: Record = from_blob(&blob, Depth::default()).unwrap();
 
         assert_eq!(back, sample());
     }
@@ -89,7 +96,7 @@ mod tests {
     fn blob_and_value_paths_agree() {
         // The direct blob is a valid value blob: decoding it yields the same tree the
         // `Value` bridge builds, and `from_value` reads a blob built by the codec.
-        let via_blob = codec::decode(&to_blob(&sample()).unwrap()).unwrap();
+        let via_blob = codec::decode(&to_blob(&sample(), Depth::default()).unwrap(), Depth::default()).unwrap();
         let via_value = to_value(&sample()).unwrap();
         assert_eq!(via_blob, via_value);
 
@@ -116,8 +123,8 @@ mod tests {
     #[test]
     fn round_trips_each_enum_shape() {
         for shape in [Shape::Unit, Shape::Newtype(9), Shape::Tuple(1, 2)] {
-            let blob = to_blob(&shape).unwrap();
-            let back: Shape = from_blob(&blob).unwrap();
+            let blob = to_blob(&shape, Depth::default()).unwrap();
+            let back: Shape = from_blob(&blob, Depth::default()).unwrap();
             assert_eq!(back, shape);
         }
 
@@ -154,7 +161,7 @@ mod tests {
 
         for leaf in leaves {
             let value = Value::Leaf(leaf.clone());
-            let back: Value = from_blob(&to_blob(&value).unwrap()).unwrap();
+            let back: Value = from_blob(&to_blob(&value, Depth::default()).unwrap(), Depth::default()).unwrap();
 
             assert_eq!(back, value, "scalar {leaf:?} did not round-trip");
         }
@@ -252,7 +259,7 @@ mod tests {
             },
         };
 
-        let back: Everything = from_blob(&to_blob(&value).unwrap()).unwrap();
+        let back: Everything = from_blob(&to_blob(&value, Depth::default()).unwrap(), Depth::default()).unwrap();
         assert_eq!(back, value);
     }
 
@@ -273,7 +280,7 @@ mod tests {
     where
         K: serde::Serialize + serde::de::DeserializeOwned + Ord + std::fmt::Debug, {
         let map = BTreeMap::from([(key, 5i32)]);
-        let back: BTreeMap<K, i32> = from_blob(&to_blob(&map).unwrap()).unwrap();
+        let back: BTreeMap<K, i32> = from_blob(&to_blob(&map, Depth::default()).unwrap(), Depth::default()).unwrap();
 
         assert_eq!(back, map);
     }

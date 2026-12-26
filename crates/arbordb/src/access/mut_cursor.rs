@@ -237,7 +237,7 @@ impl<'t> MutCursor<'t> {
             return Ok(());
         };
 
-        value.try_set_value(at, container)?;
+        value.try_set_value(at, container, self.txn.root_depth())?;
 
         self.write(&value)
     }
@@ -289,6 +289,10 @@ impl Reader for MutCursor<'_> {
             self.meter.decode(leaf)
         })
     }
+
+    fn max_depth(&self) -> u32 {
+        self.txn.root_depth().left()
+    }
 }
 
 impl Writer for MutCursor<'_> {
@@ -322,7 +326,7 @@ impl Writer for MutCursor<'_> {
         };
 
         // A value with no room for a container at `at` refuses it, rather than be written back unchanged.
-        value.try_set_value(at, empty)?;
+        value.try_set_value(at, empty, self.txn.root_depth())?;
 
         self.write(&value)
     }
@@ -353,6 +357,7 @@ mod tests {
     use super::*;
     use crate::{
         access::store,
+        codec::Depth,
         data::{AData, AIdentifiable, AMut, Map, MapMut},
         error::AdbError,
         ArborDb,
@@ -445,7 +450,7 @@ mod tests {
             };
         }
 
-        match value.clone().try_set_value(at, leaf(0)) {
+        match value.clone().try_set_value(at, leaf(0), Depth::default()) {
             Err(
                 error @ AdbError::UnexpectedNode {
                     ..
@@ -618,30 +623,35 @@ mod tests {
     }
 
     #[test]
-    fn a_cursor_writes_no_vnode_deeper_than_a_read_goes() {
-        let table = ArborDb::create_in_memory().unwrap().open_table("t").unwrap();
-        let w = table.write().unwrap();
-        w.store_value("v", &Value::new_empty_node()).unwrap();
+    fn a_cursor_writes_no_vnode_deeper_than_the_database_takes_a_value() {
+        for max in [1, 128, 200] {
+            let db = ArborDb::builder().max_depth(max).create_in_memory().unwrap();
+            let table = db.open_table("t").unwrap();
+            let w = table.write().unwrap();
+            w.store_value("v", &Value::new_empty_node()).unwrap();
 
-        let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
-        let cursor = &raw.cursor;
-        let below = |steps: usize| vp(&vec!["k"; steps].join("/"));
+            let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
+            let cursor = &raw.cursor;
+            assert_eq!(cursor.max_depth(), max);
 
-        cursor.ensure_container(&below(128), false).unwrap();
-        assert_eq!(cursor.kind_at(&below(128)).unwrap(), Some(NodeKind::Object));
-        let stored = w.load_value("v").unwrap();
+            let below = |steps: u32| (0..steps).fold(VPath::root(), |at, _| at.child_name("k"));
 
-        for refused in [
-            cursor.put_scalar(&below(129), Scalar::Null),
-            cursor.ensure_container(&below(129), true),
-        ] {
-            assert_matches!(refused, Err(AdbError::CannotAccess(_)));
+            cursor.ensure_container(&below(max), false).unwrap();
+            assert_eq!(cursor.kind_at(&below(max)).unwrap(), Some(NodeKind::Object));
+            let stored = w.load_value("v").unwrap();
+
+            for refused in [
+                cursor.put_scalar(&below(max + 1), Scalar::Null),
+                cursor.ensure_container(&below(max + 1), true),
+            ] {
+                assert_matches!(refused, Err(AdbError::TooDeep { max_depth }) if max_depth == max);
+            }
+
+            assert_eq!(w.load_value("v").unwrap(), stored);
+            cursor
+                .put_scalar(&below(max - 1).child_name("other"), Scalar::Null)
+                .unwrap();
         }
-
-        assert_eq!(w.load_value("v").unwrap(), stored);
-        cursor
-            .put_scalar(&below(127).child_name("other"), Scalar::Null)
-            .unwrap();
     }
 
     #[test]
@@ -662,7 +672,10 @@ mod tests {
 
         for path in unplaceable {
             let at = vp(path);
-            let refusal = sample().try_set_value(&at, leaf(0)).unwrap_err().to_string();
+            let refusal = sample()
+                .try_set_value(&at, leaf(0), Depth::default())
+                .unwrap_err()
+                .to_string();
 
             assert_eq!(cursor.put_scalar(&at, Scalar::I64(0)).unwrap_err().to_string(), refusal);
             assert_eq!(cursor.ensure_container(&at, true).unwrap_err().to_string(), refusal);

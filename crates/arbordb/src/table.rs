@@ -86,6 +86,7 @@ impl Table {
             self.name.clone(),
             Arc::clone(&self.cache),
             snapshot.generation,
+            self.inner.root_depth(),
             #[cfg(feature = "entry-timestamps")]
             Arc::clone(&self.inner),
             #[cfg(feature = "permissions")]

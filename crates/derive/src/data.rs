@@ -122,7 +122,7 @@ pub(crate) fn a_data_impl(
     let within_reach = may_not_end.is_some().then(|| {
         quote! {
             if <Self as ::arbordb::data::AData>::MAY_NOT_END {
-                ::arbordb::data::within_reach::<Self>(__at)?;
+                ::arbordb::data::within_reach::<Self, __R>(__reader, __at)?;
             }
         }
     });

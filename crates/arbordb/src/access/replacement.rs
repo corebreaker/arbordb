@@ -22,8 +22,9 @@
 //! Any other writer, one of the caller's own or one that wraps a cursor, leaves the offer:
 //! it makes the write it is asked for, and the value is then stored at the path through it, one write at a time.
 
-use super::{MemWriter, Writer};
+use super::{MemWriter, Reader, Writer};
 use crate::{
+    codec::Depth,
     data::{AData, Scalar},
     error::AdbResult,
     path::{Segment, VPath},
@@ -94,7 +95,9 @@ fn offer<D: AData>(
     data: &D,
     make_way: impl FnOnce(&dyn Writer, &VPath) -> AdbResult<()>,
 ) -> AdbResult<()> {
-    let built = MemWriter::new();
+    // Built where it is to stand, so that no vnode of it goes deeper than the value it is a part of may.
+    let depth = Depth::root(writer.max_depth()).below(at.len());
+    let built = MemWriter::new(depth);
     data.store(&built, &VPath::root())?;
 
     let offered = offer_to(Arc::as_ptr(writer).cast(), built.into_value());
@@ -142,7 +145,6 @@ pub(crate) fn take<W: ?Sized>(writer: &W) -> Option<Value> {
 mod tests {
     use super::*;
     use crate::{
-        access::Reader,
         data::{AMut, LeafMut, MapMut, OptMut, SeqMut},
         error::AdbError,
         vnode::NodeKind,
@@ -166,7 +168,7 @@ mod tests {
     impl Counting {
         fn new() -> Self {
             Self {
-                inner:  MemWriter::new(),
+                inner:  MemWriter::new(Depth::default()),
                 writes: Cell::new(0),
             }
         }
@@ -262,7 +264,7 @@ mod tests {
     #[allow(clippy::arc_with_non_send_sync)]
     #[test]
     fn a_builder_refuses_an_option_set_at_an_element_of_a_list_it_placed_rather_than_shift_the_list() {
-        let writer = Arc::new(MemWriter::new());
+        let writer = Arc::new(MemWriter::new(Depth::default()));
         let shared: Arc<dyn Writer + '_> = Arc::clone(&writer) as Arc<dyn Writer + '_>;
         vec![1_i64, 2, 3].store(&shared, &VPath::root()).unwrap();
 
@@ -283,7 +285,7 @@ mod tests {
 
     #[test]
     fn only_the_writer_an_offer_names_takes_its_vnode() {
-        let (named, other) = (MemWriter::new(), MemWriter::new());
+        let (named, other) = (MemWriter::new(Depth::default()), MemWriter::new(Depth::default()));
 
         let offered = offer_to(ptr::from_ref(&named).cast(), leaf(1));
         assert_eq!(take(&other), None);
@@ -301,7 +303,7 @@ mod tests {
 
     #[test]
     fn an_offer_made_while_another_is_pending_leaves_the_first_as_it_found_it() {
-        let (outer, inner) = (MemWriter::new(), MemWriter::new());
+        let (outer, inner) = (MemWriter::new(Depth::default()), MemWriter::new(Depth::default()));
 
         let first = offer_to(ptr::from_ref(&outer).cast(), leaf(1));
         {

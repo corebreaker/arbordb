@@ -28,7 +28,7 @@ use super::{
     registry::IndexEntry,
 };
 use crate::{
-    codec::ArchivedValue,
+    codec::{ArchivedValue, Depth},
     data::Scalar,
     engine::{entry_split, EntryBytes, EntryKind},
     error::AdbResult,
@@ -176,7 +176,10 @@ where
         return Ok(Scalar::Null);
     }
 
-    let root = ArchivedValue::new(payload)?.root();
+    // Read however deep the column goes, whatever the database takes: the walk calls nothing at each step.
+    // Were it refused, a value stored where the limit was higher could be neither replaced, nor moved, nor removed,
+    // each of which takes its entry out of the index.
+    let root = ArchivedValue::new(payload, Depth::unlimited())?.root();
     for path in column.paths() {
         if let Some(node) = root.navigate(path)? {
             return Ok(node.scalar_if_leaf()?.unwrap_or(Scalar::Null));
@@ -295,8 +298,11 @@ mod tests {
             );
 
             let entity = AKey::generate();
-            data.insert(u128::from(entity), file_entry(&encode(&value).unwrap()).as_slice())
-                .unwrap();
+            data.insert(
+                u128::from(entity),
+                file_entry(&encode(&value, Depth::default()).unwrap()).as_slice(),
+            )
+            .unwrap();
 
             assert_eq!(column_scalar(&data, entity, &column).unwrap(), expected, "{value:?}");
         }
@@ -315,10 +321,16 @@ mod tests {
 
             let mut data = txn.open_table(data_def("t")).unwrap();
             let (alice, bob) = (AKey::generate(), AKey::generate());
-            data.insert(u128::from(alice), file_entry(&encode(&user(30)).unwrap()).as_slice())
-                .unwrap();
-            data.insert(u128::from(bob), file_entry(&encode(&user(40)).unwrap()).as_slice())
-                .unwrap();
+            data.insert(
+                u128::from(alice),
+                file_entry(&encode(&user(30), Depth::default()).unwrap()).as_slice(),
+            )
+            .unwrap();
+            data.insert(
+                u128::from(bob),
+                file_entry(&encode(&user(40), Depth::default()).unwrap()).as_slice(),
+            )
+            .unwrap();
 
             let root = BTreeMap::from([(SmolStr::from("alice"), alice), (SmolStr::from("bob"), bob)]);
             data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
@@ -333,8 +345,11 @@ mod tests {
 
             // Edit alice's age: delete the old entry, rewrite the blob, insert the new.
             delete(&data, &mut index, &indexes, &APath::parse("alice").unwrap(), None).unwrap();
-            data.insert(u128::from(alice), file_entry(&encode(&user(31)).unwrap()).as_slice())
-                .unwrap();
+            data.insert(
+                u128::from(alice),
+                file_entry(&encode(&user(31), Depth::default()).unwrap()).as_slice(),
+            )
+            .unwrap();
             insert(&data, &mut index, &indexes, &APath::parse("alice").unwrap(), None).unwrap();
             assert_eq!(count(&index, id), 2);
 
@@ -363,10 +378,16 @@ mod tests {
             let mut data = txn.open_table(data_def("t")).unwrap();
             let (alice, bob) = (AKey::generate(), AKey::generate());
             // Both users share age 30.
-            data.insert(u128::from(alice), file_entry(&encode(&user(30)).unwrap()).as_slice())
-                .unwrap();
-            data.insert(u128::from(bob), file_entry(&encode(&user(30)).unwrap()).as_slice())
-                .unwrap();
+            data.insert(
+                u128::from(alice),
+                file_entry(&encode(&user(30), Depth::default()).unwrap()).as_slice(),
+            )
+            .unwrap();
+            data.insert(
+                u128::from(bob),
+                file_entry(&encode(&user(30), Depth::default()).unwrap()).as_slice(),
+            )
+            .unwrap();
 
             let root = BTreeMap::from([(SmolStr::from("alice"), alice), (SmolStr::from("bob"), bob)]);
             data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
@@ -392,8 +413,11 @@ mod tests {
 
             let mut data = txn.open_table(data_def("t")).unwrap();
             let (alice, bob) = (AKey::generate(), AKey::generate());
-            data.insert(u128::from(alice), file_entry(&encode(&user(30)).unwrap()).as_slice())
-                .unwrap();
+            data.insert(
+                u128::from(alice),
+                file_entry(&encode(&user(30), Depth::default()).unwrap()).as_slice(),
+            )
+            .unwrap();
 
             let root = BTreeMap::from([(SmolStr::from("alice"), alice)]);
             data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
@@ -403,8 +427,11 @@ mod tests {
             insert(&data, &mut index, &indexes, &APath::root(), None).unwrap();
 
             // bob holds alice's age with no entry of his own, as a write #40 let through left him.
-            data.insert(u128::from(bob), file_entry(&encode(&user(30)).unwrap()).as_slice())
-                .unwrap();
+            data.insert(
+                u128::from(bob),
+                file_entry(&encode(&user(30), Depth::default()).unwrap()).as_slice(),
+            )
+            .unwrap();
 
             let root = BTreeMap::from([(SmolStr::from("alice"), alice), (SmolStr::from("bob"), bob)]);
             data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
@@ -452,8 +479,11 @@ mod tests {
             let mut root = BTreeMap::new();
             for (name, value) in files {
                 let akey = AKey::generate();
-                data.insert(u128::from(akey), file_entry(&encode(&value).unwrap()).as_slice())
-                    .unwrap();
+                data.insert(
+                    u128::from(akey),
+                    file_entry(&encode(&value, Depth::default()).unwrap()).as_slice(),
+                )
+                .unwrap();
                 root.insert(SmolStr::from(name), akey);
             }
 

@@ -7,7 +7,7 @@
 
 use super::{meter::Meter, unexpected::read_at, Reader};
 use crate::{
-    codec::{ArchivedNode, ArchivedValue},
+    codec::{ArchivedNode, ArchivedValue, Depth},
     data::Scalar,
     error::{AdbError, AdbResult},
     vnode::NodeKind,
@@ -27,25 +27,28 @@ pub(crate) struct ArchivedReader<B> {
     /// The value's root-vnode offset, captured once at construction so each field
     /// read re-views the blob without re-validating its header.
     root:   u32,
+    /// Where the root of the value stands, and how many steps below it a read goes at most.
+    depth:  Depth,
     /// What the reads of the value have taken of its bytes.
     meter:  Meter,
 }
 
 impl<B: Deref<Target = [u8]>> ArchivedReader<B> {
     /// Wraps a file entry, reading its value payload starting at `offset` (past the
-    /// entry tag). The value header is validated **once** here; every later field
+    /// entry tag), whose root stands at `depth`. The value header is validated **once** here; every later field
     /// read rebuilds the view from the captured root offset without re-checking it.
-    pub(crate) fn new(entry: B, offset: usize) -> AdbResult<Self> {
+    pub(crate) fn new(entry: B, offset: usize, depth: Depth) -> AdbResult<Self> {
         let payload = entry
             .get(offset..)
             .ok_or_else(|| AdbError::Corrupt("truncated file entry".into()))?;
 
-        let root = ArchivedValue::new(payload)?.root_offset();
+        let root = ArchivedValue::new(payload, depth)?.root_offset();
 
         Ok(Self {
             entry,
             offset,
             root,
+            depth,
             meter: Meter::default(),
         })
     }
@@ -60,7 +63,7 @@ impl<B: Deref<Target = [u8]>> ArchivedReader<B> {
             .ok_or_else(|| AdbError::Corrupt("truncated file entry".into()))?;
         // no-coverage:stop
 
-        Ok(ArchivedValue::with_root(payload, self.root).root())
+        Ok(ArchivedValue::with_root(payload, self.root, self.depth).root())
     }
 
     /// The root vnode of the value, for one more read of it ([`Meter::begin`]).
@@ -113,6 +116,10 @@ impl<B: Deref<Target = [u8]>> Reader for ArchivedReader<B> {
 
         self.meter.decode(leaf)
     }
+
+    fn max_depth(&self) -> u32 {
+        self.depth.left()
+    }
 }
 
 #[cfg(test)]
@@ -127,7 +134,7 @@ mod tests {
     }
 
     fn reader(value: &Value) -> ArchivedReader<Vec<u8>> {
-        ArchivedReader::new(codec::encode(value).unwrap(), 0).unwrap()
+        ArchivedReader::new(codec::encode(value, Depth::default()).unwrap(), 0, Depth::default()).unwrap()
     }
 
     #[test]
@@ -164,16 +171,16 @@ mod tests {
         assert!(r.keys_at(&missing).is_err());
 
         // A truncated offset past the entry is rejected at construction.
-        assert!(ArchivedReader::new(codec::encode(&value).unwrap(), 9999).is_err());
+        assert!(ArchivedReader::new(codec::encode(&value, Depth::default()).unwrap(), 9999, Depth::default()).is_err());
     }
 
     #[test]
     fn archived_reader_reads_borrowed_and_shared_bytes_alike() {
         let value = Value::Node(BTreeMap::from([(String::from("n"), Value::Leaf(Scalar::I64(5)))]));
-        let entry = codec::encode(&value).unwrap();
+        let entry = codec::encode(&value, Depth::default()).unwrap();
 
-        let borrowed = ArchivedReader::new(entry.as_slice(), 0).unwrap();
-        let shared = ArchivedReader::new(Arc::<[u8]>::from(entry.as_slice()), 0).unwrap();
+        let borrowed = ArchivedReader::new(entry.as_slice(), 0, Depth::default()).unwrap();
+        let shared = ArchivedReader::new(Arc::<[u8]>::from(entry.as_slice()), 0, Depth::default()).unwrap();
 
         assert_eq!(borrowed.scalar_at(&vp("n")).unwrap(), Some(Scalar::I64(5)));
         assert_eq!(shared.scalar_at(&vp("n")).unwrap(), Some(Scalar::I64(5)));

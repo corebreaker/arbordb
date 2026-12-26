@@ -11,7 +11,7 @@
 //! where a corrupted blob would have it do so, the walk fails ([`Unread`]).
 
 use crate::{
-    codec::{ArchivedNode, ArchivedValue, Elements, Fields, Unread, MAX_DEPTH},
+    codec::{ArchivedNode, ArchivedValue, Depth, Elements, Fields, Unread},
     data::Scalar,
     error::{AdbError, AdbResult},
     vnode::NodeKind,
@@ -22,31 +22,47 @@ use serde::{
     Deserializer,
 };
 
-/// Reconstructs a `T` straight from a value blob, reading it zero-copy.
-pub(super) fn from_blob<T: DeserializeOwned>(blob: &[u8]) -> AdbResult<T> {
-    let archived = ArchivedValue::new(blob)?;
+/// Reconstructs a `T` straight from a value blob, whose root stands at `depth`, reading it zero-copy.
+pub(super) fn from_blob<T: DeserializeOwned>(blob: &[u8], depth: Depth) -> AdbResult<T> {
+    let archived = ArchivedValue::new(blob, depth)?;
 
     T::deserialize(BlobDeserializer::new(archived.root(), &Unread::new(blob.len())))
 }
 
-/// The options and the newtypes that a type opens where it stands, around what it reads there.
+/// The options and the newtypes that a type may still open where it stands, around what it reads there.
 ///
 /// None of them leads to a child, so that a type which holds itself through them alone, in a box,
 /// comes back to the very vnode that it is reading: it ends at a `Null`, and would never end at any other leaf.
-#[derive(Clone, Copy, Default)]
-struct Wrappers(u32);
+#[derive(Clone, Copy)]
+struct Wrappers {
+    /// How many of them are left.
+    left: u32,
+}
 
 impl Wrappers {
-    /// One more of them, or the refusal of a type that comes back to where it stands.
-    fn and_one(self) -> AdbResult<Self> {
-        if self.0 >= MAX_DEPTH {
-            return Err(AdbError::CannotAccess(format!(
-                "a type opens more than {MAX_DEPTH} options and newtypes at one vnode, and would never end"
-            )));
+    /// Those that a type may open at a vnode which stands at `depth` ([`Depth::calls_left`]).
+    fn at(depth: Depth) -> Self {
+        Self {
+            left: depth.calls_left(),
         }
-
-        Ok(Self(self.0 + 1))
     }
+
+    /// Opens one of them, or refuses a type that comes back to where it stands.
+    fn open(self) -> AdbResult<Self> {
+        let left = self.left.checked_sub(1).ok_or_else(comes_back)?;
+
+        Ok(Self {
+            left,
+        })
+    }
+}
+
+/// The refusal of a type that opens options and newtypes at one vnode without end.
+#[cold]
+fn comes_back() -> AdbError {
+    AdbError::CannotAccess(String::from(
+        "a type leads back to itself through options and newtypes alone, at one vnode, and would never end",
+    ))
 }
 
 /// A [`Deserializer`] positioned at one vnode of the borrowed blob.
@@ -55,7 +71,7 @@ struct BlobDeserializer<'a, 'u> {
     node:     ArchivedNode<'a>,
     /// The bytes that the walk over the blob may still read.
     unread:   &'u Unread,
-    /// What the type being read has opened at this vnode so far.
+    /// What the type being read may still open at this vnode.
     wrappers: Wrappers,
 }
 
@@ -65,14 +81,14 @@ impl<'a, 'u> BlobDeserializer<'a, 'u> {
         Self {
             node,
             unread,
-            wrappers: Wrappers::default(),
+            wrappers: Wrappers::at(node.depth()),
         }
     }
 
     /// The same one, for what an option or a newtype holds.
     fn wrapped(self) -> AdbResult<Self> {
         Ok(Self {
-            wrappers: self.wrappers.and_one()?,
+            wrappers: self.wrappers.open()?,
             ..self
         })
     }
@@ -226,7 +242,7 @@ impl<'de> MapAccess<'de> for MapReader<'_, '_> {
 
         self.value = Some(child);
 
-        seed.deserialize(MapKeyDeserializer::new(name)).map(Some)
+        seed.deserialize(MapKeyDeserializer::new(name, child.depth())).map(Some)
     }
 
     fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, AdbError> {
@@ -245,23 +261,23 @@ impl<'de> MapAccess<'de> for MapReader<'_, '_> {
 struct MapKeyDeserializer<'a> {
     /// The field name to interpret as the key.
     key:      &'a str,
-    /// What the type of the key has opened so far.
+    /// What the type of the key may still open.
     wrappers: Wrappers,
 }
 
 impl<'a> MapKeyDeserializer<'a> {
-    /// A deserializer of the key that `key` names.
-    fn new(key: &'a str) -> Self {
+    /// A deserializer of the key that `key` names, that of a vnode which stands at `depth`.
+    fn new(key: &'a str, depth: Depth) -> Self {
         Self {
             key,
-            wrappers: Wrappers::default(),
+            wrappers: Wrappers::at(depth),
         }
     }
 
     /// The same one, for what an option or a newtype holds.
     fn wrapped(self) -> AdbResult<Self> {
         Ok(Self {
-            wrappers: self.wrappers.and_one()?,
+            wrappers: self.wrappers.open()?,
             ..self
         })
     }
@@ -434,6 +450,7 @@ mod tests {
     use serde::Deserialize;
     use std::{
         assert_matches,
+        cell::Cell,
         collections::{BTreeMap, HashMap},
     };
 
@@ -443,16 +460,84 @@ mod tests {
 
     #[test]
     fn a_type_that_comes_back_to_where_it_stands_fails_but_at_a_null() {
-        let leaf = |scalar| codec::encode(&Value::Leaf(scalar)).unwrap();
-        assert_eq!(from_blob::<Nest>(&leaf(Scalar::Null)).unwrap(), Nest(None));
+        let leaf = |scalar| codec::encode(&Value::Leaf(scalar), Depth::default()).unwrap();
+        assert_eq!(
+            from_blob::<Nest>(&leaf(Scalar::Null), Depth::default()).unwrap(),
+            Nest(None)
+        );
 
-        let refused = from_blob::<Nest>(&leaf(Scalar::U64(5)));
+        let refused = from_blob::<Nest>(&leaf(Scalar::U64(5)), Depth::default());
         assert_matches!(refused, Err(AdbError::CannotAccess(_)));
 
         // The key of a map is no `Null`, whatever its name.
         let map = Value::Node(BTreeMap::from([(String::new(), Value::Leaf(Scalar::Null))]));
-        let refused = from_blob::<HashMap<Nest, ()>>(&codec::encode(&map).unwrap());
+        let refused = from_blob::<HashMap<Nest, ()>>(&codec::encode(&map, Depth::default()).unwrap(), Depth::default());
         assert_matches!(refused, Err(AdbError::CannotAccess(_)));
+    }
+
+    #[test]
+    fn a_type_opens_a_few_more_options_at_a_vnode_than_there_are_steps_left_below_it() {
+        thread_local! {
+            /// How many times the type below was asked to load.
+            static LOADS: Cell<u32> = const { Cell::new(0) };
+        }
+
+        /// A type that opens one option after the other where it stands, until it is refused.
+        #[derive(PartialEq, Eq, Hash)]
+        struct Endless;
+
+        impl<'de> Deserialize<'de> for Endless {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                LOADS.set(LOADS.get() + 1);
+
+                Option::<Self>::deserialize(deserializer).map(|_| Self)
+            }
+        }
+
+        // How many options it opens, from its first `load` on, in `value`, which goes at most `max` steps down.
+        let opened = |value: &Value, max: u32, load: fn(&[u8], Depth) -> AdbResult<()>| {
+            LOADS.set(0);
+
+            let depth = Depth::root(max);
+            let refused = load(&codec::encode(value, depth).unwrap(), depth);
+            assert_matches!(refused, Err(AdbError::CannotAccess(_)));
+
+            LOADS.get() - 1
+        };
+
+        let leaf = Value::Leaf(Scalar::U64(5));
+        let list = Value::List(vec![leaf.clone()]);
+        let map = Value::Node(BTreeMap::from([(String::from("k"), leaf.clone())]));
+        for max in [1, 7, 200] {
+            // At the root, then one step down, as an element, and as the key of one.
+            let counts = [
+                opened(&leaf, max, |blob, depth| from_blob::<Endless>(blob, depth).map(drop)),
+                opened(&list, max, |blob, depth| {
+                    from_blob::<Vec<Endless>>(blob, depth).map(drop)
+                }),
+                opened(&map, max, |blob, depth| {
+                    from_blob::<HashMap<Endless, u64>>(blob, depth).map(drop)
+                }),
+            ];
+
+            assert_eq!(counts, [max + 16, max + 15, max + 15]);
+        }
+    }
+
+    #[test]
+    fn a_type_that_ends_opens_its_options_and_its_newtypes_at_the_deepest_vnode() {
+        #[derive(Deserialize, Debug, PartialEq, Eq, Hash)]
+        struct Id(Option<u64>);
+
+        // A value that is a leaf alone, then one whose only field stands as deep as it may, under a key that is parsed.
+        let leaf = codec::encode(&Value::Leaf(Scalar::U64(5)), Depth::root(0)).unwrap();
+        let read: Option<Option<Id>> = from_blob(&leaf, Depth::root(0)).unwrap();
+        assert_eq!(read, Some(Some(Id(Some(5)))));
+
+        let map = Value::Node(BTreeMap::from([(String::from("7"), Value::Leaf(Scalar::U64(5)))]));
+        let read: HashMap<Id, Option<Id>> =
+            from_blob(&codec::encode(&map, Depth::root(1)).unwrap(), Depth::root(1)).unwrap();
+        assert_eq!(read, HashMap::from([(Id(Some(7)), Some(Id(Some(5))))]));
     }
 
     /// An enum with one variant of each shape, used to drive the enum error paths. Its
@@ -468,67 +553,82 @@ mod tests {
 
     #[test]
     fn an_enum_from_a_non_string_leaf_is_rejected() {
-        let blob = codec::encode(&Value::Leaf(Scalar::U64(5))).unwrap();
+        let blob = codec::encode(&Value::Leaf(Scalar::U64(5)), Depth::default()).unwrap();
 
-        assert!(from_blob::<Shape>(&blob).is_err());
+        assert!(from_blob::<Shape>(&blob, Depth::default()).is_err());
     }
 
     #[test]
     fn an_enum_from_a_multi_field_object_is_rejected() {
-        let blob = codec::encode(&Value::Node(BTreeMap::from([
-            (String::from("a"), Value::Leaf(Scalar::I64(1))),
-            (String::from("b"), Value::Leaf(Scalar::I64(2))),
-        ])))
+        let blob = codec::encode(
+            &Value::Node(BTreeMap::from([
+                (String::from("a"), Value::Leaf(Scalar::I64(1))),
+                (String::from("b"), Value::Leaf(Scalar::I64(2))),
+            ])),
+            Depth::default(),
+        )
         .unwrap();
 
-        assert!(from_blob::<Shape>(&blob).is_err());
+        assert!(from_blob::<Shape>(&blob, Depth::default()).is_err());
     }
 
     #[test]
     fn an_enum_from_a_list_is_rejected() {
-        let blob = codec::encode(&Value::List(vec![Value::Leaf(Scalar::I64(1))])).unwrap();
+        let blob = codec::encode(&Value::List(vec![Value::Leaf(Scalar::I64(1))]), Depth::default()).unwrap();
 
-        assert!(from_blob::<Shape>(&blob).is_err());
+        assert!(from_blob::<Shape>(&blob, Depth::default()).is_err());
     }
 
     #[test]
     fn a_non_unit_variant_stored_without_a_payload_is_rejected() {
         // A bare name is the unit shape; a newtype/tuple/struct variant needs a payload.
         for name in ["Newtype", "Tuple", "Struct"] {
-            let blob = codec::encode(&Value::Leaf(Scalar::Str(String::from(name)))).unwrap();
+            let blob = codec::encode(&Value::Leaf(Scalar::Str(String::from(name))), Depth::default()).unwrap();
 
-            assert!(from_blob::<Shape>(&blob).is_err(), "{name} wrongly accepted");
+            assert!(
+                from_blob::<Shape>(&blob, Depth::default()).is_err(),
+                "{name} wrongly accepted"
+            );
         }
     }
 
     #[test]
     fn a_scalar_with_no_serde_primitive_is_rejected() {
-        let blob = codec::encode(&Value::Leaf(Scalar::Uuid(uuid::Uuid::nil()))).unwrap();
+        let blob = codec::encode(&Value::Leaf(Scalar::Uuid(uuid::Uuid::nil())), Depth::default()).unwrap();
 
-        assert!(from_blob::<Value>(&blob).is_err());
+        assert!(from_blob::<Value>(&blob, Depth::default()).is_err());
     }
 
     #[test]
     fn a_float_map_key_is_parsed() {
-        assert_eq!(f32::deserialize(MapKeyDeserializer::new("1.5")).unwrap(), 1.5);
-        assert_eq!(f64::deserialize(MapKeyDeserializer::new("2.5")).unwrap(), 2.5);
+        assert_eq!(
+            f32::deserialize(MapKeyDeserializer::new("1.5", Depth::default())).unwrap(),
+            1.5
+        );
+        assert_eq!(
+            f64::deserialize(MapKeyDeserializer::new("2.5", Depth::default())).unwrap(),
+            2.5
+        );
     }
 
     #[test]
     fn a_malformed_map_key_is_rejected() {
-        assert!(u32::deserialize(MapKeyDeserializer::new("not-a-number")).is_err());
+        assert!(u32::deserialize(MapKeyDeserializer::new("not-a-number", Depth::default())).is_err());
     }
 
     #[test]
     fn a_map_reports_its_remaining_size() {
         // Deserializing into a `HashMap` pre-reserves capacity via `size_hint`.
-        let blob = codec::encode(&Value::Node(BTreeMap::from([
-            (String::from("a"), Value::Leaf(Scalar::I64(1))),
-            (String::from("b"), Value::Leaf(Scalar::I64(2))),
-        ])))
+        let blob = codec::encode(
+            &Value::Node(BTreeMap::from([
+                (String::from("a"), Value::Leaf(Scalar::I64(1))),
+                (String::from("b"), Value::Leaf(Scalar::I64(2))),
+            ])),
+            Depth::default(),
+        )
         .unwrap();
 
-        let back: HashMap<String, i64> = from_blob(&blob).unwrap();
+        let back: HashMap<String, i64> = from_blob(&blob, Depth::default()).unwrap();
 
         assert_eq!(back.len(), 2);
     }

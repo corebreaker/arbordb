@@ -15,7 +15,12 @@ use super::{
     Reader,
 };
 
-use crate::{data::Scalar, error::AdbResult, value::Value, vnode::NodeKind};
+use crate::{
+    data::Scalar,
+    error::{AdbError, AdbResult},
+    value::Value,
+    vnode::NodeKind,
+};
 
 use std::{collections::BTreeMap, slice::Iter};
 
@@ -32,7 +37,7 @@ impl<'a> Iterator for Elements<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.table.next().map(|entry| self.list.element(entry))
+        self.table.next().map(|entry| self.list.child(entry))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -60,7 +65,7 @@ impl<'a> Iterator for Fields<'a, '_> {
         self.table.next().map(|entry| {
             let name = self.object.walk_name(entry, self.unread)?;
 
-            Ok((name, self.object.field(entry)?))
+            Ok((name, self.object.child(entry)?))
         })
     }
 
@@ -70,6 +75,25 @@ impl<'a> Iterator for Fields<'a, '_> {
 }
 
 impl ExactSizeIterator for Fields<'_, '_> {}
+
+/// The children of a container that a walk goes through, those that it has not read yet.
+enum Children<'a, 'u> {
+    /// Those of a list.
+    Elements(Elements<'a>),
+    /// Those of an object.
+    Fields(Fields<'a, 'u>),
+}
+
+impl<'a> Iterator for Children<'a, '_> {
+    type Item = AdbResult<ArchivedNode<'a>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Elements(elements) => elements.next(),
+            Self::Fields(fields) => fields.next().map(|field| field.map(|(_, child)| child)),
+        }
+    }
+}
 
 impl<'a> ArchivedNode<'a> {
     /// The scalar of this vnode, a leaf, on a walk that takes its bytes out of `unread`.
@@ -138,48 +162,52 @@ impl<'a> ArchivedNode<'a> {
         }
     }
 
-    /// Reads this vnode's subtree whole, for the failure of a walk over it: a sound one passes.
+    /// Reads this vnode's subtree whole, for the failure of a walk over it: a sound one passes,
+    /// even one that goes deeper than the database takes a value. It leaves the vnodes there, which no read reaches.
+    ///
+    /// It keeps the containers that it goes through in a list, rather than call itself at each step down:
+    /// the read of a single field may run it, which takes no stack for the depth of the value.
     pub(crate) fn check(self) -> AdbResult<()> {
-        self.check_in(&Unread::new(self.blob_len()))
-    }
+        let unread = Unread::new(self.blob_len());
 
-    /// [`check`](Self::check), on a walk that may still read `unread`.
-    fn check_in(self, unread: &Unread) -> AdbResult<()> {
-        match self.kind()? {
-            NodeKind::Leaf => {
-                self.scalar(unread)?;
+        let mut open: Vec<Children<'_, '_>> = Vec::new();
+        let mut node = self;
+        loop {
+            match node.kind()? {
+                NodeKind::Leaf => drop(node.scalar(&unread)?),
+                NodeKind::List => open.push(Children::Elements(node.elements(&unread)?)),
+                NodeKind::Object => open.push(Children::Fields(node.fields(&unread)?)),
             }
-            NodeKind::List => {
-                for element in self.elements(unread)? {
-                    element?.check_in(unread)?;
+
+            // The next vnode is the next child of the innermost container that has one left.
+            node = loop {
+                let Some(children) = open.last_mut() else {
+                    return Ok(());
+                };
+
+                match children.next() {
+                    Some(Err(AdbError::TooDeep {
+                        ..
+                    })) => {}
+                    Some(child) => break child?,
+                    None => drop(open.pop()),
                 }
-            }
-            NodeKind::Object => {
-                for field in self.fields(unread)? {
-                    let (_, child) = field?;
-                    child.check_in(unread)?;
-                }
-            }
+            };
         }
-
-        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        codec::{encode, ArchivedValue, NodeEncoder},
-        error::AdbError,
-    };
+    use crate::codec::{encode, ArchivedValue, Depth, NodeEncoder};
 
     use std::assert_matches;
 
     /// Asserts that each walk over the value of `blob` ends with an error, or that none does.
     #[track_caller]
     fn assert_walks(blob: &[u8], sound: bool) {
-        let root = ArchivedValue::new(blob).unwrap().root();
+        let root = ArchivedValue::new(blob, Depth::default()).unwrap().root();
 
         for walked in [root.check(), root.to_value().map(drop)] {
             assert_eq!(walked.is_ok(), sound);
@@ -197,13 +225,13 @@ mod tests {
                 enc.leaf(&Scalar::Str("x".repeat(100)))
             };
 
-            let list = NodeEncoder::blob(|enc| {
+            let list = NodeEncoder::blob(Depth::default(), |enc| {
                 let text = text(enc)?;
 
                 Ok(enc.list(&vec![text; times]))
             });
 
-            let object = NodeEncoder::blob(|enc| {
+            let object = NodeEncoder::blob(Depth::default(), |enc| {
                 let text = text(enc)?;
                 let fields: Vec<(&str, u32)> = names.iter().map(|name| (name.as_str(), text)).collect();
 
@@ -215,7 +243,7 @@ mod tests {
         }
 
         // A list that leads twice to a list, which leads twice to another one, and so on.
-        let lists = NodeEncoder::blob(|enc| {
+        let lists = NodeEncoder::blob(Depth::default(), |enc| {
             for _ in 0..100 {
                 enc.begin()?;
             }
@@ -228,6 +256,65 @@ mod tests {
         assert_walks(&lists.unwrap(), false);
     }
 
+    /// The blob of a leaf in `depth` lists, one in the other, whatever the depth.
+    fn lists(depth: usize) -> Vec<u8> {
+        NodeEncoder::blob(Depth::unlimited(), |enc| {
+            for _ in 0..depth {
+                enc.begin()?;
+            }
+
+            let innermost = enc.leaf(&Scalar::Null)?;
+
+            Ok((0..depth).fold(innermost, |child, _| enc.list(&[child])))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_check_leaves_the_vnodes_that_stand_too_deep_for_a_read() {
+        let checked = |blob: &[u8], max| ArchivedValue::new(blob, Depth::root(max)).unwrap().root().check();
+
+        // A sound value passes, though a walk that makes the whole of it is refused.
+        let mut blob = lists(3);
+        for max in [0, 1, 2] {
+            let root = ArchivedValue::new(&blob, Depth::root(max)).unwrap().root();
+            assert!(root.check().is_ok());
+            assert_matches!(root.to_value(), Err(AdbError::TooDeep { max_depth }) if max_depth == max);
+        }
+
+        // The leaf, which stands first, past the header, holds a scalar of no type: no read goes there but at the
+        // limit.
+        blob[6] = 99;
+        assert!(checked(&blob, 2).is_ok());
+        assert_matches!(checked(&blob, 3), Err(AdbError::Corrupt(_)));
+
+        // The names of the deepest objects are read, though their fields are not: here, all of them share their bytes.
+        let shared = NodeEncoder::blob(Depth::default(), |enc| {
+            enc.begin()?;
+            enc.begin()?;
+            let leaf = enc.leaf(&Scalar::Null)?;
+            let object = enc.object(&[(&"x".repeat(1_000), leaf)]);
+
+            Ok(enc.list(&[object; 10]))
+        })
+        .unwrap();
+        assert_matches!(checked(&shared, 1), Err(AdbError::Corrupt(_)));
+    }
+
+    #[test]
+    fn a_check_takes_no_more_stack_for_a_deeper_value() {
+        // A walk that called itself at each step down would overflow the stack of the thread, whatever the build.
+        let blob = lists(100_000);
+
+        assert!(
+            ArchivedValue::new(&blob, Depth::unlimited())
+                .unwrap()
+                .root()
+                .check()
+                .is_ok()
+        );
+    }
+
     #[test]
     fn a_walk_ends_with_a_vnode_that_cannot_be_read() {
         let value = Value::Node(BTreeMap::from([(
@@ -235,7 +322,7 @@ mod tests {
             Value::List(vec![Value::Leaf(Scalar::Bool(true)), Value::new_empty_list()]),
         )]));
 
-        let blob = encode(&value).unwrap();
+        let blob = encode(&value, Depth::default()).unwrap();
         assert_walks(&blob, true);
 
         // The leaf stands first, past the header: a vnode of no kind, a scalar of no type, a boolean that is neither.

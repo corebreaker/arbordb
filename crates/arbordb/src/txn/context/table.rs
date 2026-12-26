@@ -4,7 +4,7 @@ use super::{
 };
 
 use crate::{
-    codec::{decode, encode, encode_dir, ArchivedValue},
+    codec::{decode, encode, encode_dir, ArchivedValue, Depth},
     data::Scalar,
     engine::{dir_entry, file_entry, entry_split, EntryKind},
     error::{AdbError, AdbResult},
@@ -23,8 +23,8 @@ use std::{
 use crate::{acl::Rights, inode::Acl, perm};
 
 /// Stores the pre-encoded `value_blob` as a file at `path` (a non-root path),
-/// creating parents and replacing whatever was there. Shared tail behind both
-/// [`store_value_into`] (which encodes a [`Value`] first) and the direct Serde path.
+/// creating parents and replacing whatever was there.
+/// Every store ends here, whatever its value was encoded from: a [`Value`], a typed value or a Serde one.
 pub(in crate::txn) fn store_blob_into(ctx: &mut Context, path: &APath, value_blob: &[u8]) -> AdbResult<()> {
     let (parent_path, name) = path.split_last().expect("a non-root path has a parent and a name");
     let parent = ensure_dir(ctx, &parent_path)?;
@@ -68,11 +68,6 @@ pub(in crate::txn) fn store_blob_into(ctx: &mut Context, path: &APath, value_blo
     ctx.put_entry(akey, entry.as_slice())?;
 
     Ok(())
-}
-
-/// Stores `value` as a file at `path`, encoding it to a blob first.
-pub(in crate::txn) fn store_value_into(ctx: &mut Context, path: &APath, value: &Value) -> AdbResult<()> {
-    store_blob_into(ctx, path, &encode(value)?)
 }
 
 /// Resolves `path` and reads its (verified) entry — the walk-the-tree path shared by
@@ -140,6 +135,8 @@ pub(super) fn resolve_target(
 /// or a list too short to reach it — refuses it with [`AdbError::UnexpectedNode`] or [`AdbError::IndexOutOfRange`]
 /// (see [`Value::try_set_value`]), rather than be written back unchanged. Either way, nothing is written.
 ///
+/// `depth` is where the root of the value stands: a scalar deeper than the database takes a value is refused as well.
+///
 /// `hint` is an a-node key the caller already resolved for `path` (a mutable accessor
 /// that just walked it), paired with the transaction's resolution epoch at that
 /// moment, passed on to [`resolve_target`] to skip re-walking the directory tree while
@@ -150,6 +147,7 @@ pub(in crate::txn) fn put_scalar_into(
     hint: Option<(AKey, u64)>,
     at: &VPath,
     scalar: &Scalar,
+    depth: Depth,
 ) -> AdbResult<()> {
     let Some((akey, mut entry)) = resolve_target(ctx, path, hint)? else {
         return Err(AdbError::ValueNotFound(path.clone()));
@@ -161,33 +159,40 @@ pub(in crate::txn) fn put_scalar_into(
     #[cfg(feature = "permissions")]
     ctx.check(akey, Rights::Modify)?;
 
-    set_scalar_in(&mut entry, path, at, scalar)?;
+    set_scalar_in(&mut entry, path, at, scalar, depth)?;
 
     ctx.put_file_edit(akey, entry)
 }
 
-/// Sets `scalar` at `at` in `entry`, the entry of the file at `path`: patched in place when it keeps the byte width
-/// of the leaf there — no decode, no re-encode —, otherwise decoded, set, and re-encoded.
+/// Sets `scalar` at `at` in `entry`, the entry of the file at `path`, the root of whose value stands at `depth`:
+/// patched in place when it keeps the byte width of the leaf there — no decode, no re-encode —,
+/// otherwise decoded, set, and re-encoded.
 /// A value with no room for the scalar at `at` refuses it, as [`Value::try_set_value`] does,
 /// and the entry of a directory with [`AdbError::CannotAccess`]: either way, `entry` is left as it was.
-pub(in crate::txn) fn set_scalar_in(entry: &mut Vec<u8>, path: &APath, at: &VPath, scalar: &Scalar) -> AdbResult<()> {
+pub(in crate::txn) fn set_scalar_in(
+    entry: &mut Vec<u8>,
+    path: &APath,
+    at: &VPath,
+    scalar: &Scalar,
+    depth: Depth,
+) -> AdbResult<()> {
     // Fast path: a leaf that keeps its width is patched in place — every other
     // offset in the blob stays valid, so nothing is re-encoded.
-    if patch_scalar(entry, at, scalar)? {
+    if patch_scalar(entry, at, scalar, depth)? {
         return Ok(());
     }
 
     // Slow path: decode the (untouched) blob, edit the value, re-encode.
     let (kind, payload) = entry_split(entry)?;
     let mut value = match kind {
-        EntryKind::File => decode(payload)?,
+        EntryKind::File => decode(payload, depth)?,
         EntryKind::Dir => {
             return Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file")));
         }
     };
 
-    value.try_set_value(at, Value::Leaf(scalar.clone()))?;
-    *entry = file_entry(&encode(&value)?);
+    value.try_set_value(at, Value::Leaf(scalar.clone()), depth)?;
+    *entry = file_entry(&encode(&value, depth)?);
 
     Ok(())
 }
@@ -242,7 +247,7 @@ pub(in crate::txn) fn put_edited_file_into(
 /// `false`, leaving `entry` untouched, when the fast path does not apply (a
 /// directory, an absent or non-leaf path, or a width change) — the caller then
 /// re-encodes.
-pub(in crate::txn) fn patch_scalar(entry: &mut [u8], at: &VPath, scalar: &Scalar) -> AdbResult<bool> {
+pub(in crate::txn) fn patch_scalar(entry: &mut [u8], at: &VPath, scalar: &Scalar, depth: Depth) -> AdbResult<bool> {
     let mut encoded = Vec::new();
     scalar.encode(&mut encoded);
 
@@ -253,7 +258,7 @@ pub(in crate::txn) fn patch_scalar(entry: &mut [u8], at: &VPath, scalar: &Scalar
             return Ok(false);
         }
 
-        let Some((scalar_off, current_len)) = ArchivedValue::new(payload)?.leaf_scalar_span(at)? else {
+        let Some((scalar_off, current_len)) = ArchivedValue::new(payload, depth)?.leaf_scalar_span(at)? else {
             return Ok(false);
         };
 

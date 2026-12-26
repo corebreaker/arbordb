@@ -23,17 +23,13 @@
 
 use crate::{
     access::{unexpected, Reader},
-    codec::MAX_DEPTH,
+    codec::Depth,
     error::{AdbError, AdbResult},
     path::VPath,
     vnode::NodeKind,
 };
 
 use std::any::type_name;
-
-/// How many steps below the root of a value a type may load from, where no vnode stands more than [`MAX_DEPTH`] below:
-/// the others are for the types that load from nothing there, each of which may hold another one.
-const DEEPEST: usize = MAX_DEPTH as usize + 16;
 
 /// Fails where a vnode of another kind than `needed`, that of a container, stands at `at`:
 /// it passes on such a container, and where nothing stands.
@@ -49,15 +45,17 @@ pub fn container_or_nothing<R: Reader>(reader: &R, at: &VPath, needed: NodeKind)
     }
 }
 
-/// Fails where the `load` of a `T` asks for a path so far down that it only goes on where nothing stands,
-/// and would never end.
+/// Fails where the `load` of a `T` through `reader` asks for a path so far down that it only goes on
+/// where nothing stands, and would never end: past the deepest vnode, and past what a type that ends loads from nothing
+/// below it ([`Depth::calls_left`]).
 ///
 /// Public only so that the code the derive generates can call it from the user's crate;
 /// it is **not** part of the stable API.
 #[doc(hidden)]
 #[inline]
-pub fn within_reach<T>(at: &VPath) -> AdbResult<()> {
-    if at.len() > DEEPEST {
+pub fn within_reach<T, R: Reader>(reader: &R, at: &VPath) -> AdbResult<()> {
+    let deepest = Depth::root(reader.max_depth()).calls_left();
+    if at.len() > deepest as usize {
         return Err(endless::<T>());
     }
 
@@ -84,7 +82,7 @@ mod tests {
 
     /// The value `{ n: 5, none: null, xs: [{}] }`.
     fn sample() -> MemWriter {
-        let writer = MemWriter::new();
+        let writer = MemWriter::new(Depth::default());
         let at = |name| VPath::root().child_name(name);
 
         writer.put_scalar(&at("n"), Scalar::I64(5)).unwrap();
@@ -112,7 +110,12 @@ mod tests {
         ];
 
         let built = sample();
-        let stored = ArchivedReader::new(codec::encode(&sample().into_value()).unwrap(), 0).unwrap();
+        let stored = ArchivedReader::new(
+            codec::encode(&sample().into_value(), Depth::default()).unwrap(),
+            0,
+            Depth::default(),
+        )
+        .unwrap();
 
         for (path, found) in cases {
             let at = VPath::parse(path).unwrap();
@@ -136,17 +139,24 @@ mod tests {
     fn a_load_reaches_past_the_deepest_vnode_and_no_further_than_a_type_that_ends() {
         let steps = |count| (0..count).fold(VPath::root(), |at, _| at.child_name("next"));
 
-        for count in [0, 1, MAX_DEPTH as usize, MAX_DEPTH as usize + 1, DEEPEST] {
-            assert!(
-                within_reach::<i64>(&steps(count)).is_ok(),
-                "{count} steps below the root"
+        for max in [0, 3, 128, 200] {
+            // The deepest vnode that a value may hold, then those that a type may ask for below it.
+            let reader = MemWriter::new(Depth::root(max));
+            let deepest = max + 16;
+            for count in [0, 1, max, max + 1, deepest] {
+                assert!(
+                    within_reach::<i64, _>(&reader, &steps(count)).is_ok(),
+                    "{count} steps below the root, of {max}"
+                );
+            }
+
+            assert_eq!(
+                within_reach::<i64, _>(&reader, &steps(deepest + 1))
+                    .unwrap_err()
+                    .to_string(),
+                "impossible access: the load of `i64` leads back to it where nothing stands, further down each time, \
+                 and would never end"
             );
         }
-
-        assert_eq!(
-            within_reach::<i64>(&steps(DEEPEST + 1)).unwrap_err().to_string(),
-            "impossible access: the load of `i64` leads back to it where nothing stands, further down each time, \
-             and would never end"
-        );
     }
 }

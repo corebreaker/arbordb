@@ -167,6 +167,7 @@ mod tests {
     use super::*;
     use crate::{
         access::{MemWriter, Reader},
+        codec::Depth,
         data::{AIdentifiable, AMut, Map, MapMut, Scalar},
         error::AdbError,
         txn::WriteTxn,
@@ -465,7 +466,7 @@ mod tests {
     #[allow(clippy::arc_with_non_send_sync)]
     #[test]
     fn a_writer_other_than_a_cursor_opens_no_draft_and_stores_one_write_at_a_time() {
-        let writer = Arc::new(MemWriter::new());
+        let writer = Arc::new(MemWriter::new(Depth::default()));
         let shared: Arc<dyn Writer + '_> = Arc::clone(&writer) as Arc<dyn Writer + '_>;
 
         store(&shared, &VPath::root(), &vec![1_i64, 2]).unwrap();
@@ -484,7 +485,7 @@ mod tests {
 
     #[test]
     fn only_the_writer_an_errand_names_takes_it_and_a_pending_one_comes_back_after_another() {
-        let (named, other) = (MemWriter::new(), MemWriter::new());
+        let (named, other) = (MemWriter::new(Depth::default()), MemWriter::new(Depth::default()));
 
         let first = send_to(ptr::from_ref(&named).cast(), Errand::Open);
         assert!(!serve(&other, |_| unreachable!("the errand names another writer")).unwrap());

@@ -8,7 +8,7 @@
 use super::{grab::Grab, WriteTxn};
 
 use crate::{
-    codec::encode_dir,
+    codec::{encode_dir, Depth},
     engine::{
         child_of,
         data_def,
@@ -338,6 +338,10 @@ impl Grab for OwnState<'_> {
 
         // Any other entry's tag is read in place, out of the engine's page.
         fetch_entry_kind(&self.data, akey)
+    }
+
+    fn root_depth(&self) -> Depth {
+        self.writer.root_depth()
     }
 
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>> {
