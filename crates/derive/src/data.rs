@@ -4,7 +4,7 @@ use crate::{
     companions::Companions,
     derived_name::derived,
     fields::Field,
-    field_code::{any, data, load_field, store_field, store_unless},
+    field_code::{any, load_field, store_field, store_unless},
     flatten::{flattened_types, names_checked},
     generics::Generics,
     loading,
@@ -75,7 +75,7 @@ pub(crate) fn a_data_impl(
             let count = sorted.len();
             let pushes = sorted.iter().map(|field| {
                 let (ty, stored) = (field.ty(), field.name());
-                let (data, value) = (data(ty), borrowed(field, packed));
+                let (data, value) = (ty.data(), borrowed(field, packed));
 
                 let emit = quote_spanned! { on_type(ty) =>
                     let __off = #data::encode_node(#value, __enc)?;

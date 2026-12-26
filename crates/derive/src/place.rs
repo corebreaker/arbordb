@@ -9,6 +9,7 @@
 //! the type of a field ([`on_type`], [`as_trait`], [`over_type`]), or the path or the type that an attribute gives
 //! ([`on`]). What several of its parts ask of one type is then reported once.
 
+use crate::field_type::FieldType;
 use proc_macro2::{Group, Span, TokenStream, TokenTree};
 use quote::{quote_spanned, ToTokens};
 use syn::{spanned::Spanned, Type};
@@ -27,27 +28,25 @@ pub(crate) fn on(part: &impl ToTokens) -> Span {
 }
 
 /// The span of the code that the derive writes about `ty`, the type of a field, after the type itself.
-pub(crate) fn on_type(ty: &Type) -> Span {
-    placed(end_span(ty))
+pub(crate) fn on_type(ty: &FieldType) -> Span {
+    placed(ty.end())
 }
 
 /// `<implementor as path>`, the trait at `path` as `implementor` implements it:
 /// `ty`, the type of a field, or a type that `ty` gives, as its accessor.
 /// An error about it underlines the whole of `ty`.
-pub(crate) fn as_trait(implementor: &impl ToTokens, path: TokenStream, ty: &Type) -> TokenStream {
-    let (start, end) = ends(ty);
-    let open = quote_spanned! { placed(start) => < };
+pub(crate) fn as_trait(implementor: &impl ToTokens, path: TokenStream, ty: &FieldType) -> TokenStream {
+    let open = quote_spanned! { placed(ty.start()) => < };
 
-    quote_spanned! { placed(end) => #open #implementor as #path> }
+    quote_spanned! { on_type(ty) => #open #implementor as #path> }
 }
 
 /// `code`, which asks something of `ty`, the type of a field, without a token of it, from its start to its end:
 /// an error about it underlines the whole of `ty`.
-pub(crate) fn over_type(code: TokenStream, ty: &Type) -> TokenStream {
-    let (start, end) = ends(ty);
-    let mut tokens = moved(&code, placed(end)).into_iter();
+pub(crate) fn over_type(code: TokenStream, ty: &FieldType) -> TokenStream {
+    let mut tokens = moved(&code, on_type(ty)).into_iter();
     let first = tokens.next().map(|mut token| {
-        token.set_span(placed(start));
+        token.set_span(placed(ty.start()));
 
         token
     });
@@ -55,14 +54,9 @@ pub(crate) fn over_type(code: TokenStream, ty: &Type) -> TokenStream {
     first.into_iter().chain(tokens).collect()
 }
 
-/// The span of the last token of `ty`, which a bound or a path that names `ty` takes,
-/// so that an error about the type underlines the whole type, as the same error from either does.
-pub(crate) fn end_span(ty: &Type) -> Span {
-    ends(ty).1
-}
-
 /// The spans of the first token of `ty` and of its last one, which may be the same.
-fn ends(ty: &Type) -> (Span, Span) {
+/// It goes through every token of `ty`, so the type of a field keeps them ([`FieldType::of`]).
+pub(crate) fn ends(ty: &Type) -> (Span, Span) {
     let mut spans = ty.to_token_stream().into_iter().map(|token| token.span());
     let first = spans.next().unwrap_or_else(Span::call_site);
 

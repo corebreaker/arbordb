@@ -10,20 +10,21 @@ use super::{repr::EnumRepr, tagging::Tagging, variant::binding};
 use crate::{
     attr::{table::FieldSite, FieldAttrs},
     field_code::{load_value, store_unless, store_value},
+    field_type::FieldType,
     missing::Part,
     refusal,
 };
 
 use proc_macro2::TokenStream;
 use quote::{quote, ToTokens};
-use syn::{Error, FieldsUnnamed, Ident, Result as SynResult, Type};
+use syn::{Error, FieldsUnnamed, Ident, Result as SynResult};
 
 /// One element of a tuple variant, with its `#[arbor(...)]` attributes parsed.
 pub(super) struct Element<'a> {
     /// The element's index in the variant's declaration, which names its binding.
     index:    usize,
-    /// The element type.
-    ty:       &'a Type,
+    /// The element type, with the code by which the derive names it.
+    ty:       FieldType<'a>,
     /// The element's parsed `#[arbor(...)]` attributes: the skip family, its default, a custom store or load.
     attrs:    FieldAttrs,
     /// The element's position among those that the variant stores, or `None` for one it never stores.
@@ -31,9 +32,9 @@ pub(super) struct Element<'a> {
 }
 
 impl<'a> Element<'a> {
-    /// The element type.
-    pub(super) fn ty(&self) -> &'a Type {
-        self.ty
+    /// The element type, with the code by which the derive names it.
+    pub(super) fn ty(&self) -> &FieldType<'a> {
+        &self.ty
     }
 
     /// The element's parsed `#[arbor(...)]` attributes.
@@ -43,7 +44,7 @@ impl<'a> Element<'a> {
 
     /// The element as one part of the payload that holds it ([`Part`]).
     pub(super) fn part(&self) -> Part<'_> {
-        (self.ty, &self.attrs)
+        (&self.ty, &self.attrs)
     }
 
     /// The element's position among those that the variant stores, or `None` for one it never stores.
@@ -79,7 +80,7 @@ impl<'a> Element<'a> {
 
         let value = self.binding().into_token_stream();
         let path = repr.element_path(newtype, position);
-        let store = store_value(self.ty, self.attrs.store_fn().as_ref(), &value, &path);
+        let store = store_value(&self.ty, self.attrs.store_fn(), &value, &path);
 
         store_unless(self.attrs.skip_store_if(), &value, store)
     }
@@ -91,17 +92,17 @@ impl<'a> Element<'a> {
     /// `load_with` / `with` replace the type's `AData::load`.
     pub(super) fn load(&self, repr: &EnumRepr, newtype: bool) -> TokenStream {
         let Some(position) = self.position.filter(|_| self.attrs.loads_from_node()) else {
-            return self.attrs.default_expr(self.ty);
+            return self.attrs.default_expr(&self.ty);
         };
 
         let path = repr.element_path(newtype, position);
-        let load = load_value(self.ty, self.attrs.load_fn().as_ref(), &path);
+        let load = load_value(&self.ty, self.attrs.load_fn(), &path);
 
         if self.attrs.field_default().is_none() {
             return load;
         }
 
-        let default = self.attrs.default_expr(self.ty);
+        let default = self.attrs.default_expr(&self.ty);
 
         quote! {
             if !::arbordb::access::Reader::exists_at(__reader, #path)? {
@@ -142,7 +143,7 @@ pub(super) fn elements(unnamed: &FieldsUnnamed, tagging: Tagging) -> SynResult<V
 
         elements.push(Element {
             index,
-            ty: &field.ty,
+            ty: FieldType::of(&field.ty),
             attrs,
             position,
         });

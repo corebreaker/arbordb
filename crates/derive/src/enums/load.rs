@@ -12,6 +12,7 @@ use super::{
 };
 
 use crate::{
+    field_type::FieldType,
     fields::Field,
     field_code::load_field,
     missing::{container_checked, may_all_be_missing, may_not_end, Part},
@@ -225,7 +226,7 @@ fn untagged_attempt(
 
 /// The statement that binds `bind` to the value of `load`, an expression of type `ty` which returns on an error
 /// with `?`, or gives the attempt up when it fails.
-fn attempt(bind: &Ident, ty: &syn::Type, load: &TokenStream) -> TokenStream {
+fn attempt(bind: &Ident, ty: &FieldType, load: &TokenStream) -> TokenStream {
     let value = fallible(ty, load);
 
     quote! {
@@ -241,7 +242,7 @@ fn attempt(bind: &Ident, ty: &syn::Type, load: &TokenStream) -> TokenStream {
 
 /// An expression of type `AdbResult<ty>` that evaluates `load`, an expression of type `ty` which returns on an error
 /// with `?`, in a closure of its own: the error ends the attempt, rather than the `load` of the enum.
-fn fallible(ty: &syn::Type, load: &TokenStream) -> TokenStream {
+fn fallible(ty: &FieldType, load: &TokenStream) -> TokenStream {
     // `Ok(load)` would be `Ok(value?)` where `load` is a plain call, which clippy flags in the user's crate.
     quote! {
         (|| -> ::arbordb::AdbResult<#ty> {

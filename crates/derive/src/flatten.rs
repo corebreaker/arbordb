@@ -4,31 +4,23 @@
 //! nor one loads from an alias at the name of another:
 //! the object of a struct, or the payload of a struct variant of an enum, and its tag under internal tagging.
 
-use crate::{
-    fields::Field,
-    generics::Generics,
-    place::{as_trait, on_type},
-    refusal::refused_unless,
-};
+use crate::{field_type::FieldType, fields::Field, generics::Generics, refusal::refused_unless};
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote, quote_spanned};
-use syn::{Ident, LitStr, Type};
+use quote::{format_ident, quote};
+use syn::{Ident, LitStr};
 
 /// The types of the `#[arbor(flatten)]` fields among `fields`, of a struct or of a struct variant of an enum,
 /// each of which the type's impls require to be `AFlatten`.
-pub(crate) fn flattened_types<'f>(fields: &'f [Field]) -> impl Iterator<Item = &'f Type> {
-    fields
-        .iter()
-        .filter(|field| field.attrs().is_flatten())
-        .map(|field| field.ty())
+pub(crate) fn flattened_types<'f>(fields: &'f [Field]) -> impl Iterator<Item = &'f FieldType<'f>> {
+    fields.iter().filter(|field| field.attrs().is_flatten()).map(Field::ty)
 }
 
 /// The statement that has the `store` of a flattened field require its type, `ty`, to be `AFlatten`:
 /// a type that is not fails to compile, with an error pointing at it.
 /// The `store` asks it, rather than the where-clause of its impl: `ty` may ask for that impl in its turn,
 /// where it holds values of the type that flattens it ([`Generics::adata_where_flattening`]).
-pub(crate) fn merge_checked(ty: &Type) -> TokenStream {
-    let names = names_of(ty);
+pub(crate) fn merge_checked(ty: &FieldType) -> TokenStream {
+    let names = ty.names();
 
     quote! {
         let _ = #names;
@@ -59,7 +51,7 @@ pub(crate) fn flatten_impl(name: &Ident, fields: &[Field], generics: &Generics, 
         .flat_map(|field| field.attrs().aliases())
         .map(LitStr::value)
         .collect();
-    let flattened = flattened_types(fields).map(names_of);
+    let flattened = flattened_types(fields).map(FieldType::names);
 
     // `FieldNames` compares two lists of names in one pass over both, in their order.
     own.sort_unstable();
@@ -151,15 +143,6 @@ fn check_ident(index: usize) -> Ident {
     format_ident!("__ARBORDB_SHADOWING_CHECK_{index}")
 }
 
-/// The names that `ty`, the type of a flattened field, declares in its `AFlatten` impl,
-/// a path that requires `ty` to be `AFlatten`, wherever the code of the derive holds it.
-/// It takes the span of the type, so that one that is not is reported there, once for all of these places.
-fn names_of(ty: &Type) -> TokenStream {
-    let flatten = as_trait(ty, quote! { ::arbordb::data::AFlatten }, ty);
-
-    quote_spanned! { on_type(ty) => #flatten::NAMES }
-}
-
 /// The assertions that refuse two fields that share an object and are stored at one name, among `fields`,
 /// those of a struct or of a struct variant of an enum:
 /// one of its own and one of a struct that a flattened field holds, at any depth, whichever is written first;
@@ -173,7 +156,7 @@ pub(crate) fn shadowing_checks(fields: &[Field]) -> Vec<TokenStream> {
     let mut checks = Vec::new();
 
     for (position, flat) in flattened.iter().enumerate() {
-        let names = names_of(flat.ty());
+        let names = flat.ty().names();
 
         for field in fields.iter().filter(|field| field.is_stored_at_name()) {
             let stored = field.name();
@@ -190,7 +173,7 @@ pub(crate) fn shadowing_checks(fields: &[Field]) -> Vec<TokenStream> {
         }
 
         for earlier in &flattened[..position] {
-            let earlier_names = names_of(earlier.ty());
+            let earlier_names = earlier.ty().names();
             let message = format!(
                 "flattened fields `{}` and `{}` both hold a field stored at one name: a value holds one vnode per name",
                 earlier.ident(),
@@ -221,7 +204,7 @@ pub(crate) fn alias_checks(fields: &[Field]) -> Vec<TokenStream> {
     let mut checks = Vec::new();
 
     for (position, flat) in flattened.iter().enumerate() {
-        let names = names_of(flat.ty());
+        let names = flat.ty().names();
 
         for field in fields {
             for alias in field.attrs().aliases() {
@@ -268,8 +251,7 @@ pub(crate) fn alias_checks(fields: &[Field]) -> Vec<TokenStream> {
 /// with an alias at a name at which the type of `read`, another flattened field, holds a field, at any depth of either.
 /// It points at `reader`, whose type holds the alias.
 fn reads_check(reader: &Field, read: &Field) -> TokenStream {
-    let reader_names = names_of(reader.ty());
-    let read_names = names_of(read.ty());
+    let (reader_names, read_names) = (reader.ty().names(), read.ty().names());
     let message = format!(
         "a field of the flattened field `{}` has an alias at which a field of the flattened field `{}` is stored: \
          where it is missing, it would load that field's value",
@@ -293,7 +275,7 @@ pub(crate) fn tag_checks(fields: &[Field], variant: &Ident, tag: &str) -> Vec<To
     let flattened: Vec<&Field> = fields.iter().filter(|field| field.attrs().is_flatten()).collect();
 
     let held = flattened.iter().map(|flat| {
-        let names = names_of(flat.ty());
+        let names = flat.ty().names();
         let message = format!(
             "the flattened field `{}` of variant `{variant}` holds a field stored at the name of the tag \
              \"{tag}\", which it would replace",
@@ -306,7 +288,7 @@ pub(crate) fn tag_checks(fields: &[Field], variant: &Ident, tag: &str) -> Vec<To
     });
 
     let aliased = flattened.iter().map(|flat| {
-        let names = names_of(flat.ty());
+        let names = flat.ty().names();
         let message = format!(
             "a field of the flattened field `{}` of variant `{variant}` has the alias \"{tag}\", the name of the tag: \
              where it is missing, it would load the tag",

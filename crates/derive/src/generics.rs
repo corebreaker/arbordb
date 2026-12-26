@@ -1,7 +1,7 @@
 //! Propagation of a type's generics and bounds onto the generated `AData` impl
 //! and accessor types.
 
-use crate::place::end_span;
+use crate::field_type::FieldType;
 
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
@@ -125,16 +125,17 @@ impl Generics {
     ///
     /// An alias of a parameter, or a macro that writes one, is one of those other types:
     /// the derive cannot tell what it stands for, so the bounds of the type must say that the parameter is `AFlatten`.
-    pub(crate) fn adata_where_flattening<'a>(&self, flattened: impl IntoIterator<Item = &'a Type>) -> TokenStream {
+    pub(crate) fn adata_where_flattening<'a>(
+        &self,
+        flattened: impl IntoIterator<Item = &'a FieldType<'a>>,
+    ) -> TokenStream {
         let mut generics = self.a_data.clone();
         let where_clause = generics.make_where_clause();
 
-        for ty in flattened.into_iter().filter(|ty| self.is_type_param(ty)) {
-            let last = end_span(ty);
-
+        for ty in flattened.into_iter().filter(|ty| self.is_type_param(ty.syntax())) {
             where_clause
                 .predicates
-                .push(parse_quote_spanned! { last => #ty: ::arbordb::data::AFlatten });
+                .push(parse_quote_spanned! { ty.end() => #ty: ::arbordb::data::AFlatten });
         }
 
         let (_, _, where_clause) = generics.split_for_impl();

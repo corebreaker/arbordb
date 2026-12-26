@@ -11,15 +11,16 @@
 //! stands at that type, or at the path of that function, where the compiler then reports what it lacks (`place`).
 
 use crate::{
+    field_type::FieldType,
     fields::Field,
     flatten::merge_checked,
-    place::{as_trait, moved, on, on_type},
+    place::{moved, on, on_type},
     vpath::child_name,
 };
 
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
-use syn::{Path, Type};
+use syn::Path;
 
 /// The statements that store `field`, whose value `value` borrows, into the object at `object`, a `&VPath`:
 /// at its name, or, flattened, at the object itself, whose fields its own merge into.
@@ -44,16 +45,21 @@ pub(crate) fn store_field(field: &Field, value: &TokenStream, object: &TokenStre
     }
 
     let path = child_name(object, field.name());
-    let store = store_value(ty, field.attrs().store_fn().as_ref(), value, &quote! { &#path });
+    let store = store_value(ty, field.attrs().store_fn(), value, &quote! { &#path });
 
     store_unless(field.attrs().skip_store_if(), value, store)
 }
 
 /// The statement that stores the value that `value` borrows, of the type `ty`, at `path`, a `&VPath`:
 /// through `store_fn` (`store_with` / `with`), if there is one, in place of the `AData::store` of the type.
-pub(crate) fn store_value(ty: &Type, store_fn: Option<&Path>, value: &TokenStream, path: &TokenStream) -> TokenStream {
+pub(crate) fn store_value(
+    ty: &FieldType,
+    store_fn: Option<&Path>,
+    value: &TokenStream,
+    path: &TokenStream,
+) -> TokenStream {
     let Some(store_fn) = store_fn else {
-        let data = data(ty);
+        let data = ty.data();
 
         return quote_spanned! { on_type(ty) =>
             #data::store(#value, __writer, #path)?;
@@ -110,7 +116,7 @@ pub(crate) fn load_field(field: &Field, object: &TokenStream) -> TokenStream {
     let load_from = |name: TokenStream| {
         let path = child_name(object, name);
 
-        load_value(ty, load_fn.as_ref(), &quote! { &#path })
+        load_value(ty, load_fn, &quote! { &#path })
     };
 
     // Fast path: no aliases and no default — load straight from the stored name.
@@ -149,9 +155,9 @@ pub(crate) fn load_field(field: &Field, object: &TokenStream) -> TokenStream {
 
 /// The expression of a value of the type `ty`, loaded from `path`, a `&VPath`, which returns on an error with `?`:
 /// through `load_fn` (`load_with` / `with`), if there is one, in place of the `AData::load` of the type.
-pub(crate) fn load_value(ty: &Type, load_fn: Option<&Path>, path: &TokenStream) -> TokenStream {
+pub(crate) fn load_value(ty: &FieldType, load_fn: Option<&Path>, path: &TokenStream) -> TokenStream {
     let Some(load_fn) = load_fn else {
-        let data = data(ty);
+        let data = ty.data();
 
         return quote_spanned! { on_type(ty) => #data::load(__reader, #path)? };
     };
@@ -162,18 +168,16 @@ pub(crate) fn load_value(ty: &Type, load_fn: Option<&Path>, path: &TokenStream) 
     quote_spanned! { place => #load_fn(__reader, #path)? }
 }
 
-/// `<ty as AData>`, by which the code of the derive names what `ty`, the type of a field, holds as `AData`.
-pub(crate) fn data(ty: &Type) -> TokenStream {
-    as_trait(ty, quote! { ::arbordb::data::AData }, ty)
-}
-
 /// Whether `constant`, a constant of `AData` of type `bool`, holds for one of `types`, those of fields:
 /// an expression of that type, or `None` for no type.
-pub(crate) fn any<'t>(types: impl IntoIterator<Item = &'t Type>, constant: &TokenStream) -> Option<TokenStream> {
+pub(crate) fn any<'t>(
+    types: impl IntoIterator<Item = &'t FieldType<'t>>,
+    constant: &TokenStream,
+) -> Option<TokenStream> {
     let constants: Vec<TokenStream> = types
         .into_iter()
         .map(|ty| {
-            let data = data(ty);
+            let data = ty.data();
 
             quote! { #data::#constant }
         })

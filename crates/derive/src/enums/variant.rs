@@ -5,12 +5,13 @@
 use super::{element::Element, repr::EnumRepr, shape::Shape};
 use crate::{
     derived_name::used,
+    field_type::FieldType,
     fields::Field,
     flatten::{alias_checks, flattened_types, shadowing_checks, tag_checks},
 };
 use proc_macro2::TokenStream;
 use quote::format_ident;
-use syn::{Ident, LitStr, Type, Variant};
+use syn::{Ident, LitStr, Variant};
 
 /// One variant with its `#[arbor(...)]` naming resolved.
 pub(super) struct VariantInfo<'a> {
@@ -88,7 +89,7 @@ impl<'a> VariantInfo<'a> {
     }
 
     /// The types of the variant's flattened fields, each of which the enum's impls require to be `AFlatten`.
-    pub(super) fn flattened_types(&self) -> impl Iterator<Item = &Type> {
+    pub(super) fn flattened_types(&self) -> impl Iterator<Item = &FieldType<'_>> {
         let fields: &[Field] = match &self.shape {
             Shape::Named(fields) => fields,
             Shape::Unit | Shape::Tuple(_) => &[],

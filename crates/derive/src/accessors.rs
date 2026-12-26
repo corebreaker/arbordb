@@ -9,7 +9,6 @@
 use crate::{
     companions::Companions,
     derived_name::derived,
-    field_code::data,
     fields::Field,
     generics::Generics,
     place::{as_trait, on_type},
@@ -32,7 +31,7 @@ pub(crate) fn accessors(
     let ref_getters = fields.iter().filter(|field| field.attrs().in_shape()).map(|field| {
         let getter = derived(field.ident());
         let ty = field.ty();
-        let data = data(ty);
+        let data = ty.data();
         let accessor = quote_spanned! { on_type(ty) => #data::Ref<'__t> };
         let opened = as_trait(&accessor, quote! { ::arbordb::data::ARef<'__t> }, ty);
         let doc = format!("The read accessor of the field `{}`.", field.ident().unraw());
@@ -52,7 +51,7 @@ pub(crate) fn accessors(
     let mut_getters = fields.iter().filter(|field| field.attrs().in_shape()).map(|field| {
         let getter = format_ident!("{}_mut", derived(field.ident()));
         let ty = field.ty();
-        let data = data(ty);
+        let data = ty.data();
         let accessor = quote_spanned! { on_type(ty) => #data::Mut<'__t> };
         let opened = as_trait(&accessor, quote! { ::arbordb::data::AMut<'__t> }, ty);
         let doc = format!("The write accessor of the field `{}`.", field.ident().unraw());
