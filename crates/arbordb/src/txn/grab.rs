@@ -263,7 +263,13 @@ pub(crate) fn fetch<A: ARef<'static>>(src: &dyn Grab, path: impl IntoArborPath) 
 /// path does not land on a scalar leaf.
 pub(crate) fn get(src: &dyn Grab, path: impl IntoArborPath, at: impl IntoValuePath) -> AdbResult<Option<Scalar>> {
     let path = path.into_arbor_path()?;
-    let at = at.into_value_path()?;
+
+    // Read where it was written: a `?` would move it, which takes longer than to follow it down.
+    let at = at.into_value_path();
+    let at = match &at {
+        Ok(at) => at,
+        Err(_) => return at.map(|_| None),
+    };
 
     let Some(akey) = src.resolve(&path)? else {
         return Ok(None);
@@ -287,7 +293,7 @@ pub(crate) fn get(src: &dyn Grab, path: impl IntoArborPath, at: impl IntoValuePa
         return Ok(None);
     }
 
-    let Some(node) = ArchivedValue::new(payload, src.root_depth())?.root().navigate(&at)? else {
+    let Some(node) = ArchivedValue::new(payload, src.root_depth())?.root().navigate(at)? else {
         return Ok(None);
     };
 

@@ -2,8 +2,8 @@
 //!
 //! Backs `WriteTxn::fetch_mut`.
 //! It is a thin handle — a borrow of the transaction plus the file's access path —,
-//! whose only state is the draft a value stored through it with `access::store` edits, behind a lock,
-//! so an `Arc` of it is `Send + Sync`.
+//! which holds nothing of the file but the draft that a value stored through it with `access::store` edits,
+//! behind a lock, so an `Arc` of it is `Send + Sync`.
 //! Each operation reads the latest state of the file in the transaction, so sequential edits accumulate.
 //!
 //! A read navigates the file's entry in place, borrowed for its span, as a `get` does:
@@ -46,8 +46,10 @@ use super::{
     meter::Meter,
     replacement,
     store::{self, Errand},
-    unexpected::read_at,
+    InPlace,
     Reader,
+    Tree,
+    Vnode,
     Writer,
 };
 use crate::{
@@ -55,9 +57,8 @@ use crate::{
     data::Scalar,
     error::AdbResult,
     vnode::NodeKind,
-    path::{APath, VPath},
+    path::{APath, TreeIds, VPath},
     txn::{Draft, WriteTxn},
-    value::Value,
     AKey,
 };
 
@@ -87,6 +88,8 @@ pub(crate) struct MutCursor<'t> {
     draft: Mutex<Option<Draft>>,
     /// What the reads of the file's value have taken of its bytes.
     meter: Meter,
+    /// What the paths remember the vnodes of the file's value by, until the next mutation of the transaction.
+    ids:   TreeIds,
 }
 
 impl<'t> MutCursor<'t> {
@@ -100,6 +103,7 @@ impl<'t> MutCursor<'t> {
             epoch,
             draft: Mutex::new(None),
             meter: Meter::default(),
+            ids: TreeIds::default(),
         }
     }
 
@@ -116,26 +120,22 @@ impl<'t> MutCursor<'t> {
         self.draft.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Hands `read` the root vnode of the file's current value, to navigate in place, for a read through the accessor.
+    /// Hands `read` a reader of the file's current value, in place, for a read through the accessor.
     /// Fails with [`ValueNotFound`](crate::AdbError::ValueNotFound) once no file is at the cursor's path.
     /// Under `permissions`, a principal that may not read the file is refused it;
     /// under `entry-timestamps`, the read is recorded as an access of the file.
     /// While a draft is open, it reads the draft, checked when it was opened, and records no access of the file.
-    fn read<R>(&self, read: impl FnOnce(ArchivedNode<'_>) -> AdbResult<R>) -> AdbResult<R> {
-        let read = |root: ArchivedNode<'_>| {
-            self.meter.begin(root)?;
-
-            read(root)
-        };
-
-        let draft = self.draft();
-        if let Some(draft) = draft.as_ref() {
+    fn read<R>(&self, read: impl FnOnce(&dyn Reader) -> AdbResult<R>) -> AdbResult<R> {
+        if let Some(draft) = self.draft().as_ref() {
             return draft.read(read);
         }
 
-        drop(draft);
+        self.txn.read_value_at(&self.apath, self.hint(), |root| {
+            // The next mutation of the transaction may change the file, or put another one at the cursor's path.
+            let tree = self.ids.in_state(self.txn.mutations());
 
-        self.txn.read_value_at(&self.apath, self.hint(), read)
+            read(&InPlace::begin(root, &self.meter, tree)?)
+        })
     }
 
     /// The file's current value, decoded for a structural write that edits it and writes it back whole,
@@ -143,51 +143,31 @@ impl<'t> MutCursor<'t> {
     /// the value is then neither decoded nor written.
     /// Fails with [`ValueNotFound`](crate::AdbError::ValueNotFound) once no file is at the cursor's path:
     /// the write has nothing to start from. Checked as for a read, but recorded as no access of the file.
-    /// While a draft is open, it reads the value the draft holds.
     fn value_to_rewrite(
         &self,
         at: &VPath,
         unchanged: impl FnOnce(Option<ArchivedNode<'_>>) -> AdbResult<bool>,
-    ) -> AdbResult<Option<Value>> {
-        let rewrite = |root: ArchivedNode<'_>| {
+    ) -> AdbResult<Option<Tree>> {
+        self.txn.read_value_to_rewrite_at(&self.apath, self.hint(), |root| {
             if unchanged(root.navigate(at)?)? {
                 return Ok(None);
             }
 
-            Ok(Some(root.to_value()?))
-        };
-
-        let draft = self.draft();
-        if let Some(draft) = draft.as_ref() {
-            return draft.read(rewrite);
-        }
-
-        drop(draft);
-
-        self.txn.read_value_to_rewrite_at(&self.apath, self.hint(), rewrite)
+            Tree::read(root).map(Some)
+        })
     }
 
-    /// Re-encodes `value` and writes it back to the file, or into the draft while one is open.
-    fn write(&self, value: &Value) -> AdbResult<()> {
-        let mut draft = self.draft();
-        if let Some(draft) = draft.as_mut() {
-            return draft.write(value);
-        }
-
-        drop(draft);
-
-        self.txn.store_value_at(&self.apath, value)
+    /// Re-encodes `value` and writes it back to the file.
+    fn write(&self, value: &Tree) -> AdbResult<()> {
+        self.txn.store_blob_at(&self.apath, &value.blob()?)
     }
 
     /// Sets `scalar` at `at` in the file's value, or in the draft while one is open,
     /// patched in place when it keeps the byte width of the leaf there.
     fn write_scalar(&self, at: &VPath, scalar: Scalar) -> AdbResult<()> {
-        let mut draft = self.draft();
-        if let Some(draft) = draft.as_mut() {
-            return draft.put_scalar(&self.apath, at, &scalar);
+        if let Some(draft) = self.draft().as_mut() {
+            return draft.put_scalar(at, scalar);
         }
-
-        drop(draft);
 
         self.txn.put_scalar_at(&self.apath, self.hint(), at, scalar)
     }
@@ -216,20 +196,25 @@ impl<'t> MutCursor<'t> {
         Ok(true)
     }
 
-    /// Puts `vnode` in place of the vnode at `at` in the file's value, or at `at` if none is there, in one write:
+    /// Puts `vnode`, with all that it holds, in place of the vnode at `at` in the file's value,
+    /// or at `at` if none is there, in one write:
     /// a leaf as a scalar overwrite, patched in place when it keeps the byte width of the leaf it replaces,
     /// and a container by rewriting the value, unless the vnode at `at` holds it already, and then writes nothing.
     /// The vnode it replaces goes whole, but stays in its place: an element of a list keeps its index,
     /// and the elements after it theirs. A value with no room for it at `at` refuses it, and nothing is written.
-    fn replace(&self, at: &VPath, vnode: Value) -> AdbResult<()> {
-        let container = match vnode {
-            Value::Leaf(scalar) => return self.write_scalar(at, scalar),
-            container => container,
-        };
+    /// While a draft is open, the vnode goes into it.
+    fn replace(&self, at: &VPath, mut vnode: Tree) -> AdbResult<()> {
+        if let Some(draft) = self.draft().as_mut() {
+            return draft.replace(at, vnode);
+        }
+
+        if let Some(scalar) = vnode.take_leaf() {
+            return self.write_scalar(at, scalar);
+        }
 
         // A vnode that holds the container already is left as it is: rewriting the value would change nothing.
         let value = self.value_to_rewrite(at, |node| match node {
-            Some(node) => node.holds(&container),
+            Some(node) => vnode.is_held_by(node),
             None => Ok(false),
         })?;
 
@@ -237,7 +222,7 @@ impl<'t> MutCursor<'t> {
             return Ok(());
         };
 
-        value.try_set_value(at, container, self.txn.root_depth())?;
+        value.graft(at, vnode)?;
 
         self.write(&value)
     }
@@ -245,26 +230,19 @@ impl<'t> MutCursor<'t> {
 
 impl Reader for MutCursor<'_> {
     fn scalar_at(&self, at: &VPath) -> AdbResult<Option<Scalar>> {
-        self.read(|root| match root.navigate(at)? {
-            Some(node) => self.meter.scalar(node),
-            None => Ok(None),
-        })
+        self.read(|value| value.scalar_at(at))
     }
 
     fn kind_at(&self, at: &VPath) -> AdbResult<Option<NodeKind>> {
-        self.read(|root| root.navigate(at)?.map(|node| node.kind()).transpose())
+        self.read(|value| value.kind_at(at))
     }
 
     fn len_at(&self, at: &VPath) -> AdbResult<usize> {
-        self.read(|root| read_at(root, at, NodeKind::List, |node| node.len_if_list()))
+        self.read(|value| value.len_at(at))
     }
 
     fn keys_at(&self, at: &VPath) -> AdbResult<Vec<String>> {
-        self.read(|root| {
-            let keys = read_at(root, at, NodeKind::Object, |node| node.keys_if_object())?;
-
-            Ok(self.meter.names(keys))
-        })
+        self.read(|value| value.keys_at(at))
     }
 
     fn exists_at(&self, at: &VPath) -> AdbResult<bool> {
@@ -279,15 +257,11 @@ impl Reader for MutCursor<'_> {
             return Ok(true);
         }
 
-        self.read(|root| Ok(root.navigate(at)?.is_some()))
+        self.read(|value| value.exists_at(at))
     }
 
     fn leaf_at(&self, at: &VPath) -> AdbResult<Scalar> {
-        self.read(|root| {
-            let leaf = read_at(root, at, NodeKind::Leaf, |node| node.leaf())?;
-
-            self.meter.decode(leaf)
-        })
+        self.read(|value| value.leaf_at(at))
     }
 
     fn max_depth(&self) -> u32 {
@@ -307,11 +281,15 @@ impl Writer for MutCursor<'_> {
     }
 
     fn ensure_container(&self, at: &VPath, list: bool) -> AdbResult<()> {
-        let wanted = if list { NodeKind::List } else { NodeKind::Object };
+        if let Some(draft) = self.draft().as_mut() {
+            return draft.ensure_container(at, list);
+        }
 
-        // A container of the wanted kind already in place is left as it is.
+        let empty = Vnode::container(list);
+
+        // A container of that kind already in place is left as it is.
         let value = self.value_to_rewrite(at, |node| match node {
-            Some(node) => Ok(node.kind()? == wanted),
+            Some(node) => Ok(node.kind()? == empty.kind()),
             None => Ok(false),
         })?;
 
@@ -319,14 +297,8 @@ impl Writer for MutCursor<'_> {
             return Ok(());
         };
 
-        let empty = if list {
-            Value::new_empty_list()
-        } else {
-            Value::new_empty_node()
-        };
-
         // A value with no room for a container at `at` refuses it, rather than be written back unchanged.
-        value.try_set_value(at, empty, self.txn.root_depth())?;
+        value.put(at, value.reach(at), empty)?;
 
         self.write(&value)
     }
@@ -340,12 +312,16 @@ impl Writer for MutCursor<'_> {
             return Ok(true);
         }
 
+        if let Some(draft) = self.draft().as_mut() {
+            return draft.remove(at);
+        }
+
         // Nothing at `at` leaves nothing to remove.
         let Some(mut value) = self.value_to_rewrite(at, |node| Ok(node.is_none()))? else {
             return Ok(false);
         };
 
-        let removed = value.remove_value(at);
+        let removed = value.remove(at);
         self.write(&value)?;
 
         Ok(removed)
@@ -356,10 +332,26 @@ impl Writer for MutCursor<'_> {
 mod tests {
     use super::*;
     use crate::{
-        access::store,
-        codec::Depth,
+        access::{
+            edits::{
+                assert_leads,
+                assert_remembers,
+                each_edit,
+                far_down,
+                innermost,
+                reads,
+                reads_of,
+                told,
+                Edit,
+                Edits,
+            },
+            replace,
+            store,
+        },
+        codec::{encode, Depth},
         data::{AData, AIdentifiable, AMut, Map, MapMut},
         error::AdbError,
+        value::Value,
         ArborDb,
     };
 
@@ -439,80 +431,13 @@ mod tests {
         ]))
     }
 
-    /// The error of a read at `at` in `value` that needs a vnode of the kind `needed`, and finds none:
-    /// it names the vnode there, or the one on the way by which a write at `at` would be refused, if one stands there.
-    fn refusal(value: &Value, at: &VPath, needed: NodeKind) -> AdbError {
-        if let Some(node) = value.subtree(at) {
-            return AdbError::UnexpectedNode {
-                path:     at.clone(),
-                expected: needed.as_str(),
-                found:    node.node_kind().as_str(),
-            };
-        }
-
-        match value.clone().try_set_value(at, leaf(0), Depth::default()) {
-            Err(
-                error @ AdbError::UnexpectedNode {
-                    ..
-                },
-            ) => error,
-            _ => AdbError::PathNotFound(at.clone()),
-        }
-    }
-
-    /// The answers of every read at `at` in `value`, as the cursor gives them if it decodes the value whole:
-    /// the reference its reads in place must match.
-    fn decoded_reads(value: &Value, at: &VPath) -> Vec<String> {
-        let node = value.subtree(at);
-
-        let scalar = match node {
-            Some(Value::Leaf(scalar)) => Ok(scalar),
-            _ => Err(refusal(value, at, NodeKind::Leaf)),
-        };
-
-        let len = match node {
-            Some(Value::List(list)) => Ok(list.len()),
-            _ => Err(refusal(value, at, NodeKind::List)),
-        };
-
-        let keys = match node {
-            Some(Value::Node(map)) => Ok(map.keys().cloned().collect::<Vec<_>>()),
-            _ => Err(refusal(value, at, NodeKind::Object)),
-        };
-
-        vec![
-            format!("{:?}", node.and_then(|node| node.leaf().cloned())),
-            format!("{:?}", node.map(Value::node_kind)),
-            format!("{scalar:?}"),
-            format!("{len:?}"),
-            format!("{keys:?}"),
-            format!("{:?}", node.is_some()),
-        ]
-    }
-
-    /// The answers of every read at `at` through `cursor`.
-    fn cursor_reads(cursor: &impl Reader, at: &VPath) -> Vec<String> {
-        vec![
-            format!("{:?}", cursor.scalar_at(at).unwrap()),
-            format!("{:?}", cursor.kind_at(at).unwrap()),
-            format!("{:?}", cursor.leaf_at(at)),
-            format!("{:?}", cursor.len_at(at)),
-            format!("{:?}", cursor.keys_at(at)),
-            format!("{:?}", cursor.exists_at(at).unwrap()),
-        ]
-    }
-
     /// Asserts that each read through `cursor`, at each of [`PATHS`], answers as `value` decoded whole does.
     #[track_caller]
     fn assert_reads_as(cursor: &impl Reader, value: &Value) {
         for path in PATHS {
             let at = vp(path);
 
-            assert_eq!(
-                cursor_reads(cursor, &at),
-                decoded_reads(value, &at),
-                "a read at '{path}'"
-            );
+            assert_eq!(reads(cursor, &at), reads_of(value, &at), "a read at '{path}'");
         }
     }
 
@@ -739,25 +664,31 @@ mod tests {
         |w| w.put_scalar(&vp("xs[0]"), Scalar::Bool(true)).map(|()| String::new()),
     ];
 
-    /// A value whose `store` runs [`OPERATIONS`] through its writer, and records what each answered.
-    struct Script {
-        /// What each operation answered, its error included.
-        answers: RefCell<Vec<String>>,
-    }
+    /// A value whose `store` is the function that it holds.
+    struct Stored<F: Fn(&dyn Writer, &VPath) -> AdbResult<()>>(F);
 
-    impl AData for Script {
+    impl<F: Fn(&dyn Writer, &VPath) -> AdbResult<()>> AData for Stored<F> {
         type Mut<'t> = MapMut<'t, i64>;
         type Ref<'t> = Map<'t, i64>;
 
-        fn store<W: Writer>(&self, writer: &W, _: &VPath) -> AdbResult<()> {
-            self.answers.borrow_mut().extend(run(writer));
-
-            Ok(())
+        fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+            (self.0)(writer, at)
         }
 
         fn load<R: Reader>(_: &R, _: &VPath) -> AdbResult<Self> {
             unreachable!("only stored")
         }
+    }
+
+    /// Runs `meanwhile`, given `cursor`, while a draft is open, which `access::store` opens, then writes.
+    fn with_a_draft(cursor: &Arc<dyn Writer + '_>, meanwhile: impl Fn(&dyn Writer)) {
+        let stored = Stored(|writer, _| {
+            meanwhile(writer);
+
+            Ok(())
+        });
+
+        store(cursor, &VPath::root(), &stored).unwrap();
     }
 
     /// What each of [`OPERATIONS`] answers through `writer`, run in turn.
@@ -776,20 +707,209 @@ mod tests {
         w.store_value("d/direct", &sample()).unwrap();
         w.store_value("d/drafted", &sample()).unwrap();
 
-        // Each operation straight through a cursor, then through one with a draft open, which `access::store` opens.
+        // Each operation straight through a cursor, then through one with a draft open.
         let direct: Raw<'_> = w.fetch_mut("d/direct").unwrap().unwrap();
         let answers = run(&*direct.cursor);
 
-        let drafted: Raw<'_> = w.fetch_mut("d/drafted").unwrap().unwrap();
-        let script = Script {
-            answers: RefCell::new(Vec::new()),
-        };
-
-        store(&drafted.cursor, &VPath::root(), &script).unwrap();
-
         // Each answers alike, and the draft, written in one write, leaves the value the operations left in the file.
-        assert_eq!(script.answers.into_inner(), answers);
+        let drafted: Raw<'_> = w.fetch_mut("d/drafted").unwrap().unwrap();
+        with_a_draft(&drafted.cursor, |cursor| assert_eq!(run(cursor), answers));
         assert_eq!(w.load_value("d/drafted").unwrap(), w.load_value("d/direct").unwrap());
         assert_ne!(w.load_value("d/drafted").unwrap(), Some(sample()));
+    }
+
+    /// Stores `value`, of any shape, at `at` through `writer`, one vnode at a time.
+    fn store_whole(value: &Value, writer: &dyn Writer, at: &VPath) -> AdbResult<()> {
+        match value {
+            Value::Leaf(scalar) => writer.put_scalar(at, scalar.clone()),
+            Value::List(elements) => {
+                writer.ensure_container(at, true)?;
+
+                (0..)
+                    .zip(elements)
+                    .try_for_each(|(index, element)| store_whole(element, writer, &at.child_index(index)))
+            }
+            Value::Node(fields) => {
+                writer.ensure_container(at, false)?;
+
+                fields
+                    .iter()
+                    .try_for_each(|(name, field)| store_whole(field, writer, &at.child_name(name)))
+            }
+        }
+    }
+
+    /// Makes `edit` through `writer`, and returns whether it removed a vnode.
+    fn make(edit: &Edit, writer: &Arc<dyn Writer + '_>) -> AdbResult<bool> {
+        match edit {
+            Edit::Scalar(at, scalar) => writer.put_scalar(at, scalar.clone())?,
+            Edit::Container(at, list) => writer.ensure_container(at, *list)?,
+            Edit::Vnode(at, vnode) => replace(writer, at, &Stored(|writer, at| store_whole(vnode, writer, at)))?,
+            Edit::Removal(at) => return writer.remove(at),
+        }
+
+        Ok(false)
+    }
+
+    /// Edits drawn at random, made through a cursor, and on a value in memory.
+    struct Drawn<'t> {
+        /// The cursor.
+        cursor: Arc<dyn Writer + 't>,
+        /// The edits left to draw, and the value in memory.
+        state:  RefCell<(Edits, Value)>,
+    }
+
+    impl Drawn<'_> {
+        /// Makes `count` edits, each of which, and each read after it, must answer alike through both.
+        fn run(&self, count: usize) {
+            let (edits, value) = &mut *self.state.borrow_mut();
+
+            for _ in 0..count {
+                let edit = edits.draw(value);
+                assert_eq!(told(make(&edit, &self.cursor)), told(edit.on(value)), "{edit:?}");
+
+                for _ in 0..4 {
+                    let at = edits.path();
+                    assert_eq!(
+                        reads(&self.cursor, &at),
+                        reads_of(value, &at),
+                        "at '{at}', after {edit:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_path_leads_to_the_same_vnode_as_in_a_value_after_each_edit_with_a_draft_open_or_not() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let w = table.write().unwrap();
+
+        let (value, paths, edits) = each_edit(30);
+        let path = APath::parse("v").unwrap();
+        w.store_value(&path, &value).unwrap();
+        let raw: Raw<'_> = w.fetch_mut(&path).unwrap().unwrap();
+
+        for edit in &edits {
+            let mut edited = value.clone();
+            let answer = told(edit.on(&mut edited));
+
+            let make_it = || {
+                assert_leads(&raw.cursor, &paths, &value, None);
+                assert_eq!(told(make(edit, &raw.cursor)), answer, "{edit:?}");
+                assert_leads(&raw.cursor, &paths, &edited, Some(edit));
+            };
+
+            // The file holds the edited value then, in as many bytes as it is encoded into:
+            // a scalar put in place of a wider one leaves none of its bytes behind.
+            let assert_stored = || {
+                let stored = w.read_value_at(&path, None, |root| Ok((root.to_value()?, root.blob_len())));
+                let encoded = encode(&edited, Depth::default()).unwrap().len();
+                assert_eq!(stored.unwrap(), (edited.clone(), encoded), "{edit:?}");
+            };
+
+            make_it();
+            assert_stored();
+            w.store_value(&path, &value).unwrap();
+
+            with_a_draft(&raw.cursor, |_| make_it());
+            assert_stored();
+            w.store_value(&path, &value).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_cursor_answers_each_edit_and_each_read_as_a_value_does_with_a_draft_open_or_not() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let w = table.write().unwrap();
+
+        // Below a path that holds its segments itself, one that comes to share some, and one that shares most of them.
+        for steps in [0, 15, 30] {
+            w.store_value("v", &Value::new_empty_node()).unwrap();
+
+            let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
+            let drawn = Drawn {
+                cursor: Arc::clone(&raw.cursor),
+                state:  RefCell::new((Edits::new(steps), Value::new_empty_node())),
+            };
+
+            // By turns on the file and on a draft of its entry, through the same paths.
+            for _ in 0..4 {
+                drawn.run(100);
+                with_a_draft(&raw.cursor, |_| drawn.run(300));
+                assert_eq!(w.load_value("v").unwrap().as_ref(), Some(&drawn.state.borrow().1));
+            }
+        }
+    }
+
+    #[test]
+    fn each_read_of_a_cursor_has_the_paths_remember_where_the_vnodes_stand_with_a_draft_open_or_not() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let w = table.write().unwrap();
+        w.store_value("v", &far_down()).unwrap();
+
+        let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
+        assert_remembers(&raw.cursor);
+
+        with_a_draft(&raw.cursor, |cursor| {
+            // In the bytes of the entry, which the first scalar leaves as wide, then in the value that they hold.
+            for scalar in [Scalar::I64(2), Scalar::Null, Scalar::I64(1)] {
+                assert_remembers(cursor);
+
+                let list = innermost();
+                cursor.put_scalar(&list.child_index(0), scalar).unwrap();
+                assert!(list.remembers());
+            }
+
+            assert_remembers(cursor);
+        });
+    }
+
+    #[test]
+    fn a_cursor_reads_the_file_as_the_transaction_leaves_it_through_paths_followed_before() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let w = table.write().unwrap();
+
+        // `[<n>, <n + 1>]`, thirty objects below the root, beside a text that has them stand elsewhere in the bytes.
+        let object = |name: &str, held| Value::Node(BTreeMap::from([(String::from(name), held)]));
+        let value = |n: i64| {
+            let numbers = Value::List(vec![leaf(n), leaf(n + 1)]);
+            let mut value = (0..30).fold(numbers, |held, _| object("way", held));
+            value.set_value("before", Value::Leaf(Scalar::Str("x".repeat(n as usize))));
+
+            value
+        };
+
+        w.store_value("v", &value(1)).unwrap();
+        w.store_value("other", &value(50)).unwrap();
+
+        let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
+        let list = (0..30).fold(VPath::root(), |at, _| at.child_name("way"));
+        let read = || {
+            assert_eq!(raw.cursor.len_at(&list).unwrap(), 2);
+
+            [0, 1].map(|index| raw.cursor.leaf_at(&list.child_index(index)).unwrap())
+        };
+
+        let numbers = |n: i64| [Scalar::I64(n), Scalar::I64(n + 1)];
+        assert_eq!(read(), numbers(1));
+
+        // Each of these changes the file that the cursor reads, or puts another one in its place.
+        let changes: [(&dyn Fn() -> AdbResult<()>, i64); 4] = [
+            (&|| w.store_value("v", &value(20)), 20),
+            (&|| w.rm("v").and_then(|_| w.cp("other", "v")), 50),
+            (&|| w.store_value("v", &value(3)), 3),
+            (&|| w.rm("v").and_then(|_| w.mv("other", "v")), 50),
+        ];
+
+        for (change, n) in changes {
+            change().unwrap();
+            assert_eq!(read(), numbers(n));
+            assert_eq!(read(), numbers(n));
+        }
     }
 }

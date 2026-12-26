@@ -31,7 +31,7 @@ use crate::{
 
 use redb::WriteTransaction;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 
@@ -144,6 +144,9 @@ pub struct WriteTxn {
     /// `unique-nulls-distinct` feature.
     keeps_null_distinct: AtomicBool,
 
+    /// How many mutations this transaction has begun, one that failed included (see [`mutations`](Self::mutations)).
+    mutations: AtomicU64,
+
     /// The identity performing the writes; drives ACL enforcement.
     #[cfg(feature = "permissions")]
     principal: Arc<Principal>,
@@ -173,6 +176,7 @@ impl WriteTxn {
             dirs,
             durability: Durability::Immediate,
             keeps_null_distinct: AtomicBool::new(false),
+            mutations: AtomicU64::new(0),
             #[cfg(feature = "permissions")]
             principal,
             #[cfg(feature = "permissions")]
@@ -373,12 +377,12 @@ impl WriteTxn {
     /// It never creates the file, nor writes over a change made to it since the draft was taken
     /// (see [`table::put_edited_file_into`]). `hint` is the accessor's, as for [`put_scalar_at`](Self::put_scalar_at).
     pub(crate) fn put_draft_at(&self, path: &APath, hint: Option<(AKey, u64)>, draft: Draft) -> AdbResult<()> {
-        let Some((original, edited)) = draft.into_change() else {
+        let Some(change) = draft.into_change()? else {
             return Ok(());
         };
 
         self.reindex_around(std::slice::from_ref(path), Some(path), |ctx| {
-            table::put_edited_file_into(ctx, path, hint, &original, edited)
+            table::put_edited_file_into(ctx, path, hint, &change.original, change.edited)
         })
     }
 
@@ -389,6 +393,16 @@ impl WriteTxn {
     /// rather than trust a hint the relink may have repointed, or the ACL change closed.
     pub(crate) fn resolution_epoch(&self) -> u64 {
         self.dirs.resolution_epoch()
+    }
+
+    /// How many mutations the transaction has begun: every write of an entry is part of one.
+    /// So the file that a mutable accessor from [`fetch_mut`](Self::fetch_mut) reads holds the same bytes
+    /// for as long as the count is the same, and the paths of its reads may remember where the vnodes stand in them.
+    ///
+    /// It is asked while a read holds the data table open ([`read_value_at`](Self::read_value_at)):
+    /// a mutation, which counts itself once it has opened the table in turn, never runs meanwhile.
+    pub(crate) fn mutations(&self) -> u64 {
+        self.mutations.load(Ordering::Relaxed)
     }
 
     /// Opens a mutable accessor over the file at `path`, or `None` if absent.
@@ -876,6 +890,7 @@ impl WriteTxn {
         };
 
         let mut data = self.txn.open_table(data_def(&self.table))?;
+        self.mutations.fetch_add(1, Ordering::Relaxed);
 
         #[cfg(feature = "entry-timestamps")]
         let mut inodes = self.txn.open_table(INODES_TABLE)?;
@@ -1113,6 +1128,7 @@ impl WriteTxn {
             dirs,
             durability,
             keeps_null_distinct,
+            mutations: _,
             #[cfg(feature = "permissions")]
             principal,
             #[cfg(feature = "permissions")]
@@ -1183,8 +1199,8 @@ impl WriteTxn {
 mod tests {
     use super::*;
     use crate::{
-        codec::decode,
-        engine::file_entry,
+        codec::{decode, encode_dir},
+        engine::{dir_entry, file_entry},
         index::{registry, IndexColumn, IndexDef},
         data::Scalar,
         ArborDb,
@@ -1303,12 +1319,16 @@ mod tests {
     fn patch_scalar_declines_a_width_change_or_non_leaf() {
         let mut entry = file_entry(&encode(&user(30), Depth::default()).unwrap());
 
-        // A width change (I64 → Str), a non-leaf path (the object root), and an absent
-        // field all decline, leaving the caller to re-encode.
+        // A width change (a wider scalar than the I64 there, or a narrower one, which would leave bytes of it behind),
+        // a non-leaf path (the object root), and an absent field all decline, leaving the caller to re-encode.
         let age = VPath::root().child_name("age");
-        assert!(
-            !table::patch_scalar(&mut entry, &age, &Scalar::Str(String::from("thirty")), Depth::default()).unwrap()
-        );
+        for scalar in [Scalar::Str(String::from("thirty")), Scalar::U8(30), Scalar::Null] {
+            assert!(
+                !table::patch_scalar(&mut entry, &age, &scalar, Depth::default()).unwrap(),
+                "{scalar:?}"
+            );
+        }
+
         assert!(!table::patch_scalar(&mut entry, &VPath::root(), &Scalar::I64(1), Depth::default()).unwrap());
 
         let missing = VPath::root().child_name("missing");
@@ -1317,6 +1337,13 @@ mod tests {
         // A declined patch leaves the entry byte-for-byte unchanged.
         let (_, payload) = entry_split(&entry).unwrap();
         assert_eq!(decode(payload, Depth::default()).unwrap(), user(30));
+
+        // The entry of a directory holds no leaf to patch.
+        let dir = dir_entry(&encode_dir(&BTreeMap::new()));
+        let mut entry = dir.clone();
+
+        assert!(!table::patch_scalar(&mut entry, &VPath::root(), &Scalar::Null, Depth::default()).unwrap());
+        assert_eq!(entry, dir);
     }
 
     #[test]

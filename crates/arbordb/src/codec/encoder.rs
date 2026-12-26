@@ -1,8 +1,9 @@
 //! [`NodeEncoder`] — the one writer of value blobs, laid out as [`archived`](super::archived) reads them.
 //!
 //! A blob is written from a [`Value`], from a typed value ([`AData::encode_node`](crate::data::AData::encode_node)),
-//! or from one that Serde serializes. Whatever it comes from, each of its vnodes is written here,
-//! the children of a container before it, and returns its offset, which the container records.
+//! from the one that a `store` built in memory ([`Tree`](crate::access::Tree)), or from one that Serde serializes.
+//! Whatever it comes from, each of its vnodes is written here, the children of a container before it,
+//! and returns its offset, which the container records.
 //!
 //! A value nested deeper than the database takes one ([`Depth`]) is so refused here, wherever it comes from:
 //! a store never writes what a read of the same database would refuse.
@@ -137,9 +138,7 @@ impl NodeEncoder {
         child
     }
 
-    /// Emits an owned [`Value`] subtree, returning the offset of its root: the whole of a dynamic value,
-    /// and the fallback the default [`AData::encode_node`](crate::data::AData::encode_node) takes
-    /// for a type that has no direct override.
+    /// Emits an owned [`Value`] subtree, returning the offset of its root: the whole of a dynamic value, or a part.
     pub(crate) fn value(&mut self, value: &Value) -> AdbResult<u32> {
         match value {
             Value::Leaf(scalar) => self.leaf(scalar),

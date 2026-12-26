@@ -7,7 +7,7 @@
 //! [`AData::encode_node`] to emit the blob in a single children-first pass — no
 //! `Value`, no second walk. The scalars, containers, and simple derived structs
 //! override `encode_node` to take this path; anything with a custom or flattened
-//! store falls back to the (still correct) `Value`-based default.
+//! store falls back to the (still correct) default, which builds the value in memory first.
 
 use crate::{
     codec::{Depth, NodeEncoder},

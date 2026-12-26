@@ -24,7 +24,7 @@
 use super::{
     bounds::{leads_back, Unread},
     layout::{Element, Field, FORMAT_VERSION, LEAF, LIST, NODE},
-    read::{find, read_name, read_table, read_u8, read_u32, walk_name},
+    read::{find, read_table, read_u8, read_u32, walk_name},
     Depth,
     Reader,
 };
@@ -33,7 +33,7 @@ use crate::{
     data::Scalar,
     error::{AdbError, AdbResult},
     vnode::NodeKind,
-    path::{Segment, VPath},
+    path::{Arrival, Segment, TreeId, TreeState, VPath, Vnodes},
     value::Value,
 };
 
@@ -108,11 +108,81 @@ impl<'a> ArchivedValue<'a> {
     /// If `at` lands on a leaf, the byte range `(offset, len)` of its encoded scalar
     /// within the blob — the span a same-width overwrite may patch in place. `None`
     /// if the path is absent or does not land on a leaf.
-    pub(crate) fn leaf_scalar_span(&self, at: &VPath) -> AdbResult<Option<(usize, usize)>> {
-        match self.root().navigate(at)? {
+    /// `tree` tells the value from any other, as for [`ArchivedNode::navigate_in`].
+    pub(crate) fn leaf_scalar_span(
+        &self,
+        at: &VPath,
+        tree: Option<TreeState<'_>>,
+    ) -> AdbResult<Option<(usize, usize)>> {
+        match self.root().navigate_in(at, tree)? {
             Some(node) => node.leaf_scalar_span(),
             None => Ok(None),
         }
+    }
+}
+
+/// The part of a stored value below one of its vnodes, as a path goes down it ([`VPath::follow`]):
+/// the offset of a vnode tells where it stands.
+#[derive(Clone, Copy)]
+struct Stored<'a> {
+    /// The vnode that the path starts from: a copy of it, here, would have each read write it to the stack twice.
+    root: &'a ArchivedNode<'a>,
+    /// What tells the value from any other one, unless a single path is followed down it.
+    tree: Option<TreeState<'a>>,
+}
+
+impl Vnodes for Stored<'_> {
+    type Error = AdbError;
+
+    #[inline]
+    fn id(self) -> Option<TreeId> {
+        self.tree.map(TreeState::id)
+    }
+
+    #[inline]
+    fn root(self) -> u32 {
+        self.root.off
+    }
+
+    /// The loop of every read of a stored value. Each step goes on, or leaves the loop, from where it finds out:
+    /// were it a function that returns an `Option`, in a `Result`, each read would take a tenth more time.
+    #[inline(always)]
+    fn down(self, vnode: u32, segments: &[Segment]) -> AdbResult<Arrival> {
+        let mut node = ArchivedNode {
+            off: vnode,
+            ..*self.root
+        };
+
+        let mut steps = 0;
+        for segment in segments {
+            // An index leads to an element of a list, and a name, found by binary search, to a field of an object.
+            node.off = match (node.tag()?, segment) {
+                (LIST, Segment::Index(index)) => {
+                    let table: &[Element] = node.table()?;
+                    let Some(entry) = table.get(*index as usize) else {
+                        break;
+                    };
+
+                    node.step(entry)?
+                }
+                (NODE, Segment::Name(name)) => {
+                    let table: &[Field] = node.table()?;
+                    let Some(entry) = find(node.blob, table, name.as_str())? else {
+                        break;
+                    };
+
+                    node.step(entry)?
+                }
+                _ => break,
+            };
+
+            steps += 1;
+        }
+
+        Ok(Arrival {
+            vnode: node.off,
+            steps,
+        })
     }
 }
 
@@ -134,7 +204,6 @@ impl<'a> ArchivedNode<'a> {
     }
 
     /// Where this vnode stands in its value.
-    #[cfg(feature = "serde")]
     pub(crate) fn depth(&self) -> Depth {
         self.depth
     }
@@ -257,10 +326,20 @@ impl<'a> ArchivedNode<'a> {
     }
 
     /// Follows a [`VPath`] from this vnode, returning the vnode it lands on, or
-    /// `None` if a segment leads nowhere.
+    /// `None` if a segment leads nowhere: for a single read of the value, after which no path need remember it.
     #[inline]
     pub(crate) fn navigate(self, at: &VPath) -> AdbResult<Option<ArchivedNode<'a>>> {
-        let (node, steps) = self.follow(at)?;
+        self.navigate_in(at, None)
+    }
+
+    /// [`navigate`](Self::navigate), for one of the many reads of a value that a `load` or a `store` makes:
+    /// `tree` tells the value from any other, for the paths to remember where its vnodes stand ([`VPath::follow`]).
+    #[inline(always)]
+    pub(crate) fn navigate_in(self, at: &VPath, tree: Option<TreeState<'_>>) -> AdbResult<Option<ArchivedNode<'a>>> {
+        let (node, steps) = self.follow(at, tree)?;
+        if !node.is_within_reach() {
+            return Err(node.out_of_reach());
+        }
 
         Ok((steps == at.len()).then_some(node))
     }
@@ -268,53 +347,43 @@ impl<'a> ArchivedNode<'a> {
     /// Follows a [`VPath`] from this vnode as far as it leads, returning the last vnode on the way,
     /// and how many of its segments lead there: all of them, unless one leads nowhere.
     ///
-    /// It takes no more stack at each step down: how deep the vnode stands is checked once, on arrival.
+    /// It takes no more stack at each step down, so that the vnode may stand deeper than the database takes a value:
+    /// the caller refuses it there ([`is_within_reach`](Self::is_within_reach)), once for the whole path.
+    /// To return that refusal from here would have each read that passes copy the vnode part by part.
     #[inline]
-    pub(crate) fn follow(self, at: &VPath) -> AdbResult<(ArchivedNode<'a>, usize)> {
-        let (off, steps) = self.walk_along(at)?;
-        let depth = self.depth.below(steps);
-        depth.check()?;
-
+    pub(crate) fn follow(self, at: &VPath, tree: Option<TreeState<'_>>) -> AdbResult<(ArchivedNode<'a>, usize)> {
+        let arrival = self.walk_along(at, tree)?;
         let last = ArchivedNode {
-            blob: self.blob,
-            off,
-            depth,
+            blob:  self.blob,
+            off:   arrival.vnode,
+            depth: self.depth.below(arrival.steps),
         };
 
-        Ok((last, steps))
+        Ok((last, arrival.steps))
+    }
+
+    /// Whether the database takes a value as deep as this vnode stands.
+    #[inline]
+    pub(crate) fn is_within_reach(&self) -> bool {
+        self.depth.is_allowed()
+    }
+
+    /// The refusal of this vnode, which stands deeper than the database takes a value.
+    /// It takes the vnode itself: a reference to it would have each read that passes write the vnode to the stack.
+    #[cold]
+    pub(crate) fn out_of_reach(self) -> AdbError {
+        self.depth.too_deep()
     }
 
     /// The offset of the vnode that [`follow`](Self::follow) returns, and how many segments of `at` lead there:
     /// what the walk alone changes. The whole vnode, handed back through memory, would slow each read by a tenth.
-    fn walk_along(self, at: &VPath) -> AdbResult<(u32, usize)> {
-        let mut node = self;
-        let mut steps = 0;
-        for segment in at.segments() {
-            // An index leads to an element of a list, and a name, found by binary search, to a field of an object.
-            node.off = match (node.tag()?, segment) {
-                (LIST, Segment::Index(index)) => {
-                    let table: &[Element] = node.table()?;
-                    let Some(entry) = table.get(*index as usize) else {
-                        break;
-                    };
-
-                    node.step(entry)?
-                }
-                (NODE, Segment::Name(name)) => {
-                    let table: &[Field] = node.table()?;
-                    let Some(entry) = find(node.blob, table, name.as_str())? else {
-                        break;
-                    };
-
-                    node.step(entry)?
-                }
-                _ => break,
-            };
-
-            steps += 1;
-        }
-
-        Ok((node.off, steps))
+    /// It is no generic function, so that it is compiled in this crate, with all that it calls at each step,
+    /// rather than in that of the user, for each type that they load.
+    fn walk_along(self, at: &VPath, tree: Option<TreeState<'_>>) -> AdbResult<Arrival> {
+        at.follow(Stored {
+            root: &self,
+            tree,
+        })
     }
 
     /// The field names of this vnode, in name order, if it is an object, or `None` otherwise —
@@ -334,69 +403,15 @@ impl<'a> ArchivedNode<'a> {
 
         Ok(Some(names))
     }
-
-    /// Whether this vnode's subtree holds `value`, as [`to_value`](Self::to_value) would return it:
-    /// a vnode of the same kind at each place, each list holding the same elements in the same order,
-    /// each object the same fields, and each leaf the same scalar, byte for byte —
-    /// so that `-0.0` is not `0.0`, and a NaN is itself.
-    /// It decodes nothing, and stops at the first difference.
-    pub(crate) fn holds(&self, value: &Value) -> AdbResult<bool> {
-        self.holds_with(value, &mut Vec::new())
-    }
-
-    /// [`holds`](Self::holds), encoding each scalar of `value` into `scratch`, a buffer reused from leaf to leaf.
-    fn holds_with(&self, value: &Value, scratch: &mut Vec<u8>) -> AdbResult<bool> {
-        match (self.tag()?, value) {
-            (LEAF, Value::Leaf(scalar)) => {
-                scratch.clear();
-                scalar.encode(scratch);
-
-                // A scalar's encoding delimits itself:
-                // the bytes after the tag start with the encoding of `scalar` only when they encode `scalar`.
-                let encoded: &[u8] = scratch;
-
-                Ok(self.body().starts_with(encoded))
-            }
-            (LIST, Value::List(items)) => {
-                let table: &[Element] = self.table()?;
-                if table.len() != items.len() {
-                    return Ok(false);
-                }
-
-                for (entry, item) in table.iter().zip(items) {
-                    if !self.child(entry)?.holds_with(item, scratch)? {
-                        return Ok(false);
-                    }
-                }
-
-                Ok(true)
-            }
-            (NODE, Value::Node(fields)) => {
-                let table: &[Field] = self.table()?;
-                if table.len() != fields.len() {
-                    return Ok(false);
-                }
-
-                // The entry table is sorted by name bytes, as a `BTreeMap` of `String`s orders its keys.
-                for (entry, (name, field)) in table.iter().zip(fields) {
-                    if read_name(self.blob, entry)? != name.as_bytes()
-                        || !self.child(entry)?.holds_with(field, scratch)?
-                    {
-                        return Ok(false);
-                    }
-                }
-
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codec::{encode, flipped, layout::HEADER_LEN, NodeEncoder};
+    use crate::{
+        codec::{encode, flipped, layout::HEADER_LEN, NodeEncoder},
+        path::TreeIds,
+    };
 
     use std::assert_matches;
 
@@ -517,12 +532,30 @@ mod tests {
             ("list[0]", 2, Value::Leaf(Scalar::I64(1))),
             ("list[0]/x/y", 2, Value::Leaf(Scalar::I64(1))),
         ] {
-            let (found, followed) = root.follow(&VPath::parse(path).unwrap()).unwrap();
+            let (found, followed) = root.follow(&VPath::parse(path).unwrap(), None).unwrap();
 
             assert_eq!(followed, steps, "{path}");
             assert_eq!(found.to_value().unwrap(), last, "{path}");
             assert_eq!(found.depth, root.depth.below(steps), "{path}");
         }
+    }
+
+    #[test]
+    fn a_path_remembers_where_a_vnode_stands_for_the_many_reads_of_a_value_and_not_for_a_single_one() {
+        let value = (0..40).fold(Value::Leaf(Scalar::I64(1)), |held, _| Value::List(vec![held]));
+        let blob = encode(&value, Depth::default()).unwrap();
+        let root = ArchivedValue::new(&blob, Depth::default()).unwrap().root();
+
+        let list = (1..40).fold(VPath::root(), |above, _| above.child_index(0));
+        let at = list.child_index(0);
+
+        // The paths of a single read may be those of many threads, each of which would write there what it found.
+        assert!(root.navigate(&at).unwrap().is_some());
+        assert!(!list.remembers());
+
+        let ids = TreeIds::default();
+        assert!(root.navigate_in(&at, Some(ids.in_state(0))).unwrap().is_some());
+        assert!(list.remembers());
     }
 
     #[test]
@@ -570,88 +603,6 @@ mod tests {
         for other in [field("leaf"), list, empty_list] {
             assert_eq!(other.keys_if_object().unwrap(), None);
         }
-    }
-
-    #[test]
-    fn a_vnode_holds_a_value_only_when_each_vnode_and_each_scalar_matches_it() {
-        let value = node(&[
-            (
-                "list",
-                Value::new_list(vec![
-                    Value::Leaf(Scalar::I64(1)),
-                    Value::new_list(vec![Value::Leaf(Scalar::I64(2))]),
-                ]),
-            ),
-            (
-                "object",
-                node(&[
-                    ("a", Value::Leaf(Scalar::Str(String::from("x")))),
-                    ("b", Value::new_empty_node()),
-                ]),
-            ),
-            ("zero", Value::Leaf(Scalar::F64(-0.0))),
-            ("nan", Value::Leaf(Scalar::F64(f64::NAN))),
-        ]);
-
-        let blob = encode(&value, Depth::default()).unwrap();
-        let view = ArchivedValue::new(&blob, Depth::default()).unwrap();
-        let root = view.root();
-
-        // The value it was encoded from, a NaN included, though a NaN is not equal to itself, and its parts as well.
-        let list = vnode_at(root, "list").unwrap();
-
-        assert!(root.holds(&value).unwrap());
-        assert!(list.holds(&value.get_value("list").unwrap()).unwrap());
-
-        // Any difference, however deep: a scalar of another value or another type, `0.0` for `-0.0`,
-        // an element or a field more or less, one in another place or under another name, a vnode of another kind.
-        let with = |path: &str, replacement: Value| {
-            let mut variant = value.clone();
-            assert!(variant.set_value(path, replacement), "{path}");
-
-            variant
-        };
-
-        let without = |path: &str| {
-            let mut variant = value.clone();
-            assert!(variant.remove_value(path), "{path}");
-
-            variant
-        };
-
-        let variants = [
-            with("list[1][0]", Value::Leaf(Scalar::I64(3))),
-            with("list[0]", Value::Leaf(Scalar::U8(1))),
-            with("zero", Value::Leaf(Scalar::F64(0.0))),
-            with("object/a", Value::Leaf(Scalar::Str(String::from("xy")))),
-            with("list[2]", Value::Leaf(Scalar::Null)),
-            without("list[0]"),
-            with("object/c", Value::Leaf(Scalar::Null)),
-            without("object/b"),
-            with(
-                "list",
-                Value::new_list(vec![
-                    Value::new_list(vec![Value::Leaf(Scalar::I64(2))]),
-                    Value::Leaf(Scalar::I64(1)),
-                ]),
-            ),
-            with(
-                "object",
-                node(&[
-                    ("a", Value::Leaf(Scalar::Str(String::from("x")))),
-                    ("c", Value::new_empty_node()),
-                ]),
-            ),
-            with("object/b", Value::new_empty_list()),
-            with("zero", Value::new_empty_list()),
-            with("list", Value::new_empty_node()),
-        ];
-
-        for variant in variants {
-            assert!(!root.holds(&variant).unwrap(), "{variant:?}");
-        }
-
-        assert!(!root.holds(&Value::Leaf(Scalar::Null)).unwrap());
     }
 
     #[test]
@@ -713,7 +664,7 @@ mod tests {
 
             assert_eq!(root.len_if_list().unwrap(), Some(1));
             assert_corrupt(root.navigate(&VPath::root().child_index(0)));
-            assert_corrupt(root.holds(&Value::List(vec![text.clone()])));
+            assert_corrupt(root.check());
         }
     }
 
@@ -778,10 +729,9 @@ mod tests {
             for depth in [Depth::default(), Depth::unlimited()] {
                 let read = ArchivedValue::new(&blob, depth).and_then(|view| {
                     let root = view.root();
-                    root.holds(&value)?;
                     root.navigate(&at)?;
                     root.check()?;
-                    view.leaf_scalar_span(&at)?;
+                    view.leaf_scalar_span(&at, None)?;
 
                     root.to_value()
                 });

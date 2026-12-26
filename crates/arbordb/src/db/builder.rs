@@ -78,10 +78,10 @@ impl ArborDbBuilder {
     ///
     /// | Stack | Build that is not optimized | Optimized build |
     /// |-------|-----------------------------|-----------------|
-    /// | 1 MiB | 140                         | 820             |
-    /// | 2 MiB | 289                         | 1,672           |
-    /// | 4 MiB | 587                         | 3,374           |
-    /// | 8 MiB | 1,183                       | 6,779           |
+    /// | 1 MiB | 140                         | 828             |
+    /// | 2 MiB | 289                         | 1,691           |
+    /// | 4 MiB | 587                         | 3,415           |
+    /// | 8 MiB | 1,182                       | 6,865           |
     ///
     /// The default limit fits the smallest of them, that of a main thread on Windows.
     /// A thread that the standard library starts has 2 MiB,
@@ -96,11 +96,13 @@ impl ArborDbBuilder {
     ///
     /// # What depth costs
     ///
-    /// A typed [`load`](crate::txn::ReadTxn::load) reaches each part of the value by its path from the root,
-    /// and so does the [`store`](crate::txn::WriteTxn::store) of an enum:
-    /// the time and the memory that they take grow with the square of the depth.
-    /// That is some 15 ms and 20 MiB for 1,000 steps, but a second or two and more than 1 GiB for 8,000.
-    /// [`load_value`](crate::txn::ReadTxn::load_value) goes down the value once, in less than a millisecond.
+    /// The time and the memory that a [`load`](crate::txn::ReadTxn::load)
+    /// or a [`store`](crate::txn::WriteTxn::store) takes grow with the size of the value,
+    /// however deep its parts stand: a part costs the same at the top as thousands of steps down.
+    ///
+    /// The store of a type that is stored as another one (`into`) is an exception, where it holds values of itself:
+    /// `into` is given a copy of each of them, with all that it holds, so that a chain of them
+    /// takes a time that grows with the square of its depth.
     ///
     /// # Values stored under another limit
     ///

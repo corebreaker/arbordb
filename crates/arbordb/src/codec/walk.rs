@@ -107,6 +107,29 @@ impl<'a> ArchivedNode<'a> {
         scalar
     }
 
+    /// Whether this vnode is a leaf that holds `scalar`, byte for byte, so that `-0.0` is not `0.0`, and a NaN is
+    /// itself, on a walk that takes its bytes out of `unread`.
+    /// The scalar is encoded into `scratch`, a buffer that the walk reuses from leaf to leaf.
+    #[inline]
+    pub(crate) fn holds_scalar(&self, scalar: &Scalar, unread: &Unread, scratch: &mut Vec<u8>) -> AdbResult<bool> {
+        if self.kind()? != NodeKind::Leaf {
+            return Ok(false);
+        }
+
+        scratch.clear();
+        scalar.encode(scratch);
+
+        // A scalar's encoding delimits itself:
+        // the bytes after the tag start with that of the scalar only when they encode the same one.
+        if !self.body().starts_with(scratch) {
+            return Ok(false);
+        }
+
+        unread.take(1 + scratch.len())?;
+
+        Ok(true)
+    }
+
     /// The elements of this vnode, a list, on a walk that takes its bytes out of `unread`, not those of its elements.
     pub(crate) fn elements(self, unread: &Unread) -> AdbResult<Elements<'a>> {
         let table = self.table()?;

@@ -4,24 +4,28 @@
 //! `access::store` stores a value through the cursor of `WriteTxn::fetch_mut` as `AData::store` does,
 //! one write at a time, but the cursor makes none of those writes in the transaction.
 //! It takes a copy of its file's entry first ([`WriteTxn::open_draft_at`](super::WriteTxn::open_draft_at)),
-//! checked as for a write; then each of its writes edits the copy as it would edit the file —
-//! a scalar that keeps the byte width of the leaf there is patched in place,
-//! any other write decodes the value, edits it and re-encodes it —,
+//! checked as for a write; then each of its writes edits the copy as it would edit the file,
 //! and each of its reads reads the copy, which holds what the writes before it put there.
 //! Once the value is stored, the cursor writes the copy in place of the file's entry,
 //! in one mutation of the transaction ([`WriteTxn::put_draft_at`](super::WriteTxn::put_draft_at)):
 //! a unique index judges the value it lands, never a state it goes through,
 //! and a refusal, or any failure, takes it back whole. A store that fails drops the copy, written nowhere,
 //! and one whose writes left the copy as it was writes nothing.
+//!
+//! A scalar that keeps the byte width of the leaf there is patched in place, in the bytes of the entry.
+//! The first write that changes the value in any other way decodes it: that write and those after it edit it so,
+//! and it is encoded again once they are all made, rather than after each of them.
+//! A store so takes a time in proportion to what it stores and to what the file holds,
+//! however many writes it makes, and however deep the vnodes that they reach.
 
-use super::context::table::set_scalar_in;
+use super::context::table::patchable;
 use crate::{
-    codec::{encode, ArchivedNode, ArchivedValue, Depth},
+    access::{InPlace, Meter, Reader, Tree, Vnode},
+    codec::{ArchivedNode, ArchivedValue, Depth},
     data::Scalar,
     engine::{entry_split, file_entry},
     error::AdbResult,
-    path::{APath, VPath},
-    value::Value,
+    path::{TreeIds, VPath},
 };
 
 use std::sync::Arc;
@@ -30,15 +34,42 @@ use std::sync::Arc;
 ///
 /// It copies no more than a write of the file would: the entry it is taken from is shared with the transaction's
 /// write-back cache when the file is buffered there, and copied out of the engine's page otherwise;
-/// the first write that patches it in place copies it, as a scalar write of the file does,
-/// and a write that re-encodes the value replaces it.
+/// the first write that patches it in place copies it, as a scalar write of the file does.
 pub(crate) struct Draft {
     /// The entry of the file when the draft was taken.
     original: Arc<Vec<u8>>,
-    /// The entry as the writes of the store left it, once one wrote it.
-    edited:   Option<Vec<u8>>,
+    /// What the writes of the store have made of it.
+    edited:   Edited,
     /// Where the root of the value stands, and so how deep a read or a write goes into it.
     depth:    Depth,
+    /// What the reads of the value have taken of the bytes of the entry.
+    meter:    Meter,
+    /// What the paths remember the vnodes of the value by, for as long as the draft holds it in the bytes of an entry.
+    /// A scalar patched in place there moves none of them.
+    ids:      TreeIds,
+}
+
+/// What the writes of a store have made of the entry of a file.
+enum Edited {
+    /// An entry still: the original, or the copy of it in which one of them patched a scalar first, then others.
+    Entry(Option<Vec<u8>>),
+    /// The value that the entry held, once one of them has changed it in any other way.
+    Value(Box<Tree>),
+}
+
+/// What a [`Draft`] has to write.
+pub(super) struct Change {
+    /// The entry that the draft was taken from.
+    pub(super) original: Arc<Vec<u8>>,
+    /// The one that the writes of the store made of it.
+    pub(super) edited:   Vec<u8>,
+}
+
+/// The root vnode of the value that `entry`, the entry of a file, holds: it stands at `depth`.
+fn root(entry: &[u8], depth: Depth) -> AdbResult<ArchivedNode<'_>> {
+    let (_, payload) = entry_split(entry)?;
+
+    Ok(ArchivedValue::new(payload, depth)?.root())
 }
 
 impl Draft {
@@ -46,41 +77,107 @@ impl Draft {
     pub(super) fn new(entry: Arc<Vec<u8>>, depth: Depth) -> Self {
         Self {
             original: entry,
-            edited: None,
+            edited: Edited::Entry(None),
             depth,
+            meter: Meter::default(),
+            ids: TreeIds::default(),
         }
     }
 
-    /// Hands `read` the root vnode of the value the draft holds, navigated in place.
-    pub(crate) fn read<R>(&self, read: impl FnOnce(ArchivedNode<'_>) -> AdbResult<R>) -> AdbResult<R> {
-        let entry = self.edited.as_deref().unwrap_or(self.original.as_slice());
-        let (_, payload) = entry_split(entry)?;
+    /// Hands `read` a reader of the value that the draft holds.
+    pub(crate) fn read<R>(&self, read: impl FnOnce(&dyn Reader) -> AdbResult<R>) -> AdbResult<R> {
+        match &self.edited {
+            Edited::Entry(patched) => {
+                let root = root(patched.as_ref().unwrap_or(&self.original), self.depth)?;
 
-        read(ArchivedValue::new(payload, self.depth)?.root())
+                read(&InPlace::begin(root, &self.meter, self.ids.in_state(0))?)
+            }
+            Edited::Value(value) => read(value.as_ref()),
+        }
     }
 
-    /// Replaces the value the draft holds with `value`, encoded.
-    /// One nested deeper than the database takes is refused, and the value the draft holds is left as it was.
-    pub(crate) fn write(&mut self, value: &Value) -> AdbResult<()> {
-        self.edited = Some(file_entry(&encode(value, self.depth)?));
+    /// Sets `scalar` at `at` in the value that the draft holds:
+    /// patched in place when that is in the bytes of an entry, and the scalar keeps the byte width of the leaf there.
+    /// A value with no room for the scalar at `at` refuses it, and is left as it was.
+    pub(crate) fn put_scalar(&mut self, at: &VPath, scalar: Scalar) -> AdbResult<()> {
+        if let Edited::Entry(patched) = &mut self.edited {
+            let mut encoded = Vec::new();
+            scalar.encode(&mut encoded);
 
-        Ok(())
+            let entry = patched.as_ref().unwrap_or(&self.original);
+            if let Some(start) = patchable(entry, at, encoded.len(), self.depth, Some(self.ids.in_state(0)))? {
+                let patched = patched.get_or_insert_with(|| Vec::clone(&self.original));
+                patched[start..start + encoded.len()].copy_from_slice(&encoded);
+
+                return Ok(());
+            }
+        }
+
+        self.put(at, Vnode::Leaf(scalar))
     }
 
-    /// Sets `scalar` at `at` in the value the draft holds, the value of the file at `path`:
-    /// patched in place when it keeps the byte width of the leaf there, otherwise decoded, set and re-encoded.
-    /// A value with no room for the scalar at `at` refuses it, and the value the draft holds is left as it was.
-    pub(crate) fn put_scalar(&mut self, path: &APath, at: &VPath, scalar: &Scalar) -> AdbResult<()> {
-        let original = &self.original;
-        let edited = self.edited.get_or_insert_with(|| Vec::clone(original));
+    /// Puts an empty container at `at`, a list when `list`, otherwise an object, in place of the vnode there, if any.
+    /// A container of that kind already in place is left as it is, with what it holds.
+    pub(crate) fn ensure_container(&mut self, at: &VPath, list: bool) -> AdbResult<()> {
+        let empty = Vnode::container(list);
+        if self.read(|value| value.kind_at(at))? == Some(empty.kind()) {
+            return Ok(());
+        }
 
-        set_scalar_in(edited, path, at, scalar, self.depth)
+        self.put(at, empty)
     }
 
-    /// The entry the draft was taken from, and the one its writes left in its place, unless they left it as it was.
-    pub(super) fn into_change(self) -> Option<(Arc<Vec<u8>>, Vec<u8>)> {
-        let edited = self.edited?;
+    /// Puts `vnode` at `at`, with all that it holds, in place of the vnode there, if any.
+    /// It was built to stand there, so that no vnode of it is deeper than the database takes a value.
+    pub(crate) fn replace(&mut self, at: &VPath, mut vnode: Tree) -> AdbResult<()> {
+        match vnode.take_leaf() {
+            Some(scalar) => self.put_scalar(at, scalar),
+            None => self.edit(|value| value.graft(at, vnode)),
+        }
+    }
 
-        (edited != *self.original).then_some((self.original, edited))
+    /// Removes the vnode at `at`, with all that it holds, and returns whether there was one.
+    pub(crate) fn remove(&mut self, at: &VPath) -> AdbResult<bool> {
+        // Nothing at `at` leaves nothing to remove, for which the value need not be decoded.
+        if !self.read(|value| value.exists_at(at))? {
+            return Ok(false);
+        }
+
+        self.edit(|value| Ok(value.remove(at)))
+    }
+
+    /// Puts `vnode`, which holds nothing, at `at`, in place of the vnode there, if any.
+    fn put(&mut self, at: &VPath, vnode: Vnode) -> AdbResult<()> {
+        self.edit(|value| value.put(at, value.reach(at), vnode))
+    }
+
+    /// Has `edit` change the value that the draft holds, once it is decoded.
+    /// An edit that fails has changed nothing.
+    fn edit<R>(&mut self, edit: impl FnOnce(&mut Tree) -> AdbResult<R>) -> AdbResult<R> {
+        match &mut self.edited {
+            Edited::Value(value) => edit(value),
+            Edited::Entry(patched) => {
+                let entry = patched.as_ref().unwrap_or(&self.original);
+                let mut value = Tree::read(root(entry, self.depth)?)?;
+                let answer = edit(&mut value)?;
+                self.edited = Edited::Value(Box::new(value));
+
+                Ok(answer)
+            }
+        }
+    }
+
+    /// What the draft has to write: nothing where its writes left the entry as it was.
+    pub(super) fn into_change(self) -> AdbResult<Option<Change>> {
+        let edited = match self.edited {
+            Edited::Entry(None) => return Ok(None),
+            Edited::Entry(Some(patched)) => patched,
+            Edited::Value(value) => file_entry(&value.blob()?),
+        };
+
+        Ok((edited != *self.original).then_some(Change {
+            original: self.original,
+            edited,
+        }))
     }
 }

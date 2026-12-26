@@ -22,7 +22,7 @@ mod flipped;
 
 pub(crate) use self::{
     archived::{ArchivedNode, ArchivedValue, decode},
-    bounds::capacity,
+    bounds::{capacity, Unread},
     depth::{Depth, DEFAULT_MAX_DEPTH},
     dir::{ArchivedDir, encode_dir},
     encoder::encode,
@@ -32,10 +32,7 @@ pub(crate) use self::{
 
 // The walk that Serde drives itself.
 #[cfg(feature = "serde")]
-pub(crate) use self::{
-    bounds::Unread,
-    walk::{Elements, Fields},
-};
+pub(crate) use self::walk::{Elements, Fields};
 
 // The derive's code drives it from the crate of its user, through `data`.
 pub use self::encoder::NodeEncoder;
