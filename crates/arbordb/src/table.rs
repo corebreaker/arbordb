@@ -330,6 +330,11 @@ impl Table {
     /// the index then holds what its creation over the same data would give it, and keeps its definition.
     /// It writes these entries alone, and nothing where the index is in step already.
     ///
+    /// The entries of an index that ArborDb 1.0.0 created lack the names that lead to their entities,
+    /// which queries then look for down the directories: it writes each of them anew, with its names,
+    /// even where the index is in step. The database then requires the `index-entry-names` feature,
+    /// so that ArborDb 1.0.0 refuses to open it (see the [module docs](crate::index#queries-that-load-no-value)).
+    ///
     /// It fails with [`SharedKeys`](AdbError::SharedKeys), and changes nothing,
     /// where several entities hold one key of a unique index, which can give it to one of them alone:
     /// the error holds the whole report, which names them.
@@ -349,19 +354,31 @@ impl Table {
         #[cfg(feature = "permissions")]
         self.confirmed_writer(&txn)?.require_index_manager()?;
 
-        let entry = self.registered(&txn.open_table(META_TABLE)?, name)?;
-
         let (report, keeps_null_distinct) = {
+            let mut meta = txn.open_table(META_TABLE)?;
+            let entry = self.registered(&meta, name)?;
+
             let data = txn.open_table(data_def(&self.name))?;
             let mut index = txn.open_table(INDEX_TABLE)?;
 
             let comparison = Comparison::new(&entry, Some(&data), Some(&index))?;
-            if comparison.is_in_step() {
+            if !entry.holds_names() {
+                let report = comparison.repairable()?.into_report();
+
+                // Its rows hold no names, as those of ArborDb 1.0: compared with the entries that hold them,
+                // each of them gives way to another one, which the report does not tell.
+                registry::hold_names(&mut meta, &self.name, name)?;
+                let entry = self.registered(&meta, name)?;
+                let renewed = Comparison::new(&entry, Some(&data), Some(&index))?;
+                let (_, keeps_null_distinct) = renewed.repair(&mut index)?;
+
+                (report, keeps_null_distinct)
+            } else if comparison.is_in_step() {
                 // Nothing to write, so nothing to commit.
                 return Ok(comparison.into_report());
+            } else {
+                comparison.repair(&mut index)?
             }
-
-            comparison.repair(&mut index)?
         };
 
         self.commit_entries(txn, keeps_null_distinct)?;

@@ -1108,12 +1108,14 @@ impl WriteTxn {
     ///
     /// Under `entry-timestamps`, it records the read of each value it recomposes as an access of its file,
     /// as a `load` does, and records none of an entity it skips: a directory that the pattern of the index matches,
-    /// or, under `permissions`, a file its principal may not read.
+    /// or, under `permissions`, a file its principal may not read, or may not reach by its path.
     pub fn find<T: AData>(&self, index: &str, values: &[Scalar]) -> AdbResult<Vec<T>> {
-        grab::find(&self.own_state()?, index, values)
+        self.query(index).prefixed(values).run()
     }
 
-    /// Starts an [`IndexQuery`] against `index` — a builder for prefix matches, reverse order, and subtree scoping.
+    /// Starts an [`IndexQuery`] against `index` — a builder for prefix matches, reverse order, and subtree scoping,
+    /// that also returns the paths of what it finds, the values of the columns there,
+    /// or how many entities they are, with no value loaded.
     /// Sees this transaction's own uncommitted changes as they stand when the query [runs](IndexQuery::run).
     pub fn query(&self, index: &str) -> IndexQuery<'_> {
         IndexQuery::new(QueryTxn::Write(self), index, APath::root())

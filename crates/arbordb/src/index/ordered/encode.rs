@@ -1,15 +1,6 @@
-//! Order-preserving encoding of scalar values for index keys.
-//!
-//! A `Scalar` is encoded so that the bytewise (`memcmp`) order of two encodings
-//! matches the values' semantic order — the property index keys rely on, since
-//! the engine compares index keys bytewise. Each encoding is a 1-byte type tag
-//! followed by an order-preserving, self-delimiting body, so per-column
-//! encodings concatenate into a composite key and still compare correctly. A
-//! descending column is the bitwise complement of its ascending encoding.
-//!
-//! This is **encode-only**: index queries build key prefixes to scan; they never
-//! decode column values back (a lookup returns the stored entity key).
+//! [`encode_scalar`] — the encoding of a scalar in an index key.
 
+use super::tag;
 use crate::{
     data::Scalar,
     time::{day_number, instant_parts, time_parts},
@@ -23,52 +14,6 @@ use num_bigfloat::BigFloat;
 
 #[cfg(feature = "rational-as-scalar")]
 use crate::data::rational::BigRational;
-
-/// Type tags. Their relative order fixes the (arbitrary but deterministic)
-/// ordering between distinct scalar types; within a type the body decides.
-/// `Null` is the smallest so a missing/`Null` column sorts first (ascending).
-mod tag {
-    pub(super) const NULL: u8 = 0;
-    pub(super) const BOOL: u8 = 1;
-    pub(super) const I8: u8 = 2;
-    pub(super) const I16: u8 = 3;
-    pub(super) const I32: u8 = 4;
-    pub(super) const I64: u8 = 5;
-    pub(super) const I128: u8 = 6;
-    pub(super) const U8: u8 = 7;
-    pub(super) const U16: u8 = 8;
-    pub(super) const U32: u8 = 9;
-    pub(super) const U64: u8 = 10;
-    pub(super) const U128: u8 = 11;
-    pub(super) const F32: u8 = 12;
-    pub(super) const F64: u8 = 13;
-    pub(super) const STR: u8 = 14;
-    pub(super) const BYTES: u8 = 15;
-    pub(super) const UUID: u8 = 16;
-    pub(super) const DATE: u8 = 17;
-    pub(super) const TIME: u8 = 18;
-    pub(super) const DATETIME: u8 = 19;
-    pub(super) const DURATION: u8 = 20;
-    #[cfg(feature = "bigint-as-scalar")]
-    pub(super) const BIG_INT: u8 = 21;
-    // The `BigFloat` classes each get their own tag, and unlike the exact storage tags these are laid out
-    // in ascending value order so the leading byte alone sorts the classes:
-    // −∞ < negatives < 0 < positives < +∞. NaN is unordered, so it is parked at the top of the block.
-    #[cfg(feature = "bigfloat-as-scalar")]
-    pub(super) const BIG_FLOAT_NEG_INF: u8 = 22;
-    #[cfg(feature = "bigfloat-as-scalar")]
-    pub(super) const BIG_FLOAT_NEG: u8 = 23;
-    #[cfg(feature = "bigfloat-as-scalar")]
-    pub(super) const BIG_FLOAT_ZERO: u8 = 24;
-    #[cfg(feature = "bigfloat-as-scalar")]
-    pub(super) const BIG_FLOAT_POS: u8 = 25;
-    #[cfg(feature = "bigfloat-as-scalar")]
-    pub(super) const BIG_FLOAT_POS_INF: u8 = 26;
-    #[cfg(feature = "bigfloat-as-scalar")]
-    pub(super) const BIG_FLOAT_NAN: u8 = 27;
-    #[cfg(feature = "rational-as-scalar")]
-    pub(super) const BIG_RATIONAL: u8 = 28;
-}
 
 /// Appends `scalar`'s order-preserving encoding to `out`. When `descending`, the
 /// freshly written bytes are bit-inverted so the column sorts in reverse.
@@ -222,18 +167,14 @@ fn put_uint_be(out: &mut Vec<u8>, mag: &[u8]) {
 /// smaller value) sorts lower.
 #[cfg(any(feature = "bigint-as-scalar", feature = "rational-as-scalar"))]
 fn encode_signed_int(out: &mut Vec<u8>, v: &BigInt) {
-    const NEG: u8 = 0;
-    const ZERO: u8 = 1;
-    const POS: u8 = 2;
-
     match v.sign() {
-        Sign::NoSign => out.push(ZERO),
+        Sign::NoSign => out.push(tag::sign::ZERO),
         Sign::Plus => {
-            out.push(POS);
+            out.push(tag::sign::POS);
             put_uint_be(out, &v.magnitude().to_bytes_be());
         }
         Sign::Minus => {
-            out.push(NEG);
+            out.push(tag::sign::NEG);
 
             let start = out.len();
             put_uint_be(out, &v.magnitude().to_bytes_be());
@@ -334,17 +275,13 @@ fn continued_fraction(numer: &BigInt, denom: &BigInt) -> Vec<BigInt> {
 /// a continuation at that position.
 #[cfg(feature = "rational-as-scalar")]
 fn encode_rational(out: &mut Vec<u8>, v: &BigRational) {
-    const CONTINUE: u8 = 1;
-    const STOP_ODD: u8 = 0;
-    const STOP_EVEN: u8 = 2;
-
     out.push(tag::BIG_RATIONAL);
 
     let terms = continued_fraction(v.numer(), v.denom());
     encode_signed_int(out, &terms[0]);
 
     for (i, term) in terms.iter().enumerate().skip(1) {
-        out.push(CONTINUE);
+        out.push(tag::term::CONTINUE);
 
         let start = out.len();
         put_uint_be(out, &term.magnitude().to_bytes_be());
@@ -358,9 +295,9 @@ fn encode_rational(out: &mut Vec<u8>, v: &BigRational) {
     // The stop sits at the position just past the last term; its parity decides
     // whether "stop" must sort below (odd) or above (even) a continuation.
     let stop = if terms.len().is_multiple_of(2) {
-        STOP_EVEN
+        tag::term::STOP_EVEN
     } else {
-        STOP_ODD
+        tag::term::STOP_ODD
     };
 
     out.push(stop);

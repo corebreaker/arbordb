@@ -55,6 +55,82 @@
 //! that setting whenever it rewrote the index registry. Either way 1.0.0 refuses to
 //! open the database ([`FeatureRequired`](crate::AdbError::FeatureRequired)).
 //!
+//! # Queries that load no value
+//!
+//! A query loads each value that it finds, whole ([`IndexQuery::run`](crate::txn::IndexQuery::run)).
+//! Where that is more than what an application needs, three other ways to run it find the same values,
+//! in the same order, and load none of them:
+//!
+//! - [`run_paths`](crate::txn::IndexQuery::run_paths) returns the path of each, which any call of the transaction then
+//!   takes: to read one field there, to move the value, or to remove it;
+//! - [`run_entries`](crate::txn::IndexQuery::run_entries) returns the path of each, with the scalar that each column of
+//!   the index reads there;
+//! - [`count`](crate::txn::IndexQuery::count) returns how many they are.
+//!
+//! ```
+//! use arbordb::{
+//!     data::Scalar,
+//!     index::{IndexColumn, IndexDef},
+//!     path::VPath,
+//!     ArborDb,
+//! };
+//! use std::collections::BTreeMap;
+//!
+//! # fn main() -> arbordb::AdbResult<()> {
+//! let table = ArborDb::create_in_memory()?.open_table("library")?;
+//! let columns = vec![IndexColumn::asc(VPath::parse("author")?)];
+//! table.create_index(&IndexDef::new(
+//!     "by_author".into(),
+//!     "books/*".into(),
+//!     columns,
+//!     false,
+//! ))?;
+//!
+//! let w = table.write()?;
+//! for (book, author) in [("nemo", "Verne"), ("hernani", "Hugo"), ("fogg", "Verne")] {
+//!     let value = BTreeMap::from([("author".to_string(), author.to_string())]);
+//!     w.store(format!("books/{book}"), &value)?;
+//! }
+//! w.commit()?;
+//!
+//! let r = table.read()?;
+//! let [hugo, verne] = ["Hugo", "Verne"].map(|author| Scalar::Str(author.into()));
+//! assert_eq!(r.query("by_author").prefixed(&[verne.clone()]).count()?, 2);
+//!
+//! let of_hugo = r.query("by_author").prefixed(&[hugo.clone()]).run_paths()?;
+//! assert_eq!(of_hugo[0].to_string(), "books/hernani");
+//! assert_eq!(r.get(&of_hugo[0], "author")?, Some(hugo.clone()));
+//!
+//! // The authors, each of them once: the entries come in the order of the index.
+//! let entries = r.query("by_author").run_entries()?;
+//! let mut authors: Vec<Scalar> = entries
+//!     .into_iter()
+//!     .flat_map(|(_, columns)| columns)
+//!     .collect();
+//! authors.dedup();
+//! assert_eq!(authors, [hugo, verne]);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! They answer from the index, whose entry for a value holds its columns, and the names that lead to it:
+//! what they cost depends on how many values they find, never on how large these are.
+//! So they trust it: where the index is out of step with the data (see [below](#check-and-repair)),
+//! they may find a value that is gone, which `run` leaves out.
+//!
+//! An index that ArborDb 1.0.0 created holds no such names, and answers every query all the same:
+//! one that returns paths, or that has a scope ([`under`](crate::txn::IndexQuery::under), or a rooted view),
+//! looks for its values down the directories that the pattern of the index matches,
+//! which takes longer as these hold more of them.
+//! On a protected database, so does every query of a principal other than the master user, `run` included,
+//! since it checks whether the principal may reach each value.
+//! [`Table::repair_index`](crate::Table::repair_index) writes the names into such an index,
+//! and so does creating it again, once it is deleted.
+//!
+//! Each index that this release creates, or repairs, holds them. ArborDb 1.0.0 would not keep them right:
+//! a database that holds such an index records that it requires the `index-entry-names` feature,
+//! so that release refuses to open it ([`FeatureRequired`](crate::AdbError::FeatureRequired)).
+//!
 //! # Permissions
 //!
 //! Under `permissions`, an index spans the values of every owner, whatever their rights,
@@ -67,8 +143,17 @@
 //! so that an application may create or ensure its indexes at each start, whoever it authenticates as.
 //! The guest of a protected database, which is read-only, is refused each of them, even where it changes nothing.
 //!
-//! A query skips the entities its principal may not read, yet a unique index judges every entity its pattern matches,
-//! whoever may read it: a write that it refuses ([`UniqueViolation`](crate::AdbError::UniqueViolation))
+//! A query finds the values that its principal may load at their paths alone, whichever way it runs:
+//! it skips one that the principal may not read, or that stands below a directory that it may not go down.
+//! Each value and each directory of a protected database carries a seal, but no entry of an index does.
+//! So a query that returns paths checks there that each leads to its value,
+//! through directories whose integrity it checks, and one that returns the columns reads them in the values,
+//! whose integrity it checks as well: it takes longer as they are larger.
+//! Whoever alters an entry without the key of the database may hide a value from the queries,
+//! have them find it twice, or order it elsewhere, but not have them return a path or a scalar that is not there.
+//!
+//! Yet a unique index judges every entity its pattern matches, whoever may read it:
+//! a write that it refuses ([`UniqueViolation`](crate::AdbError::UniqueViolation))
 //! tells the writer that another entity holds those values.
 //! A unique index whose pattern spans entities that a user may write, and entities that it may not read,
 //! thus tells that user, one write at a time, which values the latter hold:
@@ -92,8 +177,9 @@
 //!
 //! - An entity with no entry ([`missing`](IndexReport::missing)): queries on the index miss it, and a unique index may
 //!   let another entity take its key.
-//! - An entry that no entity implies ([`stale`](IndexReport::stale)): its entity is gone, or holds other values now.
-//!   Queries find such an entity where it no longer belongs, and a unique index refuses the key to every other one.
+//! - An entry that no entity implies ([`stale`](IndexReport::stale)): its entity is gone, or holds other values now, or
+//!   stands at another path. Queries find such an entity where it no longer belongs, and a unique index refuses the key
+//!   to every other one.
 //! - A key that several entities hold under a unique index ([`shared`](IndexReport::shared)): the data breaks the rule
 //!   of the index, which leads to one of them at most.
 //!
@@ -134,6 +220,8 @@
 //! ArborDb 1.0 wrote the entry of a unique index over a `Null` in a form of its own, which is no damage:
 //! the check reports none, and the index serves it as any other until its entity is next written.
 //! A repair writes it in the form of this release, for which the database then requires `unique-nulls-distinct`.
+//! Nor is it damage that an index created by ArborDb 1.0 does not hold the names that lead to its values:
+//! a repair writes them there, even where the check finds nothing (see [above](#queries-that-load-no-value)).
 //!
 //! Under `permissions`, only the master user and the members of the master group check or repair an index,
 //! as they alone register and drop one: a report names entities whatever their owners, and their rights.
@@ -143,9 +231,11 @@ mod id;
 mod indexed;
 mod journal;
 mod key;
+mod names;
 mod ordered;
 mod pattern;
 mod physical;
+mod row;
 
 pub(crate) mod check;
 pub(crate) mod maintenance;
@@ -153,7 +243,14 @@ pub(crate) mod registry;
 pub(crate) mod requirement;
 pub(crate) mod scan;
 
-pub(crate) use self::{id::IndexId, indexed::declared_indexes, journal::IndexJournal, pattern::Pattern};
+pub(crate) use self::{
+    id::IndexId,
+    indexed::declared_indexes,
+    journal::IndexJournal,
+    names::Names,
+    pattern::Pattern,
+    row::Row,
+};
 
 pub use self::{
     check::{IndexReport, SharedKey, StaleEntry},

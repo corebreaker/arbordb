@@ -107,6 +107,11 @@ pub(crate) fn decode_duration(r: &mut Reader<'_>) -> AdbResult<SignedDuration> {
         .ok_or_else(|| out_of_range("duration"))
 }
 
+/// The duration of `nanos` nanoseconds in all, as an index key holds one.
+pub(crate) fn duration_of_nanos(nanos: i128) -> AdbResult<SignedDuration> {
+    SignedDuration::try_from_nanos_i128(nanos).ok_or_else(|| out_of_range("duration"))
+}
+
 /// The refusal of the parts of a `what` that stands out of its range.
 #[cold]
 fn out_of_range(what: &str) -> AdbError {

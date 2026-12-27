@@ -94,7 +94,8 @@ impl<'a> RootedRead<'a> {
     }
 
     /// Starts an [`IndexQuery`] scoped to this view's root: only entities at or
-    /// under the root are kept. The scope that [`under`](IndexQuery::under) gives it is relative to the root.
+    /// under the root are kept. The scope that [`under`](IndexQuery::under) gives it is relative to the root,
+    /// as are the paths that it returns.
     pub fn query(&self, index: &str) -> IndexQuery<'a> {
         IndexQuery::new(QueryTxn::Read(self.txn), index, self.root.clone())
     }
@@ -104,7 +105,8 @@ impl<'a> RootedRead<'a> {
     ///
     /// Under `entry-timestamps`, it records the read of each value it recomposes as an access of its file,
     /// as a `load` does, and records none of an entity it skips: one out of this view's root,
-    /// a directory that the pattern of the index matches, or, under `permissions`, a file its principal may not read.
+    /// a directory that the pattern of the index matches,
+    /// or, under `permissions`, a file its principal may not read, or may not reach by its path.
     pub fn find<T: AData>(&self, index: &str, values: &[Scalar]) -> AdbResult<Vec<T>> {
         self.query(index).prefixed(values).run()
     }

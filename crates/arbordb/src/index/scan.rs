@@ -1,50 +1,37 @@
-//! The scans over the shared `$index` table: that of a query, over a prefix of the columns of an index,
-//! and that of an index as a whole.
+//! The scan over the shared `$index` table: the rows of an index, from the first to the last,
+//! or those alone whose columns begin with the values that a query gives.
 
 use super::{IndexId, key};
-use crate::{error::AdbResult, AKey};
+use crate::error::AdbResult;
 use redb::ReadableTable;
 
-/// Every entity of index `id` whose encoded columns start with `cols_prefix`, in
-/// ascending key order (see [`key::entity_of`]).
-pub(crate) fn scan_prefix<R>(index: &R, id: IndexId, cols_prefix: &[u8], unique: bool) -> AdbResult<Vec<AKey>>
+/// What a scan hands the key and the value of each row, and ends with its first failure.
+pub(crate) type RowVisitor<'v> = dyn FnMut(&[u8], &[u8]) -> AdbResult<()> + 'v;
+
+/// Hands `visit` the key and the value of each row of index `id` whose encoded columns begin with `cols`,
+/// every row where it is empty, in ascending key order. It ends with the first failure of `visit`.
+///
+/// The rows of an index occupy one contiguous key block (the same leading id),
+/// and those that share their first columns one block of it, so a single forward range scan from its lower bound,
+/// stopping at the first row past it, covers exactly these rows (ids are never reused, so no other index shares one).
+pub(crate) fn each_row<R>(
+    index: &R,
+    id: IndexId,
+    cols: &[u8],
+    mut visit: impl FnMut(&[u8], &[u8]) -> AdbResult<()>,
+) -> AdbResult<()>
 where
     R: ReadableTable<&'static [u8], &'static [u8]>, {
-    let mut lower = key::id_prefix(id).to_vec();
-    lower.extend_from_slice(cols_prefix);
+    let lower = [&key::id_prefix(id), cols].concat();
 
-    let mut entities = Vec::new();
     for item in index.range(lower.as_slice()..)? {
         let (k, v) = item?;
-        let bytes = k.value();
 
-        if !bytes.starts_with(&lower) {
+        if !k.value().starts_with(&lower) {
             break;
         }
 
-        entities.push(key::entity_of(bytes, v.value(), unique)?);
-    }
-
-    Ok(entities)
-}
-
-/// Hands `visit` the key and the value of each row of index `id`, in ascending key order.
-/// They occupy one contiguous key block (the same leading id),
-/// so a single forward range scan from that id's lower bound, stopping at the first differing id,
-/// covers exactly this index (ids are never reused, so no other index shares one).
-pub(super) fn each_row<R>(index: &R, id: IndexId, mut visit: impl FnMut(&[u8], &[u8])) -> AdbResult<()>
-where
-    R: ReadableTable<&'static [u8], &'static [u8]>, {
-    let prefix = key::id_prefix(id);
-
-    for item in index.range(prefix.as_slice()..)? {
-        let (k, v) = item?;
-
-        if !k.value().starts_with(&prefix) {
-            break;
-        }
-
-        visit(k.value(), v.value());
+        visit(k.value(), v.value())?;
     }
 
     Ok(())

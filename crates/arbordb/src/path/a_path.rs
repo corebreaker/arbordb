@@ -97,6 +97,13 @@ impl APath {
         }
     }
 
+    /// This path without its first names, as many as `depth`: the one that leads to the same place from theirs.
+    pub(crate) fn below(self, depth: usize) -> Self {
+        Self {
+            names: self.names.into_iter().skip(depth).collect(),
+        }
+    }
+
     /// The parent path, or `None` for the root.
     pub fn parent(&self) -> Option<APath> {
         if self.names.is_empty() {
@@ -224,6 +231,15 @@ mod tests {
             "users/bob/pet"
         );
         assert_eq!(base.child_name("alice").parent().unwrap(), base);
+    }
+
+    #[test]
+    fn a_path_below_its_first_names_holds_the_others() {
+        let path = APath::parse("a/b/c/d/e").unwrap();
+
+        for (depth, below) in [(0, "a/b/c/d/e"), (1, "b/c/d/e"), (4, "e"), (5, "")] {
+            assert_eq!(path.clone().below(depth), APath::parse(below).unwrap());
+        }
     }
 
     #[test]

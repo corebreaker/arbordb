@@ -17,18 +17,22 @@
 //! Under a unique index such a tuple never collides unless the index treats `Null`s as not distinct
 //! (see [`PhysicalEntry`]); [`insert`] reports when it keeps one distinct,
 //! which the database must then record it requires (see [`requirement`](super::requirement)).
+//!
+//! In an index whose rows [hold them](IndexEntry::holds_names), each entry tells as well the names that lead
+//! to its entity. A mutation that changes one of them, the move of a directory above the entity,
+//! affects the entity as any other does, and so has its entry written anew.
 
 use super::{
-    IndexId,
     IndexJournal,
     definitions::{IndexColumn, IndexDef},
+    names::Names,
     pattern::Pattern,
     physical::{IndexTable, PhysicalEntry},
     registry::IndexEntry,
     scan,
 };
 use crate::{
-    codec::{ArchivedValue, Depth},
+    codec::{ArchivedNode, ArchivedValue, Depth},
     data::Scalar,
     engine::{entry_split, EntryBytes, EntryKind},
     error::AdbResult,
@@ -105,7 +109,11 @@ where
 /// Call when an index is dropped.
 pub(crate) fn delete_all(index: &mut IndexTable<'_>, entry: &IndexEntry) -> AdbResult<()> {
     let mut keys = Vec::new();
-    scan::each_row(index, entry.id(), |k, _| keys.push(k.to_vec()))?;
+    scan::each_row(index, entry.id(), &[], |k, _| {
+        keys.push(k.to_vec());
+
+        Ok(())
+    })?;
 
     for k in keys {
         index.remove(k.as_slice())?;
@@ -123,49 +131,56 @@ where
     pattern
         .affected_entities(data, scope)?
         .into_iter()
-        .map(|entity| physical_entry(data, entry.id(), entry.def(), entity))
+        .map(|(names, entity)| physical_entry(data, entry, entity, &names))
         .collect()
 }
 
-/// The physical entry index `id`, defined by `def`, holds for `entity`, from the
-/// entity's current column values.
-pub(super) fn physical_entry<R>(data: &R, id: IndexId, def: &IndexDef, entity: AKey) -> AdbResult<PhysicalEntry>
+/// The physical entry that index `index` holds for `entity`, to which `names` lead,
+/// from the entity's current column values: each is `Null` where it holds no value, as a directory,
+/// or an a-node that is gone.
+pub(super) fn physical_entry<R>(data: &R, index: &IndexEntry, entity: AKey, names: &Names) -> AdbResult<PhysicalEntry>
 where
     R: ReadableTable<u128, EntryBytes>, {
-    let values = def
-        .columns()
-        .iter()
-        .map(|column| column_scalar(data, entity, column))
-        // no-coverage:start — only a corrupted entry or an engine failure fails this
-        .collect::<AdbResult<Vec<_>>>()?;
-    // no-coverage:stop
+    let def = index.def();
 
-    Ok(PhysicalEntry::new(id, def, &values, entity))
-}
-
-/// The scalar that `column` reads relative to `entity`:
-/// at its path, else at the first of its aliases where a vnode stands,
-/// as a derived type loads a field missing at its name from its first alias present.
-/// `Null` when the entity is absent or not a file, when no vnode stands at any of those paths,
-/// even where a derived type loads the field with its `default` (see the [module docs](crate::index#defaults)),
-/// or when the first one found is not a leaf.
-fn column_scalar<R>(data: &R, entity: AKey, column: &IndexColumn) -> AdbResult<Scalar>
-where
-    R: ReadableTable<u128, EntryBytes>, {
-    // Borrowed in place: only the one scalar is kept.
-    let Some(entry) = data.get(u128::from(entity))? else {
-        return Ok(Scalar::Null);
+    // Borrowed in place: only the scalars of the columns are kept.
+    let entry = data.get(u128::from(entity))?;
+    let value = match &entry {
+        Some(entry) => match entry_split(entry.value())? {
+            (EntryKind::File, value) => Some(value),
+            (EntryKind::Dir, _) => None,
+        },
+        None => None,
     };
 
-    let (kind, payload) = entry_split(entry.value())?;
-    if kind != EntryKind::File {
-        return Ok(Scalar::Null);
-    }
+    let values = match value {
+        Some(value) => column_scalars(def, value)?,
+        None => vec![Scalar::Null; def.columns().len()],
+    };
 
-    // Read however deep the column goes, whatever the database takes: the walk calls nothing at each step.
-    // Were it refused, a value stored where the limit was higher could be neither replaced, nor moved, nor removed,
-    // each of which takes its entry out of the index.
-    let root = ArchivedValue::new(payload, Depth::unlimited())?.root();
+    let told = index.holds_names().then_some((names, value.is_some()));
+
+    Ok(PhysicalEntry::new(index.id(), def, &values, entity, told))
+}
+
+/// The scalar that each column of `def` reads in the value that `blob` holds, in their order.
+///
+/// Each is read however deep it goes, whatever the database takes: the walk calls nothing at each step.
+/// Were it refused, a value stored where the limit was higher could be neither replaced, nor moved, nor removed,
+/// each of which takes its entry out of the index.
+pub(crate) fn column_scalars(def: &IndexDef, blob: &[u8]) -> AdbResult<Vec<Scalar>> {
+    let root = ArchivedValue::new(blob, Depth::unlimited())?.root();
+
+    def.columns().iter().map(|column| column_scalar(root, column)).collect()
+}
+
+/// The scalar that `column` reads in the value whose root is `root`:
+/// at its path, else at the first of its aliases where a vnode stands,
+/// as a derived type loads a field missing at its name from its first alias present.
+/// `Null` when no vnode stands at any of those paths,
+/// even where a derived type loads the field with its `default` (see the [module docs](crate::index#defaults)),
+/// or when the first one found is not a leaf.
+fn column_scalar(root: ArchivedNode<'_>, column: &IndexColumn) -> AdbResult<Scalar> {
     for path in column.paths() {
         if let Some(node) = root.navigate(path)? {
             return Ok(node.scalar_if_leaf()?.unwrap_or(Scalar::Null));
@@ -181,7 +196,7 @@ mod tests {
     use crate::codec::{encode, encode_dir};
     use crate::engine::{data_def, dir_entry, file_entry, INDEX_TABLE, META_TABLE};
     use crate::error::AdbError;
-    use crate::index::{registry, IndexColumn, IndexDef};
+    use crate::index::{key, registry, IndexColumn, IndexDef};
     use crate::path::VPath;
     use crate::value::Value;
 
@@ -202,12 +217,22 @@ mod tests {
         )
     }
 
-    /// Counts the physical entries of index `id`.
-    fn count(index: &IndexTable<'_>, id: IndexId) -> usize {
-        let mut count = 0;
-        scan::each_row(index, id, |_, _| count += 1).unwrap();
+    /// The entity that each row of index `entry` leads to, where its columns begin with `cols`.
+    fn entities(index: &IndexTable<'_>, entry: &IndexEntry, cols: &[u8]) -> Vec<AKey> {
+        let mut entities = Vec::new();
+        scan::each_row(index, entry.id(), cols, |key, value| {
+            entities.push(key::entity_of(key, value, entry.def().unique())?);
 
-        count
+            Ok(())
+        })
+        .unwrap();
+
+        entities
+    }
+
+    /// Counts the physical entries of index `entry`.
+    fn count(index: &IndexTable<'_>, entry: &IndexEntry) -> usize {
+        entities(index, entry, &[]).len()
     }
 
     #[test]
@@ -246,15 +271,12 @@ mod tests {
 
     #[test]
     fn a_column_reads_its_path_else_the_first_of_its_aliases_where_a_vnode_stands() {
-        let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
-        let txn = db.begin_write().unwrap();
-        let mut data = txn.open_table(data_def("t")).unwrap();
-
         let at = |name: &str| VPath::root().child_name(name);
         let int = |n: i64| Value::Leaf(Scalar::I64(n));
         let column = IndexColumn::asc(at("total"))
             .with_alias(at("sum"))
             .with_alias(at("amount"));
+        let def = IndexDef::new(String::from("by_total"), String::from("*"), vec![column], false);
 
         let cases = [
             // At its path, whatever its aliases hold.
@@ -280,14 +302,8 @@ mod tests {
                     .collect(),
             );
 
-            let entity = AKey::generate();
-            data.insert(
-                u128::from(entity),
-                file_entry(&encode(&value, Depth::default()).unwrap()).as_slice(),
-            )
-            .unwrap();
-
-            assert_eq!(column_scalar(&data, entity, &column).unwrap(), expected, "{value:?}");
+            let blob = encode(&value, Depth::default()).unwrap();
+            assert_eq!(column_scalars(&def, &blob).unwrap(), [expected], "{value:?}");
         }
     }
 
@@ -300,7 +316,6 @@ mod tests {
             let mut meta = txn.open_table(META_TABLE).unwrap();
             registry::create(&mut meta, "t", &by_age(false)).unwrap();
             let indexes = registry::for_table(&meta, "t").unwrap();
-            let id = indexes[0].id();
 
             let mut data = txn.open_table(data_def("t")).unwrap();
             let (alice, bob) = (AKey::generate(), AKey::generate());
@@ -324,7 +339,7 @@ mod tests {
             // Back-fill from the root: both entities get an entry, and a non-unique
             // index never reports keeping a `Null` distinct.
             assert!(!insert(&data, &mut index, &indexes, &APath::root(), None).unwrap());
-            assert_eq!(count(&index, id), 2);
+            assert_eq!(count(&index, &indexes[0]), 2);
 
             // Edit alice's age: delete the old entry, rewrite the blob, insert the new.
             delete(&data, &mut index, &indexes, &APath::parse("alice").unwrap(), None).unwrap();
@@ -334,7 +349,7 @@ mod tests {
             )
             .unwrap();
             insert(&data, &mut index, &indexes, &APath::parse("alice").unwrap(), None).unwrap();
-            assert_eq!(count(&index, id), 2);
+            assert_eq!(count(&index, &indexes[0]), 2);
 
             // Remove bob: delete its entry before unlinking.
             delete(&data, &mut index, &indexes, &APath::parse("bob").unwrap(), None).unwrap();
@@ -342,7 +357,7 @@ mod tests {
             root.remove("bob");
             data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
                 .unwrap();
-            assert_eq!(count(&index, id), 1);
+            assert_eq!(count(&index, &indexes[0]), 1);
         }
 
         txn.commit().unwrap();
@@ -392,7 +407,6 @@ mod tests {
             let mut meta = txn.open_table(META_TABLE).unwrap();
             registry::create(&mut meta, "t", &by_age(true)).unwrap();
             let indexes = registry::for_table(&meta, "t").unwrap();
-            let id = indexes[0].id();
 
             let mut data = txn.open_table(data_def("t")).unwrap();
             let (alice, bob) = (AKey::generate(), AKey::generate());
@@ -431,9 +445,8 @@ mod tests {
             journal.undo(&mut index).unwrap();
 
             let age = by_age(true).encode_columns(&[Scalar::I64(30)]);
-            let found = scan::scan_prefix(&index, id, &age, true).unwrap();
-            assert_eq!(found, [alice]);
-            assert_eq!(count(&index, id), 1);
+            assert_eq!(entities(&index, &indexes[0], &age), [alice]);
+            assert_eq!(count(&index, &indexes[0]), 1);
         }
     }
 
@@ -446,7 +459,6 @@ mod tests {
             let mut meta = txn.open_table(META_TABLE).unwrap();
             registry::create(&mut meta, "t", &by_age(true)).unwrap();
             let indexes = registry::for_table(&meta, "t").unwrap();
-            let id = indexes[0].id();
 
             // Each way `age` reads as `Null`: absent, a `Null` leaf, not a leaf at all.
             let files = [
@@ -484,15 +496,15 @@ mod tests {
             // None of the four collides with another: `Null`s are distinct, which
             // `insert` reports so the transaction records the requirement.
             assert!(insert(&data, &mut index, &indexes, &APath::root(), None).unwrap());
-            assert_eq!(count(&index, id), 4);
+            assert_eq!(count(&index, &indexes[0]), 4);
 
             // All four are still indexed — under `Null`, which a scan can match.
             let null = by_age(true).encode_columns(&[Scalar::Null]);
-            assert_eq!(scan::scan_prefix(&index, id, &null, true).unwrap().len(), 4);
+            assert_eq!(entities(&index, &indexes[0], &null).len(), 4);
 
             // Removing them all clears the index.
             delete(&data, &mut index, &indexes, &APath::root(), None).unwrap();
-            assert_eq!(count(&index, id), 0);
+            assert_eq!(count(&index, &indexes[0]), 0);
         }
     }
 }

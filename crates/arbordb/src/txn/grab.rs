@@ -14,6 +14,7 @@
 //! except for the entries the writer holds in its write-back cache. Those primitives are the [`Grab`] trait;
 //! every actual read method is a free function written once against `&dyn Grab`,
 //! and each transaction type exposes them as thin inherent wrappers.
+//! An index query runs on them too (see the `query` module).
 
 use crate::{
     access::{ArchivedReader, Reader},
@@ -22,18 +23,22 @@ use crate::{
     engine::{entry_split, get_entry_kind, EntryBlob},
     entry::{Entry, EntryKind},
     error::{AdbError, AdbResult},
-    index::{registry::IndexEntry, Pattern},
+    index::{registry::IndexEntry, scan::RowVisitor, Names, Pattern},
     path::{APath, IntoArborPath, IntoValuePath, VPath},
     value::Value,
     AKey,
 };
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[cfg(feature = "permissions")]
 use crate::{
     acl::{AclClass, Rights},
     inode::Acl,
+    perm::Principal,
 };
 
 #[cfg(feature = "entry-timestamps")]
@@ -70,12 +75,17 @@ pub(crate) trait Grab {
     /// Looks up a registered index by name (empty registry ⇒ `None`).
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>>;
 
-    /// Scans `entry`'s index for the entities whose encoded columns start with
-    /// `cols`, in ascending index order.
-    fn scan_index(&self, entry: &IndexEntry, cols: &[u8]) -> AdbResult<Vec<AKey>>;
+    /// Hands `visit` the key and the value of each row of `entry`'s index whose encoded columns start with
+    /// `cols`, in ascending index order. It ends with the first failure of `visit`.
+    fn scan_index(&self, entry: &IndexEntry, cols: &[u8], visit: &mut RowVisitor<'_>) -> AdbResult<()>;
 
-    /// The entities `pattern` matches at or under `root`, for subtree scoping.
-    fn affected_under(&self, pattern: &Pattern, root: &APath) -> AdbResult<Vec<AKey>>;
+    /// The names that lead to each entity of `wanted` that `pattern` matches at or under `scope`,
+    /// for an index whose rows do not hold them.
+    fn names_of(&self, pattern: &Pattern, scope: &APath, wanted: HashSet<AKey>) -> AdbResult<HashMap<AKey, Names>>;
+
+    /// The principal that the transaction reads as.
+    #[cfg(feature = "permissions")]
+    fn principal(&self) -> &Principal;
 
     /// Checks the `needed` grade on `akey`. A no-op when enforcement is off.
     #[cfg(feature = "permissions")]
@@ -487,116 +497,4 @@ pub(crate) fn groups(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<Vec<
     names.sort();
 
     Ok(names)
-}
-
-/// Finds the entities an index points at, recomposing each as a `T`:
-/// an exact or prefix match on `values`, in index order, over the whole table.
-pub(crate) fn find<T: AData>(src: &dyn Grab, index: &str, values: &[Scalar]) -> AdbResult<Vec<T>> {
-    execute_query(src, index, values, false, &APath::root())
-}
-
-/// Runs a built index query: a prefix scan (exact = full prefix), optional subtree
-/// scoping, optional reversal, then recomposes each hit as a `T`.
-pub(crate) fn execute_query<T: AData>(
-    src: &dyn Grab,
-    index: &str,
-    prefix: &[Scalar],
-    reverse: bool,
-    root: &APath,
-) -> AdbResult<Vec<T>> {
-    let entry = src.lookup_index(index)?.ok_or_else(|| AdbError::IndexNotFound {
-        index: index.to_string(),
-    })?;
-
-    let def = entry.def();
-    if prefix.len() > def.columns().len() {
-        return Err(AdbError::IndexArity {
-            index:    index.to_string(),
-            expected: def.columns().len(),
-            got:      prefix.len(),
-        });
-    }
-
-    // `encode_columns` zips with the columns, so a short `prefix` encodes only its
-    // leading columns — exactly the byte prefix a prefix scan needs.
-    let cols = def.encode_columns(prefix);
-    let mut entities = src.scan_index(&entry, &cols)?;
-
-    // Restrict to entities at or under `root` (a rooted view scopes here).
-    if !root.is_empty() {
-        let pattern = Pattern::parse(def.pattern())?;
-        if pattern.depth() < root.len() {
-            return Ok(Vec::new());
-        }
-
-        let under: HashSet<AKey> = src.affected_under(&pattern, root)?.into_iter().collect();
-        entities.retain(|entity| under.contains(entity));
-    }
-
-    // The scan yields ascending index order; reverse the materialized hits for
-    // descending order.
-    if reverse {
-        entities.reverse();
-    }
-
-    // Under `entry-timestamps`, the read of each file is an access of it, as a `load` is:
-    // the query records them together, once it has read them all, or as many as it read before a failure.
-    #[cfg(feature = "entry-timestamps")]
-    let mut read = Vec::with_capacity(entities.len());
-
-    // Each match is addressed by its stable key; recompose it from its own blob.
-    let recompose = || -> AdbResult<Vec<T>> {
-        let mut out = Vec::with_capacity(entities.len());
-        for entity in entities {
-            let Some(blob) = entity_file(src, entity)? else {
-                continue;
-            };
-
-            #[cfg(feature = "entry-timestamps")]
-            read.push(entity);
-
-            let reader = ArchivedReader::new(blob, 1, src.root_depth())?;
-            out.push(T::load(&reader, &VPath::root())?);
-        }
-
-        Ok(out)
-    };
-
-    let recomposed = recompose();
-
-    #[cfg(feature = "entry-timestamps")]
-    src.record_accesses(&read);
-
-    recomposed
-}
-
-/// The verified entry of the file stored under `entity`, borrowed for the read,
-/// or `None` when the entity is absent, is a directory (not a decodable value), or is one its principal may not read.
-///
-/// The query reads the value of a file alone: a directory that the pattern of the index matches
-/// is skipped once its kind is read, as `kind` reads it, which is no access of it.
-fn entity_file(src: &dyn Grab, entity: AKey) -> AdbResult<Option<EntryBlob<'_>>> {
-    // An index query silently skips entities the principal may not read.
-    #[cfg(feature = "permissions")]
-    match src.authorize(entity, Rights::Access) {
-        Ok(()) => {}
-        Err(AdbError::PermissionDenied(_)) => return Ok(None),
-        // no-coverage:start — short of a corrupted inode, a check fails with a denial alone
-        Err(err) => return Err(err),
-        // no-coverage:stop
-    }
-
-    // Index maintenance drops the entries of an entity with its a-node:
-    // only an index out of step, which a check tells, leads to one that is gone.
-    let Some(blob) = src.entry_blob(entity)? else {
-        return Ok(None);
-    };
-
-    #[cfg(feature = "permissions")]
-    src.verify(entity, &blob)?;
-
-    match get_entry_kind(&blob)? {
-        EntryKind::File => Ok(Some(blob)),
-        EntryKind::Dir => Ok(None),
-    }
 }

@@ -1,0 +1,21 @@
+//! The secondary-index query.
+//!
+//! [`ReadTxn::query`](super::ReadTxn::query) returns an [`IndexQuery`], which finds
+//! an exact or **prefix** match against an index. A query carries a **prefix** of column values
+//! (in the index's column order — fewer than the index has columns is a prefix match, an empty
+//! prefix matches every indexed entity, more is an [`IndexArity`] error), a
+//! **direction** (index order by default, honoring each column's ASC/DESC, or
+//! reversed), and an optional subtree **scope**.
+//!
+//! It then runs in one of four ways ([`Search`](search::Search)), which find the same entities:
+//! it recomposes each as a `T: AData` ([`run`](IndexQuery::run)), or loads none of them,
+//! and returns their paths ([`run_paths`](IndexQuery::run_paths)), their paths and the values of their columns
+//! ([`run_entries`](IndexQuery::run_entries)), or how many they are ([`count`](IndexQuery::count)).
+//!
+//! [`IndexArity`]: crate::AdbError::IndexArity
+
+mod builder;
+mod search;
+
+pub(crate) use self::builder::QueryTxn;
+pub use self::builder::IndexQuery;

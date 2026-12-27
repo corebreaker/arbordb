@@ -7,7 +7,8 @@ use arbordb::{
     access::{self, Reader, Writer},
     data::{AIdentifiable, AMut, LeafMut, MapMut, Scalar},
     index::{IndexColumn, IndexDef},
-    path::VPath,
+    path::{APath, VPath},
+    txn::IndexQuery,
     AdbResult,
     ArborDb,
     NodeKind,
@@ -524,9 +525,20 @@ fn index_by_age(table: &Table, pattern: &str) {
     table.create_index(&def).unwrap();
 }
 
-/// Every way to run a query of the index `by_age`, each beside its name:
-/// `find` and `query`, through a `ReadTxn` and through a `WriteTxn`.
-fn queries() -> [(&'static str, Query); 4] {
+/// The users that the entries of a query of the index `by_age` tell.
+fn users_of(entries: Vec<(APath, Vec<Scalar>)>) -> Vec<User> {
+    entries
+        .into_iter()
+        .map(|(_, columns)| match columns[..] {
+            [Scalar::I64(age)] => user(age),
+            _ => panic!("no age in {columns:?}"),
+        })
+        .collect()
+}
+
+/// Every way to run a query of the index `by_age` that reads the values that it finds, each beside its name:
+/// `find`, `run` and `run_entries`, through a `ReadTxn` and through a `WriteTxn`.
+fn queries() -> [(&'static str, Query); 6] {
     [
         ("ReadTxn::find", |table, values| {
             table.read().unwrap().find("by_age", values).unwrap()
@@ -547,6 +559,18 @@ fn queries() -> [(&'static str, Query); 4] {
             w.commit().unwrap();
 
             found
+        }),
+        ("ReadTxn::query, its entries", |table, values| {
+            let r = table.read().unwrap();
+
+            users_of(r.query("by_age").prefixed(values).run_entries().unwrap())
+        }),
+        ("WriteTxn::query, its entries", |table, values| {
+            let w = table.write().unwrap();
+            let found = w.query("by_age").prefixed(values).run_entries().unwrap();
+            w.commit().unwrap();
+
+            users_of(found)
         }),
     ]
 }
@@ -600,7 +624,7 @@ fn an_index_query_records_no_access_of_an_entity_out_of_its_scope_nor_of_a_direc
     }
 
     // A rooted view keeps the entities of the index at or under its root alone.
-    let rooted: [(&str, Query); 2] = [
+    let rooted: [(&str, Query); 3] = [
         ("RootedRead::find", |table, values| {
             let r = table.read().unwrap();
 
@@ -618,6 +642,12 @@ fn an_index_query_records_no_access_of_an_entity_out_of_its_scope_nor_of_a_direc
             w.commit().unwrap();
 
             found
+        }),
+        ("RootedRead::query, its entries", |table, values| {
+            let r = table.read().unwrap();
+            let red = r.rooted("teams/red").unwrap();
+
+            users_of(red.query("by_age").prefixed(values).run_entries().unwrap())
         }),
     ];
 
@@ -638,6 +668,108 @@ fn an_index_query_records_no_access_of_an_entity_out_of_its_scope_nor_of_a_direc
         assert_eq!(sub, before[1], "{way}: the query reads no directory");
         assert_eq!(bob, before[2], "{way}: the query reads no value out of its scope");
     }
+}
+
+#[test]
+fn a_query_of_paths_or_of_their_number_is_an_access_of_no_a_node() {
+    let databases = [
+        ArborDb::create_in_memory().unwrap(),
+        // There, a query resolves each path, whose directories it reads to go down them.
+        #[cfg(feature = "permissions")]
+        ArborDb::create_in_memory().unwrap().change_password("pw").unwrap(),
+    ];
+
+    for db in databases {
+        let t = db.open_table("t").unwrap();
+        index_by_age(&t, "users/*");
+        {
+            let w = t.write().unwrap();
+            w.store("users/ann", &user(30)).unwrap();
+            w.store("users/bob", &user(40)).unwrap();
+            w.commit().unwrap();
+        }
+
+        let times = || {
+            let r = t.read().unwrap();
+
+            ["", "users", "users/ann", "users/bob"].map(|path| r.times(path).unwrap().unwrap())
+        };
+
+        let before = times();
+        sleep(Duration::from_millis(5));
+
+        {
+            let r = t.read().unwrap();
+            assert_eq!(r.query("by_age").run_paths().unwrap().len(), 2);
+            assert_eq!(r.query("by_age").count().unwrap(), 2);
+        }
+
+        let w = t.write().unwrap();
+        assert_eq!(w.query("by_age").run_paths().unwrap().len(), 2);
+        assert_eq!(w.query("by_age").count().unwrap(), 2);
+        w.commit().unwrap();
+
+        db.flush_access_times().unwrap();
+        assert_eq!(times(), before);
+    }
+}
+
+#[test]
+fn an_index_query_that_fails_records_an_access_of_each_value_that_it_read_before() {
+    use redb::{Database, ReadableTable, TableDefinition};
+
+    const INDEX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("$index");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.redb");
+
+    {
+        let t = ArborDb::create(&path).unwrap().open_table("t").unwrap();
+        index_by_age(&t, "users/*");
+
+        let w = t.write().unwrap();
+        w.store("users/ann", &user(30)).unwrap();
+        w.store("users/bob", &user(40)).unwrap();
+        w.store_value("users/cid", &leaf(1)).unwrap();
+        w.commit().unwrap();
+    }
+
+    // The rows of the index lead to `cid`, which has no age, then to `ann` and to `bob`, whose name loses its end.
+    {
+        let raw = Database::open(&path).unwrap();
+        let txn = raw.begin_write().unwrap();
+        {
+            let mut index = txn.open_table(INDEX).unwrap();
+            let last = index.last().unwrap().unwrap().0.value().to_vec();
+            index.insert(last.as_slice(), &b"bob"[..]).unwrap();
+        }
+        txn.commit().unwrap();
+    }
+
+    let db = ArborDb::open(&path).unwrap();
+    let t = db.open_table("t").unwrap();
+    let times = || {
+        let r = t.read().unwrap();
+
+        ["users/cid", "users/ann", "users/bob"].map(|path| r.times(path).unwrap().unwrap())
+    };
+
+    // Runs a query that is to fail, and tells which of the three it is an access of.
+    let accessed = |fails: fn(IndexQuery<'_>) -> bool| {
+        let before = times();
+        sleep(Duration::from_millis(5));
+
+        assert!(fails(t.read().unwrap().query("by_age")));
+        db.flush_access_times().unwrap();
+
+        let after = times();
+
+        [0, 1, 2].map(|at| after[at].accessed() > before[at].accessed())
+    };
+
+    // `run` fails on `cid`, which is no user, once it has read it. The entries fail on the row of `bob`.
+    assert_eq!(accessed(|query| query.run::<User>().is_err()), [true, false, false]);
+    assert_eq!(accessed(|query| query.run_entries().is_err()), [true, true, false]);
 }
 
 #[cfg(feature = "permissions")]

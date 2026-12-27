@@ -37,6 +37,8 @@
 
 #![cfg(feature = "derive")]
 
+mod older_indexes;
+
 use arbordb::{
     access::{Reader, Writer},
     data::{Leaf, LeafMut, Scalar},
@@ -1205,11 +1207,11 @@ fn a_type_whose_index_fails_to_back_fill_registers_none_of_its_indexes_nor_their
         }
     }
 
-    // Nor does either call leave the requirement that the registration of the first one records:
+    // Nor does either call leave the requirements that the registration of the first one records:
     // ArborDb 1.0.0 still opens the database.
     assert!(required_features(&path).is_empty());
 
-    // Once the cause is gone, a call registers both, with the requirement.
+    // Once the cause is gone, a call registers both, with the requirements.
     let bob = caller("bob@example.io", "555-0199");
 
     {
@@ -1227,7 +1229,7 @@ fn a_type_whose_index_fails_to_back_fill_registers_none_of_its_indexes_nor_their
         assert_eq!(r.find::<Caller>("by_email", &[email("bob@example.io")]).unwrap(), [bob]);
     }
 
-    assert_eq!(required_features(&path), [INDEX_COLUMN_ALIASES]);
+    assert_eq!(required_features(&path), [INDEX_COLUMN_ALIASES, INDEX_ENTRY_NAMES]);
 }
 
 #[test]
@@ -1636,6 +1638,9 @@ const UNIQUE_NULLS_NOT_DISTINCT: &str = "unique-nulls-not-distinct";
 /// The feature a database requires once it registers an index with a column that reads aliases.
 const INDEX_COLUMN_ALIASES: &str = "index-column-aliases";
 
+/// The feature a database requires once it registers an index, whose rows hold the names that lead to their entities.
+const INDEX_ENTRY_NAMES: &str = "index-entry-names";
+
 /// The features the database file at `path` requires a reader to understand: a
 /// `u32` count, then that many length-prefixed names.
 fn required_features(path: &Path) -> Vec<String> {
@@ -1700,7 +1705,7 @@ fn only_a_null_kept_distinct_makes_the_database_require_its_feature() {
         w.store("subscribers/bob", &subscriber("bob", None)).unwrap();
     }
 
-    assert!(required_features(&path).is_empty());
+    assert_eq!(required_features(&path), [INDEX_ENTRY_NAMES]);
 
     {
         let db = ArborDb::open(&path).unwrap();
@@ -1717,7 +1722,7 @@ fn only_a_null_kept_distinct_makes_the_database_require_its_feature() {
         w.commit().unwrap();
     }
 
-    assert_eq!(required_features(&path), [UNIQUE_NULLS_DISTINCT]);
+    assert_eq!(required_features(&path), [INDEX_ENTRY_NAMES, UNIQUE_NULLS_DISTINCT]);
 
     // This build understands the feature, so it still opens the file.
     let db = ArborDb::open(&path).unwrap();
@@ -1743,7 +1748,7 @@ fn a_back_fill_keeping_a_null_distinct_records_the_feature() {
         table.create_indexes::<Subscriber>("subscribers/*").unwrap();
     }
 
-    assert_eq!(required_features(&path), [UNIQUE_NULLS_DISTINCT]);
+    assert_eq!(required_features(&path), [INDEX_ENTRY_NAMES, UNIQUE_NULLS_DISTINCT]);
 }
 
 #[test]
@@ -1762,7 +1767,7 @@ fn registering_an_index_whose_nulls_are_not_distinct_records_its_feature() {
         w.commit().unwrap();
     }
 
-    assert_eq!(required_features(&path), [UNIQUE_NULLS_NOT_DISTINCT]);
+    assert_eq!(required_features(&path), [UNIQUE_NULLS_NOT_DISTINCT, INDEX_ENTRY_NAMES]);
 
     // This build understands the feature, so it still opens the file, setting intact.
     let db = ArborDb::open(&path).unwrap();
@@ -1782,7 +1787,7 @@ fn registering_an_index_with_a_column_that_reads_aliases_records_its_feature() {
         let db = ArborDb::create(&path).unwrap();
         let table = db.open_table("t").unwrap();
 
-        // An index none of whose columns reads an alias needs no feature.
+        // An index none of whose columns reads an alias needs no such feature.
         table.create_indexes::<Member>("members/*").unwrap();
 
         let w = table.write().unwrap();
@@ -1792,7 +1797,7 @@ fn registering_an_index_with_a_column_that_reads_aliases_records_its_feature() {
         w.commit().unwrap();
     }
 
-    assert!(required_features(&path).is_empty());
+    assert_eq!(required_features(&path), [INDEX_ENTRY_NAMES]);
 
     {
         let db = ArborDb::open(&path).unwrap();
@@ -1800,7 +1805,7 @@ fn registering_an_index_with_a_column_that_reads_aliases_records_its_feature() {
         table.create_indexes::<Tally>("tallies/*").unwrap();
     }
 
-    assert_eq!(required_features(&path), [INDEX_COLUMN_ALIASES]);
+    assert_eq!(required_features(&path), [INDEX_ENTRY_NAMES, INDEX_COLUMN_ALIASES]);
 
     // This build understands the feature, so it still opens the file, aliases intact:
     // declaring the type again is a no-op, and the back-filled entry still answers a query.
@@ -1842,6 +1847,7 @@ fn a_database_requiring_a_feature_this_build_lacks_is_refused() {
             UNIQUE_NULLS_DISTINCT,
             UNIQUE_NULLS_NOT_DISTINCT,
             INDEX_COLUMN_ALIASES,
+            INDEX_ENTRY_NAMES,
             "a-later-feature",
         ],
     );
@@ -1852,12 +1858,13 @@ fn a_database_requiring_a_feature_this_build_lacks_is_refused() {
     );
 }
 
-/// Recasts every unique-index entry keyed by its tuple *and* its entity — the form a
-/// tuple holding a `Null` takes — into the form ArborDb 1.0.0 wrote for every unique
-/// tuple: the key without the trailing entity, which stays in the value. It also
-/// drops the requirement that release never recorded, leaving the file as that
-/// release would have.
+/// Recasts the one index of the database file at `path`, a unique one, into the form ArborDb 1.0.0 gave it:
+/// no row holds the names that lead to its entity, and every entry keyed by its tuple *and* its entity —
+/// the form a tuple holding a `Null` takes — goes to the key that release wrote for every unique tuple,
+/// the one without the trailing entity, which stays in the value.
+/// It also drops the requirements that release never recorded, leaving the file as that release would have.
 fn recast_as_legacy(path: &Path) {
+    older_indexes::forget_names(path, &[true]);
     record_required_features(path, &[]);
 
     let db = Database::open(path).unwrap();
