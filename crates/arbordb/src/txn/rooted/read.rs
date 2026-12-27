@@ -2,7 +2,7 @@
 //! before forwarding to the underlying [`ReadTxn`], including index queries scoped
 //! to the root's subtree.
 
-use super::super::{IndexQuery, ReadTxn};
+use super::super::{query::QueryTxn, IndexQuery, ReadTxn};
 use crate::{
     data::{AData, AValue, ARef, Scalar},
     error::AdbResult,
@@ -94,9 +94,9 @@ impl<'a> RootedRead<'a> {
     }
 
     /// Starts an [`IndexQuery`] scoped to this view's root: only entities at or
-    /// under the root are kept.
+    /// under the root are kept. The scope that [`under`](IndexQuery::under) gives it is relative to the root.
     pub fn query(&self, index: &str) -> IndexQuery<'a> {
-        self.txn.query(index).under(self.root.clone())
+        IndexQuery::new(QueryTxn::Read(self.txn), index, self.root.clone())
     }
 
     /// Finds the entities an index points at, keeping only those at or under this

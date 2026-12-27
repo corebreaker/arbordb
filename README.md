@@ -586,7 +586,7 @@ since a report names entities of every owner, whatever their rights.
 ## Rooted views
 
 `txn.rooted(root)` returns a view that interprets every path relative to a fixed root,
-and scopes index queries to that subtree. Views nest.
+and scopes index queries to that subtree: the scope given to one (`under`) is relative to the root too. Views nest.
 
 ```rust
 # use arbordb::ArborDb;

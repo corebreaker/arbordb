@@ -42,18 +42,23 @@ pub struct IndexQuery<'t> {
     prefix:  Vec<Scalar>,
     /// Whether to return hits in reverse index order.
     reverse: bool,
+    /// The root of the view that the query was started from, or that of the table: its scope is relative to it.
+    view:    APath,
     /// The subtree scope; only entities at or under it are kept.
-    root:    APath,
+    scope:   APath,
 }
 
 impl<'t> IndexQuery<'t> {
-    pub(crate) fn new(txn: QueryTxn<'t>, index: &str) -> Self {
+    /// A query against `index` that matches each of its entities at or under `view`, the root of the view it is
+    /// started from, or that of the table.
+    pub(crate) fn new(txn: QueryTxn<'t>, index: &str, view: APath) -> Self {
         Self {
             txn,
             index: index.to_string(),
             prefix: Vec::new(),
             reverse: false,
-            root: APath::root(),
+            view,
+            scope: APath::root(),
         }
     }
 
@@ -75,10 +80,13 @@ impl<'t> IndexQuery<'t> {
         }
     }
 
-    /// Keeps only entities at or under `root`.
+    /// Keeps only entities at or under `root`, in place of the scope that an earlier call gave.
+    ///
+    /// In a query started from a [rooted view](crate::txn::RootedRead), `root` is relative to the root of the view,
+    /// as every path given to it is, and no entity out of the view is found, whatever `root` is.
     pub fn under(self, root: APath) -> Self {
         Self {
-            root,
+            scope: root,
             ..self
         }
     }
@@ -99,6 +107,8 @@ impl<'t> IndexQuery<'t> {
 
     /// Runs the query over the read primitives `src` lends.
     fn run_over<T: AData>(&self, src: &dyn Grab) -> AdbResult<Vec<T>> {
-        grab::execute_query(src, &self.index, &self.prefix, self.reverse, &self.root)
+        let scope = self.view.join(&self.scope);
+
+        grab::execute_query(src, &self.index, &self.prefix, self.reverse, &scope)
     }
 }

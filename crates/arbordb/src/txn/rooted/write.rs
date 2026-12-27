@@ -1,7 +1,7 @@
 //! [`RootedWrite`] — a write view that prefixes every access path with a fixed root
 //! before forwarding to the underlying [`WriteTxn`].
 
-use super::super::{IndexQuery, WriteTxn};
+use super::super::{query::QueryTxn, IndexQuery, WriteTxn};
 use crate::{
     data::{AData, AMut, ARef, AValue, Scalar},
     entry::{Entry, EntryKind},
@@ -159,9 +159,9 @@ impl<'a> RootedWrite<'a> {
     }
 
     /// Starts an [`IndexQuery`] scoped to this view's root: only entities at or
-    /// under the root are kept.
+    /// under the root are kept. The scope that [`under`](IndexQuery::under) gives it is relative to the root.
     pub fn query(&self, index: &str) -> IndexQuery<'a> {
-        self.txn.query(index).under(self.root.clone())
+        IndexQuery::new(QueryTxn::Write(self.txn), index, self.root.clone())
     }
 
     /// Finds the entities an index points at, keeping only those at or under this

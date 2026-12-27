@@ -625,7 +625,7 @@ impl ReadTxn {
     /// Starts an [`IndexQuery`] against `index` — a builder for prefix matches,
     /// reverse order, and subtree scoping.
     pub fn query(&self, index: &str) -> IndexQuery<'_> {
-        IndexQuery::new(QueryTxn::Read(self), index)
+        IndexQuery::new(QueryTxn::Read(self), index, APath::root())
     }
 
     /// A view of this transaction whose access paths are relative to `root`.

@@ -1,6 +1,13 @@
 //! Rooted transaction views: paths relative to a fixed root, and root-scoped queries.
 
-use arbordb::{data::Scalar, ArborDb, Value};
+use arbordb::{
+    data::Scalar,
+    index::{IndexColumn, IndexDef},
+    path::{APath, VPath},
+    txn::IndexQuery,
+    ArborDb,
+    Value,
+};
 use std::collections::BTreeMap;
 
 fn user(age: i64) -> Value {
@@ -212,6 +219,57 @@ fn rooted_views_forward_serde_values() {
     let r = table.read().unwrap();
     let root = r.rooted("data").unwrap();
     assert_eq!(root.load_serde_value::<i64>("s").unwrap(), Some(7));
+}
+
+#[test]
+fn a_query_keeps_to_its_view_whatever_the_scope_that_it_is_given() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    let columns = vec![IndexColumn::asc(VPath::root().child_name("age"))];
+    let by_age = IndexDef::new(String::from("by_age"), String::from("*/*/*"), columns, false);
+    table.create_index(&by_age).unwrap();
+
+    let w = table.write().unwrap();
+    for (path, age) in [("a/a/x", 1), ("a/b/x", 2), ("b/a/x", 3)] {
+        w.store_value(path, &user(age)).unwrap();
+    }
+    w.commit().unwrap();
+
+    let ages = |query: IndexQuery<'_>| {
+        let found = query.run::<BTreeMap<String, i64>>().unwrap();
+
+        found.iter().map(|user| user["age"]).collect::<Vec<_>>()
+    };
+
+    // The scopes given to a query in the view of `a`, one after the other, then the ages that it finds there.
+    let cases: [(&[&str], &[i64]); 6] = [
+        (&[], &[1, 2]),
+        // Each is relative to the root of the view, as any path given to it is, so that none leads out of it.
+        (&["a"], &[1]),
+        (&["b/x"], &[2]),
+        (&["b/a"], &[]),
+        // The last one stands alone.
+        (&["a", "b"], &[2]),
+        (&["c", "a"], &[1]),
+    ];
+
+    let (r, w) = (table.read().unwrap(), table.write().unwrap());
+    let (of_reader, of_writer) = (r.rooted("a").unwrap(), w.rooted("a").unwrap());
+
+    for (scopes, expected) in cases {
+        for query in [of_reader.query("by_age"), of_writer.query("by_age")] {
+            let scoped = scopes
+                .iter()
+                .fold(query, |query, scope| query.under(APath::parse(scope).unwrap()));
+
+            assert_eq!(ages(scoped), expected, "{scopes:?}");
+        }
+    }
+
+    // Out of a view, a scope is a path of the table.
+    assert_eq!(ages(r.query("by_age").under(APath::parse("b/a").unwrap())), [3]);
+    assert_eq!(ages(w.query("by_age").under(APath::parse("a").unwrap())), [1, 2]);
 }
 
 #[cfg(feature = "derive")]
