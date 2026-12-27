@@ -1,0 +1,53 @@
+error: `rename_all` does not apply to a positional struct, which stores each field at its position
+ --> tests/ui/unused/positional.rs:9:21
+  |
+9 | #[arbor(positional, rename_all = "camelCase")]
+  |                     ^^^^^^^^^^
+
+error: `tag` does not apply to a struct, which has no variant to tag
+  --> tests/ui/unused/positional.rs:10:9
+   |
+10 | #[arbor(tag = "kind", content = "body", untagged, expecting = "a sample")]
+   |         ^^^
+
+error: `content` does not apply to a struct, which has no variant to tag
+  --> tests/ui/unused/positional.rs:10:23
+   |
+10 | #[arbor(tag = "kind", content = "body", untagged, expecting = "a sample")]
+   |                       ^^^^^^^
+
+error: `untagged` does not apply to a struct, which has no variant to tag
+  --> tests/ui/unused/positional.rs:10:41
+   |
+10 | #[arbor(tag = "kind", content = "body", untagged, expecting = "a sample")]
+   |                                         ^^^^^^^^
+
+error: `expecting` does not apply to a struct, which has no variant for a value to match
+  --> tests/ui/unused/positional.rs:10:51
+   |
+10 | #[arbor(tag = "kind", content = "body", untagged, expecting = "a sample")]
+   |                                                   ^^^^^^^^^
+
+error: `rename` does not apply to a field of a positional struct, which is stored at its position
+  --> tests/ui/unused/positional.rs:25:13
+   |
+25 |     #[arbor(rename = "ts")]
+   |             ^^^^^^
+
+error: `alias` does not apply to a field of a positional struct, which is loaded from its position
+  --> tests/ui/unused/positional.rs:27:13
+   |
+27 |     #[arbor(alias = "measure")]
+   |             ^^^^^
+
+error: `flatten` does not apply to a field of a positional struct, which is stored as a list: a flattened field merges into an object
+  --> tests/ui/unused/positional.rs:29:13
+   |
+29 |     #[arbor(flatten)]
+   |             ^^^^^^^
+
+error: `positional` does not apply to an enum, which stores the elements of a tuple variant at their positions without it
+  --> tests/ui/unused/positional.rs:35:9
+   |
+35 | #[arbor(positional)]
+   |         ^^^^^^^^^^

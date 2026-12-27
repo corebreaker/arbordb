@@ -5,4 +5,4 @@ error[E0277]: `i64` cannot be flattened: it is not stored as an object that merg
    |               ^^^ flattened here
    |
    = help: the trait `AFlatten` is not implemented for `i64`
-   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores as an object, unless it is `positional`

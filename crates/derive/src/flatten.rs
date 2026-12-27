@@ -43,7 +43,7 @@ pub(crate) fn flatten_impl(name: &Ident, fields: &[Field], generics: &Generics, 
 
     let mut own: Vec<&str> = fields
         .iter()
-        .filter(|field| field.is_stored_at_name())
+        .filter(|field| field.has_own_vnode())
         .map(Field::name)
         .collect();
     let mut aliases: Vec<String> = fields
@@ -158,7 +158,7 @@ pub(crate) fn shadowing_checks(fields: &[Field]) -> Vec<TokenStream> {
     for (position, flat) in flattened.iter().enumerate() {
         let names = flat.ty().names();
 
-        for field in fields.iter().filter(|field| field.is_stored_at_name()) {
+        for field in fields.iter().filter(|field| field.has_own_vnode()) {
             let stored = field.name();
             let message = format!(
                 "field `{}` is stored at the name \"{stored}\", as a field of the flattened field `{}` is: \
@@ -223,7 +223,7 @@ pub(crate) fn alias_checks(fields: &[Field]) -> Vec<TokenStream> {
             }
         }
 
-        for field in fields.iter().filter(|field| field.is_stored_at_name()) {
+        for field in fields.iter().filter(|field| field.has_own_vnode()) {
             let stored = field.name();
             let message = format!(
                 "a field of the flattened field `{}` has the alias \"{stored}\", at which field `{}` is stored: \

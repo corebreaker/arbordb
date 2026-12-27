@@ -16,7 +16,7 @@
 mod older_indexes;
 
 use arbordb::{
-    data::{Map, MapMut, Scalar, Seq, SeqMut},
+    data::{Array, Map, MapMut, Scalar, Seq, SeqMut},
     export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef, Nulls},
     path::{APath, VPath},
@@ -320,6 +320,34 @@ const LIST_READS: &[(&str, Operation)] = &[
     }),
 ];
 
+/// A text, in a struct stored as a list.
+#[cfg(feature = "derive")]
+#[derive(arbordb::AData, Debug)]
+#[arbor(positional)]
+struct Listed {
+    text: String,
+}
+
+/// Each read of the value at `v`, a list of one text, by a type that tells how many elements its list holds.
+const ARRAY_READS: &[(&str, Operation)] = &[
+    ("load of an array", |table| {
+        table.read()?.load::<[String; 1]>("v").map(drop)
+    }),
+    ("load of a tuple", |table| {
+        table.read()?.load::<(String,)>("v").map(drop)
+    }),
+    #[cfg(feature = "derive")]
+    ("load of a positional struct", |table| {
+        table.read()?.load::<Listed>("v").map(drop)
+    }),
+    ("element of an array", |table| {
+        let array: Array<'_, String, 1> = table.read()?.fetch("v")?.unwrap();
+        let [text] = array.elements();
+
+        text.get().map(drop)
+    }),
+];
+
 /// Each read of the whole value at `v`, an object of texts, and a write that decodes it.
 const OBJECT_READS: &[(&str, Operation)] = &[
     ("load of a map", |table| {
@@ -371,7 +399,7 @@ fn a_value_that_holds_itself_is_corrupt() {
     blob.list(&[list]);
 
     let blob = blob.rooted_at(list);
-    assert_unreadable("a list in itself", &blob, &[WHOLE_READS, LIST_READS]);
+    assert_unreadable("a list in itself", &blob, &[WHOLE_READS, LIST_READS, ARRAY_READS]);
 
     let stored = Stored::of(&blob);
     assert_corrupt("one step down", stored.table().read().unwrap().get("v", "[0]"));
@@ -650,7 +678,7 @@ fn a_count_that_the_bytes_have_no_room_for_is_corrupt() {
         let list = blob.list(&[text]);
         let mut blob = blob.rooted_at(list);
         blob[list as usize + 1..][..4].copy_from_slice(&count.to_be_bytes());
-        assert_unreadable("a list", &blob, &[WHOLE_READS, LIST_READS]);
+        assert_unreadable("a list", &blob, &[WHOLE_READS, LIST_READS, ARRAY_READS]);
 
         let mut blob = Blob::new();
         let text = blob.text("ab");
@@ -694,6 +722,17 @@ fn a_vnode_that_many_offsets_lead_to_is_read_once() {
     let text = blob.text(&"x".repeat(64 << 10));
     let list = blob.list(&[text; 10_000]);
     assert_unreadable("a list of one text", &blob.rooted_at(list), &[WHOLE_READS, LIST_READS]);
+
+    // As many of its elements as a type has: 64 MiB of them.
+    let mut blob = Blob::new();
+    let text = blob.text(&"x".repeat(64 << 10));
+    let list = blob.list(&[text; 1_000]);
+    let array = Stored::of(&blob.rooted_at(list))
+        .table()
+        .read()
+        .unwrap()
+        .load::<[String; 1_000]>("v");
+    assert_corrupt("an array of one text", array);
 
     // An object whose fields all have the bytes of one name.
     let mut blob = Blob::new();
@@ -871,6 +910,7 @@ fn assert_reads_end(table: &Table, name: &str) {
     let _ = r.kind(at.as_str());
     let _ = r.load_value(at.as_str());
     let _ = r.load::<BTreeMap<String, Vec<String>>>(at.as_str());
+    let _ = r.load::<BTreeMap<String, (String, BTreeMap<String, i64>, Option<i64>)>>(at.as_str());
     let _ = r.get(at.as_str(), "k[1]");
     let _ = r.export_to_json(at.as_str(), None);
     #[cfg(feature = "serde")]

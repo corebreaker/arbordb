@@ -18,7 +18,7 @@ use syn::{parse2, parse_str, File};
 
 /// The definitions of structs, and of types stored as another one, which hold every attribute that these take.
 /// Each name that a definition holds is told from one that the derive writes by the `user` in it.
-const DEFINITIONS: [&str; 9] = [
+const DEFINITIONS: [&str; 12] = [
     r#"
         #[deprecated]
         #[arbor(rename_all = "camelCase")]
@@ -96,6 +96,33 @@ const DEFINITIONS: [&str; 9] = [
         }
     "#,
     "struct UserNothing {}",
+    r#"
+        #[arbor(positional)]
+        #[arbor(index(name = "by_id", columns(user_id, user_note.user_text desc)))]
+        struct UserPositional<UserT> {
+            user_id: UserT,
+            #[arbor(skip)]
+            user_cache: UserCache,
+            #[arbor(default)]
+            user_note: UserNote,
+            #[arbor(skip_load)]
+            user_seen: UserSeen,
+            #[arbor(with = "user_codec")]
+            user_both: UserBoth,
+            #[arbor(default = "user_size", skip_store_if = "user_is_zero")]
+            user_size: UserSize,
+        }
+    "#,
+    r#"
+        #[repr(C, packed)]
+        #[arbor(positional)]
+        struct UserPackedList {
+            user_kind: UserKind,
+            #[arbor(skip_store_if = "user_is_zero")]
+            user_size: UserSize,
+        }
+    "#,
+    "#[arbor(positional)] struct UserNoElement {}",
     r#"
         #[arbor(from = "UserRepr<UserT>", into = "UserRepr<UserT>")]
         struct UserDelegated<UserT>(UserT);

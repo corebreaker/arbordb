@@ -1,6 +1,6 @@
 //! The [`Bytes`] newtype: an opaque byte string stored as a single leaf.
 //!
-//! Unlike `Vec<u8>` (which is `AData` as a list of `u8` leaves), `Bytes` maps to
+//! Unlike `Vec<u8>` and `[u8; N]` (which are `AData` as a list of `u8` leaves), `Bytes` maps to
 //! one [`Scalar::Bytes`] leaf, so it is both cheaper and read back as a whole.
 
 use super::{

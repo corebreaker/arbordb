@@ -532,6 +532,8 @@ fn every_user_of_a_database_goes_by_its_limit() {
 #[cfg(feature = "derive")]
 mod typed {
     use super::*;
+    use arbordb::data::OptMut;
+    use std::any::type_name;
 
     /// A number, or a list or a map of such values.
     #[derive(AData, Clone, Debug, PartialEq)]
@@ -682,6 +684,48 @@ mod typed {
                 assert_eq!(w.load("list").unwrap(), Some(vec![deepest.clone(), deepest.clone()]));
                 assert_eq!(w.load("map").unwrap(), Some(map(&deepest)));
                 assert_eq!(w.load("options").unwrap(), Some(options(&deepest)));
+            }
+        });
+    }
+
+    /// A struct stored as a list, which holds a value.
+    #[derive(AData, Debug, PartialEq)]
+    #[arbor(positional)]
+    struct Listed {
+        n:     i64,
+        value: Nested,
+    }
+
+    /// Asserts that what `hold` holds a value in takes one step of the depth, however it is stored.
+    #[track_caller]
+    fn assert_takes_a_step<T: AData + Debug + PartialEq>(w: &WriteTxn, max: u32, hold: impl Fn(Nested) -> T) {
+        let (what, deepest, deeper) = (type_name::<T>(), hold(nested(max - 1)), hold(nested(max)));
+
+        w.store("v", &deepest).unwrap();
+        assert_too_deep(what, max, w.store("v", &deeper));
+        assert_eq!(w.load("v").unwrap().as_ref(), Some(&deepest), "{what}");
+
+        // Through an accessor, the value is built by the `store` of its type, rather than encoded at once.
+        w.store("option", &None::<T>).unwrap();
+        let option: OptMut<'_, T> = w.fetch_mut("option").unwrap().unwrap();
+        option.set(Some(&deepest)).unwrap();
+        assert_too_deep(what, max, option.set(Some(&deeper)));
+        assert_eq!(w.load("option").unwrap(), Some(Some(deepest)), "{what}");
+    }
+
+    #[test]
+    fn a_list_whose_type_tells_its_length_takes_a_step_of_the_depth() {
+        on_a_large_stack(|| {
+            for max in LIMITS.into_iter().filter(|max| *max > 1) {
+                let table = table(max);
+                let w = table.write().unwrap();
+
+                assert_takes_a_step(&w, max, |value| (1_i64, value));
+                assert_takes_a_step(&w, max, |value| [value]);
+                assert_takes_a_step(&w, max, |value| Listed {
+                    n: 1,
+                    value,
+                });
             }
         });
     }

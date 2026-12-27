@@ -10,26 +10,32 @@ error: `index` does not apply to a type stored as another one (`from` / `into` /
 10 | #[arbor(index(name = "by_total", columns(total)))]
    |         ^^^^^
 
-error: `tag` does not apply to a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
-  --> tests/ui/delegated/container.rs:32:9
+error: `positional` does not apply to a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/container.rs:11:9
    |
-32 | #[arbor(tag = "kind", content = "body", expecting = "a level")]
+11 | #[arbor(positional)]
+   |         ^^^^^^^^^^
+
+error: `tag` does not apply to a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
+  --> tests/ui/delegated/container.rs:33:9
+   |
+33 | #[arbor(tag = "kind", content = "body", expecting = "a level")]
    |         ^^^
 
 error: `content` does not apply to a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
-  --> tests/ui/delegated/container.rs:32:23
+  --> tests/ui/delegated/container.rs:33:23
    |
-32 | #[arbor(tag = "kind", content = "body", expecting = "a level")]
+33 | #[arbor(tag = "kind", content = "body", expecting = "a level")]
    |                       ^^^^^^^
 
 error: `expecting` does not apply to a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
-  --> tests/ui/delegated/container.rs:32:41
+  --> tests/ui/delegated/container.rs:33:41
    |
-32 | #[arbor(tag = "kind", content = "body", expecting = "a level")]
+33 | #[arbor(tag = "kind", content = "body", expecting = "a level")]
    |                                         ^^^^^^^^^
 
 error: `untagged` does not apply to a type stored as another one (`from` / `into` / `try_from`): the other type is stored and loaded in its place
-  --> tests/ui/delegated/container.rs:58:49
+  --> tests/ui/delegated/container.rs:59:49
    |
-58 | #[arbor(from = "Option<T>", into = "Option<T>", untagged, bound = "T: AData + Clone")]
+59 | #[arbor(from = "Option<T>", into = "Option<T>", untagged, bound = "T: AData + Clone")]
    |                                                 ^^^^^^^^

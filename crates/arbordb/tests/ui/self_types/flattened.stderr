@@ -5,7 +5,7 @@ error[E0277]: `Option<Audit<Doc>>` cannot be flattened: it is not stored as an o
    |            ^^^^^^^^^^^^^^^^^^^ flattened here
    |
    = help: the trait `AFlatten` is not implemented for `Option<Audit<Doc>>`
-   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores as an object, unless it is `positional`
 help: the following other types implement trait `AFlatten`
   --> tests/ui/self_types/flattened.rs:9:10
    |

@@ -15,6 +15,8 @@ use syn::Error;
 pub(crate) enum FieldSite {
     /// In a struct, or in a struct variant: at its name.
     Named,
+    /// In a positional struct: at its position among the fields that the struct stores.
+    Positional,
     /// In a tuple variant: at its position among the elements that the variant stores.
     Element,
     /// Alone in a newtype variant, of an enum tagged so: as the payload of the variant.
@@ -25,7 +27,7 @@ impl FieldSite {
     /// What stands there, as a refusal names it.
     pub(crate) fn noun(self) -> &'static str {
         match self {
-            Self::Named => "field",
+            Self::Named | Self::Positional => "field",
             Self::Element | Self::Newtype(_) => "element",
         }
     }
@@ -77,18 +79,23 @@ pub(crate) fn unused_on_field(attrs: &FieldAttrs, site: FieldSite) -> Vec<Error>
 /// The place of the field, as the refusal of `key` ends, with why the key does nothing there,
 /// or none where the expansion reads it.
 fn unread(key: Key, site: FieldSite, attrs: &FieldAttrs) -> Option<&'static str> {
-    use FieldSite::{Element, Named, Newtype};
+    use FieldSite::{Element, Named, Newtype, Positional};
 
     match (key, site) {
         (Key::Skip | Key::SkipStore | Key::SkipLoad | Key::StoreWith | Key::LoadWith | Key::With, _) => None,
         (Key::Rename | Key::Alias | Key::Flatten, Named) => None,
-        // An element that others follow keeps their positions: `enums::element` refuses the predicate there.
-        (Key::SkipStoreIf, Named | Element) => None,
-        (Key::Default, Named | Element | Newtype(Internal | Adjacent | Untagged)) => None,
+        // One that others follow in a list keeps their positions: `positions` refuses the predicate there.
+        (Key::SkipStoreIf, Named | Positional | Element) => None,
+        (Key::Default, Named | Positional | Element | Newtype(Internal | Adjacent | Untagged)) => None,
         // An element never loaded takes its default, wherever it stands.
         (Key::Default, Newtype(External)) if !attrs.loads_from_node() => None,
 
         // no-coverage:start — attribute-validation error (invalid input never compiles)
+        (Key::Rename, Positional) => Some("a field of a positional struct, which is stored at its position"),
+        (Key::Alias, Positional) => Some("a field of a positional struct, which is loaded from its position"),
+        (Key::Flatten, Positional) => {
+            Some("a field of a positional struct, which is stored as a list: a flattened field merges into an object")
+        }
         (Key::Rename, Element | Newtype(_)) => Some("an element of a tuple variant, which is stored at its position"),
         (Key::Alias, Element | Newtype(_)) => Some("an element of a tuple variant, which is loaded from its position"),
         (Key::Flatten, Element | Newtype(_)) => Some(

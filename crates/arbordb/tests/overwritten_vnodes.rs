@@ -1,11 +1,13 @@
 //! A value that `AData::store` writes over a vnode already there takes its place whole,
-//! but for a struct, which writes its fields into the object there.
+//! but for a struct stored as an object, which writes its fields into the one there.
 //!
 //! `AData::store` takes any `Writer`: the cursor that `fetch_mut` hands an accessor of the caller's own,
 //! or a writer of the caller's own. Over a vnode already there, a scalar, `None` and a derived enum replace it,
 //! and so do a list and a map: one that finds a container of its kind holding more than it stores —
 //! elements past its length, fields it does not hold — clears it first, so that none of what it held survives.
-//! A derived struct writes its fields into the object there, and leaves the others,
+//! The list is that of a `Vec`, or of a type that tells how many elements it has: a tuple, an array,
+//! or a positional struct, which would not load from a longer one.
+//! Any other derived struct writes its fields into the object there, and leaves the others,
 //! as the fields of a flattened struct merge into the object of its parent.
 //! The in-memory writer that builds a value for `store` refuses to clear a container that an earlier write placed,
 //! as it refuses any second write at a vnode: a list or a map stored over one that another field stored,
@@ -49,6 +51,17 @@ struct Sparse {
     note:  Option<i64>,
     /// Always stored.
     count: i64,
+}
+
+/// The same, stored as a list, whose last field is the one that it stores only when that holds a value.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(positional)]
+struct SparseList {
+    /// Always stored.
+    count: i64,
+    /// Stored only when it holds a value.
+    #[arbor(skip_store_if = "Option::is_none")]
+    note:  Option<i64>,
 }
 
 /// A derived struct with a list field and a map field.
@@ -439,6 +452,57 @@ fn a_list_or_a_map_clears_the_container_it_finds_only_when_that_holds_more() {
             "put_scalar('a', I64(5))",
         ]
     );
+}
+
+#[test]
+fn a_type_that_tells_how_many_elements_its_list_holds_takes_the_place_of_a_longer_one_whole() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let w = table.write().unwrap();
+
+    let list = |note| SparseList {
+        count: 8,
+        note,
+    };
+
+    // Whatever stands there: a longer list, one that is no longer, or a vnode of another kind.
+    assert_list_replaces(&w, &(8_i64, 9_i64));
+    assert_list_replaces(&w, &[8_i64, 9]);
+    assert_list_replaces(&w, &<[i64; 0]>::default());
+    assert_list_replaces(&w, &list(Some(9)));
+    assert_list_replaces(&w, &list(None));
+
+    // The field that a positional struct leaves out keeps nothing of what it held, where one in an object does:
+    // the list ends before it.
+    let held = SparseList {
+        count: 1,
+        note:  Some(2),
+    };
+
+    assert_replaced(&w, &held, &list(None));
+    through_a_cursor(&w, &held, &VPath::root(), &list(None));
+    assert_eq!(w.load::<SparseList>("v").unwrap(), Some(list(None)));
+
+    // Over a list of its own length, each element takes the place of the one there, which a cursor patches in place.
+    let patched = [
+        "ensure_container('', list)",
+        "put_scalar('[0]', I64(8))",
+        "put_scalar('[1]', I64(9))",
+    ];
+
+    assert_eq!(writes_over(&(1_i64, 2_i64), &(8_i64, 9_i64)), patched);
+    assert_eq!(writes_over(&[1_i64, 2], &[8_i64, 9]), patched);
+    assert_eq!(writes_over(&held, &list(Some(9))), patched);
+}
+
+/// Asserts that `stored`, a value that is a list of two elements at most, takes the place of whatever stands there.
+#[track_caller]
+fn assert_list_replaces<S: AData>(w: &WriteTxn, stored: &S) {
+    assert_replaced(w, &vec![1_i64, 2, 3], stored);
+    assert_replaced(w, &vec![1_i64, 2], stored);
+    assert_replaced(w, &Vec::<i64>::new(), stored);
+    assert_replaced(w, &map([("a", 1)]), stored);
+    assert_replaced(w, &5_i64, stored);
 }
 
 #[test]

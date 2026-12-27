@@ -1,8 +1,8 @@
 //! The code that stores and loads one named field, of a struct or of a struct variant of an enum,
 //! as its `#[arbor(...)]` attributes direct: its name and aliases, the skip family, its default,
 //! a custom store or load, or its flattening into the object that holds it.
-//! An element of a tuple variant is stored and loaded by the same steps, at its position
-//! ([`store_value`], [`store_unless`], [`load_value`]).
+//! A field of a positional struct, or an element of a tuple variant, is stored and loaded by the same steps,
+//! at its position ([`store_value`], [`store_unless`], [`load_value`]).
 //!
 //! Each takes the object that holds the field as an expression of type `&VPath`,
 //! and leaves the generated code's `__writer` or `__reader` to the caller's scope.
@@ -44,7 +44,7 @@ pub(crate) fn store_field(field: &Field, value: &TokenStream, object: &TokenStre
         };
     }
 
-    let path = child_name(object, field.name());
+    let path = field.path(object);
     let store = store_value(ty, field.attrs().store_fn(), value, &quote! { &#path });
 
     store_unless(field.attrs().skip_store_if(), value, store)

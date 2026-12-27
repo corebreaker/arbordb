@@ -210,8 +210,8 @@ or to a variant under external tagging, which stores the variant at the name of 
 `child_name` takes `.` and `..` for steps, and the text of a path, as the index registry records it,
 reads the others as no name, as two names, or as a list index.
 A field of a struct variant takes the attributes of a field of a struct; an element of a tuple variant,
-stored at its position among those the variant stores, takes all but `rename`, `alias` and `flatten`,
-and `skip_store_if` only as the last element the variant stores.
+or a field of a `positional` struct, stored at its position among those stored there,
+takes all but `rename`, `alias` and `flatten`, and `skip_store_if` only as the last one stored.
 An attribute that does nothing where it is written fails to compile, pointing at its key (`attr::table`):
 one that the expansion of that shape never reads, as the `tag` of a struct, the `rename_all` of an untagged enum,
 or the `alias` of a field that `skip` leaves out, or one that only repeats what another one there already does,
@@ -277,15 +277,15 @@ succeeds for any user, so that an application may create its indexes at each sta
 A unique index still judges every entity of its pattern, whoever may read it:
 where its pattern spans what a user may write and what it may not read,
 its `UniqueViolation` tells that user which values are taken, as the README and the `index` module docs warn.
-A column of a derived index names a field that the struct stores at its name,
+A column of a derived index names a field that the struct stores at its name, or at its position (`positional`),
 or, through the fields that lead to it, one of a struct further down (`order.id`):
 the derive refuses one that `skip` or `skip_store` never stores, and one that ends on a flattened field,
 since the index would hold every entity under `Null`.
 It refuses as well one whose type is never stored as a scalar other than `Null`, which the index would read as `Null`.
 It asks each `AData` type how its `store` writes a value (`AData::STORED`, hidden, a `data::Stored`):
-a derived struct tells its fields, and their names, so that a column goes through no other type;
-a list, a map and a derived enum, but an untagged one whose newtype variant may be a scalar, tell `Container`,
-as a new container type must, or a column on it would compile, and read `Null` alone;
+a derived struct tells its fields, and where it stores each, so that a column goes through no other type;
+a list, a tuple, an array, a map and a derived enum, but an untagged one whose newtype variant may be a scalar,
+tell `Container`, as a new container type must, or a column on it would compile, and read `Null` alone;
 a scalar, and a type written by hand, tell nothing (`Any`, the default), and may so end a column.
 An `Option` and a type stored as another one tell what the type they store does.
 The latter takes it through `AData::STORED_OR_DELEGATED` (hidden), which looks into no type stored as another one:
@@ -518,7 +518,7 @@ Deferred to the end: the benchmark-comparison tool.
 - **A flattened field's type is `AFlatten`: an object whose fields merge into its parent's.**
   `#[arbor(flatten)]` stores and loads the field at its parent's vnode, so its type must write its fields
   into the object there, without clearing or replacing it, and read back only its own.
-  The derive implements `AFlatten` for its named-field structs alone, and its `AData` impl requires it
+  The derive implements `AFlatten` for the structs that it stores as objects alone, and its `AData` impl requires it
   of each flattened type, so a misuse fails to compile. A scalar, a list, an `Option` (`None` is a `Null` leaf),
   an enum (its store clears the vnode) or a map (its load takes every field) given `AFlatten`
   would let `store` drop the parent's other fields again.
@@ -648,8 +648,9 @@ Deferred to the end: the benchmark-comparison tool.
   Its parts are the fields of a struct or of a struct variant, or the elements of a tuple one.
   None of them would tell of a leaf or of a list in place of what holds them, below which each is merely missing:
   the type would load by default there, and an untagged enum that tries it first would lose its other values.
-  So its `load`, and that of a tagged variant, looks at its vnode first (`data::container_or_nothing`).
+  So its `load`, and that of a tagged variant, looks at its vnode first (`data::object_or_nothing`).
   A type with one part that must be there does not: that part fails already, and the look would cost for nothing.
+  One that is stored as a list looks at it in any case, for its length (see the next invariant).
   A part may be missing by its attributes: one with a `default`, one never loaded,
   and one that a function of the user's own loads;
   or by its type (`AData::MAY_BE_MISSING`, hidden, with a twin for a type stored as another one, as `STORED` has):
@@ -663,6 +664,14 @@ Deferred to the end: the benchmark-comparison tool.
   - a newtype variant of an untagged enum whose element is stored but never loaded (`skip_load`): it takes any vnode;
   - a list too short for a tuple variant, where the elements that it lacks may be missing;
   - an accessor of an option or of a map, which finds nothing below a leaf.
+- **A type that tells how many elements its list holds loads from no longer one.**
+  Nothing names an element: one past its own would be lost with no error,
+  and an untagged enum would take the list of a longer variant for that of a shorter one.
+  So a tuple, an array, a positional struct and a tuple variant look at the length first (`data/elements.rs`),
+  and a `store` clears a longer list (`list_for`).
+  A tuple and an array refuse a shorter one too; the others load each part that it lacks by its default,
+  so that a positional struct may take a new field, at its end alone.
+  Left alone: a tuple variant under internal tagging, whose elements stand beside the tag, each at its number.
 - **A `load` never comes back to its own type at the vnode it was given.**
   It goes down into the value, and ends with it, but where nothing stands (see the next one),
   and for what the derive loads at the vnode of the type itself:
@@ -808,12 +817,12 @@ Deferred to the end: the benchmark-comparison tool.
   and no derive 1.x is ever to be published.
   Left alone: a project that depends on both directly, against the docs of the derive,
   and requires two majors that do not go together, as `arbordb` 2 with the derive 1.0.
-- **`AData::store` takes the place of what it finds, but a struct writes into it.**
-  A scalar, `None` and an enum replace the vnode at their path, and so do a list and a map:
+- **`AData::store` takes the place of what it finds, but a struct stored as an object writes into it.**
+  A scalar, `None` and an enum replace the vnode at their path, and so do a list, a positional struct and a map:
   `ensure_container` keeps a container of their kind, with what it holds,
   so one that holds more than they store — elements past their length, fields they do not hold — is cleared first
   (`data/clear.rs`: a `Null` leaf, then an empty container), which the builder refuses where an earlier write placed it.
-  A derived struct writes its fields into the object there, and leaves the others,
+  Any other derived struct writes its fields into the object there, and leaves the others,
   since the fields of a flattened struct merge into its parent's object.
   A new container type's `store` must clear what it would not write over; only an `AFlatten` type may merge.
 - **The zero-copy win is on reads; a same-width scalar overwrite skips re-encoding.**

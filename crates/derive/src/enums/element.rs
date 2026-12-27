@@ -1,7 +1,7 @@
 //! One element of a tuple variant, with its `#[arbor(...)]` attributes parsed, and the code that stores and loads it.
 //!
-//! An element is stored at its position among the elements that the variant stores, rather than at a name:
-//! `skip` and `skip_store` leave it out, and the elements after it take its position, as Serde does.
+//! An element is stored at its position among the elements that the variant stores, rather than at a name
+//! (`positions`): `skip` and `skip_store` leave it out, and the elements after it take its position.
 //! So it takes no attribute that names a field (`rename`, `alias`, `flatten`), nor any other that does nothing there,
 //! as the element of a newtype variant has it (`attr::table`),
 //! and `skip_store_if` only on the last element that the variant stores, whose omission shifts no other.
@@ -12,6 +12,7 @@ use crate::{
     field_code::{load_value, store_unless, store_value},
     field_type::FieldType,
     missing::Part,
+    positions::{load_at, none_shifted, positions},
     refusal,
 };
 
@@ -96,6 +97,12 @@ impl<'a> Element<'a> {
         };
 
         let path = repr.element_path(newtype, position);
+
+        // The length of a list tells whether it holds the element.
+        if repr.stores_list(newtype) {
+            return load_at(&self.ty, &self.attrs, position, &path);
+        }
+
         let load = load_value(&self.ty, self.attrs.load_fn(), &path);
 
         if self.attrs.field_default().is_none() {
@@ -129,29 +136,20 @@ pub(super) fn elements(unnamed: &FieldsUnnamed, tagging: Tagging) -> SynResult<V
         .map(|field| FieldAttrs::parse(&field.attrs, site));
     let attrs = refusal::gather(attrs)?;
 
-    let mut elements = Vec::with_capacity(attrs.len());
-    let mut stored = 0;
+    // The element of a newtype variant, which is the payload itself, takes no `skip_store_if` at all (`attr::table`).
+    none_shifted(&attrs.iter().collect::<Vec<_>>(), "element", "a tuple variant")?;
 
-    for (index, (field, attrs)) in unnamed.unnamed.iter().zip(attrs).enumerate() {
-        let position = if attrs.in_shape() {
-            stored += 1;
+    let positions = positions(&attrs);
+    let elements = unnamed.unnamed.iter().zip(attrs).zip(positions).enumerate();
 
-            Some(stored - 1)
-        } else {
-            None
-        };
-
-        elements.push(Element {
+    Ok(elements
+        .map(|(index, ((field, attrs), position))| Element {
             index,
             ty: FieldType::of(&field.ty),
             attrs,
             position,
-        });
-    }
-
-    left_out(&elements)?;
-
-    Ok(elements)
+        })
+        .collect())
 }
 
 /// Rejects, under internal tagging, an element of the variant `variant` stored at the name of the tag `tag`:
@@ -172,28 +170,6 @@ pub(super) fn beside_tag(elements: &[Element], variant: &Ident, tag: &str) -> Sy
             ),
         ));
         // no-coverage:stop
-    }
-
-    Ok(())
-}
-
-/// Rejects `skip_store_if` on an element of a tuple variant that stores another one after it,
-/// which would take its position when the predicate leaves it out.
-/// A `default` on the last element fills it back in, as on a field.
-/// The element of a newtype variant, which is the payload itself, takes no `skip_store_if` at all (`attr::table`).
-fn left_out(elements: &[Element]) -> SynResult<()> {
-    for (index, element) in elements.iter().enumerate() {
-        if let Some(predicate) = element.attrs.skip_store_if()
-            && elements[index + 1..].iter().any(|later| later.position.is_some())
-        {
-            // no-coverage:start — attribute-validation error (invalid input never compiles)
-            return Err(Error::new_spanned(
-                predicate,
-                "`skip_store_if` applies only to the last element that a tuple variant stores: \
-                 the elements after this one would take its position when it is left out",
-            ));
-            // no-coverage:stop
-        }
     }
 
     Ok(())

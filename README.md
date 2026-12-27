@@ -41,7 +41,8 @@ rather than shredding every scalar into its own keyed node.
 - **Two path kinds.** An `APath` (names only) addresses a whole value in the filesystem;
   a `VPath` (names plus list indices) navigates *inside* a value down to a scalar leaf.
 - **Typed access.** Implement `AData` by hand, or `#[derive(AData)]` with Serde-style `#[arbor(...)]` attributes
-  (rename, skip, default, custom (de)serialization, `from`/`into`/`try_from`, enum representations, generics, flatten).
+  (rename, skip, default, custom (de)serialization, `from`/`into`/`try_from`, enum representations, generics, flatten,
+  and structs stored as lists, which spare the names of their fields).
 - **Secondary indexes.** Named, composite, per-column ASC/DESC, optionally unique, over fields at any depth,
   scoped to a path pattern (`users/*`).
   The key encoding is order-preserving: a query matches a prefix of the columns, then a range of the next one,
@@ -202,6 +203,90 @@ fn main() -> arbordb::AdbResult<()> {
 }
 ```
 
+### Tuples and arrays
+
+A tuple of one to twelve elements, and an array `[T; N]`, are stored as the list of their elements, as a `Vec` is.
+But the type tells how many there are: it loads only from a list of its own length,
+and its accessor opens the elements all at once, to take apart.
+
+```rust
+use arbordb::{AData, ArborDb};
+
+#[derive(AData)]
+struct Day {
+    range:  (f64, f64),
+    levels: [f64; 3],
+}
+
+fn main() -> arbordb::AdbResult<()> {
+    let days = ArborDb::create_in_memory()?.open_table("days")?;
+
+    let w = days.write()?;
+    w.store("monday", &Day { range: (99.5, 103.0), levels: [100.0, 101.0, 102.0] })?;
+    w.commit()?;
+
+    if let Some(day) = days.read()?.fetch::<ArborDay>("monday")? {
+        let (low, high) = day.range().elements();
+        let [first, ..] = day.levels().elements();
+
+        println!("from {} to {}, by {}", low.get()?, high.get()?, first.get()?);
+    }
+
+    Ok(())
+}
+```
+
+A `[u8; N]` holds one scalar for each byte, as a `Vec<u8>` does: `Bytes` holds them all in one.
+
+### Positional structs
+
+A struct is stored as an object, which holds the name of each of its fields.
+In a list of many small structs, these names may weigh more than what they name:
+`#[arbor(positional)]` stores the struct as the list of its fields instead, in the order of their declaration.
+
+```rust
+use arbordb::AData;
+
+#[derive(AData)]
+#[arbor(positional)]
+struct Sample {
+    ts:     i64,
+    open:   f64,
+    high:   f64,
+    low:    f64,
+    close:  f64,
+    volume: f64,
+    trades: u32,
+    closed: bool,
+}
+```
+
+Six hundred such samples take 66 KB, where they take 125 KB as objects.
+
+The order of the fields is then all that tells them apart, in every value that is stored:
+
+- **Add a field at the end,** as an `Option` or with a `default`: the values stored before lack it,
+  and load all the same.
+  An accessor sets the fields that such a value lacks in their order alone:
+  one that comes after another missing one fails with `AdbError::IndexOutOfRange`.
+  The type without the field loads no value that holds it, though (`AdbError::UnexpectedNode`),
+  where a struct stored as an object ignores a field that it does not know.
+- **Move no field, insert none among the others, and take none out:** the values stored before
+  would give their elements to other fields, with no error where the types agree.
+  A `skip` or a `skip_store` given to a field, or taken from it, does as much, since the fields after it change places.
+  To retire a field, keep it in its place, under `skip_load`, say.
+- **Turn no struct positional over the values that it stored,** nor the other way round: a list does not load
+  as an object, nor an object as a list.
+  Load these values by the type as it was, and store them by the new one.
+
+The accessors, the descriptor and the declared indexes still go by the names of the fields,
+as `columns(ts)` on the struct itself, or `columns(last.ts)` on one with a field `last: Sample`.
+But no value holds these names: a path written by hand takes the position of the field, as `[0]` for `ts`,
+and an export shows a list.
+So `rename_all`, `rename` and `alias` fail to compile on a positional struct,
+and so does `flatten`, both on one of its fields and on a field that holds such a struct: a list merges into no object.
+`skip_store_if` applies to its last field alone, whose omission moves no other.
+
 ### `#[arbor(...)]` attributes
 
 The derive supports a Serde-style attribute set under the `arbor` namespace:
@@ -227,10 +312,11 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   A struct whose fields may all be missing, each an `Option` or with a `default`, say, may be missing itself:
   where a value was stored before the field that holds it was added, each of its own fields loads by default.
   It needs its object as any other struct does: it fails to load from a scalar, from a `None` or from a list.
+  A positional one needs its list as much.
 - **Custom (de)serialization:** `with = "module"`, `store_with = "path"`, `load_with = "path"`.
 - **Whole-type conversion:** `from = "T"`, `into = "T"`, `try_from = "T"`.
   A `T` is stored and loaded in place of the type, which takes no other attribute but `bound`:
-  `rename_all`, `tag`, `content`, `untagged`, `expecting` and `index` fail to compile on it,
+  `rename_all`, `tag`, `content`, `untagged`, `expecting`, `index` and `positional` fail to compile on it,
   as any attribute does on one of its variants or fields, a misspelled one included.
 - **Enum representation:** external (default), `tag = "..."` (internal), `tag` + `content` (adjacent), `untagged`, 
   plus a variant `other` catch-all and `expecting = "..."`, which says what the enum takes
@@ -238,6 +324,8 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   An `untagged` enum tries its variants as they are declared, and the first that loads wins, as with Serde.
   A struct ignores the fields that it does not know, so one whose fields may all be missing takes any object:
   declare its variant after those of the other structs, and after that of a map.
+  A positional struct, or a tuple variant, whose last fields or elements may be missing takes a list that lacks them:
+  declare it after the variants that store fewer.
   An enum with no variant takes any of them, as Serde's does: it has no value to store, and no value loads as one.
 - **Generics:** supported, with an optional `bound = "..."`.
   A lifetime parameter is one of them: a type may borrow what it stores, and own what it loads,
@@ -284,7 +372,7 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   or a field — is allowed on that code too.
   An item that an attribute names (`default = "path"`, `from = "T"`) is one that the definition uses:
   a deprecated one is reported there, unless the definition allows it.
-- **Flatten:** `flatten` merges the fields of a struct that the derive stores field by field into the parent's object.
+- **Flatten:** `flatten` merges the fields of a struct that the derive stores as an object into that of its parent.
   A field of any other type — a scalar, a list, an option, a map, an enum — fails to compile, as it is not `AFlatten`.
   The struct may hold values of the type that flattens it, through a list, a map or an option:
   a `Doc` may flatten a `History<Doc>`, which keeps the earlier states of the document in a `Vec<Doc>`.
@@ -303,7 +391,9 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   and takes `skip_store_if` only as the last element that the variant stores, whose omission shifts no other.
   The element of a newtype variant, which is the payload itself, takes no `skip_store_if`,
   nor a `default` under external tagging, unless it is never loaded: a value that holds the tag holds the element.
-  An untagged struct variant is tried on an object alone, and an untagged tuple variant on a list alone.
+  Nothing names the elements of a list, so a tuple variant loads from none that is longer than its own,
+  whose last elements it would lose, but under internal tagging, which stores each beside the tag, at its number.
+  An untagged struct variant is tried on an object alone, and an untagged tuple variant on such a list alone.
 - **Distinct names:** two fields stored at one name fail to compile, whatever their kinds:
   two fields of a struct or of a struct variant, a field and a field of a struct flattened beside it, at any depth,
   or two flattened structs that hold one name (a generic type is checked once its type parameters are known,
@@ -329,7 +419,7 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   rather than read as one that applies: one that the derive never reads there,
   or one that only repeats what another one there already does. Beside those above:
   - on a struct: `tag`, `content`, `untagged` and `expecting`, which tell the variants of an enum apart;
-  - on an enum: `index(...)`, a `content` without a `tag`,
+  - on an enum: `index(...)`, `positional`, a `content` without a `tag`,
     and an `expecting` beside an `other` variant, which loads any tag that no other variant takes;
   - on an untagged enum, which stores no tag: `tag`, `content` and `rename_all`,
     and on each of its variants, `rename`, `alias` and `other`;
@@ -417,14 +507,14 @@ An index already registered with such a pattern stays as it is, and finds nothin
 and `create_index` refuses the definition it holds. Delete it, and create it again with another pattern.
 
 A column of a declared index names a field of the type, and reads it at the name at which the type stores it,
-else at the first of its aliases present, as `load` reads it:
+or at its position in a positional struct, else at the first of its aliases present, as `load` reads it:
 a value stored under an alias, before the field was renamed, is indexed under the value it loads with.
 A column never reads the `default` that `load` falls back to where the value misses the field (see below).
 A field that has no vnode at its name fails to compile as a column:
 one that `skip` or `skip_store` never stores, or a flattened one, whose fields merge into the object of the type,
 since the index would hold every entity under `Null`.
 So does a field whose type is never stored as a scalar other than `Null`:
-a struct, a list, a map, an `Option` of one of them, or an enum, even one of unit variants alone,
+a struct, a list, a tuple, an array, a map, an `Option` of one of them, or an enum, even one of unit variants alone,
 which its tag stores as an object (`{"Gold": Null}` under external tagging), and `untagged` as a `Null` leaf.
 An untagged enum compiles as a column where a newtype variant may hold a scalar, which it stores bare,
 and so does a type stored as another one (`into`) where that one may.
@@ -467,8 +557,8 @@ and goes through a flattened one, whose fields it finds in the object of the typ
 It reads `Null` where the value misses one of them, or holds `None` there.
 Each field on the way holds a derived struct, an `Option` of one, or a type stored as one (`into`),
 though only one such type in a column: the derive knows the fields of no other type.
-So a column that goes through a scalar, a list, a map, an enum, a type whose `AData` impl is written by hand,
-or a field that a function of its own stores, fails to compile,
+So a column that goes through a scalar, a list, a tuple, an array, a map, an enum, a type whose `AData` impl
+is written by hand, or a field that a function of its own stores, fails to compile,
 and so does one that names no field that the struct there stores.
 
 An index has one column at least: an `index(...)` whose `columns()` names none fails to compile,
@@ -925,9 +1015,13 @@ and its error tells what stands there:
 
 All but `TypeMismatch` and `Conversion` name the path at which the value parts from the type, as in
 `unexpected vnode at 'pages[1]/size': expected object, found list`.
+A type that tells how many elements its list holds — a tuple, an array, a positional struct, or a tuple variant —
+fails so on a longer one, at the first element past its own:
+`unexpected vnode at 'range[2]': expected the end of the list, found leaf`.
 
 A field added to a type is missing from the values stored before. It loads all the same if it is an `Option`,
 if it has a `default`, or if it holds a struct whose own fields may all be missing.
+In a positional struct, [it comes after the others](#positional-structs).
 A field that is no longer an `Option` finds a scalar where a `None` was stored: the `Null` that stands for it.
 
 The value is sound: another error, `AdbError::Corrupt`, tells of damage.

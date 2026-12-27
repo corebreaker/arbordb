@@ -11,11 +11,12 @@ use super::{AData, FieldNames};
 /// without clearing that object or replacing it with a vnode of another kind,
 /// and its [`load`](AData::load) must read back only the fields it owns.
 ///
-/// `#[derive(AData)]` implements it for each struct with named fields, which it stores field by field,
+/// `#[derive(AData)]` implements it for each struct with named fields that it stores as an object,
 /// and requires it of the type of each `flatten` field, of a struct or of a struct variant,
 /// so that a field of any other type fails to compile:
 ///
-/// - a scalar or a list would replace the object, and the parent's other fields with it;
+/// - a scalar or a list would replace the object, and the parent's other fields with it, whether the list is that of a
+///   `Vec`, of a tuple, or of a struct marked `#[arbor(positional)]`;
 /// - an `Option` stores its `None` as a `Null` leaf, which would replace the object too;
 /// - an enum clears its vnode before it stores a variant, so that a single variant survives a change;
 /// - a map clears the object that holds the parent's fields, and loads every field of the object as one of its entries.
@@ -63,7 +64,8 @@ use super::{AData, FieldNames};
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be flattened: it is not stored as an object that merges into its parent's",
     label = "flattened here",
-    note = "`#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field"
+    note = "`#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores as an object, \
+            unless it is `positional`"
 )]
 pub trait AFlatten: AData {
     /// The names at which the type stores its fields, in the object of the struct or variant that flattens it,

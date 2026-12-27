@@ -123,7 +123,8 @@ pub use self::{
 
 /// Derives [`AData`] for a struct or an enum, generating its `ArborXxx` / `ArborXxxMut`
 /// accessors and an `ArborXxxDesc` companion; a struct also gets [`AFlatten`](data::AFlatten),
-/// so that another struct may flatten it. Shares the `AData` name with the
+/// so that another struct may flatten it, unless it is stored as the list of its fields
+/// (`#[arbor(positional)]`). Shares the `AData` name with the
 /// trait (distinct namespaces), so `use arbordb::AData;` brings both into scope.
 #[cfg(feature = "derive")]
 pub use arbordb_derive::AData;

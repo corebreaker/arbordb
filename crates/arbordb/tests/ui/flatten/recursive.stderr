@@ -5,7 +5,7 @@ error[E0277]: `Option<History<Doc>>` cannot be flattened: it is not stored as an
    |              ^^^^^^^^^^^^^^^^^^^^ flattened here
    |
    = help: the trait `AFlatten` is not implemented for `Option<History<Doc>>`
-   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores as an object, unless it is `positional`
 help: the following other types implement trait `AFlatten`
   --> tests/ui/flatten/recursive.rs:8:10
    |
@@ -26,7 +26,7 @@ error[E0277]: `Vec<Page<T>>` cannot be flattened: it is not stored as an object 
    |               ^^^^^^^^^^^^ flattened here
    |
    = help: the trait `AFlatten` is not implemented for `Vec<Page<T>>`
-   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores as an object, unless it is `positional`
 help: the following other types implement trait `AFlatten`
   --> tests/ui/flatten/recursive.rs:8:10
    |
@@ -47,7 +47,7 @@ error[E0277]: `BTreeMap<String, Event>` cannot be flattened: it is not stored as
    |                ^^^^^^^^^^^^^^^^^^^^^^^ flattened here
    |
    = help: the trait `AFlatten` is not implemented for `BTreeMap<String, Event>`
-   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores as an object, unless it is `positional`
 help: the following other types implement trait `AFlatten`
   --> tests/ui/flatten/recursive.rs:8:10
    |

@@ -30,6 +30,7 @@ mod packed;
 mod parameters;
 mod path_name;
 mod place;
+mod positions;
 mod refusal;
 mod self_type;
 mod stored;
@@ -42,6 +43,22 @@ use proc_macro::TokenStream;
 /// generating its `ArborXxx` / `ArborXxxMut` accessors and an `ArborXxxDesc`
 /// companion. A struct also gets [`AFlatten`](../arbordb/data/trait.AFlatten.html),
 /// which `#[arbor(flatten)]` requires of the type of each field it flattens.
+///
+/// A struct is stored as an object, which holds the name of each field.
+/// One marked `#[arbor(positional)]` is stored as the list of its fields instead, in declaration order,
+/// which spares their names: a list of many small structs takes far less room so.
+/// Its accessors, its descriptor and its indexes name its fields all the same.
+/// The order of the fields then tells them apart in every value stored:
+///
+/// - one is added after the others alone, with a `default` or as an `Option`, for the values stored before to load;
+/// - one moved, inserted among the others or taken out changes what these values mean, and so does a `skip` or a
+///   `skip_store` given to a field, or taken from it: the fields after it change places;
+/// - a list with more elements than the struct has fields fails to load, as does an object, stored before the struct
+///   was positional.
+///
+/// Such a struct takes no attribute that names a field (`rename_all`, `rename`, `alias`), nor one that merges it
+/// into an object: it has no `flatten` field, and gets no `AFlatten`.
+/// `skip_store_if` applies to its last field alone, whose omission moves no other.
 ///
 /// An enum may have no variant: it then has no value to store, and no value loads as one.
 /// A struct may be `#[repr(packed)]`: each field that it stores is then copied first, and must be `Copy`,
@@ -66,6 +83,8 @@ use proc_macro::TokenStream;
 /// and fails to load from a scalar, from a `None` or from a list.
 /// It takes any object, since a struct ignores the fields that it does not know:
 /// in an untagged enum, whose first variant that loads wins, it goes after the other structs, and after a map.
+/// A positional one needs its list, and takes one that lacks its last fields, where they may be missing:
+/// it goes there after the types that hold fewer elements, and before a `Vec`, which takes any number of them.
 ///
 /// The names in the definition are free, and so are those of the items around it:
 /// the code of the derive names what it uses by its whole path.

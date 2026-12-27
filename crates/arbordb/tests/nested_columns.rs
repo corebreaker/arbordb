@@ -4,6 +4,7 @@
 //! It reads the vnode that the accessor of the type reaches through the same fields (`trade.order().id()`),
 //! whatever the names at which they are stored: a field on the way may be renamed, optional or flattened,
 //! or hold a type stored as another one, or the type parameter of a generic struct.
+//! One of a positional struct is read at its position (`positional.rs`).
 //! Where one of them has aliases, it reads what `load` reads, whichever of its names the value holds.
 //!
 //! A column that goes through anything but a derived struct, or that names no field of it, fails to compile:

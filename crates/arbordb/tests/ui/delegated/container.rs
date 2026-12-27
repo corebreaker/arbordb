@@ -4,10 +4,11 @@
 
 use arbordb::AData;
 
-/// A struct whose fields `rename_all` would rename, and `index` would index.
+/// A struct whose fields `rename_all` would rename, `index` would index, and `positional` would store in a list.
 #[derive(AData, Clone)]
 #[arbor(from = "i64", into = "i64", rename_all = "camelCase")]
 #[arbor(index(name = "by_total", columns(total)))]
+#[arbor(positional)]
 struct Score {
     total: i64,
 }

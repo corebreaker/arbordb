@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 /// then the names at which `load` looks for it in the object of the struct, in turn:
 /// the one at which it is stored, then each of its aliases.
 /// A flattened field has no name: the object of the struct holds the fields of its type.
+/// Nor has a field of a positional struct, which stands at its position in the list of the struct.
 /// Public only so that the code the derive generates can tell them from the user's crate;
 /// it is **not** part of the stable API.
 #[doc(hidden)]
@@ -41,9 +42,21 @@ pub enum Stored {
     /// in the same order.
     Struct(&'static [StoredField], &'static [Stored]),
 
+    /// The list of a derived struct that is positional: the fields that it stores there, each at its index in the list,
+    /// then how the type of each stores its values, in the same order.
+    Positional(&'static [StoredField], &'static [Stored]),
+
     /// A vnode that is never a scalar other than `Null`, and of which the type tells no field:
     /// that of a list, of a map or of an enum, or the object into which a flattened type written by hand merges.
     Container,
+}
+
+/// Where the container of a derived struct holds one of its fields.
+enum Place {
+    /// In its object, at each of these names, in turn, or at the object itself for a flattened field, which has none.
+    Names(&'static [&'static str]),
+    /// In its list, at this index.
+    Index(usize),
 }
 
 impl Stored {
@@ -66,7 +79,7 @@ impl Stored {
 
     /// Whether the last of `fields` holds a derived struct, or an option of one: a column may go through it.
     pub const fn is_struct_at(self, fields: &[&str]) -> bool {
-        matches!(self.at(fields), Some(Self::Struct(..)))
+        matches!(self.at(fields), Some(Self::Struct(..) | Self::Positional(..)))
     }
 
     /// Whether the last of `fields` is a field that its struct stores.
@@ -80,7 +93,8 @@ impl Stored {
     }
 
     /// The paths at which a column on the last of `fields` looks for it in a value, in turn, as `load` does:
-    /// at each of its names, in the object that holds it, which stands itself at each of the names of its own field.
+    /// at each of its names, in the object that holds it, which stands itself at each of the names of its own field,
+    /// or at its index alone, in the list of a positional struct.
     ///
     /// A `load` that finds a field at one of its names reads that vnode alone, even where the rest is missing from it.
     /// So the path of the vnode comes after those that lead below it, to end the search there:
@@ -100,9 +114,14 @@ impl Stored {
             return paths.push(vnode);
         };
 
-        let (names, stored) = self
+        let (place, stored) = self
             .field(ident)
             .expect("the derive checks that each struct stores its field");
+
+        let names = match place {
+            Place::Names(names) => names,
+            Place::Index(index) => return stored.look_for(below, vnode.child_index(index as u64), paths),
+        };
 
         // A flattened field has no vnode of its own: that of its struct holds its fields.
         let Some((last, others)) = names.split_last() else {
@@ -134,24 +153,31 @@ impl Stored {
         }
     }
 
-    /// The names of the field `ident`, and how it is stored, where a struct that stores it stands:
-    /// as its type tells, but for a flattened one whose type tells nothing, since its impl is written by hand.
+    /// Where the container of the struct holds the field `ident`, and how that one is stored,
+    /// where a struct that stores it stands: as its type tells,
+    /// but for a flattened one whose type tells nothing, since its impl is written by hand.
     /// The object of the struct stands at its vnode, and never a scalar.
-    const fn field(self, ident: &str) -> Option<(&'static [&'static str], Self)> {
-        let Self::Struct(fields, types) = self else {
-            return None;
+    const fn field(self, ident: &str) -> Option<(Place, Self)> {
+        let (fields, types, positional) = match self {
+            Self::Struct(fields, types) => (fields, types, false),
+            Self::Positional(fields, types) => (fields, types, true),
+            Self::Any | Self::Container => return None,
         };
 
         let mut index = 0;
         while index < fields.len() {
             let (field, names) = fields[index];
             if matches!(compared(field, ident), Ordering::Equal) {
+                if positional {
+                    return Some((Place::Index(index), types[index]));
+                }
+
                 let stored = match types[index] {
                     Self::Any if names.is_empty() => Self::Container,
                     stored => stored,
                 };
 
-                return Some((names, stored));
+                return Some((Place::Names(names), stored));
             }
 
             index += 1;
@@ -189,6 +215,32 @@ mod tests {
         &[("symbol", &["symbol"]), ("order", &["order", "purchase"])],
         &[Stored::Any, ORDER],
     );
+
+    /// A tick, stored as a list: when it came, then the place it came from.
+    const TICK: Stored = Stored::Positional(&[("at", &[]), ("place", &[])], &[Stored::Any, PLACE]);
+
+    /// The last tick of a symbol, which loads from `previous` where it is missing.
+    const QUOTE: Stored = Stored::Struct(&[("last", &["last", "previous"])], &[TICK]);
+
+    #[test]
+    fn a_field_of_a_positional_struct_is_looked_for_at_its_index() {
+        for (stored, fields, expected) in [
+            (TICK, &["at"][..], &["[0]"][..]),
+            (TICK, &["place", "city"], &["[1]/city", "[1]/town", "[1]/ville"]),
+            // A tick that misses its first field ends the search: the one before it is not read.
+            (QUOTE, &["last", "at"], &["last[0]", "last", "previous[0]"]),
+        ] {
+            assert!(stored.may_be_scalar_at(fields), "{fields:?}");
+
+            let paths = stored.paths(fields);
+            assert_eq!(paths.iter().map(VPath::to_string).collect::<Vec<_>>(), expected);
+        }
+
+        // A column goes through such a struct, and names its fields alone, never their indexes.
+        assert!(TICK.is_struct_at(&[]) && QUOTE.is_struct_at(&["last"]));
+        assert!(!TICK.may_be_scalar_at(&[]) && !TICK.may_be_scalar_at(&["place"]));
+        assert!(!TICK.is_stored_at(&["price"]) && !TICK.is_stored_at(&["0"]));
+    }
 
     #[test]
     fn a_field_is_told_by_the_identifiers_that_lead_to_it() {

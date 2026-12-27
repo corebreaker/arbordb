@@ -30,6 +30,8 @@ pub(super) enum TypeKey {
     Bound,
     /// `index(...)`.
     Index,
+    /// `positional`.
+    Positional,
 }
 
 impl TypeKey {
@@ -48,6 +50,7 @@ impl TypeKey {
             "expecting" => Ok(Self::Expecting),
             "bound" => Ok(Self::Bound),
             "index" => Ok(Self::Index),
+            "positional" => Ok(Self::Positional),
             // no-coverage:start — attribute-validation error (invalid input never compiles)
             _ => Err(meta.error("unknown arbor container attribute")),
             // no-coverage:stop
@@ -83,6 +86,8 @@ pub(crate) struct ContainerAttrs {
     /// `index(...)` declarations (repeatable), each a secondary index on this type,
     /// under a name of its own (`index::indexed_impl` refuses one named as an earlier one is).
     indexes:               Vec<IndexAttr>,
+    /// `positional`: the struct is stored as the list of its fields, each at its position, rather than as an object.
+    positional:            bool,
     /// The keys of the attributes above, in declaration order, each where the definition writes it.
     given:                 Vec<Given<TypeKey>>,
 }
@@ -121,6 +126,7 @@ impl ContainerAttrs {
 
                         out.indexes.push(IndexAttr::from_body(&body)?);
                     }
+                    TypeKey::Positional => out.positional = true,
                 }
 
                 Ok(())
@@ -208,5 +214,10 @@ impl ContainerAttrs {
     /// The `index(...)` declarations on this type.
     pub(crate) fn indexes(&self) -> &[IndexAttr] {
         &self.indexes
+    }
+
+    /// Whether the struct is stored as the list of its fields, each at its position.
+    pub(crate) fn positional(&self) -> bool {
+        self.positional
     }
 }

@@ -15,7 +15,8 @@ use crate::{
     field_type::FieldType,
     fields::Field,
     field_code::load_field,
-    missing::{container_checked, may_all_be_missing, may_not_end, Part},
+    missing::{may_all_be_missing, may_not_end, object_checked},
+    positions::{list_checked, stored},
 };
 
 use proc_macro2::TokenStream;
@@ -45,12 +46,8 @@ pub(super) fn load_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
         }
         Shape::Tuple(elements) => {
             let loads = elements.iter().map(|element| element.load(repr, false));
-            let parts = elements.iter().map(Element::part);
 
-            (
-                quote! { Self::#id(#(#loads),*) },
-                payload_checked(parts, &quote! { List }, repr),
-            )
+            (quote! { Self::#id(#(#loads),*) }, list_payload_checked(elements, repr))
         }
         Shape::Named(fields) => {
             let object = quote! { __payload };
@@ -60,11 +57,10 @@ pub(super) fn load_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
 
                 quote! { #ident: #load }
             });
-            let parts = fields.iter().map(Field::part);
 
             (
                 quote! { Self::#id { #(#inits),* } },
-                payload_checked(parts, &quote! { Object }, repr),
+                object_payload_checked(fields, repr),
             )
         }
     };
@@ -81,29 +77,41 @@ pub(super) fn load_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
     }
 }
 
-/// The statement that looks at the vnode of the payload of a variant, at `__payload`, before its `parts` are loaded,
-/// where each of them may be missing (`missing`): it must be of `kind`, a variant of `NodeKind`,
-/// a list for the elements of a tuple variant, an object for the fields of a struct one.
+/// The statement that looks at the payload of a tuple variant of several `elements`, at `__payload`,
+/// before any of them is loaded: a list, which holds no more elements than the variant stores (`positions`).
+/// None under internal tagging, where the payload is the object that the tag was read from:
+/// an element stands there at a name, and one that the variant does not know is ignored, as any field is.
+fn list_payload_checked(elements: &[Element], repr: &EnumRepr) -> Option<TokenStream> {
+    if !repr.stores_list(false) {
+        return None;
+    }
+
+    let parts = elements.iter().map(Element::part);
+    let may_all_be_missing = may_all_be_missing(parts.clone(), &quote! { MAY_BE_MISSING });
+
+    Some(list_checked(parts, &may_all_be_missing, &quote! { __payload }))
+}
+
+/// The statement that looks at the payload of a struct variant, at `__payload`, before any of its `fields` is loaded,
+/// where each of them may be missing (`missing`): it must be an object.
 /// None under internal tagging, where the payload is the object that the tag was read from.
-fn payload_checked<'p>(
-    parts: impl IntoIterator<Item = Part<'p>>,
-    kind: &TokenStream,
-    repr: &EnumRepr,
-) -> Option<TokenStream> {
+fn object_payload_checked(fields: &[Field], repr: &EnumRepr) -> Option<TokenStream> {
     if repr.is_internal() {
         return None;
     }
 
-    let may_all_be_missing = may_all_be_missing(parts, &quote! { MAY_BE_MISSING });
+    let may_all_be_missing = may_all_be_missing(fields.iter().map(Field::part), &quote! { MAY_BE_MISSING });
 
-    Some(container_checked(&may_all_be_missing, kind, &quote! { __payload }))
+    Some(object_checked(&may_all_be_missing, &quote! { __payload }))
 }
 
 /// Untagged: one attempt block per variant, tried in declaration order; the first
 /// that decodes wins.
 ///
-/// A struct variant is tried on an object alone, and a tuple variant of two elements or more on a list alone,
-/// so that one whose fields or elements are all defaulted, or skipped, does not take a vnode of another kind:
+/// A struct variant is tried on an object alone, and a tuple variant of several elements on a list alone,
+/// one that holds as many elements as the variant stores, or fewer if the last of them may be missing,
+/// so that one whose fields or elements are all defaulted, or skipped, does not take a vnode of another kind,
+/// and none takes the list of a longer variant, whose last elements it would lose:
 /// each element or field it loads must then load, at its name, or its position, in the payload at `__at`.
 pub(super) fn untagged_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
     let id = info.used_ident();
@@ -112,17 +120,20 @@ pub(super) fn untagged_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
         Shape::Unit => untagged_unit(quote! { Self::#id }),
         Shape::Tuple(elements) if elements.len() == 1 => untagged_newtype(&id, &elements[0], repr),
         Shape::Tuple(elements) => {
-            let kind = quote! { ::arbordb::NodeKind::List };
             let lets = elements
                 .iter()
                 .filter(|element| element.attrs().loads_from_node())
                 .map(|element| attempt(&element.binding(), element.ty(), &element.load(repr, false)));
             let values = elements.iter().map(element_value);
 
-            untagged_attempt(&kind, repr, lets, quote! { Self::#id(#(#values),*) })
+            untagged_attempt(
+                &list_or_given_up(elements),
+                repr,
+                lets,
+                quote! { Self::#id(#(#values),*) },
+            )
         }
         Shape::Named(fields) => {
-            let kind = quote! { ::arbordb::NodeKind::Object };
             let object = quote! { __payload };
             let lets = fields
                 .iter()
@@ -131,7 +142,7 @@ pub(super) fn untagged_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
                 .map(|(index, field)| attempt(&binding(index), field.ty(), &load_field(field, &object)));
             let inits = fields.iter().enumerate().map(|(index, field)| named_init(index, field));
 
-            untagged_attempt(&kind, repr, lets, quote! { Self::#id { #(#inits),* } })
+            untagged_attempt(&object_or_given_up(), repr, lets, quote! { Self::#id { #(#inits),* } })
         }
     }
 }
@@ -195,10 +206,47 @@ fn untagged_newtype(id: &Ident, element: &Element, repr: &EnumRepr) -> TokenStre
     }
 }
 
-/// The attempt block of an untagged struct or tuple variant: on a vnode of the `kind` its payload has,
-/// each of `lets` binds an element or a field it loads, or gives the variant up, then `value` rebuilds it.
+/// The statement of an attempt block that gives a struct variant up unless an object stands at `__at`.
+fn object_or_given_up() -> TokenStream {
+    quote! {
+        match ::arbordb::access::Reader::kind_at(__reader, __at) {
+            ::core::result::Result::Ok(::core::option::Option::Some(::arbordb::NodeKind::Object)) => {}
+            ::core::result::Result::Ok(_) => break '__attempt,
+            ::core::result::Result::Err(__error) => {
+                ::arbordb::data::Attempts::failed(&mut __attempts, __error);
+                break '__attempt;
+            }
+        }
+    }
+}
+
+/// The statement of an attempt block that gives a tuple variant of several `elements` up
+/// unless a list from which it may load stands at `__at`: one that holds no more elements than the variant stores,
+/// nor fewer where the last of them must be there, for the variant would read the others before it failed.
+/// It binds `__len` to the number of those that the list holds, which the load of one with a `default` asks for
+/// (`positions::load_at`).
+fn list_or_given_up(elements: &[Element]) -> TokenStream {
+    let most = stored(elements.iter().map(Element::part));
+    let last = elements.iter().rfind(|element| element.position().is_some());
+    let may_be_missing = may_all_be_missing(last.map(Element::part), &quote! { MAY_BE_MISSING });
+
+    quote! {
+        let __len = match ::arbordb::data::elements_if_list(__reader, __at, #most, #may_be_missing) {
+            ::core::result::Result::Ok(::core::option::Option::Some(__len)) => __len,
+            ::core::result::Result::Ok(::core::option::Option::None) => break '__attempt,
+            ::core::result::Result::Err(__error) => {
+                ::arbordb::data::Attempts::failed(&mut __attempts, __error);
+                break '__attempt;
+            }
+        };
+    }
+}
+
+/// The attempt block of an untagged struct or tuple variant: `looked_at` gives the variant up unless its payload
+/// is of the kind that it stores, then each of `lets` binds an element or a field it loads, or gives the variant up,
+/// and `value` rebuilds it.
 fn untagged_attempt(
-    kind: &TokenStream,
+    looked_at: &TokenStream,
     repr: &EnumRepr,
     lets: impl Iterator<Item = TokenStream>,
     value: TokenStream,
@@ -207,14 +255,7 @@ fn untagged_attempt(
 
     quote! {
         '__attempt: {
-            match ::arbordb::access::Reader::kind_at(__reader, __at) {
-                ::core::result::Result::Ok(::core::option::Option::Some(#kind)) => {}
-                ::core::result::Result::Ok(_) => break '__attempt,
-                ::core::result::Result::Err(__error) => {
-                    ::arbordb::data::Attempts::failed(&mut __attempts, __error);
-                    break '__attempt;
-                }
-            }
+            #looked_at
 
             let __payload: &::arbordb::path::VPath = #payload;
             #(#lets)*

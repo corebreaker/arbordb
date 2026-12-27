@@ -12,7 +12,6 @@ use crate::{
     fields::Field,
     generics::Generics,
     place::{as_trait, on_type},
-    vpath::child_name,
 };
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
@@ -141,7 +140,8 @@ pub(crate) fn accessors(
 }
 
 /// The base path of the accessor of `field`, an expression of type `VPath`: the child of the accessor's own at its
-/// name, or the accessor's own for a flattened field, which shares the vnode of its parent.
+/// name, or at its position in a positional struct,
+/// or the accessor's own for a flattened field, which shares the vnode of its parent.
 fn base(field: &Field) -> TokenStream {
     let parent = quote! { &self.base };
 
@@ -149,5 +149,5 @@ fn base(field: &Field) -> TokenStream {
         return quote! { ::core::clone::Clone::clone(#parent) };
     }
 
-    child_name(&parent, field.name())
+    field.path(&parent)
 }

@@ -251,7 +251,7 @@ fn check_columns(name: &Ident, fields: &[Field], indexes: &[IndexAttr]) -> SynRe
         };
 
         let holds_the_next = column.goes_on() && field.attrs().is_flatten();
-        if !field.is_stored_at_name() && !holds_the_next {
+        if !field.has_own_vnode() && !holds_the_next {
             // no-coverage:start — attribute-validation error (invalid input never compiles)
             let named = if column.goes_on() { "goes through" } else { "names" };
             let unstored = match field.attrs().left_out_by() {

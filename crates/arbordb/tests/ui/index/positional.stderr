@@ -1,0 +1,53 @@
+error: index column `symbl` is not a field of `Refused`
+  --> tests/ui/index/positional.rs:20:41
+   |
+20 | #[arbor(index(name = "by_slip", columns(symbl)))]
+   |                                         ^^^^^
+
+error: index column `cache` names a field that `skip` never stores: the index would hold every entity under `Null`
+  --> tests/ui/index/positional.rs:21:50
+   |
+21 | #[arbor(index(name = "by_cache", columns(symbol, cache)))]
+   |                                                  ^^^^^
+
+error[E0080]: evaluation panicked: index column `last` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/positional.rs:32:43
+   |
+32 | #[arbor(index(name = "by_sample", columns(last)))]
+   |                                           ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `pair` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/positional.rs:33:41
+   |
+33 | #[arbor(index(name = "by_pair", columns(pair)))]
+   |                                         ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `array` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/positional.rs:34:42
+   |
+34 | #[arbor(index(name = "by_array", columns(array)))]
+   |                                          ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `last.range` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/positional.rs:35:47
+   |
+35 | #[arbor(index(name = "by_range", columns(last.range)))]
+   |                                               ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `last.cache`: the struct that `last` holds stores no field `cache`
+  --> tests/ui/index/positional.rs:36:47
+   |
+36 | #[arbor(index(name = "by_cache", columns(last.cache)))]
+   |                                               ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `pair.ts` goes through `pair`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`)
+  --> tests/ui/index/positional.rs:37:44
+   |
+37 | #[arbor(index(name = "by_pair_ts", columns(pair.ts)))]
+   |                                            ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `array.ts` goes through `array`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`)
+  --> tests/ui/index/positional.rs:38:45
+   |
+38 | #[arbor(index(name = "by_array_ts", columns(array.ts)))]
+   |                                             ^^^^^ evaluation of `_` failed here
