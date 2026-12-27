@@ -16,21 +16,29 @@ use std::{
         Arc,
         Mutex,
         RwLock,
+        RwLockReadGuard,
+        RwLockWriteGuard,
     },
 };
 
 /// Database-wide shared state, held behind an [`Arc`] so an
 /// [`ArborDb`](crate::ArborDb) is cheap to clone and share across threads.
 pub(crate) struct DbInner {
-    /// The underlying storage-engine handle: opened to be written, or read-only,
-    /// where the system refuses to let this process write the file.
-    db:                             EngineDb,
+    /// The underlying storage-engine handle, under the version lock: nothing reaches it but through that lock.
+    ///
+    /// The lock serializes a read's `(snapshot, generation)` capture against a commit's
+    /// `(commit, generation bump)`, so a snapshot never borrows another version
+    /// (see [`begin_read`](Self::begin_read)).
+    ///
+    /// None of its holders waits for a transaction to end, whose commit would wait for the lock in turn:
+    /// a writer that waits for another one keeps the [`Arc`], and lets the lock go
+    /// (see [`begin_write`](Self::begin_write)).
+    db:                             RwLock<Arc<EngineDb>>,
+    /// Whether the database is opened read-only, where the system refuses to let this process write the file:
+    /// told without the version lock, since it never changes.
+    read_only:                      bool,
     /// The database-wide version counter, bumped on every committed write.
     generation:                     AtomicU64,
-    /// Serializes a read's `(snapshot, generation)` capture against a commit's
-    /// `(commit, generation bump)` so a snapshot never borrows another version
-    /// (see [`begin_read`](Self::begin_read)).
-    version_lock:                   RwLock<()>,
     /// Per-table caches, created lazily on first use.
     caches:                         Mutex<HashMap<String, Arc<PathCache>>>,
     /// What the application chose when it opened the database.
@@ -71,16 +79,15 @@ impl DbInner {
     pub(super) fn new(
         db: EngineDb,
         generation: AtomicU64,
-        version_lock: RwLock<()>,
         caches: Mutex<HashMap<String, Arc<PathCache>>>,
         settings: Settings,
         has_indexes: AtomicBool,
         requires_unique_nulls_distinct: AtomicBool,
     ) -> Self {
         Self {
-            db,
+            read_only: db.is_read_only(),
+            db: RwLock::new(Arc::new(db)),
             generation,
-            version_lock,
             caches,
             settings,
             has_indexes,
@@ -92,9 +99,39 @@ impl DbInner {
         }
     }
 
-    /// The underlying engine handle.
-    pub(crate) fn db(&self) -> &EngineDb {
-        &self.db
+    /// The engine's database, for a transaction to begin on it:
+    /// the guard shares the version lock with those that begin meanwhile.
+    fn shared(&self) -> AdbResult<RwLockReadGuard<'_, Arc<EngineDb>>> {
+        self.db
+            .read()
+            // no-coverage:start — only runs if the lock was poisoned by a panicking holder
+            .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))
+        // no-coverage:stop
+    }
+
+    /// The engine's database, with the version lock for this caller alone:
+    /// no snapshot begins, and no commit moves the generation on, before the guard is dropped.
+    fn alone(&self) -> AdbResult<RwLockWriteGuard<'_, Arc<EngineDb>>> {
+        self.db
+            .write()
+            // no-coverage:start — only runs if the lock was poisoned by a panicking holder
+            .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))
+        // no-coverage:stop
+    }
+
+    /// Whether the database is opened read-only, so that it refuses every write.
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Requires a database that may be written:
+    /// fails with [`PermissionDenied`](AdbError::PermissionDenied) on one opened read-only.
+    pub(crate) fn require_writable(&self) -> AdbResult<()> {
+        if self.read_only {
+            return Err(EngineDb::read_only_refusal());
+        }
+
+        Ok(())
     }
 
     /// Where the root of each value of the database stands: a vnode stands at most as many steps below it
@@ -119,19 +156,29 @@ impl DbInner {
     /// the epoch of its principals: all captured atomically against a commit's `(commit, bumps)`,
     /// so a snapshot never borrows another version's resolution, nor acts as another version's principal.
     pub(crate) fn begin_read(&self) -> AdbResult<Snapshot> {
-        let _guard = self
-            .version_lock
-            .read()
-            // no-coverage:start — only runs if the lock was poisoned by a panicking holder
-            .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))?;
-        // no-coverage:stop
+        let db = self.shared()?;
 
+        self.snapshot(&db)
+    }
+
+    /// A snapshot of `db`, the engine's database, for a caller that holds the version lock,
+    /// so that no commit moves the generation on meanwhile.
+    fn snapshot(&self, db: &EngineDb) -> AdbResult<Snapshot> {
         Ok(Snapshot {
-            txn:                                        self.db.begin_read()?,
+            txn:                                        db.begin_read()?,
             generation:                                 self.generation(),
             #[cfg(feature = "permissions")]
             principals:                                 self.principals(),
         })
+    }
+
+    /// Begins a write transaction, serialized against other writers:
+    /// fails with [`PermissionDenied`](AdbError::PermissionDenied), and begins none, on a database opened read-only.
+    pub(crate) fn begin_write(&self) -> AdbResult<WriteTransaction> {
+        // The version lock is released before the wait for the writer that lives, whose commit takes it.
+        let db = Arc::clone(&*self.shared()?);
+
+        db.begin_write()
     }
 
     /// Commits `txn` and moves the database on to a new generation, atomically against
@@ -155,12 +202,7 @@ impl DbInner {
     /// then moves the database on to a new generation and retires the caches of the older ones.
     fn commit_bumping<T>(&self, txn: WriteTransaction, bump: impl FnOnce() -> T) -> AdbResult<T> {
         let (bumped, generation) = {
-            let _guard = self
-                .version_lock
-                .write()
-                // no-coverage:start — only runs if the lock was poisoned by a panicking holder
-                .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))?;
-            // no-coverage:stop
+            let _guard = self.alone()?;
 
             // Bumped before the commit, which releases the write lock: a writer that takes it next sees the bump.
             // A commit that fails leaves it bumped, which costs a principal loaded again, that finds what it held.
@@ -339,7 +381,6 @@ mod tests {
         DbInner::new(
             EngineDb::create_in_memory().unwrap(),
             AtomicU64::new(0),
-            RwLock::new(()),
             Mutex::new(HashMap::new()),
             Settings::default(),
             AtomicBool::new(false),

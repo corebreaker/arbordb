@@ -16,7 +16,7 @@ use redb::{
 };
 use std::{io::ErrorKind, path::Path};
 
-/// The message with which a database opened read-only refuses a write transaction.
+/// The message with which a database opened read-only refuses every write.
 const READ_ONLY: &str = "the database is open read-only";
 
 /// The engine's database behind an [`ArborDb`](crate::ArborDb), and every handle that shares it:
@@ -25,7 +25,7 @@ const READ_ONLY: &str = "the database is open read-only";
 /// A database opened read-only begins read transactions, and refuses every write transaction,
 /// whatever principal a handle acts as ([`begin_write`](Self::begin_write)): it guards every write,
 /// behind the calls that refuse a read-only handle before anything else, even where they would change nothing
-/// ([`require_writable`](Self::require_writable)).
+/// ([`DbInner::require_writable`](crate::db::DbInner::require_writable)).
 pub(crate) enum EngineDb {
     /// A database this process may write: a file opened to be read and written, or one kept in memory.
     Writable(Database),
@@ -64,12 +64,9 @@ impl EngineDb {
         matches!(self, Self::ReadOnly(_))
     }
 
-    /// Requires a database that may be written:
-    /// fails with [`PermissionDenied`](AdbError::PermissionDenied) on one opened read-only.
-    pub(crate) fn require_writable(&self) -> AdbResult<()> {
-        self.writable()?;
-
-        Ok(())
+    /// The refusal of a write on a database opened read-only: [`PermissionDenied`](AdbError::PermissionDenied).
+    pub(crate) fn read_only_refusal() -> AdbError {
+        AdbError::PermissionDenied(String::from(READ_ONLY))
     }
 
     /// Begins a read transaction: a consistent snapshot of the database.
@@ -83,14 +80,9 @@ impl EngineDb {
     /// Begins a write transaction, serialized against other writers:
     /// fails with [`PermissionDenied`](AdbError::PermissionDenied), and begins none, on a database opened read-only.
     pub(crate) fn begin_write(&self) -> AdbResult<WriteTransaction> {
-        Ok(self.writable()?.begin_write()?)
-    }
-
-    /// The database to write: fails with [`PermissionDenied`](AdbError::PermissionDenied) on one opened read-only.
-    fn writable(&self) -> AdbResult<&Database> {
         match self {
-            Self::Writable(db) => Ok(db),
-            Self::ReadOnly(_) => Err(AdbError::PermissionDenied(String::from(READ_ONLY))),
+            Self::Writable(db) => Ok(db.begin_write()?),
+            Self::ReadOnly(_) => Err(Self::read_only_refusal()),
         }
     }
 }
@@ -155,14 +147,10 @@ mod tests {
         assert!(db.is_read_only());
         assert!(db.begin_read().is_ok());
 
-        let refusals = [
-            ("require_writable", db.require_writable()),
-            ("begin_write", db.begin_write().map(|_| ())),
-        ];
-
-        for (call, refused) in refusals {
-            assert_matches!(refused, Err(AdbError::PermissionDenied(message)) if message == READ_ONLY, "{call}");
-        }
+        assert_matches!(
+            db.begin_write().map(drop),
+            Err(AdbError::PermissionDenied(message)) if message == READ_ONLY
+        );
     }
 
     #[test]
@@ -170,7 +158,6 @@ mod tests {
         let db = EngineDb::create_in_memory().unwrap();
 
         assert!(!db.is_read_only());
-        assert!(db.require_writable().is_ok());
         assert!(db.begin_write().is_ok());
     }
 }

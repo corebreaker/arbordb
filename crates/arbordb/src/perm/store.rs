@@ -18,13 +18,13 @@ use crate::{
     crypto::{self, KEY_LEN, NONCE_LEN, PUBKEY_LEN, SALT_LEN, SEED_LEN},
     codec::{put_bytes, put_u32, Reader},
     constants::{META_CONTROL_MAC_KEY, META_EPOCH_KEY, META_GROUPS_KEY, META_PUBKEY_KEY, META_USERS_KEY},
-    engine::{data_def, required_features, require_feature, EngineDb, META_TABLE},
+    engine::{data_def, required_features, require_feature, META_TABLE},
     error::{AdbError, AdbResult},
     inode::{read_for_seal, INODES_TABLE},
     AKey,
 };
 
-use redb::{ReadableTable, Table, TableHandle, WriteTransaction};
+use redb::{ReadTransaction, ReadableTable, Table, TableHandle, WriteTransaction};
 
 /// The write handle to the metadata table.
 type MetaTable<'txn> = Table<'txn, &'static str, &'static [u8]>;
@@ -275,13 +275,10 @@ fn read_pubkey_bytes<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) ->
         .map_or_default(|guard| guard.value().to_vec()))
 }
 
-/// The stored public verification key of a protected `db`, read in the clear. A
+/// The public verification key of a protected database, which the snapshot `txn` reads in the clear. A
 /// guest handle carries it to verify each value's signature.
-pub(crate) fn load_pubkey(db: &EngineDb) -> AdbResult<[u8; PUBKEY_LEN]> {
-    let txn = db.begin_read()?;
-    let meta = txn.open_table(META_TABLE)?;
-
-    pubkey_of(&meta)
+pub(crate) fn load_pubkey(txn: &ReadTransaction) -> AdbResult<[u8; PUBKEY_LEN]> {
+    pubkey_of(&txn.open_table(META_TABLE)?)
 }
 
 /// The public verification key that `meta` stores in the clear, which a guest verifies each value's signature with.
@@ -352,9 +349,9 @@ fn verify_control<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R, key: 
     }
 }
 
-/// Whether `db` has a permission system (it records `permissions` as required).
-pub(crate) fn is_protected(db: &EngineDb) -> AdbResult<bool> {
-    let txn = db.begin_read()?;
+/// Whether the database that the snapshot `txn` reads has a permission system
+/// (it records `permissions` as required).
+pub(crate) fn is_protected(txn: &ReadTransaction) -> AdbResult<bool> {
     let meta = txn.open_table(META_TABLE)?;
 
     Ok(required_features(&meta)?.iter().any(|feature| feature == "permissions"))
@@ -982,7 +979,10 @@ pub(crate) fn forget_user(meta: &mut MetaTable<'_>, key: &[u8], uid: u32) -> Adb
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{codec::flipped, engine::bootstrap_metadata};
+    use crate::{
+        codec::flipped,
+        engine::{bootstrap_metadata, EngineDb},
+    };
 
     use std::assert_matches;
 

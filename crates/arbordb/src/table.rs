@@ -23,10 +23,7 @@ use redb::{ReadTransaction, ReadableTable, WriteTransaction};
 use std::sync::Arc;
 
 #[cfg(feature = "permissions")]
-use crate::{
-    db::Snapshot,
-    perm::{Principal, PrincipalCell},
-};
+use crate::perm::{Principal, PrincipalCell};
 
 /// A handle to one named table. Cheap to clone; reads are concurrent, writes are
 /// serialized by the engine.
@@ -78,7 +75,7 @@ impl Table {
         let snapshot = self.inner.begin_read()?;
 
         #[cfg(feature = "permissions")]
-        let principal = self.principal_at(&snapshot)?;
+        let principal = self.principal.in_snapshot(&snapshot)?;
 
         ReadTxn::new(
             snapshot.txn,
@@ -104,7 +101,7 @@ impl Table {
     pub fn write(&self) -> AdbResult<WriteTxn> {
         self.require_writer()?;
 
-        let txn = self.inner.db().begin_write()?;
+        let txn = self.inner.begin_write()?;
 
         #[cfg(feature = "permissions")]
         let principal = self.confirmed_writer(&txn)?;
@@ -239,7 +236,7 @@ impl Table {
 
     /// The definition of the named index on this table, if it exists.
     pub fn index_def(&self, name: &str) -> AdbResult<Option<IndexDef>> {
-        let txn = self.inner.db().begin_read()?;
+        let txn = self.inner.begin_read()?.txn;
         let meta = txn.open_table(META_TABLE)?;
 
         Ok(registry::lookup(&meta, &self.name, name)?.map(|entry| entry.into_def()))
@@ -248,7 +245,7 @@ impl Table {
     /// Whether an index named `name` is registered on this table (decodes only each
     /// record's table and name, never a full definition).
     pub fn has_index(&self, name: &str) -> AdbResult<bool> {
-        let txn = self.inner.db().begin_read()?;
+        let txn = self.inner.begin_read()?.txn;
         let meta = txn.open_table(META_TABLE)?;
 
         registry::has(&meta, &self.name, name)
@@ -349,7 +346,7 @@ impl Table {
     pub fn repair_index(&self, name: &str) -> AdbResult<IndexReport> {
         self.require_writer()?;
 
-        let txn = self.inner.db().begin_write()?;
+        let txn = self.inner.begin_write()?;
 
         #[cfg(feature = "permissions")]
         self.confirmed_writer(&txn)?.require_index_manager()?;
@@ -403,7 +400,7 @@ impl Table {
         let snapshot = self.inner.begin_read()?;
 
         #[cfg(feature = "permissions")]
-        self.principal_at(&snapshot)?.require_index_manager()?;
+        self.principal.in_snapshot(&snapshot)?.require_index_manager()?;
 
         Ok(snapshot.txn)
     }
@@ -417,17 +414,8 @@ impl Table {
         Ok(Comparison::new(entry, data.as_ref(), index.as_ref())?.into_report())
     }
 
-    /// The principal that this handle acts as in `snapshot`:
-    /// the one current at its epoch, which reads a change that committed before it began.
-    /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) once the user of the handle was removed.
-    #[cfg(feature = "permissions")]
-    fn principal_at(&self, snapshot: &Snapshot) -> AdbResult<Arc<Principal>> {
-        self.principal
-            .at_with(snapshot.principals, || Ok(snapshot.txn.open_table(META_TABLE)?))
-    }
-
     /// Requires a handle that may write: it fails with [`PermissionDenied`](AdbError::PermissionDenied)
-    /// on a database opened read-only, whatever the principal (`EngineDb::require_writable`),
+    /// on a database opened read-only, whatever the principal (`DbInner::require_writable`),
     /// and, under `permissions`, for the guest of a protected database, which is read-only
     /// (`Principal::require_writer`).
     /// Every call that begins a write transaction on this table makes this check first,
@@ -437,7 +425,7 @@ impl Table {
     /// and confirms the principal once its transaction holds it (`confirmed_writer`, under `permissions`).
     /// It fails likewise, under `permissions`, for a handle whose user was removed.
     fn require_writer(&self) -> AdbResult<()> {
-        self.inner.db().require_writable()?;
+        self.inner.require_writable()?;
 
         #[cfg(feature = "permissions")]
         self.principal.current(&self.inner)?.require_writer()?;
@@ -485,7 +473,7 @@ impl Table {
             return Ok(());
         }
 
-        let txn = self.inner.db().begin_write()?;
+        let txn = self.inner.begin_write()?;
 
         #[cfg(feature = "permissions")]
         let principal = self.confirmed_writer(&txn)?;
@@ -564,7 +552,7 @@ impl Table {
             return Ok(0);
         }
 
-        let txn = self.inner.db().begin_write()?;
+        let txn = self.inner.begin_write()?;
 
         #[cfg(feature = "permissions")]
         let principal = self.confirmed_writer(&txn)?;

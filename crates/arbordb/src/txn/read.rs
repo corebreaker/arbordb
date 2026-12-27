@@ -215,7 +215,7 @@ impl ReadTxn {
             return;
         }
 
-        if self.inner.db().is_read_only() {
+        if self.inner.is_read_only() {
             return;
         }
 

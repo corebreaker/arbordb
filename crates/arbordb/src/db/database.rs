@@ -29,7 +29,6 @@ use std::{
         atomic::{AtomicBool, AtomicU64},
         Arc,
         Mutex,
-        RwLock,
     },
 };
 
@@ -104,7 +103,7 @@ impl ArborDb {
     /// build without that feature.
     pub fn is_protected(&self) -> AdbResult<bool> {
         cfg_select! {
-            feature = "permissions" => perm::store::is_protected(self.inner.db()),
+            feature = "permissions" => perm::store::is_protected(&self.inner.begin_read()?.txn),
             _ => Ok(false),
         }
     }
@@ -128,7 +127,7 @@ impl ArborDb {
             }
         }
 
-        self.inner.db().is_read_only()
+        self.inner.is_read_only()
     }
 
     /// Bootstraps the metadata table then wraps the engine handle, for a database that works
@@ -154,24 +153,25 @@ impl ArborDb {
 
         // Current at the first epoch of the principals, from which the database starts.
         #[cfg(feature = "permissions")]
-        let principal = if perm::store::is_protected(&db)? {
-            // A guest carries the public verification key so its reads still verify
-            // each value's signature (it has no private key to seal one).
-            Arc::new(PrincipalCell::new(
+        let principal = {
+            let txn = db.begin_read()?;
+            let principal = if perm::store::is_protected(&txn)? {
+                // A guest carries the public verification key so its reads still verify
+                // each value's signature (it has no private key to seal one).
                 Principal::Guest {
-                    pubkey: perm::store::load_pubkey(&db)?,
-                },
-                0,
-            ))
-        } else {
-            Arc::new(PrincipalCell::new(Principal::Unrestricted, 0))
+                    pubkey: perm::store::load_pubkey(&txn)?,
+                }
+            } else {
+                Principal::Unrestricted
+            };
+
+            Arc::new(PrincipalCell::new(principal, 0))
         };
 
         Ok(Self {
             inner: Arc::new(DbInner::new(
                 db,
                 AtomicU64::new(0),
-                RwLock::new(()),
                 Mutex::new(HashMap::new()),
                 settings,
                 AtomicBool::new(has_indexes),
@@ -214,7 +214,7 @@ impl ArborDb {
     /// its first write, so one that was [`open_table`](Self::open_table)ed but
     /// never written to does not appear yet.
     pub fn list_tables(&self) -> AdbResult<Vec<String>> {
-        let txn = self.inner.db().begin_read()?;
+        let txn = self.inner.begin_read()?.txn;
 
         // Collect owned names before the transaction is dropped; the reserved
         // (`$`-prefixed) tables are engine bookkeeping, not user tables.
@@ -248,7 +248,7 @@ impl ArborDb {
     pub fn flush_access_times(&self) -> AdbResult<()> {
         // A read-only handle is refused before the drain:
         // the guest leaves buffered the access times of the other handles of its database.
-        self.inner.db().require_writable()?;
+        self.inner.require_writable()?;
 
         #[cfg(feature = "permissions")]
         self.principal.current(&self.inner)?.require_writer()?;
@@ -257,7 +257,7 @@ impl ArborDb {
             return Ok(());
         }
 
-        let txn = self.inner.db().begin_write()?;
+        let txn = self.inner.begin_write()?;
 
         // Confirmed once the transaction holds the write lock, and before the drain:
         // a handle that a change committed since the check made read-only leaves the access times buffered.
@@ -332,7 +332,7 @@ impl ArborDb {
     /// ([`PermissionDenied`](AdbError::PermissionDenied)): either change writes the database.
     pub fn change_password(self, new_password: &str) -> AdbResult<Self> {
         // Refused before it derives a key from the password.
-        self.inner.db().require_writable()?;
+        self.inner.require_writable()?;
 
         // So is a principal that may not change a password; each arm checks again once its transaction holds
         // the write lock, since a change may commit meanwhile.
@@ -348,7 +348,7 @@ impl ArborDb {
                 // The secrets are minted, and the key derived from the password, before the transaction begins.
                 let promotion = perm::store::Promotion::new(new_password)?;
 
-                let txn = self.inner.db().begin_write()?;
+                let txn = self.inner.begin_write()?;
 
                 // Refused where another promotion protected the database since the check.
                 let session = promotion.apply(&txn)?;
@@ -368,7 +368,7 @@ impl ArborDb {
                 // The key is derived from the new password before the transaction begins.
                 let entry = perm::store::KeyringEntry::wrap(new_password, session.key(), session.sign_seed())?;
 
-                let txn = self.inner.db().begin_write()?;
+                let txn = self.inner.begin_write()?;
 
                 // A user removed since the check has no password left to change.
                 self.principal.within(&self.inner, &txn)?;
@@ -422,7 +422,9 @@ impl ArborDb {
             return Err(AdbError::NoPermissions);
         }
 
-        Ok(PublicKey::from_bytes(perm::store::load_pubkey(self.inner.db())?))
+        let txn = self.inner.begin_read()?.txn;
+
+        Ok(PublicKey::from_bytes(perm::store::load_pubkey(&txn)?))
     }
 
     /// Returns a handle that verifies value signatures against `pubkey` — a trusted
@@ -499,7 +501,7 @@ impl ArborDb {
     ) -> AdbResult<T> {
         self.principal.current(&self.inner)?.administrator()?;
 
-        let txn = self.inner.db().begin_write()?;
+        let txn = self.inner.begin_write()?;
 
         let principal = self.principal.within(&self.inner, &txn)?;
         let session = principal.administrator()?;
