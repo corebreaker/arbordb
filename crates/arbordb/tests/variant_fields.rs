@@ -12,9 +12,13 @@
 //! It takes no attribute that names a field (`rename`, `alias`, `flatten`),
 //! nor `skip_store_if` where leaving it out would shift another element (the cases under `tests/ui/elements`).
 //!
+//! Nothing names the elements of a list: a tuple variant loads from none that holds more than it stores,
+//! whose last ones it would lose. Under internal tagging, an element stands at a name in the object of the tag,
+//! where one that the variant does not know is ignored, as a field is.
+//!
 //! An untagged struct variant is tried on an object alone, and an untagged tuple variant on a list alone,
 //! so that a variant whose fields are all defaulted takes no vnode of another kind;
-//! one that misses a field or an element it requires gives way to the next.
+//! one that misses a field or an element it requires gives way to the next, as does a tuple one on a longer list.
 //! Two fields of a variant stored at one name fail to compile, as does an alias at the name of another field
 //! (`tests/shared_names.rs`).
 
@@ -228,6 +232,17 @@ enum Figure {
     Square { side: i64 },
     Triple(i64, i64, i64),
     Pair(i64, i64),
+}
+
+/// An untagged enum whose tuple variants differ by the number of elements that they store, the fewest first,
+/// though the first one holds more than the second.
+#[derive(AData, Debug, PartialEq)]
+#[arbor(untagged)]
+enum Growing {
+    Stamp(i64, #[arbor(skip)] Scratch, #[arbor(skip)] Scratch),
+    Pair(i64, i64),
+    Triple(i64, i64, i64),
+    Many(Vec<i64>),
 }
 
 /// An internally tagged enum generic over the struct that its struct variant flattens beside the tag.
@@ -703,6 +718,61 @@ fn an_element_of_a_tuple_variant_past_the_end_of_its_payload_loads_its_default_u
         TupleAdjacent::Pair(1, Scratch::default(), 0),
     );
     assert_loads(&w, &list([leaf(1)]), TupleUntagged::Pair(1, Scratch::default(), 0));
+}
+
+#[test]
+fn a_tuple_variant_loads_from_no_list_longer_than_its_own_under_each_representation() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let w = table.write().unwrap();
+
+    // A pair stores two of its elements: the skipped one makes no room for a third.
+    let longer = || list([leaf(1), leaf(2), leaf(3)]);
+
+    w.store_value("external", &object([("Pair", longer())])).unwrap();
+    assert_eq!(
+        w.load::<TupleExternal>("external").unwrap_err().to_string(),
+        "unexpected vnode at 'Pair[2]': expected the end of the list, found leaf"
+    );
+    w.store_value("adjacent", &object([("kind", text("Pair")), ("data", longer())]))
+        .unwrap();
+    assert_eq!(
+        w.load::<TupleAdjacent>("adjacent").unwrap_err().to_string(),
+        "unexpected vnode at 'data[2]': expected the end of the list, found leaf"
+    );
+
+    // Beside the tag, the third stands at a name that the variant does not know.
+    assert_loads(
+        &w,
+        &beside_tag("Pair", object([("0", leaf(1)), ("1", leaf(2)), ("2", leaf(3))])),
+        TupleInternal::Pair(1, Scratch::default(), 2),
+    );
+
+    // An untagged variant gives way to the next, down to the first that stores as many elements, if any does.
+    w.store_value("untagged", &longer()).unwrap();
+    assert_matches!(
+        w.load::<TupleUntagged>("untagged"),
+        Err(AdbError::VariantNotFound { .. })
+    );
+
+    for (value, stored) in [
+        (
+            Growing::Stamp(1, Scratch::default(), Scratch::default()),
+            list([leaf(1)]),
+        ),
+        (Growing::Pair(1, 2), list([leaf(1), leaf(2)])),
+        (Growing::Triple(1, 2, 3), longer()),
+        (Growing::Many(Vec::new()), list([])),
+        (
+            Growing::Many(vec![1, 2, 3, 4]),
+            list([leaf(1), leaf(2), leaf(3), leaf(4)]),
+        ),
+    ] {
+        w.store("growing", &value).unwrap();
+
+        assert_eq!(w.load_value("growing").unwrap(), Some(stored));
+        assert_eq!(w.load("growing").unwrap(), Some(value));
+    }
 }
 
 #[test]

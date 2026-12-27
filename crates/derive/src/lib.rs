@@ -30,6 +30,7 @@ mod packed;
 mod parameters;
 mod path_name;
 mod place;
+mod positions;
 mod refusal;
 mod self_type;
 mod stored;

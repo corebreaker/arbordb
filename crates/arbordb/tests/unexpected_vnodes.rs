@@ -5,7 +5,7 @@
 //! The read fails then with [`UnexpectedNode`](AdbError::UnexpectedNode),
 //! which names the kind that it needs, the one that it finds, and the path of that vnode:
 //! the one that is read, or one on the way there, as the leaf in place of a struct, which holds none of its fields.
-//! A type that tells how many elements its list holds, as a tuple does, needs it to end there:
+//! A type that tells how many elements its list holds, as a tuple or a tuple variant does, needs it to end there:
 //! in a longer one, it finds the first element that it does not know.
 //! Each other error keeps to what it tells:
 //!
@@ -476,6 +476,9 @@ impl<T: AData> AData for Boxed<T> {
 /// What a read of a type whose parts may all be missing answers: it needs an object, or nothing.
 const OPTIONAL: Answers = [Needs("object"), Needs("object"), Reads, Reads];
 
+/// What a read of such a type that is stored as a list answers: it needs one, or nothing.
+const OPTIONAL_LIST: Answers = [Needs("list"), Reads, Needs("list"), Reads];
+
 /// What a read that needs the fields of a [`Point`] answers.
 const POINT: Answers = [Needs("object"), Needs("object"), Reads, Lacks("/x")];
 
@@ -543,9 +546,7 @@ fn a_load_tells_the_vnode_that_stands_in_place_of_the_one_that_its_type_needs() 
 #[test]
 fn the_payload_of_a_variant_is_told_as_the_type_of_what_it_holds() {
     // The elements of a pair stand in a list, one of which that of `vnodes` lacks, or beside the tag, by their numbers.
-    let pair = [Needs("list"), Lacks("[1]"), Needs("list"), Lacks("[0]")];
-
-    for (name, answers) in [("Newtype", LEAF), ("Pair", pair), ("Named", POINT)] {
+    for (name, answers) in [("Newtype", LEAF), ("Pair", PAIR), ("Named", POINT)] {
         // Without its payload, a value under external tagging has no tag either: `assert_loads` tells of it.
         let external = |vnode: Option<Value>| vnode.map(|vnode| object([(name, Some(vnode))]));
         let adjacent = |vnode| Some(object([("kind", Some(text(name))), ("of", vnode)]));
@@ -555,15 +556,16 @@ fn the_payload_of_a_variant_is_told_as_the_type_of_what_it_holds() {
     }
 
     // A payload whose parts may all be missing is needed as a whole, an object or a list,
-    // unless none stands beside the tag. A variant that stores none asks nothing of what stands there.
+    // unless none stands beside the tag. A variant that stores none asks nothing of what stands there,
+    // but for a tuple one, which needs a list with no element.
     let any = [Reads; 4];
-    let list = [Needs("list"), Reads, Needs("list"), Reads];
+    let nothing = [Needs("list"), Ends, Needs("list"), Reads];
 
     for (name, answers) in [
         ("Unit", any),
         ("Unstored", any),
-        ("Nothing", list),
-        ("Pair", list),
+        ("Nothing", nothing),
+        ("Pair", OPTIONAL_LIST),
         ("Bare", OPTIONAL),
         ("Named", OPTIONAL),
         ("Newtype", OPTIONAL),

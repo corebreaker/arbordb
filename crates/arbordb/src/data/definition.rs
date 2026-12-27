@@ -86,7 +86,7 @@ pub trait AData: Sized {
     /// Whether [`load`](Self::load) may give a value where nothing stands at the path that it was given:
     /// a field or an element of such a type may be missing from the value that holds it.
     /// A type whose parts may all be missing looks at its own vnode first,
-    /// since none of its parts would tell what stands there ([`container_or_nothing`](super::container_or_nothing)).
+    /// since none of its parts would tell what stands there ([`object_or_nothing`](super::object_or_nothing)).
     /// It is `false` for a type that needs its vnode: a scalar, a list, a map, and a tagged enum;
     /// and `true` for an `Option`, which is `None` where nothing stands.
     /// A derived struct has it `true` where it is for each of its fields, but for those that need no vnode,

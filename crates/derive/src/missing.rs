@@ -3,7 +3,8 @@
 //!
 //! A part that must be there has the `load` fail where a vnode of another kind stands in place of the container
 //! that should hold it. Where none must, nothing would tell of that vnode, and the value would load by default:
-//! the `load` then looks at its vnode first (`arbordb::data::container_or_nothing`).
+//! the `load` then looks at its vnode first (`arbordb::data::object_or_nothing`), as that of a list always does,
+//! for its length (`positions`).
 //!
 //! Where nothing stands, a type may lead back to itself, one step further down each time, and never end:
 //! nothing is read there that would stop it. It does so through a type that holds it behind a pointer,
@@ -114,13 +115,13 @@ fn told_by_its_type(attrs: &FieldAttrs) -> bool {
     attrs.loads_from_node() && attrs.field_default().is_none() && attrs.load_fn().is_none()
 }
 
-/// The statement that has a `load` fail where a vnode of another kind than `kind`, a variant of `NodeKind`,
-/// stands at `at`, a `&VPath`, in place of the container of the parts that it then loads.
+/// The statement that has a `load` fail where a vnode of another kind stands at `at`, a `&VPath`,
+/// in place of the object of the fields that it then loads.
 /// It looks only where `may_all_be_missing`, an expression of type `bool`, tells that none of them would tell.
-pub(crate) fn container_checked(may_all_be_missing: &TokenStream, kind: &TokenStream, at: &TokenStream) -> TokenStream {
+pub(crate) fn object_checked(may_all_be_missing: &TokenStream, at: &TokenStream) -> TokenStream {
     quote! {
         if #may_all_be_missing {
-            ::arbordb::data::container_or_nothing(__reader, #at, ::arbordb::NodeKind::#kind)?;
+            ::arbordb::data::object_or_nothing(__reader, #at)?;
         }
     }
 }

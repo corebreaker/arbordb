@@ -12,6 +12,7 @@ use crate::{
     field_code::{load_value, store_unless, store_value},
     field_type::FieldType,
     missing::Part,
+    positions::load_at,
     refusal,
 };
 
@@ -96,6 +97,12 @@ impl<'a> Element<'a> {
         };
 
         let path = repr.element_path(newtype, position);
+
+        // The length of a list tells whether it holds the element.
+        if repr.stores_list(newtype) {
+            return load_at(&self.ty, &self.attrs, position, &path);
+        }
+
         let load = load_value(&self.ty, self.attrs.load_fn(), &path);
 
         if self.attrs.field_default().is_none() {

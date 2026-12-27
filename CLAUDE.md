@@ -648,8 +648,9 @@ Deferred to the end: the benchmark-comparison tool.
   Its parts are the fields of a struct or of a struct variant, or the elements of a tuple one.
   None of them would tell of a leaf or of a list in place of what holds them, below which each is merely missing:
   the type would load by default there, and an untagged enum that tries it first would lose its other values.
-  So its `load`, and that of a tagged variant, looks at its vnode first (`data::container_or_nothing`).
+  So its `load`, and that of a tagged variant, looks at its vnode first (`data::object_or_nothing`).
   A type with one part that must be there does not: that part fails already, and the look would cost for nothing.
+  One that is stored as a list looks at it in any case, for its length (see the next invariant).
   A part may be missing by its attributes: one with a `default`, one never loaded,
   and one that a function of the user's own loads;
   or by its type (`AData::MAY_BE_MISSING`, hidden, with a twin for a type stored as another one, as `STORED` has):
@@ -663,6 +664,13 @@ Deferred to the end: the benchmark-comparison tool.
   - a newtype variant of an untagged enum whose element is stored but never loaded (`skip_load`): it takes any vnode;
   - a list too short for a tuple variant, where the elements that it lacks may be missing;
   - an accessor of an option or of a map, which finds nothing below a leaf.
+- **A type that tells how many elements its list holds loads from no longer one.**
+  Nothing names an element: one past its own would be lost with no error,
+  and an untagged enum would take the list of a longer variant for that of a shorter one.
+  So a tuple, an array and a tuple variant look at the length first (`data/elements.rs`),
+  and a `store` clears a longer list (`list_for`).
+  A tuple and an array refuse a shorter one too; a tuple variant loads each element that it lacks by its default.
+  Left alone: a tuple variant under internal tagging, whose elements stand beside the tag, each at its number.
 - **A `load` never comes back to its own type at the vnode it was given.**
   It goes down into the value, and ends with it, but where nothing stands (see the next one),
   and for what the derive loads at the vnode of the type itself:

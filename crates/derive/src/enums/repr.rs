@@ -227,6 +227,13 @@ impl EnumRepr {
         quote! { &#path }
     }
 
+    /// Whether the payload of a tuple variant is the list of its elements:
+    /// not that of a `newtype` one, which is its single element,
+    /// nor any under internal tagging, which stores the elements in the object of the tag.
+    pub(super) fn stores_list(&self, newtype: bool) -> bool {
+        !newtype && !self.is_internal()
+    }
+
     /// The path of the element of a tuple variant that is stored at `position`,
     /// in the payload that the generated code binds to `__payload`, an expression of type `&VPath`:
     /// the key named after the position, beside the tag (internal),

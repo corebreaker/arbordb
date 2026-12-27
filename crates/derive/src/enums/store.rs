@@ -112,15 +112,11 @@ fn tuple_store_arm(id: &Ident, tag: &str, elements: &[Element], repr: &EnumRepr)
     let patterns = elements.iter().map(Element::pattern);
     let stores = elements.iter().map(|element| element.store(repr, newtype));
 
-    // A list holds the elements, but for a newtype variant, whose element is the payload,
-    // and under internal tagging, which stores them in the object of the tag.
-    let list = if newtype || repr.is_internal() {
-        quote! {}
-    } else {
+    let list = repr.stores_list(newtype).then(|| {
         quote! {
             ::arbordb::access::Writer::ensure_container(__writer, __payload, true)?;
         }
-    };
+    });
 
     quote! {
         Self::#id(#(#patterns),*) => {

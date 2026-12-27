@@ -8,7 +8,7 @@ use crate::{
     flatten::{flattened_types, names_checked},
     generics::Generics,
     loading,
-    missing::{self, container_checked, may_all_be_missing, may_not_end},
+    missing::{self, may_all_be_missing, may_not_end, object_checked},
     place::on_type,
     stored,
 };
@@ -129,11 +129,7 @@ pub(crate) fn a_data_impl(
             }
         }
     });
-    let container = container_checked(
-        &quote! { <Self as ::arbordb::data::AData>::MAY_BE_MISSING },
-        &quote! { Object },
-        &object,
-    );
+    let container = object_checked(&quote! { <Self as ::arbordb::data::AData>::MAY_BE_MISSING }, &object);
 
     quote! {
         #[automatically_derived]

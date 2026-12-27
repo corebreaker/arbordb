@@ -273,6 +273,8 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   An `untagged` enum tries its variants as they are declared, and the first that loads wins, as with Serde.
   A struct ignores the fields that it does not know, so one whose fields may all be missing takes any object:
   declare its variant after those of the other structs, and after that of a map.
+  A tuple variant whose last elements may be missing takes a list that lacks them:
+  declare it after the variants that store fewer.
   An enum with no variant takes any of them, as Serde's does: it has no value to store, and no value loads as one.
 - **Generics:** supported, with an optional `bound = "..."`.
   A lifetime parameter is one of them: a type may borrow what it stores, and own what it loads,
@@ -338,7 +340,9 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   and takes `skip_store_if` only as the last element that the variant stores, whose omission shifts no other.
   The element of a newtype variant, which is the payload itself, takes no `skip_store_if`,
   nor a `default` under external tagging, unless it is never loaded: a value that holds the tag holds the element.
-  An untagged struct variant is tried on an object alone, and an untagged tuple variant on a list alone.
+  Nothing names the elements of a list, so a tuple variant loads from none that is longer than its own,
+  whose last elements it would lose, but under internal tagging, which stores each beside the tag, at its number.
+  An untagged struct variant is tried on an object alone, and an untagged tuple variant on such a list alone.
 - **Distinct names:** two fields stored at one name fail to compile, whatever their kinds:
   two fields of a struct or of a struct variant, a field and a field of a struct flattened beside it, at any depth,
   or two flattened structs that hold one name (a generic type is checked once its type parameters are known,
@@ -960,7 +964,7 @@ and its error tells what stands there:
 
 All but `TypeMismatch` and `Conversion` name the path at which the value parts from the type, as in
 `unexpected vnode at 'pages[1]/size': expected object, found list`.
-A type that tells how many elements its list holds, a tuple or an array, fails so on a longer one,
+A type that tells how many elements its list holds, a tuple, an array or a tuple variant, fails so on a longer one,
 at the first element past its own: `unexpected vnode at 'range[2]': expected the end of the list, found leaf`.
 
 A field added to a type is missing from the values stored before. It loads all the same if it is an `Option`,

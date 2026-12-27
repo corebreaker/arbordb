@@ -1,7 +1,7 @@
 //! What the `load` of a type asks first, where the vnode that it should load from may be missing, or of another kind,
-//! and none of its parts would tell: [`container_or_nothing`] and [`within_reach`].
+//! and none of its parts would tell: [`object_or_nothing`] and [`within_reach`].
 //!
-//! A type loads its parts, the fields of a struct or the elements of a variant, each from its place,
+//! A type loads its parts, the fields of a struct or of a struct variant, each from its place,
 //! and none of these reads tells the kind of the vnode that should hold them all:
 //! below a leaf, a part is as missing as it is from an object that lacks it.
 //! One part that must be there is enough to have the `load` fail, by an error that tells what stands in its way.
@@ -13,6 +13,7 @@
 //! So the derive has such a type look at its own vnode first.
 //! [`AData::MAY_BE_MISSING`](super::AData::MAY_BE_MISSING) tells which of its parts may be missing:
 //! a type with a part that must be there does not look, and pays nothing.
+//! One that is stored as a list looks at it in any case, for its length ([`elements_at`](super::elements_at)).
 //! Where nothing stands, such a type loads all the same, with the default of each of its parts:
 //! an application may add a field of such a type to another one, and read the values that it stored before.
 //!
@@ -31,17 +32,16 @@ use crate::{
 
 use std::any::type_name;
 
-/// Fails where a vnode of another kind than `needed`, that of a container, stands at `at`:
-/// it passes on such a container, and where nothing stands.
+/// Fails where a vnode that is no object stands at `at`: it passes on an object, and where nothing stands.
 ///
 /// Public only so that the code the derive generates can call it from the user's crate;
 /// it is **not** part of the stable API.
 #[doc(hidden)]
 #[inline]
-pub fn container_or_nothing<R: Reader>(reader: &R, at: &VPath, needed: NodeKind) -> AdbResult<()> {
+pub fn object_or_nothing<R: Reader>(reader: &R, at: &VPath) -> AdbResult<()> {
     match reader.kind_at(at)? {
-        Some(found) if found != needed => Err(unexpected(reader, at, needed.as_str())),
-        _ => Ok(()),
+        Some(NodeKind::Object) | None => Ok(()),
+        Some(_) => Err(unexpected(reader, at, NodeKind::Object.as_str())),
     }
 }
 
@@ -94,19 +94,19 @@ mod tests {
     }
 
     #[test]
-    fn a_container_of_the_kind_passes_and_so_does_nothing_but_no_vnode_of_another_kind() {
-        // A path, then what stands there, where it is not a container of the kind needed: an object, then a list.
+    fn an_object_passes_and_so_does_nothing_but_no_vnode_of_another_kind() {
+        // A path, then what stands there, where it is not an object.
         let cases = [
-            ("", [None, Some("object")]),
-            ("xs", [Some("list"), None]),
-            ("xs[0]", [None, Some("object")]),
-            ("n", [Some("leaf"), Some("leaf")]),
-            ("none", [Some("leaf"), Some("leaf")]),
-            ("missing", [None, None]),
-            ("missing/further[1]", [None, None]),
-            ("xs[1]", [None, None]),
+            ("", None),
+            ("xs", Some("list")),
+            ("xs[0]", None),
+            ("n", Some("leaf")),
+            ("none", Some("leaf")),
+            ("missing", None),
+            ("missing/further[1]", None),
+            ("xs[1]", None),
             // Nothing stands below a leaf: the type that holds this one tells of the leaf.
-            ("n/x", [None, None]),
+            ("n/x", None),
         ];
 
         let built = sample();
@@ -119,19 +119,11 @@ mod tests {
 
         for (path, found) in cases {
             let at = VPath::parse(path).unwrap();
+            let refusal = found.map(|found| format!("unexpected vnode at '{path}': expected object, found {found}"));
+            let told = |answer: AdbResult<()>| answer.err().map(|error| error.to_string());
 
-            for (needed, found) in [NodeKind::Object, NodeKind::List].into_iter().zip(found) {
-                let refusal = found.map(|found| {
-                    format!(
-                        "unexpected vnode at '{path}': expected {}, found {found}",
-                        needed.as_str()
-                    )
-                });
-                let told = |answer: AdbResult<()>| answer.err().map(|error| error.to_string());
-
-                assert_eq!(told(container_or_nothing(&stored, &at, needed)), refusal);
-                assert_eq!(told(container_or_nothing(&built, &at, needed)), refusal);
-            }
+            assert_eq!(told(object_or_nothing(&stored, &at)), refusal);
+            assert_eq!(told(object_or_nothing(&built, &at)), refusal);
         }
     }
 
