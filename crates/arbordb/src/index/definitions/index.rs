@@ -180,11 +180,16 @@ impl IndexDef {
     /// (values supplied by the caller).
     pub(crate) fn encode_columns(&self, values: &[Scalar]) -> Vec<u8> {
         let mut cols = Vec::new();
-        for (value, column) in values.iter().zip(&self.columns) {
-            ordered::encode_scalar(&mut cols, value, column.direction() == Direction::Desc);
-        }
+        self.append_columns(&mut cols, values);
 
         cols
+    }
+
+    /// Appends to `key` the bytes that [`encode_columns`](Self::encode_columns) makes of `values`.
+    pub(crate) fn append_columns(&self, key: &mut Vec<u8>, values: &[Scalar]) {
+        for (value, column) in values.iter().zip(&self.columns) {
+            ordered::encode_scalar(key, value, column.direction() == Direction::Desc);
+        }
     }
 
     /// The index name (unique per table).

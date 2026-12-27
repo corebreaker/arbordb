@@ -44,7 +44,8 @@ rather than shredding every scalar into its own keyed node.
   (rename, skip, default, custom (de)serialization, `from`/`into`/`try_from`, enum representations, generics, flatten).
 - **Secondary indexes.** Named, composite, per-column ASC/DESC, optionally unique, over fields at any depth,
   scoped to a path pattern (`users/*`).
-  The key encoding is order-preserving, so prefix queries are correct; a query loads the values that it finds,
+  The key encoding is order-preserving: a query matches a prefix of the columns, then a range of the next one,
+  up to a limit, and reads no other value. It loads those that it finds,
   or tells their paths, their columns or their number alone; write-time maintenance keeps the indexes in sync,
   and a check tells one that is not, for a repair to bring it back.
 - **Rooted views.** A view that makes every path relative to a fixed root, and scopes index queries to that subtree.
@@ -528,6 +529,68 @@ a database records that it requires the `index-column-aliases` feature once it r
 An index that 1.0.0 registered over a field with an alias reads the field at its name alone:
 declared again, it is another schema, which `create_indexes` refuses (`AdbError::SchemaMismatch`)
 and `ensure_indexes` keeps as it is. Delete it and create it again, so that it reads the alias.
+
+### Ranges and limits
+
+A `query` matches the first columns of an index by their values (`prefixed`), and the next one by a range (`range`).
+Of the values that it finds, it takes as many as you ask for (`limit`):
+the first ones, or the last ones where it is `reversed`.
+
+```rust
+use arbordb::{data::Scalar, AData, ArborDb};
+
+#[derive(AData)]
+#[arbor(index(name = "by_author", columns(author, year)))]
+struct Book {
+    author: String,
+    year:   i64,
+    title:  String,
+}
+
+fn main() -> arbordb::AdbResult<()> {
+    let db = ArborDb::create_in_memory()?;
+    let library = db.open_table("library")?;
+    library.create_indexes::<Book>("books/*")?;
+
+    // …
+
+    let r = library.read()?;
+    let verne = [Scalar::Str(String::from("Verne"))];
+    let by_verne = || r.query("by_author").prefixed(&verne);
+
+    // His books of the 1870s, in the order of their years.
+    for book in by_verne().range(Scalar::I64(1870)..Scalar::I64(1880)).run::<Book>()? {
+        println!("{}: {}", book.year, book.title);
+    }
+
+    // His three latest ones.
+    for book in by_verne().reversed().limit(3).run::<Book>()? {
+        println!("{}: {}", book.year, book.title);
+    }
+
+    // Whether he wrote one before 1860: the query ends at the first that it finds.
+    let wrote_early = by_verne().range(..Scalar::I64(1860)).limit(1).count()? > 0;
+    println!("before 1860: {wrote_early}");
+
+    Ok(())
+}
+```
+
+`range` takes any range of Rust between two `Scalar`s, or a pair of `Bound`s,
+and compares values, whatever the direction of the column.
+Give its bounds the type of the field, such as `Scalar::I64` for an `i64`:
+it finds the scalars of that type alone, even on a side that it leaves open.
+So it leaves out a value whose column reads as `Null`, for want of the field or for a `None`,
+unless it begins or ends at `Null`, which is below the scalars of every type:
+`(Bound::Excluded(Scalar::Null), Bound::Unbounded)` finds every value but those.
+A range between two types fails (`AdbError::TypeMismatch`),
+as does one that finds no column left to bound (`AdbError::IndexArity`).
+
+What a query costs depends on how many values it finds, never on how many the index covers,
+nor on how large the others are. It still goes over the entries of those that it leaves out on its way,
+such as the values out of its scope (`under`).
+An index that ArborDb 1.0.0 created is an exception, until it is repaired: a query that needs the paths of its values
+looks for those of its whole range first, whatever its limit (see [below](#queries-that-load-no-value)).
 
 ### Queries that load no value
 

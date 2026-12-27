@@ -608,6 +608,59 @@ fn an_index_query_records_an_access_of_each_value_it_returns() {
 }
 
 #[test]
+fn an_index_query_records_no_access_of_a_value_out_of_its_range_nor_past_its_limit() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let t = db.open_table("t").unwrap();
+    let names = ["ann", "bob", "cid", "dan"];
+    let times = || {
+        let r = t.read().unwrap();
+
+        names.map(|name| r.times(format!("users/{name}")).unwrap().unwrap())
+    };
+
+    index_by_age(&t, "users/*");
+    {
+        let w = t.write().unwrap();
+        for (name, age) in std::iter::zip(names, [10, 20, 30, 40]) {
+            w.store(format!("users/{name}"), &user(age)).unwrap();
+        }
+        w.commit().unwrap();
+    }
+
+    // The two ways to run a query that read the values that it finds.
+    type Way = fn(IndexQuery<'_>) -> Vec<User>;
+    let ways: [(&str, Way); 2] = [
+        ("run", |query| query.run().unwrap()),
+        ("run_entries", |query| users_of(query.run_entries().unwrap())),
+    ];
+
+    for (way, run) in ways {
+        for in_a_write in [false, true] {
+            let before = times();
+            sleep(Duration::from_millis(5));
+
+            // From 20 on, two of the three users, the last ones.
+            let asked = |query: IndexQuery<'_>| run(query.range(Scalar::I64(20)..).reversed().limit(2));
+            let found = if in_a_write {
+                let w = t.write().unwrap();
+                let found = asked(w.query("by_age"));
+                w.commit().unwrap();
+
+                found
+            } else {
+                asked(t.read().unwrap().query("by_age"))
+            };
+            assert_eq!(found, [user(40), user(30)], "{way}");
+
+            db.flush_access_times().unwrap();
+            let after = times();
+            let accessed = [0, 1, 2, 3].map(|at| after[at].accessed() > before[at].accessed());
+            assert_eq!(accessed, [false, false, true, true], "{way}");
+        }
+    }
+}
+
+#[test]
 fn an_index_query_records_no_access_of_an_entity_out_of_its_scope_nor_of_a_directory() {
     let db = ArborDb::create_in_memory().unwrap();
     let t = db.open_table("t").unwrap();

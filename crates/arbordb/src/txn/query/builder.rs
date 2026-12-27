@@ -8,8 +8,11 @@ use super::{
 use crate::{
     data::{AData, Scalar},
     error::AdbResult,
+    index::ScalarRange,
     path::APath,
 };
+
+use std::ops::{Bound, RangeBounds};
 
 /// The transaction an [`IndexQuery`] runs against.
 #[derive(Clone, Copy)]
@@ -20,8 +23,9 @@ pub(crate) enum QueryTxn<'t> {
     Write(&'t WriteTxn),
 }
 
-/// A pending index query: an exact or prefix match against an index, optionally
-/// reversed or subtree-scoped. Build it up, then run it in one of these ways, which find the same entities:
+/// A pending index query: an exact or prefix match against an index, or a range of its next column,
+/// optionally reversed, limited in number, or subtree-scoped.
+/// Build it up, then run it in one of these ways, which find the same entities:
 ///
 /// - [`run`](Self::run) recomposes each of them as a typed value;
 /// - [`run_paths`](Self::run_paths) returns their paths;
@@ -37,8 +41,12 @@ pub struct IndexQuery<'t> {
     pub(super) index:   String,
     /// The leading column values to match (empty matches every entity).
     pub(super) prefix:  Vec<Scalar>,
+    /// The bounds of the column that follows those of the prefix, open on both sides where the query bounds none.
+    pub(super) range:   ScalarRange,
     /// Whether to return hits in reverse index order.
     pub(super) reverse: bool,
+    /// How many entities to find at most.
+    pub(super) limit:   usize,
     /// The root of the view that the query was started from, or that of the table:
     /// its scope is relative to it, as are the paths that it returns.
     pub(super) view:    APath,
@@ -54,7 +62,9 @@ impl<'t> IndexQuery<'t> {
             txn,
             index: index.to_string(),
             prefix: Vec::new(),
+            range: (Bound::Unbounded, Bound::Unbounded),
             reverse: false,
+            limit: usize::MAX,
             view,
             scope: APath::root(),
         }
@@ -70,10 +80,57 @@ impl<'t> IndexQuery<'t> {
         }
     }
 
+    /// Matches entities whose next column, the first one past those that [`prefixed`](Self::prefixed) matches,
+    /// holds a scalar within `bounds`, in place of the range that an earlier call gave:
+    /// `Scalar::I64(18)..Scalar::I64(30)`, or a pair of [`Bound`]s. `..`, the default, bounds nothing.
+    ///
+    /// It compares values, whatever the direction of the column, which orders the results alone.
+    /// A range whose lower bound is above the upper one finds nothing.
+    ///
+    /// Its bounds have the type that the column stores, such as `Scalar::I64` for a field of type `i64`.
+    /// It finds the scalars of that type, and no other, even on a side that it leaves open:
+    /// `..Scalar::I64(18)` leaves out an entity whose column is missing, which reads as `Null`,
+    /// and one whose column holds a `Scalar::I32`.
+    ///
+    /// `Null` is below the scalars of every type, and a range that begins there goes through each type
+    /// up to its other bound: `(Bound::Excluded(Scalar::Null), Bound::Unbounded)` finds every entity
+    /// whose column does not read as `Null`.
+    ///
+    /// Floating-point numbers have their total order ([`f64::total_cmp`]): `-0.0` is below `0.0`,
+    /// and a NaN stands past the infinity of its sign, where a side left open finds it too.
+    ///
+    /// The run fails with [`IndexArity`](crate::AdbError::IndexArity) where the prefix leaves no column to bound,
+    /// and with [`TypeMismatch`](crate::AdbError::TypeMismatch) where the two bounds differ in type,
+    /// unless one of them is `Null`.
+    pub fn range(self, bounds: impl RangeBounds<Scalar>) -> Self {
+        Self {
+            range: (bounds.start_bound().cloned(), bounds.end_bound().cloned()),
+            ..self
+        }
+    }
+
     /// Returns results in reverse index order instead of forward.
     pub fn reversed(self) -> Self {
         Self {
             reverse: true,
+            ..self
+        }
+    }
+
+    /// Finds at most `n` entities, the first ones in the order of the results,
+    /// in place of the limit that an earlier call gave.
+    /// Once [`reversed`](Self::reversed), they are the last ones of the index:
+    /// the `n` most recent ones, where its first column is a date.
+    ///
+    /// It counts the entities that the query finds, and none that it leaves out: one out of its scope,
+    /// a directory that the pattern of the index matches, or, under `permissions`,
+    /// a file that its principal may not read, or may not reach by its path.
+    /// The query ends with the last of them, and reads neither an entry of the index nor a value past it,
+    /// but in an index that ArborDb 1.0 created (see the [module docs](crate::index#ranges-and-limits)).
+    /// So does [`count`](Self::count), which tells with a limit of 1 whether there is any entity to find.
+    pub fn limit(self, n: usize) -> Self {
+        Self {
+            limit: n,
             ..self
         }
     }

@@ -2,7 +2,8 @@
 //! and [`run_paths`](IndexQuery::run_paths), [`run_entries`](IndexQuery::run_entries) and
 //! [`count`](IndexQuery::count), which load none.
 //!
-//! They find the same entities, in the same order: those that hold a value, at or under the scope of the query.
+//! They find the same entities, in the same order: those that hold a value, at or under the scope of the query,
+//! whose columns it matches, by their first ones and by the range of the next one, up to its limit.
 //! The last three answer from the rows of the index, which hold the names that lead to its entities.
 //! Those of an index that ArborDb 1.0 created hold none, until a repair gives them some:
 //! a query then finds them down the directories. Each test runs over both.
@@ -26,10 +27,21 @@ use arbordb::{
     Value,
 };
 
-use redb::{Database, ReadableTable, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use tempfile::TempDir;
 
-use std::{assert_matches, cmp::Ordering, collections::BTreeMap, iter::zip, path::Path};
+use std::{
+    assert_matches,
+    cmp::Ordering,
+    collections::BTreeMap,
+    iter::zip,
+    mem::discriminant,
+    ops::{
+        Bound::{self, Excluded, Included, Unbounded},
+        RangeBounds,
+    },
+    path::Path,
+};
 
 /// A value: its integer fields, by their names.
 type Fields = BTreeMap<String, i64>;
@@ -163,14 +175,29 @@ fn columns(def: &IndexDef, value: &Fields) -> Vec<Scalar> {
     def.columns().iter().map(read).collect()
 }
 
-/// Whether the entry of `a`, by the columns of `def`, may stand before that of `b`.
-fn in_order(def: &IndexDef, a: &[Scalar], b: &[Scalar]) -> bool {
-    // A `Null` stands before any number, unless the order is reversed.
-    let number = |scalar: &Scalar| match scalar {
+/// The number that a column holds: a `Null` stands before any one, as `None` does.
+fn number(column: &Scalar) -> Option<i64> {
+    match column {
         Scalar::I64(n) => Some(*n),
         _ => None,
-    };
+    }
+}
 
+/// The bounds that a query gives the column that follows its prefix: the lower one, then the upper one.
+type Bounds = (Bound<Scalar>, Bound<Scalar>);
+
+/// Whether a query that gives `bounds` to `column` finds what holds it.
+fn stands_within(column: &Scalar, (lower, upper): &Bounds) -> bool {
+    let bounds = (lower.as_ref().map(number), upper.as_ref().map(number));
+
+    // An open side goes down to the numbers alone, below one of them.
+    let is_a_number_needed = matches!(bounds, (Unbounded, Included(Some(_)) | Excluded(Some(_))));
+
+    bounds.contains(&number(column)) && (number(column).is_some() || !is_a_number_needed)
+}
+
+/// Whether the entry of `a`, by the columns of `def`, may stand before that of `b`.
+fn in_order(def: &IndexDef, a: &[Scalar], b: &[Scalar]) -> bool {
     let order = zip(def.columns(), zip(a, b))
         .map(|(column, (a, b))| match column.direction() {
             Direction::Asc => number(a).cmp(&number(b)),
@@ -181,14 +208,34 @@ fn in_order(def: &IndexDef, a: &[Scalar], b: &[Scalar]) -> bool {
     order.unwrap_or(Ordering::Equal).is_le()
 }
 
-/// Runs in each way the query of `view` on the index of `def` for the entities at or under `scope`,
-/// whose first columns are those of `prefix`, and asserts that it finds what the directories lead to.
-/// Returns how many it finds.
+/// What a query asks for.
+struct Asked {
+    /// The first columns of its entities.
+    prefix: Vec<Scalar>,
+    /// The bounds of the next one.
+    bounds: Bounds,
+    /// How many of them it finds at most, where it has a limit.
+    limit:  usize,
+}
+
+/// Runs in each way the query of `view` on the index of `def` for the entities at or under `scope`, and for what
+/// `asked` tells, and asserts that it finds what the directories lead to: all of it, then as many as its limit alone.
+/// Returns how many it finds without a limit.
 #[track_caller]
-fn assert_found(view: &impl View, def: &IndexDef, scope: &APath, prefix: &[Scalar]) -> usize {
-    let query = || view.query(def.name()).prefixed(prefix).under(scope.clone());
+fn assert_found(view: &impl View, def: &IndexDef, scope: &APath, asked: &Asked) -> usize {
+    let Asked {
+        prefix,
+        bounds,
+        limit,
+    } = asked;
+    let query = || {
+        view.query(def.name())
+            .prefixed(prefix)
+            .range(bounds.clone())
+            .under(scope.clone())
+    };
     let what = format!(
-        "'{}' in '{}', under '{scope}', from {prefix:?}",
+        "'{}' in '{}', under '{scope}', from {prefix:?}, then {bounds:?}, {limit} at most",
         def.name(),
         view.root()
     );
@@ -199,40 +246,61 @@ fn assert_found(view: &impl View, def: &IndexDef, scope: &APath, prefix: &[Scala
         .filter(|(path, _)| selects(def.pattern(), &view.root().join(path)))
         .filter(|(path, _)| path.names().starts_with(scope.names()))
         .map(|(path, value)| (path, columns(def, &value)))
-        .filter(|(_, columns)| columns.starts_with(prefix));
-
+        .filter(|(_, columns)| columns.starts_with(prefix))
+        .filter(|(_, columns)| {
+            columns
+                .get(prefix.len())
+                .is_none_or(|column| stands_within(column, bounds))
+        });
     let by_path = |entries: &mut Vec<(APath, Vec<Scalar>)>| entries.sort_by_key(|(path, _)| path.to_string());
     let mut expected = expected.collect::<Vec<_>>();
     by_path(&mut expected);
 
-    let entries = query().run_entries().unwrap();
+    let mut entries = query().run_entries().unwrap();
     assert!(entries.is_sorted_by(|(_, a), (_, b)| in_order(def, a, b)), "{what}");
 
     let mut found = entries.clone();
     by_path(&mut found);
     assert_eq!(found, expected, "{what}");
 
-    // Each other way finds the same ones, in the same order.
+    // Each way finds these, in the same order,
+    assert_each_way(&query, view, &entries, &what);
+    assert_each_way(
+        &|| query().limit(*limit),
+        view,
+        &entries[..entries.len().min(*limit)],
+        &what,
+    );
+
+    // and from the last one to the first.
+    let backward = || query().reversed();
+    entries.reverse();
+    assert_each_way(&backward, view, &entries, &what);
+    assert_each_way(
+        &|| backward().limit(*limit),
+        view,
+        &entries[..entries.len().min(*limit)],
+        &what,
+    );
+
+    entries.len()
+}
+
+/// Asserts that each way to run `query`, through `view`, finds `entries`, and no other, in the same order.
+#[track_caller]
+fn assert_each_way<'v>(
+    query: &impl Fn() -> IndexQuery<'v>,
+    view: &impl View,
+    entries: &[(APath, Vec<Scalar>)],
+    what: &str,
+) {
     let paths = entries.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>();
     let values = paths.iter().map(|path| view.load(path)).collect::<Vec<_>>();
+
+    assert_eq!(query().run_entries().unwrap(), entries, "{what}");
     assert_eq!(query().run_paths().unwrap(), paths, "{what}");
     assert_eq!(query().run::<Fields>().unwrap(), values, "{what}");
     assert_eq!(query().count().unwrap(), entries.len(), "{what}");
-
-    // So does each of them from the last one to the first.
-    let backward = || query().reversed();
-    assert!(
-        backward().run_entries().unwrap().iter().eq(entries.iter().rev()),
-        "{what}"
-    );
-    assert!(backward().run_paths().unwrap().iter().eq(paths.iter().rev()), "{what}");
-    assert!(
-        backward().run::<Fields>().unwrap().iter().eq(values.iter().rev()),
-        "{what}"
-    );
-    assert_eq!(backward().count().unwrap(), entries.len(), "{what}");
-
-    entries.len()
 }
 
 /// A generator of numbers, a splitmix64: it draws the same ones each time.
@@ -298,18 +366,44 @@ impl Draw {
         value
     }
 
-    /// The first columns of an entry of `def`, up to as many as it has, or none:
-    /// those of one of `values`, or of none of them.
-    fn prefix(&mut self, def: &IndexDef, values: &[(APath, Fields)]) -> Vec<Scalar> {
+    /// The columns of an entry of `def`: those of one of `values`, or of none of them.
+    fn columns(&mut self, def: &IndexDef, values: &[(APath, Fields)]) -> Vec<Scalar> {
         let value = match self.below(values.len() + 1) {
             0 => self.fields(),
             n => values[n - 1].1.clone(),
         };
 
-        let mut prefix = columns(def, &value);
+        columns(def, &value)
+    }
+
+    /// The first columns of an entry of `def`, up to as many as it has, or none,
+    /// then the bounds of the next one, where there is one: half of the time, they leave it open.
+    fn asked(&mut self, def: &IndexDef, values: &[(APath, Fields)]) -> Asked {
+        let mut prefix = self.columns(def, values);
         prefix.truncate(self.below(prefix.len() + 1));
 
-        prefix
+        let mut bounds = (Unbounded, Unbounded);
+        if prefix.len() < def.columns().len() && self.below(2) == 0 {
+            let mut scalars = [(); 2].map(|()| self.columns(def, values)[prefix.len()].clone());
+
+            // The lower one may stand above the upper one, but not too often: nothing stands between them.
+            if self.below(4) > 0 {
+                scalars.sort_by_key(number);
+            }
+
+            let bound = |scalar| match self.below(3) {
+                0 => Unbounded,
+                1 => Included(scalar),
+                _ => Excluded(scalar),
+            };
+            bounds = scalars.map(bound).into();
+        }
+
+        Asked {
+            prefix,
+            bounds,
+            limit: self.below(4),
+        }
     }
 }
 
@@ -356,6 +450,7 @@ fn every_way_to_run_a_query_finds_what_the_directories_lead_to() {
         let (_dir, table) = indexed(&defs, older);
         let mut draw = Draw(12);
         let mut found = [0; 7];
+        let (mut in_a_range, mut past_a_limit) = (0, 0);
 
         // Runs a few queries, drawn at random, in views of a transaction, drawn as well.
         macro_rules! queries {
@@ -376,14 +471,20 @@ fn every_way_to_run_a_query_finds_what_the_directories_lead_to() {
                         "x",
                     ]));
 
-                    let prefix = draw.prefix(&defs[at], &files(&view, APath::root()));
+                    let asked = draw.asked(&defs[at], &files(&view, APath::root()));
 
-                    found[at] += assert_found(&view, &defs[at], &scope, &prefix);
+                    let count = assert_found(&view, &defs[at], &scope, &asked);
+
+                    found[at] += count;
+                    past_a_limit += count.saturating_sub(asked.limit);
+                    if asked.bounds != (Unbounded, Unbounded) {
+                        in_a_range += count;
+                    }
                 }
             };
         }
 
-        for _ in 0..100 {
+        for _ in 0..150 {
             let w = table.write().unwrap().with_durability(Durability::None);
             for _ in 0..4 {
                 change(&w, &mut draw);
@@ -413,6 +514,9 @@ fn every_way_to_run_a_query_finds_what_the_directories_lead_to() {
 
         let r = table.read().unwrap();
         queries!(r, 100);
+
+        // The ranges found something, and the limits left something out.
+        assert!(in_a_range >= 30 && past_a_limit >= 30, "{in_a_range}, {past_a_limit}");
     }
 }
 
@@ -488,6 +592,311 @@ fn a_query_tells_where_each_value_stands_and_what_its_columns_hold() {
 
         let r = table.read().unwrap();
         assert_eq!(texts(r.query("by_age").run_paths().unwrap()), now);
+    }
+}
+
+/// The paths that `query` finds, once told by each way to run it that they are as many.
+#[track_caller]
+fn found<'v>(query: impl Fn() -> IndexQuery<'v>) -> Vec<String> {
+    let paths = query().run_paths().unwrap();
+    assert_eq!(query().run::<Fields>().unwrap().len(), paths.len());
+    assert_eq!(query().run_entries().unwrap().len(), paths.len());
+    assert_eq!(query().count().unwrap(), paths.len());
+
+    texts(paths)
+}
+
+#[test]
+fn a_range_bounds_the_values_of_the_column_that_follows_the_prefix() {
+    let n = Scalar::I64;
+
+    // The bounds given to the days of the team 1, then what stands there, from the first day to the last.
+    let cases: [(Bounds, &[&str]); 16] = [
+        ((Included(n(10)), Excluded(n(30))), &["a", "b"]),
+        ((Included(n(10)), Included(n(30))), &["a", "b", "c"]),
+        ((Excluded(n(10)), Included(n(30))), &["b", "c"]),
+        ((Excluded(n(10)), Excluded(n(30))), &["b"]),
+        ((Included(n(15)), Excluded(n(25))), &["b"]),
+        ((Included(n(20)), Included(n(20))), &["b"]),
+        ((Included(n(20)), Excluded(n(20))), &[]),
+        ((Excluded(n(30)), Unbounded), &[]),
+        // The lower bound is above the upper one.
+        ((Included(n(30)), Included(n(10))), &[]),
+        // A side left open goes as far as the days do: a value with none has a `Null`, below them all,
+        ((Included(n(20)), Unbounded), &["b", "c"]),
+        ((Unbounded, Excluded(n(20))), &["a"]),
+        // which a range finds where it begins or ends there, unless it bounds nothing.
+        ((Included(Scalar::Null), Excluded(n(20))), &["dayless", "a"]),
+        ((Excluded(Scalar::Null), Unbounded), &["a", "b", "c"]),
+        ((Unbounded, Included(Scalar::Null)), &["dayless"]),
+        ((Unbounded, Excluded(Scalar::Null)), &[]),
+        ((Unbounded, Unbounded), &["dayless", "a", "b", "c"]),
+    ];
+
+    for older in [false, true] {
+        let defs = [
+            index("up", "*", vec![asc("team"), asc("day")]),
+            index("down", "*", vec![asc("team"), desc("day")]),
+        ];
+        let (_dir, table) = indexed(&defs, older);
+        store(
+            &table,
+            &[
+                ("a", &[("team", 1), ("day", 10)]),
+                ("b", &[("team", 1), ("day", 20)]),
+                ("c", &[("team", 1), ("day", 30)]),
+                ("dayless", &[("team", 1)]),
+                ("d", &[("team", 2), ("day", 20)]),
+                ("e", &[("team", 3)]),
+            ],
+        );
+
+        let r = table.read().unwrap();
+        for (bounds, expected) in &cases {
+            let days = |index| r.query(index).prefixed(&[n(1)]).range(bounds.clone());
+
+            // The bounds compare the values, whatever the direction of the column, which orders the results alone.
+            assert_eq!(found(|| days("up")), *expected, "{bounds:?}");
+            assert_eq!(found(|| days("down").reversed()), *expected, "{bounds:?}");
+
+            let backward = expected.iter().copied().rev().collect::<Vec<_>>();
+            assert_eq!(found(|| days("up").reversed()), backward, "{bounds:?}");
+            assert_eq!(found(|| days("down")), backward, "{bounds:?}");
+        }
+
+        // The forms that Rust gives a range, on the first column.
+        let query = || r.query("up");
+        assert_eq!(found(|| query().range(n(2)..)), ["d", "e"]);
+        assert_eq!(found(|| query().range(..n(2))), ["dayless", "a", "b", "c"]);
+        assert_eq!(found(|| query().range(n(2)..=n(3))), ["d", "e"]);
+        assert_eq!(found(|| query().range(&n(2)..&n(3))), ["d"]);
+
+        // The last one stands alone, and bounds the column that follows the prefix, whichever is given first.
+        assert_eq!(found(|| query().range(n(3)..).range(n(2)..n(3))), ["d"]);
+        assert_eq!(found(|| query().range(n(3)..).range(..)).len(), 6);
+        assert_eq!(found(|| query().range(n(20)..).prefixed(&[n(1)])), ["b", "c"]);
+    }
+}
+
+#[test]
+fn a_range_keeps_to_the_scalars_of_one_type_unless_it_begins_at_a_null() {
+    let scalars = extremes();
+    let defs = [("up", asc("x")), ("down", desc("x"))].map(|(name, column)| index(name, "*", vec![column]));
+    let (_dir, table) = indexed(&defs, false);
+
+    let w = table.write().unwrap();
+    for (at, scalar) in scalars.iter().enumerate() {
+        let value = Value::Node(BTreeMap::from([(String::from("x"), Value::Leaf(scalar.clone()))]));
+        w.store_value(at.to_string(), &value).unwrap();
+    }
+    w.commit().unwrap();
+
+    // Asserts that a range finds the scalars at the positions `expected`, in a column of either direction.
+    let r = table.read().unwrap();
+    let assert_range = |bounds: (Bound<&Scalar>, Bound<&Scalar>), expected: &[usize]| {
+        let expected = expected.iter().map(usize::to_string).collect::<Vec<_>>();
+        let up = r.query("up").range(bounds).run_paths().unwrap();
+        let down = r.query("down").range(bounds).reversed().run_paths().unwrap();
+
+        assert_eq!(texts(up), expected, "{bounds:?}");
+        assert_eq!(texts(down), expected, "{bounds:?}");
+    };
+
+    let is_of_one_type = |a: usize, b: usize| discriminant(&scalars[a]) == discriminant(&scalars[b]);
+    for (low, lower) in scalars.iter().enumerate() {
+        // Beside a `Null`, the first of them, a side left open goes through every type above.
+        let above = (low..scalars.len()).filter(|&at| low == 0 || is_of_one_type(low, at));
+        let above = above.collect::<Vec<_>>();
+        assert_range((Included(lower), Unbounded), &above);
+        assert_range((Excluded(lower), Unbounded), &above[1..]);
+
+        let below = (0..=low).filter(|&at| is_of_one_type(low, at)).collect::<Vec<_>>();
+        assert_range((Unbounded, Included(lower)), &below);
+        assert_range((Unbounded, Excluded(lower)), &below[..below.len() - 1]);
+
+        for (high, upper) in scalars.iter().enumerate() {
+            if low == 0 || high == 0 || is_of_one_type(low, high) {
+                let past = if low < high { low + 1..high } else { 0..0 };
+                assert_range((Included(lower), Included(upper)), &(low..=high).collect::<Vec<_>>());
+                assert_range((Included(lower), Excluded(upper)), &(low..high).collect::<Vec<_>>());
+                assert_range(
+                    (Excluded(lower), Included(upper)),
+                    &(low + 1..=high).collect::<Vec<_>>(),
+                );
+                assert_range((Excluded(lower), Excluded(upper)), &past.collect::<Vec<_>>());
+
+                continue;
+            }
+
+            // Each value of the one type stands before those of the other: no range goes from one to the other.
+            for name in ["up", "down"] {
+                assert_matches!(
+                    r.query(name).range((Included(lower), Excluded(upper))).count(),
+                    Err(AdbError::TypeMismatch { expected, found }) if expected != found
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_limit_counts_the_entities_that_a_query_finds_and_no_other() {
+    let n = Scalar::I64;
+
+    for older in [false, true] {
+        let (_dir, table) = indexed(&[index("by_age", "*/*", vec![asc("age")])], older);
+
+        // The pattern selects two directories, which come before the values, since they have no age.
+        store(
+            &table,
+            &[
+                ("users/red/x", &[]),
+                ("users/blue/x", &[]),
+                ("users/ann", &[("age", 10)]),
+                ("staff/bob", &[("age", 20)]),
+                ("users/cid", &[("age", 30)]),
+                ("staff/dan", &[("age", 40)]),
+            ],
+        );
+
+        let r = table.read().unwrap();
+        let query = || r.query("by_age");
+        let all = ["users/ann", "staff/bob", "users/cid", "staff/dan"];
+        for limit in 0..6 {
+            assert_eq!(found(|| query().limit(limit)), all[..limit.min(4)]);
+
+            let last = all.iter().rev().copied().take(limit).collect::<Vec<_>>();
+            assert_eq!(found(|| query().reversed().limit(limit)), last);
+        }
+
+        // Those out of the scope of the query, or out of its range, do not count either.
+        assert_eq!(found(|| query().under(path("staff")).limit(1)), ["staff/bob"]);
+        assert_eq!(
+            found(|| query().under(path("users")).limit(2)),
+            ["users/ann", "users/cid"]
+        );
+        assert_eq!(
+            found(|| r.rooted("users").unwrap().query("by_age").reversed().limit(1)),
+            ["cid"]
+        );
+        assert_eq!(found(|| query().range(n(15)..).limit(2)), ["staff/bob", "users/cid"]);
+        assert_eq!(found(|| query().range(..n(40)).reversed().limit(1)), ["users/cid"]);
+
+        // The last one stands alone.
+        assert_eq!(found(|| query().limit(1).limit(3)), all[..3]);
+
+        // So it goes in a transaction, over the state that it leaves.
+        let w = table.write().unwrap();
+        w.rm("users/ann").unwrap();
+        w.store("staff/eve", &fields(&[("age", 25)])).unwrap();
+        assert_eq!(found(|| w.query("by_age").limit(2)), ["staff/bob", "staff/eve"]);
+    }
+}
+
+#[test]
+fn a_query_keeps_what_each_call_gives_it_whatever_their_order() {
+    let (_dir, table) = indexed(&[index("by_day", "*/*", vec![asc("team"), asc("day")])], false);
+    store(
+        &table,
+        &[
+            ("users/a", &[("team", 1), ("day", 10)]),
+            ("users/b", &[("team", 1), ("day", 20)]),
+            ("users/c", &[("team", 1), ("day", 30)]),
+            ("users/d", &[("team", 1), ("day", 40)]),
+            ("staff/e", &[("team", 1), ("day", 35)]),
+            ("users/f", &[("team", 0), ("day", 35)]),
+        ],
+    );
+
+    // Without any of them, the query finds something else.
+    type Call = fn(IndexQuery<'_>) -> IndexQuery<'_>;
+    let mut calls: [Call; 5] = [
+        |query| query.prefixed(&[Scalar::I64(1)]),
+        |query| query.range(..Scalar::I64(40)),
+        |query| query.reversed(),
+        |query| query.limit(2),
+        |query| query.under(path("users")),
+    ];
+
+    // Each of them comes before any other one, and after it, in one of these turns at least.
+    let r = table.read().unwrap();
+    for _ in 0..calls.len() {
+        let query = || calls.iter().fold(r.query("by_day"), |query, call| call(query));
+        assert_eq!(found(query), ["users/c", "users/b"]);
+
+        calls.rotate_left(1);
+    }
+
+    for without in 0..calls.len() {
+        let others = calls.iter().enumerate().filter(|(at, _)| *at != without);
+        let query = || others.clone().fold(r.query("by_day"), |query, (_, call)| call(query));
+        assert_ne!(found(query), ["users/c", "users/b"], "without the call {without}");
+    }
+}
+
+#[test]
+fn a_limit_counts_no_entity_that_is_gone_where_the_query_loads_what_it_finds() {
+    const INDEX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("$index");
+
+    for older in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("db.redb");
+        {
+            let table = ArborDb::create(&file).unwrap().open_table("t").unwrap();
+            table.create_index(&index("by_age", "*", vec![asc("age")])).unwrap();
+            store(
+                &table,
+                &[
+                    ("ann", &[("age", 10)]),
+                    ("bob", &[("age", 20)]),
+                    ("cid", &[("age", 30)]),
+                    ("dan", &[("age", 40)]),
+                ],
+            );
+        }
+
+        if older {
+            older_indexes::forget_names(&file, &[false]);
+        }
+
+        // The entry of `ann`, the first one, stays behind it, as ArborDb 1.0 could leave one.
+        let (key, value) = {
+            let db = Database::open(&file).unwrap();
+            let index = db.begin_read().unwrap().open_table(INDEX).unwrap();
+            let (key, value) = index.first().unwrap().unwrap();
+
+            (key.value().to_vec(), value.value().to_vec())
+        };
+        {
+            let table = ArborDb::open(&file).unwrap().open_table("t").unwrap();
+            let w = table.write().unwrap();
+            assert!(w.rm("ann").unwrap());
+            w.commit().unwrap();
+        }
+        {
+            let db = Database::open(&file).unwrap();
+            let txn = db.begin_write().unwrap();
+            txn.open_table(INDEX)
+                .unwrap()
+                .insert(key.as_slice(), value.as_slice())
+                .unwrap();
+            txn.commit().unwrap();
+        }
+
+        let table = ArborDb::open(&file).unwrap().open_table("t").unwrap();
+        let r = table.read().unwrap();
+        let first = || r.query("by_age").limit(2);
+        assert_eq!(
+            first().run::<Fields>().unwrap(),
+            [fields(&[("age", 20)]), fields(&[("age", 30)])]
+        );
+
+        // The other ways to run a query take the word of the index, where its rows tell the paths.
+        assert_eq!(first().count().unwrap(), 2);
+        assert_eq!(
+            texts(first().run_paths().unwrap()),
+            if older { ["bob", "cid"] } else { ["ann", "bob"] }
+        );
     }
 }
 
@@ -607,6 +1016,8 @@ fn a_query_finds_the_null_entries_that_an_earlier_release_keyed_by_their_columns
         assert_eq!(query().run::<Fields>().unwrap().len(), 3);
         assert_eq!(query().count().unwrap(), 3);
         assert_eq!(query().prefixed(&[Scalar::Null]).run_paths().unwrap(), paths[..1]);
+        assert_eq!(query().range(..=Scalar::Null).run_paths().unwrap(), paths[..1]);
+        assert_eq!(query().range(Scalar::I64(0)..).run_paths().unwrap(), paths[1..]);
 
         // The one entity of the other index is a directory.
         assert_eq!(r.query("teams").count().unwrap(), 0);
@@ -739,7 +1150,7 @@ fn a_path_holds_each_name_whole_whatever_its_text_reads_back_as() {
 }
 
 #[test]
-fn each_way_refuses_an_index_that_is_not_there_and_more_values_than_it_has_columns() {
+fn each_way_refuses_an_index_that_is_not_there_and_what_its_columns_cannot_answer() {
     let (_dir, table) = users(false);
     let r = table.read().unwrap();
 
@@ -755,14 +1166,38 @@ fn each_way_refuses_an_index_that_is_not_there_and_more_values_than_it_has_colum
     ];
 
     for (way, run) in WAYS {
+        // Even one that is to find nothing.
+        for query in [r.query("by_name"), r.query("by_name").limit(0)] {
+            assert_matches!(
+                run(query),
+                Err(AdbError::IndexNotFound { index }) if index == "by_name",
+                "{way}"
+            );
+        }
+
+        // A range bounds one more column.
+        let by_age = |values| r.query("by_age").prefixed(&numbers(values));
+        for query in [
+            by_age(&[1, 2, 3]),
+            by_age(&[1, 2, 3]).limit(0),
+            by_age(&[1, 2]).range(Scalar::I64(3)..),
+            by_age(&[1, 2]).range(..Scalar::I64(3)),
+        ] {
+            assert_matches!(
+                run(query),
+                Err(AdbError::IndexArity { index, expected: 2, got: 3 }) if index == "by_age",
+                "{way}"
+            );
+        }
+
+        assert_matches!(run(by_age(&[1, 2]).range(..)), Ok(()), "{way}");
+
         assert_matches!(
-            run(r.query("by_name")),
-            Err(AdbError::IndexNotFound { index }) if index == "by_name",
-            "{way}"
-        );
-        assert_matches!(
-            run(r.query("by_age").prefixed(&numbers(&[1, 2, 3]))),
-            Err(AdbError::IndexArity { index, expected: 2, got: 3 }) if index == "by_age",
+            run(by_age(&[]).range(Scalar::I32(1)..Scalar::I64(2))),
+            Err(AdbError::TypeMismatch {
+                expected: "i32",
+                found:    "i64",
+            }),
             "{way}"
         );
     }
@@ -818,6 +1253,29 @@ fn an_entry_holds_what_its_columns_read_whatever_the_type_of_a_scalar() {
             }
         }
     }
+}
+
+/// The scalars of [`scalars`], in the order of an index, with the ends of the types that have several forms.
+fn extremes() -> Vec<Scalar> {
+    let mut extremes = Vec::new();
+    for scalar in scalars() {
+        match scalar {
+            Scalar::F64(infinity) => {
+                extremes.extend([-f64::NAN, -infinity, -0.0, 0.0, infinity, f64::NAN].map(Scalar::F64));
+            }
+            Scalar::I64(_) => extremes.extend([i64::MIN, -1, 0, i64::MAX].map(Scalar::I64)),
+            Scalar::U8(_) => extremes.extend([0, 1, 0xFE, 0xFF].map(Scalar::U8)),
+            #[cfg(feature = "bigfloat-as-scalar")]
+            Scalar::BigFloat(number) => {
+                use num_bigfloat::{INF_NEG, INF_POS, NAN, ZERO};
+
+                extremes.extend([INF_NEG, number, ZERO, number.abs(), INF_POS, NAN].map(Scalar::BigFloat));
+            }
+            other => extremes.push(other),
+        }
+    }
+
+    extremes
 }
 
 /// A scalar of each type.

@@ -109,7 +109,7 @@ where
 /// Call when an index is dropped.
 pub(crate) fn delete_all(index: &mut IndexTable<'_>, entry: &IndexEntry) -> AdbResult<()> {
     let mut keys = Vec::new();
-    scan::each_row(index, entry.id(), &[], |k, _| {
+    scan::each_row(index, entry.id(), |k, _| {
         keys.push(k.to_vec());
 
         Ok(())
@@ -196,13 +196,17 @@ mod tests {
     use crate::codec::{encode, encode_dir};
     use crate::engine::{data_def, dir_entry, file_entry, INDEX_TABLE, META_TABLE};
     use crate::error::AdbError;
-    use crate::index::{key, registry, IndexColumn, IndexDef};
+    use crate::index::{key, registry, IndexColumn, IndexDef, Span};
     use crate::path::VPath;
     use crate::value::Value;
 
     use redb::{Database, backends::InMemoryBackend};
     use smol_str::SmolStr;
-    use std::{assert_matches, collections::BTreeMap};
+    use std::{
+        assert_matches,
+        collections::BTreeMap,
+        ops::{Bound, ControlFlow},
+    };
 
     fn user(age: i64) -> Value {
         Value::Node(BTreeMap::from([(String::from("age"), Value::Leaf(Scalar::I64(age)))]))
@@ -217,13 +221,14 @@ mod tests {
         )
     }
 
-    /// The entity that each row of index `entry` leads to, where its columns begin with `cols`.
-    fn entities(index: &IndexTable<'_>, entry: &IndexEntry, cols: &[u8]) -> Vec<AKey> {
+    /// The entity that each row of index `entry` leads to, where its first columns equal `prefix`.
+    fn entities(index: &IndexTable<'_>, entry: &IndexEntry, prefix: &[Scalar]) -> Vec<AKey> {
+        let rows = Span::of_query(entry, prefix, &(Bound::Unbounded, Bound::Unbounded)).unwrap();
         let mut entities = Vec::new();
-        scan::each_row(index, entry.id(), cols, |key, value| {
+        scan::each_row_of(index, &rows, false, |key, value| {
             entities.push(key::entity_of(key, value, entry.def().unique())?);
 
-            Ok(())
+            Ok(ControlFlow::Continue(()))
         })
         .unwrap();
 
@@ -444,8 +449,7 @@ mod tests {
 
             journal.undo(&mut index).unwrap();
 
-            let age = by_age(true).encode_columns(&[Scalar::I64(30)]);
-            assert_eq!(entities(&index, &indexes[0], &age), [alice]);
+            assert_eq!(entities(&index, &indexes[0], &[Scalar::I64(30)]), [alice]);
             assert_eq!(count(&index, &indexes[0]), 1);
         }
     }
@@ -499,8 +503,7 @@ mod tests {
             assert_eq!(count(&index, &indexes[0]), 4);
 
             // All four are still indexed — under `Null`, which a scan can match.
-            let null = by_age(true).encode_columns(&[Scalar::Null]);
-            assert_eq!(entities(&index, &indexes[0], &null).len(), 4);
+            assert_eq!(entities(&index, &indexes[0], &[Scalar::Null]).len(), 4);
 
             // Removing them all clears the index.
             delete(&data, &mut index, &indexes, &APath::root(), None).unwrap();

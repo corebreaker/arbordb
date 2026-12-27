@@ -353,6 +353,14 @@ However it runs, a query finds what its principal may `load` at its path, and no
 No row carries a seal: on a protected database, a query resolves each path that it tells,
 and reads the columns in the value, once verified.
 
+**Ranges and limits.** A query reads one block of the rows of its index (`index/span.rs`),
+in the order of its results, and stops at its limit.
+A range keeps to the type of its bounds, even on a side that it leaves open:
+`ordered::reach` tells which tags begin the encodings of a type, so a scalar that takes several tags goes there.
+A limit counts what the query returns alone, and nothing that it leaves out:
+a directory, an entity out of its scope, closed to its principal, or gone.
+So a new way to run a query tells `Search::each_match` how many entities it took so far.
+
 **Export (JSON/YAML).** A read-only, hand-written renderer (the `export` module — no external JSON/YAML crate,
 mirroring the hand-rolled codec) turns a stored value into text.
 The `JsonExporter` / `YamlExporter` traits (each generic over its path type)

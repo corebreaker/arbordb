@@ -25,8 +25,9 @@
 //!   feature) and its Serde-style `#[arbor(...)]` attributes.
 //! - Named, composite, optionally-unique [secondary indexes](index) with an order-preserving key encoding, declared
 //!   with `#[arbor(index(...))]` or built with [`Table::create_index`], queried with
-//!   [`ReadTxn::find`](txn::ReadTxn::find), or with [`ReadTxn::query`](txn::ReadTxn::query), which also tells the paths
-//!   of the values, or their number, and loads none of them, and checked against the data with [`Table::check_index`].
+//!   [`ReadTxn::find`](txn::ReadTxn::find), or with [`ReadTxn::query`](txn::ReadTxn::query), which takes a range and a
+//!   limit too, and tells the paths of the values, or their number, with none of them loaded, and checked against the
+//!   data with [`Table::check_index`].
 //! - [Rooted views](txn::RootedRead) that make every path relative to a fixed root.
 //! - Read-only [JSON / YAML export](export) of a stored value or an in-memory [`Value`] subtree, rendered by a
 //!   hand-written, dependency-free writer.

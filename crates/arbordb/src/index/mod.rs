@@ -55,6 +55,76 @@
 //! that setting whenever it rewrote the index registry. Either way 1.0.0 refuses to
 //! open the database ([`FeatureRequired`](crate::AdbError::FeatureRequired)).
 //!
+//! # Ranges and limits
+//!
+//! A query matches the first columns of an index by their values ([`prefixed`](crate::txn::IndexQuery::prefixed)),
+//! and the next one by a range ([`range`](crate::txn::IndexQuery::range)).
+//! Of the values that it finds, it takes as many as it is asked for ([`limit`](crate::txn::IndexQuery::limit)):
+//! the first ones, or the last ones where it is [`reversed`](crate::txn::IndexQuery::reversed).
+//!
+//! ```
+//! use arbordb::{
+//!     data::Scalar,
+//!     index::{IndexColumn, IndexDef},
+//!     path::VPath,
+//!     ArborDb,
+//! };
+//! use jiff::civil::{date, Date};
+//! use std::collections::BTreeMap;
+//!
+//! # fn main() -> arbordb::AdbResult<()> {
+//! let table = ArborDb::create_in_memory()?.open_table("album")?;
+//! let columns = vec![IndexColumn::asc(VPath::parse("taken")?)];
+//! table.create_index(&IndexDef::new(
+//!     "by_day".into(),
+//!     "photos/*".into(),
+//!     columns,
+//!     false,
+//! ))?;
+//!
+//! let photo = |year, month, day| BTreeMap::from([("taken".to_string(), date(year, month, day))]);
+//! let w = table.write()?;
+//! w.store("photos/beach", &photo(2026, 7, 14))?;
+//! w.store("photos/snow", &photo(2026, 1, 5))?;
+//! w.store("photos/fog", &photo(2025, 11, 20))?;
+//! w.store("photos/park", &photo(2026, 7, 2))?;
+//! w.commit()?;
+//!
+//! type Photo = BTreeMap<String, Date>;
+//! let r = table.read()?;
+//! let by_day = || r.query("by_day");
+//! let day = |year, month, day| Scalar::Date(date(year, month, day));
+//!
+//! // The photos of July 2026.
+//! let july: Vec<Photo> = by_day().range(day(2026, 7, 1)..day(2026, 8, 1)).run()?;
+//! assert_eq!(july, [photo(2026, 7, 2), photo(2026, 7, 14)]);
+//!
+//! // The three most recent ones.
+//! let latest: Vec<Photo> = by_day().reversed().limit(3).run()?;
+//! assert_eq!(
+//!     latest,
+//!     [photo(2026, 7, 14), photo(2026, 7, 2), photo(2026, 1, 5)]
+//! );
+//!
+//! // Whether there is one before 2025: the query ends at the first that it finds.
+//! assert_eq!(by_day().range(..day(2025, 1, 1)).limit(1).count()?, 0);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A range compares values, whatever the direction of its column, which orders the results alone.
+//! It finds the scalars that have the type of its bounds, and no other, even on a side that it leaves open:
+//! a value whose column reads as `Null` stands in no range, but in one that begins or ends at `Null`.
+//!
+//! A query reads the entries of the index from one end of its range to the other,
+//! or to the last value that its limit has it take, and loads the values that it finds alone.
+//! So what it costs depends on how many these are, never on how many the index covers, nor on how large the others are.
+//! It still goes over the entries of those that it leaves out on its way, such as the values out of its scope.
+//!
+//! An index that ArborDb 1.0.0 created is an exception, until it is repaired:
+//! where a query needs the names that such an index does not hold (see [below](#queries-that-load-no-value)),
+//! it looks for those of each value of its range first, whatever its limit.
+//!
 //! # Queries that load no value
 //!
 //! A query loads each value that it finds, whole ([`IndexQuery::run`](crate::txn::IndexQuery::run)).
@@ -236,6 +306,7 @@ mod ordered;
 mod pattern;
 mod physical;
 mod row;
+mod span;
 
 pub(crate) mod check;
 pub(crate) mod maintenance;
@@ -250,6 +321,7 @@ pub(crate) use self::{
     names::Names,
     pattern::Pattern,
     row::Row,
+    span::{ScalarRange, Span},
 };
 
 pub use self::{

@@ -1,7 +1,8 @@
 //! Secondary indexes: declare one on a type, create + back-fill in one call, and
 //! query it — empty-prefix (all, in index order), a prefix on the leading column,
-//! and an exact match on the full column tuple — then count what a query finds,
-//! and tell where each value stands, with none of them loaded.
+//! an exact match on the full column tuple, a range of the next column, and the last one
+//! of its order — then count what a query finds, and tell where each value stands,
+//! with none of them loaded.
 //!
 //! Run with: `cargo run --example indexed --features derive`
 
@@ -62,8 +63,18 @@ fn main() -> AdbResult<()> {
     let exact = r.find::<User>("by_city_age", &[Scalar::Str(String::from("lyon")), Scalar::I64(25)])?;
     println!("lyon@25: {:?}", exact.iter().map(|u| &u.name).collect::<Vec<_>>());
 
-    // The residents of Paris again, with none of them loaded: how many they are, then one field of each.
+    // Those of Paris in their thirties (a range of the column that follows the prefix), then the oldest of them all.
     let in_paris = || r.query("by_city_age").prefixed(&[Scalar::Str(String::from("paris"))]);
+    let thirties: Vec<User> = in_paris().range(Scalar::I64(30)..Scalar::I64(40)).run()?;
+    println!(
+        "in their thirties: {:?}",
+        thirties.iter().map(|u| &u.name).collect::<Vec<_>>()
+    );
+
+    let oldest: Vec<User> = in_paris().reversed().limit(1).run()?;
+    println!("the oldest: {:?}", oldest.iter().map(|u| &u.name).collect::<Vec<_>>());
+
+    // The residents of Paris again, with none of them loaded: how many they are, then one field of each.
     println!("in paris: {}", in_paris().count()?);
 
     for path in in_paris().run_paths()? {

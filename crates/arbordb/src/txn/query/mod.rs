@@ -3,9 +3,10 @@
 //! [`ReadTxn::query`](super::ReadTxn::query) returns an [`IndexQuery`], which finds
 //! an exact or **prefix** match against an index. A query carries a **prefix** of column values
 //! (in the index's column order — fewer than the index has columns is a prefix match, an empty
-//! prefix matches every indexed entity, more is an [`IndexArity`] error), a
-//! **direction** (index order by default, honoring each column's ASC/DESC, or
-//! reversed), and an optional subtree **scope**.
+//! prefix matches every indexed entity, more is an [`IndexArity`] error), a **range** of the column
+//! that follows them (which bounds nothing by default), a **direction** (index order by default,
+//! honoring each column's ASC/DESC, or reversed), an optional **limit** on what it finds,
+//! and an optional subtree **scope**.
 //!
 //! It then runs in one of four ways ([`Search`](search::Search)), which find the same entities:
 //! it recomposes each as a `T: AData` ([`run`](IndexQuery::run)), or loads none of them,

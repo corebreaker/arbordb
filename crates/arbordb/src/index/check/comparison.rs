@@ -95,7 +95,7 @@ impl Comparison {
 
         let mut stale = Vec::new();
         if let Some(index) = index {
-            scan::each_row(index, entry.id(), &[], |key, value| {
+            scan::each_row(index, entry.id(), |key, value| {
                 if !held.contains_key(key) {
                     stale.push(key::entity_of(key, value, entry.def().unique()).ok());
                     surplus.push(key.to_vec());
@@ -275,7 +275,7 @@ mod tests {
     /// The rows of an index, each key beside its value, in key order.
     fn rows(index: &IndexTable<'_>, entry: &IndexEntry) -> Vec<(Vec<u8>, Vec<u8>)> {
         let mut rows = Vec::new();
-        scan::each_row(index, entry.id(), &[], |key, value| {
+        scan::each_row(index, entry.id(), |key, value| {
             rows.push((key.to_vec(), value.to_vec()));
 
             Ok(())
