@@ -225,7 +225,10 @@ mod tests {
         txn.commit().unwrap();
 
         // The table exists, but records no format version: the database is a fresh one.
-        let db = EngineDb::Writable(db);
+        let db = EngineDb::Writable {
+            db,
+            file: None,
+        };
         bootstrap_metadata(&db).unwrap();
 
         assert_eq!(recorded_version(&db), Some(FORMAT_VERSION));

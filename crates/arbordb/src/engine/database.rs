@@ -5,6 +5,7 @@ use crate::error::{AdbError, AdbResult};
 
 use redb::{
     backends::InMemoryBackend,
+    CompactionMode,
     Database,
     DatabaseError,
     ReadOnlyDatabase,
@@ -14,7 +15,7 @@ use redb::{
     TransactionError,
     WriteTransaction,
 };
-use std::{io::ErrorKind, path::Path};
+use std::{fs::File, io::ErrorKind, path::Path};
 
 /// The message with which a database opened read-only refuses every write.
 const READ_ONLY: &str = "the database is open read-only";
@@ -28,7 +29,16 @@ const READ_ONLY: &str = "the database is open read-only";
 /// ([`DbInner::require_writable`](crate::db::DbInner::require_writable)).
 pub(crate) enum EngineDb {
     /// A database this process may write: a file opened to be read and written, or one kept in memory.
-    Writable(Database),
+    Writable {
+        /// The engine's database.
+        db:   Database,
+        /// The same file, opened once more to tell its length, which the engine does not:
+        /// none for a database kept in memory.
+        ///
+        /// On Linux, macOS and Windows, the lock of the engine belongs to its own handle on the file:
+        /// the close of this one leaves it in place.
+        file: Option<File>,
+    },
 
     /// A database file opened read-only, under a lock that it shares with every other reader of the file:
     /// the system refuses to let this process write it.
@@ -38,7 +48,7 @@ pub(crate) enum EngineDb {
 impl EngineDb {
     /// Creates a database file at `path`, or opens the database already there, to be read and written.
     pub(crate) fn create(path: &Path) -> AdbResult<Self> {
-        Ok(Self::Writable(Database::create(path)?))
+        Self::in_file(Database::create(path)?, path)
     }
 
     /// Opens the database file at `path`: to be read and written, where this process may write the file,
@@ -46,7 +56,7 @@ impl EngineDb {
     /// Any other failure of the engine fails the open, such as a file that another handle holds open.
     pub(crate) fn open(path: &Path) -> AdbResult<Self> {
         match Database::open(path) {
-            Ok(db) => Ok(Self::Writable(db)),
+            Ok(db) => Self::in_file(db, path),
             Err(error) if is_write_refused(&error) => Ok(Self::ReadOnly(ReadOnlyDatabase::open(path)?)),
             Err(error) => Err(error.into()),
         }
@@ -56,7 +66,20 @@ impl EngineDb {
     pub(crate) fn create_in_memory() -> AdbResult<Self> {
         let db = Database::builder().create_with_backend(InMemoryBackend::new())?;
 
-        Ok(Self::Writable(db))
+        Ok(Self::Writable {
+            db,
+            file: None,
+        })
+    }
+
+    /// The database `db`, which the engine has just opened, to be read and written, in the file at `path`.
+    fn in_file(db: Database, path: &Path) -> AdbResult<Self> {
+        let file = File::open(path).map_err(AdbError::engine)?;
+
+        Ok(Self::Writable {
+            db,
+            file: Some(file),
+        })
     }
 
     /// Whether the database is opened read-only, so that it refuses every write transaction.
@@ -72,7 +95,10 @@ impl EngineDb {
     /// Begins a read transaction: a consistent snapshot of the database.
     pub(crate) fn begin_read(&self) -> Result<ReadTransaction, TransactionError> {
         match self {
-            Self::Writable(db) => db.begin_read(),
+            Self::Writable {
+                db,
+                ..
+            } => db.begin_read(),
             Self::ReadOnly(db) => db.begin_read(),
         }
     }
@@ -81,10 +107,47 @@ impl EngineDb {
     /// fails with [`PermissionDenied`](AdbError::PermissionDenied), and begins none, on a database opened read-only.
     pub(crate) fn begin_write(&self) -> AdbResult<WriteTransaction> {
         match self {
-            Self::Writable(db) => Ok(db.begin_write()?),
+            Self::Writable {
+                db,
+                ..
+            } => Ok(db.begin_write()?),
             Self::ReadOnly(_) => Err(Self::read_only_refusal()),
         }
     }
+
+    /// Compacts the database as far as the engine can, and returns whether its file is shorter than before:
+    /// never so for a database kept in memory, which has none.
+    ///
+    /// The length of the file tells it, since the answer of the engine does not:
+    /// whether it moved any page, which may free nothing, where it may also cut the free end of the file,
+    /// and move none.
+    ///
+    /// It fails with [`TransactionInProgress`](AdbError::TransactionInProgress), and changes nothing,
+    /// while a transaction lives, and with [`PermissionDenied`](AdbError::PermissionDenied)
+    /// on a database opened read-only.
+    pub(crate) fn compact(&mut self) -> AdbResult<bool> {
+        let Self::Writable {
+            db,
+            file,
+        } = self
+        else {
+            return Err(Self::read_only_refusal());
+        };
+
+        let before = length(file.as_ref())?;
+        db.compact(CompactionMode::Maximum)?;
+
+        Ok(length(file.as_ref())? < before)
+    }
+}
+
+/// The length of the file of a database, or 0 for a database kept in memory, which has none.
+fn length(file: Option<&File>) -> AdbResult<u64> {
+    let Some(file) = file else {
+        return Ok(0);
+    };
+
+    Ok(file.metadata().map_err(AdbError::engine)?.len())
 }
 
 /// Whether `error` is the refusal of the system to let this process write a database file:
@@ -134,7 +197,10 @@ mod tests {
         let held = EngineDb::open(&path).unwrap();
         assert!(!held.is_read_only());
 
-        // The engine locks the file it opens: a second open fails, rather than fall back to a read-only one.
+        // The engine locks the file it opens, for its own handle: the close of another one leaves the lock in place.
+        drop(File::open(&path).unwrap());
+
+        // A second open fails, rather than fall back to a read-only one.
         assert_matches!(EngineDb::open(&path).map(drop), Err(AdbError::Engine(_)));
     }
 
@@ -143,14 +209,18 @@ mod tests {
         let (_dir, path) = closed_db();
 
         // As `open` opens it where the system refuses to let the process write the file.
-        let db = EngineDb::ReadOnly(ReadOnlyDatabase::open(&path).unwrap());
+        let mut db = EngineDb::ReadOnly(ReadOnlyDatabase::open(&path).unwrap());
         assert!(db.is_read_only());
         assert!(db.begin_read().is_ok());
 
-        assert_matches!(
-            db.begin_write().map(drop),
-            Err(AdbError::PermissionDenied(message)) if message == READ_ONLY
-        );
+        let refusals = [
+            ("begin_write", db.begin_write().map(drop)),
+            ("compact", db.compact().map(drop)),
+        ];
+
+        for (call, refused) in refusals {
+            assert_matches!(refused, Err(AdbError::PermissionDenied(message)) if message == READ_ONLY, "{call}");
+        }
     }
 
     #[test]

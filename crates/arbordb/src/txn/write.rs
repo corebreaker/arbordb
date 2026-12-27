@@ -753,6 +753,9 @@ impl WriteTxn {
 
     /// Removes the file or directory at `path` (a directory with its whole
     /// subtree). Returns whether anything was removed.
+    ///
+    /// The database file keeps the space of what is removed, for later writes to fill:
+    /// [`ArborDb::compact`](crate::ArborDb::compact) gives it back to the system.
     pub fn rm(&self, path: impl IntoArborPath) -> AdbResult<bool> {
         let path = path.into_arbor_path()?;
         if path.is_root() {

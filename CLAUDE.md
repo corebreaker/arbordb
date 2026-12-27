@@ -431,6 +431,12 @@ Deferred to the end: the benchmark-comparison tool.
   a new field that reads the snapshot, as a table that it opened does, goes before it.
   `tests/outliving_transactions.rs` asks for no feature, and must ask for none:
   a snapshot once held its database under `entry-timestamps` alone, which every test run of the CI but one turns on.
+- **The engine's database is reached through the version lock alone, and nothing waits for a transaction under it.**
+  `ArborDb::compact` needs the database to itself: it holds the lock from the check of its principal to its end,
+  and refuses (`TransactionInProgress`) while a transaction lives, rather than wait for it.
+  So a transaction begins through `DbInner::begin_read` or `DbInner::begin_write`, and the latter lets the lock go
+  before it waits for another writer, whose commit takes it.
+  Left alone: a database in memory gives no memory back, since the engine's storage keeps it.
 - **A change to the users, the groups or the protection reaches what depends on it before it returns.**
   Each administration commits through `ArborDb::administer`, and the promotion through `change_password`,
   with `DbInner::commit_principals`, which retires the caches, as `DbInner::commit` does,

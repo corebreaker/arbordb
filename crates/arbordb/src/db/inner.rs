@@ -29,6 +29,7 @@ pub(crate) struct DbInner {
     /// The lock serializes a read's `(snapshot, generation)` capture against a commit's
     /// `(commit, generation bump)`, so a snapshot never borrows another version
     /// (see [`begin_read`](Self::begin_read)).
+    /// It gives the database to a compaction alone, from its beginning to its end (see [`compact`](Self::compact)).
     ///
     /// None of its holders waits for a transaction to end, whose commit would wait for the lock in turn:
     /// a writer that waits for another one keeps the [`Arc`], and lets the lock go
@@ -179,6 +180,29 @@ impl DbInner {
         let db = Arc::clone(&*self.shared()?);
 
         db.begin_write()
+    }
+
+    /// Compacts the database, and returns whether its file is shorter than before ([`EngineDb::compact`]),
+    /// once `allow` accepts the call, as of a snapshot of the database that it is given:
+    /// this call holds the version lock from that snapshot to the end of the compaction,
+    /// so that no change to the users, the groups or the protection of the database commits in between.
+    /// `allow` begins no other transaction, which would wait for that lock without end.
+    ///
+    /// It refuses a database opened read-only before anything else ([`require_writable`](Self::require_writable)),
+    /// and fails with [`TransactionInProgress`](AdbError::TransactionInProgress), and changes nothing,
+    /// while a transaction lives, or waits for the writer that does.
+    /// Those that would begin during the compaction wait for its end.
+    ///
+    /// It changes nothing that a snapshot reads, so it moves no generation on, and leaves the caches as they are:
+    /// they hold copies of the entries, and no page of the engine.
+    pub(crate) fn compact(&self, allow: impl FnOnce(Snapshot) -> AdbResult<()>) -> AdbResult<bool> {
+        self.require_writable()?;
+
+        let mut db = self.alone()?;
+        allow(self.snapshot(&db)?)?;
+
+        // A writer that waits for another one shares the engine's database (see `begin_write`).
+        Arc::get_mut(&mut db).ok_or(AdbError::TransactionInProgress)?.compact()
     }
 
     /// Commits `txn` and moves the database on to a new generation, atomically against
@@ -371,10 +395,14 @@ fn merge_times(into: &mut HashMap<crate::AKey, i64>, times: impl IntoIterator<It
     }
 }
 
-#[cfg(all(test, feature = "entry-timestamps"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "entry-timestamps")]
     use crate::AKey;
+
+    use std::{assert_matches, thread};
 
     /// The shared state of a fresh in-memory database.
     fn inner() -> DbInner {
@@ -388,6 +416,30 @@ mod tests {
         )
     }
 
+    #[test]
+    fn a_writer_that_waits_for_another_one_keeps_a_compaction_from_running() {
+        let inner = inner();
+        let first = inner.begin_write().unwrap();
+
+        thread::scope(|scope| {
+            let second = scope.spawn(|| inner.begin_write().map(drop));
+
+            // The second writer shares the engine's database once it waits for the first one.
+            while Arc::strong_count(&inner.shared().unwrap()) == 1 {
+                thread::yield_now();
+            }
+
+            assert_matches!(inner.compact(|_| Ok(())), Err(AdbError::TransactionInProgress));
+
+            // It waits without the version lock, which the commit of the first one takes.
+            inner.commit(first).unwrap();
+            second.join().unwrap().unwrap();
+        });
+
+        assert_matches!(inner.compact(|_| Ok(())), Ok(false));
+    }
+
+    #[cfg(feature = "entry-timestamps")]
     #[test]
     fn the_access_log_keeps_the_latest_time_of_each_a_node() {
         let inner = inner();
