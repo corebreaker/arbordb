@@ -28,7 +28,7 @@ use arbordb::{
     Value,
 };
 
-use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use tempfile::TempDir;
 
 use std::{assert_matches, collections::BTreeMap, fmt::Debug, path::PathBuf, thread};
@@ -223,18 +223,17 @@ impl Stored {
         txn.commit().unwrap();
     }
 
-    /// Has `edit` alter the key and the value of the one row of the index of the table `t`.
+    /// Has `edit` alter the key and the value of the last row of the index of the table `t`, which most tests give one.
     fn edit_row(&self, edit: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>)) {
         let db = Database::open(&self.path).unwrap();
         let txn = db.begin_write().unwrap();
         {
             let mut index = txn.open_table(INDEX).unwrap();
             let (mut key, mut value) = {
-                let (key, value) = index.pop_first().unwrap().unwrap();
+                let (key, value) = index.pop_last().unwrap().unwrap();
 
                 (key.value().to_vec(), value.value().to_vec())
             };
-            assert!(index.is_empty().unwrap(), "the index has one row");
 
             edit(&mut key, &mut value);
             index.insert(key.as_slice(), value.as_slice()).unwrap();
@@ -528,6 +527,61 @@ fn a_query_of_a_row_that_leads_to_no_entity_fails() {
             ("count", query().count().map(|_| ())),
         ] {
             assert_matches!(answer, Err(AdbError::BadKey(_)), "{way}");
+        }
+    }
+}
+
+/// Asserts that `run`, which tells how many of the values at `a/ann`, `a/bob` and `a/cid` a query finds,
+/// is corrupt where the query reaches the last one, whose field `x` is 3, and that it never reads it otherwise.
+#[track_caller]
+fn assert_last_is_corrupt(table: &Table, run: fn(IndexQuery<'_>) -> AdbResult<usize>) {
+    let r = table.read().unwrap();
+    let query = || r.query("by_x");
+    let x = Scalar::I64;
+
+    assert_corrupt("the whole index", run(query()));
+    assert_corrupt("a range", run(query().range(x(2)..)));
+    assert_corrupt("a limit", run(query().limit(3)));
+    assert_corrupt("the last one", run(query().reversed().limit(1)));
+
+    assert_eq!(run(query().range(..x(3))).unwrap(), 2);
+    assert_eq!(run(query().range(..x(3)).reversed()).unwrap(), 2);
+    assert_eq!(run(query().limit(2)).unwrap(), 2);
+    assert_eq!(run(query().range(x(2)..).limit(1)).unwrap(), 1);
+}
+
+#[test]
+fn a_query_reads_nothing_past_its_range_nor_past_its_limit() {
+    for older in [false, true] {
+        let stored = Stored::new(|db| {
+            let table = db.open_table("t").unwrap();
+            table.create_index(&index("a/*", false)).unwrap();
+            within(&table, |w| {
+                [("a/ann", 1_i64), ("a/bob", 2), ("a/cid", 3)]
+                    .into_iter()
+                    .try_for_each(|(path, x)| w.store(path, &BTreeMap::from([(String::from("x"), x)])))
+            })
+            .unwrap();
+        });
+        if older {
+            older_indexes::forget_names(&stored.path, &[false]);
+        }
+
+        // The value of `cid`: its root now leads out of it.
+        let holds_cid = |entry: &[u8]| entry[0] == 1 && entry.windows(8).any(|bytes| bytes == 3_i64.to_be_bytes());
+        let (cid, _) = stored
+            .entries()
+            .into_iter()
+            .find(|(_, entry)| holds_cid(entry))
+            .unwrap();
+        stored.put([(cid, file(&[1, 0xFF, 0xFF, 0xFF, 0xFF]))]);
+        assert_last_is_corrupt(&stored.table(), |query| query.run::<Ann>().map(|found| found.len()));
+
+        // The name that its row holds: it has no end.
+        if !older {
+            stored.edit_row(|_, value| assert_eq!(value.pop(), Some(0xFF)));
+            assert_last_is_corrupt(&stored.table(), |query| query.run_paths().map(|found| found.len()));
+            assert_last_is_corrupt(&stored.table(), |query| query.run_entries().map(|found| found.len()));
         }
     }
 }

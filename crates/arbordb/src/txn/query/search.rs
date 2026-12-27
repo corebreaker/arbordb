@@ -7,12 +7,15 @@ use crate::{
     data::{AData, Scalar},
     engine::{get_entry_kind, EntryBlob, EntryKind},
     error::{AdbError, AdbResult},
-    index::{registry::IndexEntry, Names, Pattern, Row},
+    index::{registry::IndexEntry, Names, Pattern, Row, Span},
     path::{APath, VPath},
     AKey,
 };
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::ControlFlow,
+};
 
 #[cfg(feature = "permissions")]
 use crate::{acl::Rights, engine::entry_split, index::maintenance};
@@ -21,7 +24,7 @@ use crate::{acl::Rights, engine::entry_split, index::maintenance};
 ///
 /// Each way to run it goes over the rows that it matches in one scan of the index ([`each_match`](Self::each_match)),
 /// and takes the same entities: those that hold a value, at or under its scope,
-/// which its principal may read, and reach by their path.
+/// which its principal may read, and reach by their path, up to its limit.
 pub(super) struct Search<'q> {
     /// The read primitives of the transaction.
     src:     &'q dyn Grab,
@@ -29,10 +32,12 @@ pub(super) struct Search<'q> {
     entry:   IndexEntry,
     /// The pattern of the index.
     pattern: Pattern,
-    /// What the encoded columns of each row that the query matches begin with.
-    cols:    Vec<u8>,
+    /// The rows whose columns the query matches.
+    rows:    Span,
     /// Whether the results come in the reverse order of the index.
     reverse: bool,
+    /// How many entities the query takes at most.
+    limit:   usize,
     /// The root to which the paths that the query returns are relative.
     view:    &'q APath,
     /// The scope of the query, from the root of the table.
@@ -41,29 +46,20 @@ pub(super) struct Search<'q> {
 
 impl<'q> Search<'q> {
     /// The run of `query` over the read primitives `src`.
-    /// It fails where no index of that name exists, or where the query gives more values than the index has columns.
+    /// It fails where no index of that name exists, or where the index cannot answer what the query asks of its columns
+    /// (see [`Span::of_query`]).
     pub(super) fn new(src: &'q dyn Grab, query: &'q IndexQuery<'_>) -> AdbResult<Self> {
         let entry = src.lookup_index(&query.index)?.ok_or_else(|| AdbError::IndexNotFound {
             index: query.index.clone(),
         })?;
 
-        let def = entry.def();
-        if query.prefix.len() > def.columns().len() {
-            return Err(AdbError::IndexArity {
-                index:    query.index.clone(),
-                expected: def.columns().len(),
-                got:      query.prefix.len(),
-            });
-        }
-
         Ok(Self {
             src,
-            pattern: Pattern::parse(def.pattern())?,
-            // `encode_columns` zips with the columns, so a short prefix encodes only its
-            // leading columns — exactly the byte prefix a prefix scan needs.
-            cols: def.encode_columns(&query.prefix),
+            rows: Span::of_query(&entry, &query.prefix, &query.range)?,
+            pattern: Pattern::parse(entry.def().pattern())?,
             entry,
             reverse: query.reverse,
+            limit: query.limit,
             view: &query.view,
             scope: query.view.join(&query.scope),
         })
@@ -73,25 +69,17 @@ impl<'q> Search<'q> {
     pub(super) fn values<T: AData>(&self) -> AdbResult<Vec<T>> {
         // Where a right may be missing, to read an entity or to go down to it, its path tells.
         let is_bound = self.is_bound_by_rights();
-
-        let mut entities = Vec::new();
-        self.each_match(is_bound, &mut |row, names| {
-            if !is_bound || self.path_of(row.entity(), names)?.is_some() {
-                entities.push(row.entity());
-            }
-
-            Ok(())
-        })?;
+        let mut values = Vec::new();
 
         // Under `entry-timestamps`, the read of each file is an access of it, as a `load` is:
         // the query records them together, once it has read them all, or as many as it read before a failure.
         #[cfg(feature = "entry-timestamps")]
-        let mut read = Vec::with_capacity(entities.len());
+        let mut read = Vec::new();
 
-        // Each match is addressed by its stable key; recompose it from its own blob.
-        let recompose = || -> AdbResult<Vec<T>> {
-            let mut out = Vec::with_capacity(entities.len());
-            for entity in self.in_order(entities) {
+        // Recomposes each of `entities` that is a file, which it reads from its own blob.
+        let mut recompose = |entities: &mut Vec<AKey>| -> AdbResult<usize> {
+            values.reserve(entities.len());
+            for entity in entities.drain(..) {
                 let Some(blob) = self.file(entity)? else {
                     continue;
                 };
@@ -100,18 +88,36 @@ impl<'q> Search<'q> {
                 read.push(entity);
 
                 let reader = ArchivedReader::new(blob, 1, self.src.root_depth())?;
-                out.push(T::load(&reader, &VPath::root())?);
+                values.push(T::load(&reader, &VPath::root())?);
             }
 
-            Ok(out)
+            Ok(values.len())
         };
 
-        let recomposed = recompose();
+        // The scan sets the entities aside until they are as many as the query still takes, and recomposes them then.
+        // It goes on where some of them are no file, or are gone.
+        let mut entities = Vec::new();
+        let mut taken = 0;
+        let searched = self
+            .each_match(is_bound, &mut |row, names| {
+                if !is_bound || self.path_of(row.entity(), names)?.is_some() {
+                    entities.push(row.entity());
+
+                    if taken + entities.len() == self.limit {
+                        taken = recompose(&mut entities)?;
+                    }
+                }
+
+                Ok(taken)
+            })
+            .and_then(|()| recompose(&mut entities));
 
         #[cfg(feature = "entry-timestamps")]
         self.src.record_accesses(&read);
 
-        recomposed
+        searched?;
+
+        Ok(values)
     }
 
     /// The path of each entity that the query matches, relative to its view.
@@ -125,10 +131,10 @@ impl<'q> Search<'q> {
                 paths.push(self.in_view(path));
             }
 
-            Ok(())
+            Ok(paths.len())
         })?;
 
-        Ok(self.in_order(paths))
+        Ok(paths)
     }
 
     /// The path of each entity that the query matches, relative to its view, with the values of its columns.
@@ -150,7 +156,7 @@ impl<'q> Search<'q> {
                 entries.push((self.in_view(path), columns));
             }
 
-            Ok(())
+            Ok(entries.len())
         });
 
         #[cfg(feature = "entry-timestamps")]
@@ -158,7 +164,7 @@ impl<'q> Search<'q> {
 
         searched?;
 
-        Ok(self.in_order(entries))
+        Ok(entries)
     }
 
     /// How many entities the query matches.
@@ -171,23 +177,25 @@ impl<'q> Search<'q> {
                 count += 1;
             }
 
-            Ok(())
+            Ok(count)
         })?;
 
         Ok(count)
     }
 
-    /// Hands `visit` each row that the query matches in its scope, in ascending order of the index,
-    /// with the names that lead to its entity, of which it makes use where the match is `named`.
+    /// Hands `take` each row that the query matches in its scope, in the order that it asks for,
+    /// with the names that lead to its entity, of which `take` makes use where the match is `named`.
+    /// `take` returns how many entities it took so far: the scan ends once they are as many as the limit of the query.
     ///
     /// The rows of an older index hold no names ([`IndexEntry::holds_names`]).
-    /// Where `visit` or the scope calls for them, a walk down the directories finds them first,
+    /// Where `take` or the scope calls for them, a walk down the directories finds them first,
     /// and leaves out an entity that it does not reach: one that is out of the scope, or gone.
-    /// Where neither does, `visit` gets none.
-    fn each_match(&self, named: bool, visit: &mut dyn FnMut(&Row<'_>, &[u8]) -> AdbResult<()>) -> AdbResult<()> {
-        // No entity of the pattern stands at or under the scope.
-        let Some(within) = self.pattern.names_within(&self.scope) else {
-            return Ok(());
+    /// Where neither does, `take` gets none.
+    fn each_match(&self, named: bool, take: &mut dyn FnMut(&Row<'_>, &[u8]) -> AdbResult<usize>) -> AdbResult<()> {
+        // No entity of the pattern stands at or under the scope, or the query takes none.
+        let within = match self.pattern.names_within(&self.scope) {
+            Some(within) if self.limit > 0 => within,
+            _ => return Ok(()),
         };
 
         let walked = if !self.entry.holds_names() && (named || !self.scope.is_root()) {
@@ -196,32 +204,33 @@ impl<'q> Search<'q> {
             None
         };
 
-        self.src.scan_index(&self.entry, &self.cols, &mut |key, value| {
+        self.src.scan_index(&self.rows, self.reverse, &mut |key, value| {
             let row = Row::read(&self.entry, key, value)?;
 
             let names = match &walked {
                 None => row.names().unwrap_or_default(),
                 Some(walked) => match walked.get(&row.entity()) {
                     Some(names) => names.as_bytes(),
-                    None => return Ok(()),
+                    None => return Ok(ControlFlow::Continue(())),
                 },
             };
 
-            if names.starts_with(within.as_bytes()) {
-                visit(&row, names)?;
+            if names.starts_with(within.as_bytes()) && take(&row, names)? == self.limit {
+                return Ok(ControlFlow::Break(()));
             }
 
-            Ok(())
+            Ok(ControlFlow::Continue(()))
         })
     }
 
-    /// The names that lead to each entity that the query matches in its scope, found down the directories.
+    /// The names that lead to each entity that the query matches in its scope, found down the directories:
+    /// to each of them, whatever its limit, since the rows do not tell which ones it takes.
     fn walk(&self) -> AdbResult<HashMap<AKey, Names>> {
         let mut wanted = HashSet::new();
-        self.src.scan_index(&self.entry, &self.cols, &mut |key, value| {
+        self.src.scan_index(&self.rows, false, &mut |key, value| {
             wanted.insert(Row::read(&self.entry, key, value)?.entity());
 
-            Ok(())
+            Ok(ControlFlow::Continue(()))
         })?;
 
         self.src.names_of(&self.pattern, &self.scope, wanted)
@@ -349,14 +358,5 @@ impl<'q> Search<'q> {
         }
 
         path.below(self.view.len())
-    }
-
-    /// `found`, what the query found in the ascending order of the index, in the order that it asks for.
-    fn in_order<T>(&self, mut found: Vec<T>) -> Vec<T> {
-        if self.reverse {
-            found.reverse();
-        }
-
-        found
     }
 }

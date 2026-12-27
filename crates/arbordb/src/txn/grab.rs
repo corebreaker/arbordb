@@ -23,7 +23,7 @@ use crate::{
     engine::{entry_split, get_entry_kind, EntryBlob},
     entry::{Entry, EntryKind},
     error::{AdbError, AdbResult},
-    index::{registry::IndexEntry, scan::RowVisitor, Names, Pattern},
+    index::{registry::IndexEntry, scan::RowVisitor, Names, Pattern, Span},
     path::{APath, IntoArborPath, IntoValuePath, VPath},
     value::Value,
     AKey,
@@ -75,9 +75,9 @@ pub(crate) trait Grab {
     /// Looks up a registered index by name (empty registry ⇒ `None`).
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>>;
 
-    /// Hands `visit` the key and the value of each row of `entry`'s index whose encoded columns start with
-    /// `cols`, in ascending index order. It ends with the first failure of `visit`.
-    fn scan_index(&self, entry: &IndexEntry, cols: &[u8], visit: &mut RowVisitor<'_>) -> AdbResult<()>;
+    /// Hands `visit` the key and the value of each of `rows`, in ascending order of their index,
+    /// or in the reverse one where it goes `backward`, until `visit` breaks off, or fails.
+    fn scan_index(&self, rows: &Span, backward: bool, visit: &mut RowVisitor<'_>) -> AdbResult<()>;
 
     /// The names that lead to each entity of `wanted` that `pattern` matches at or under `scope`,
     /// for an index whose rows do not hold them.

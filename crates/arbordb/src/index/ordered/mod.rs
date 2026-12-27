@@ -15,4 +15,7 @@ mod decode;
 mod encode;
 mod tag;
 
-pub(crate) use self::{decode::KeyReader, encode::encode_scalar};
+pub(crate) use self::{
+    decode::KeyReader,
+    encode::{encode_scalar, reach},
+};

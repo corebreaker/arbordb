@@ -1,37 +1,48 @@
-//! The scan over the shared `$index` table: the rows of an index, from the first to the last,
-//! or those alone whose columns begin with the values that a query gives.
+//! The scan over the shared `$index` table: the rows of an index, or a block of them, in either order.
 
-use super::{IndexId, key};
+use super::{IndexId, Span};
 use crate::error::AdbResult;
+
 use redb::ReadableTable;
+use std::ops::ControlFlow;
 
-/// What a scan hands the key and the value of each row, and ends with its first failure.
-pub(crate) type RowVisitor<'v> = dyn FnMut(&[u8], &[u8]) -> AdbResult<()> + 'v;
+/// What a scan hands the key and the value of each row: it tells whether the scan goes on to the next one,
+/// and ends it with its first failure.
+pub(crate) type RowVisitor<'v> = dyn FnMut(&[u8], &[u8]) -> AdbResult<ControlFlow<()>> + 'v;
 
-/// Hands `visit` the key and the value of each row of index `id` whose encoded columns begin with `cols`,
-/// every row where it is empty, in ascending key order. It ends with the first failure of `visit`.
-///
-/// The rows of an index occupy one contiguous key block (the same leading id),
-/// and those that share their first columns one block of it, so a single forward range scan from its lower bound,
-/// stopping at the first row past it, covers exactly these rows (ids are never reused, so no other index shares one).
+/// Hands `visit` the key and the value of each row of index `id`, in ascending key order.
+/// It ends with the first failure of `visit`.
 pub(crate) fn each_row<R>(
     index: &R,
     id: IndexId,
-    cols: &[u8],
     mut visit: impl FnMut(&[u8], &[u8]) -> AdbResult<()>,
 ) -> AdbResult<()>
 where
     R: ReadableTable<&'static [u8], &'static [u8]>, {
-    let lower = [&key::id_prefix(id), cols].concat();
+    each_row_of(index, &Span::of(id), false, |key, value| {
+        visit(key, value).map(ControlFlow::Continue)
+    })
+}
 
-    for item in index.range(lower.as_slice()..)? {
-        let (k, v) = item?;
+/// Hands `visit` the key and the value of each of `rows`, in ascending key order, or in the reverse one
+/// where it goes `backward`. It reads no row past the one at which `visit` breaks off, or fails.
+pub(crate) fn each_row_of<R>(
+    index: &R,
+    rows: &Span,
+    backward: bool,
+    mut visit: impl FnMut(&[u8], &[u8]) -> AdbResult<ControlFlow<()>>,
+) -> AdbResult<()>
+where
+    R: ReadableTable<&'static [u8], &'static [u8]>, {
+    let mut rows = index.range(rows.keys())?;
+    let mut next = || if backward { rows.next_back() } else { rows.next() };
 
-        if !k.value().starts_with(&lower) {
+    while let Some(row) = next() {
+        let (key, value) = row?;
+
+        if visit(key.value(), value.value())?.is_break() {
             break;
         }
-
-        visit(k.value(), v.value())?;
     }
 
     Ok(())

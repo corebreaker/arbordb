@@ -67,12 +67,13 @@ pub enum AdbError {
     #[error("invalid key: {0}")]
     BadKey(String),
 
-    /// A scalar could not be read as the requested Rust type.
+    /// A scalar could not be read as the requested Rust type,
+    /// or an index query gives a column a [range](crate::txn::IndexQuery::range) that goes from one type to another.
     #[error("type mismatch: expected {expected}, found {found}")]
     TypeMismatch {
-        /// The Rust type the caller asked for.
+        /// The Rust type the caller asked for, or that of the lower bound of the range.
         expected: &'static str,
-        /// The scalar variant actually stored.
+        /// The scalar variant actually stored, or that of the upper bound of the range.
         found:    &'static str,
     },
 
@@ -154,14 +155,15 @@ pub enum AdbError {
         index: String,
     },
 
-    /// An index query supplied the wrong number of column values.
+    /// An index query matches more columns than the index has: one by each [value](crate::txn::IndexQuery::prefixed)
+    /// that it gives, and one more by its [range](crate::txn::IndexQuery::range), where it has one.
     #[error("index '{index}' takes {expected} column value(s), got {got}")]
     IndexArity {
         /// The index being queried.
         index:    String,
         /// The number of columns the index has.
         expected: usize,
-        /// The number of values supplied.
+        /// The number of columns that the query matches.
         got:      usize,
     },
 

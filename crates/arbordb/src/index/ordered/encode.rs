@@ -28,6 +28,29 @@ pub(crate) fn encode_scalar(out: &mut Vec<u8>, scalar: &Scalar, descending: bool
     }
 }
 
+/// The bytes that begin the encodings of the first and of the last scalars that a range finds,
+/// in a column whose order is `descending` or not, where it has no other bound than `bound`.
+///
+/// It keeps to the scalars of one type, that of its bound, on the side that it leaves open too:
+/// the order of the types tells nothing of their values. `Null`, which is of none, stands below the scalars of any
+/// type, so that a range finds them all beside it.
+pub(crate) fn reach(bound: &Scalar, descending: bool) -> (u8, u8) {
+    let (first, last) = match bound {
+        Scalar::Null => (tag::NULL, u8::MAX),
+        #[cfg(feature = "bigfloat-as-scalar")]
+        Scalar::BigFloat(_) => (tag::BIG_FLOAT_NEG_INF, tag::BIG_FLOAT_NAN),
+        _ => {
+            // One tag begins the encoding of each scalar of any other type.
+            let mut encoded = Vec::new();
+            encode_ascending(&mut encoded, bound);
+
+            (encoded[0], encoded[0])
+        }
+    };
+
+    if descending { (!last, !first) } else { (first, last) }
+}
+
 fn encode_ascending(out: &mut Vec<u8>, scalar: &Scalar) {
     match scalar {
         Scalar::Null => out.push(tag::NULL),
@@ -309,11 +332,13 @@ mod tests {
 
     use jiff::{
         civil::{date, time},
+        tz::Offset,
         SignedDuration,
         Timestamp,
     };
 
     use uuid::Uuid;
+    use std::cmp::Ordering;
 
     fn asc(scalar: &Scalar) -> Vec<u8> {
         let mut out = Vec::new();
@@ -504,6 +529,152 @@ mod tests {
         ] {
             assert!(null < asc(&other), "Null should sort before {other:?}");
         }
+    }
+
+    /// A generator of numbers, a splitmix64: it draws the same ones each time.
+    struct Draw(u64);
+
+    impl Draw {
+        /// Any number, one half of them small ones.
+        fn number(&mut self) -> u128 {
+            let drawn = u128::from(self.half()) << 64 | u128::from(self.half());
+
+            if self.half().is_multiple_of(2) {
+                drawn % 8
+            } else {
+                drawn >> (self.half() % 128)
+            }
+        }
+
+        /// Any number of 64 bits.
+        fn half(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+
+            let mut drawn = self.0;
+            drawn = (drawn ^ (drawn >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            drawn = (drawn ^ (drawn >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+
+            drawn ^ (drawn >> 31)
+        }
+    }
+
+    /// Asserts that the scalars that `scalar` makes of values, each drawn by `draw`, encode in the order that `compare`
+    /// gives these values, and in the reverse one in a descending column.
+    fn assert_order_kept<T>(
+        mut draw: impl FnMut(&mut Draw) -> T,
+        scalar: impl Fn(&T) -> Scalar,
+        compare: impl Fn(&T, &T) -> Ordering,
+    ) {
+        let mut source = Draw(11);
+        let drawn = (0..200)
+            .map(|_| {
+                let value = draw(&mut source);
+                let scalar = scalar(&value);
+
+                (value, asc(&scalar), desc(&scalar), scalar)
+            })
+            .collect::<Vec<_>>();
+
+        for (a, a_up, a_down, a_scalar) in &drawn {
+            for (b, b_up, b_down, b_scalar) in &drawn {
+                let order = compare(a, b);
+
+                assert_eq!(a_up.cmp(b_up), order, "{a_scalar:?} beside {b_scalar:?}");
+                assert_eq!(b_down.cmp(a_down), order, "{a_scalar:?} beside {b_scalar:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn scalars_drawn_at_random_encode_in_the_order_of_their_values() {
+        assert_order_kept(|draw| draw.number() as i8, |&n| Scalar::I8(n), Ord::cmp);
+        assert_order_kept(|draw| draw.number() as i16, |&n| Scalar::I16(n), Ord::cmp);
+        assert_order_kept(|draw| draw.number() as i32, |&n| Scalar::I32(n), Ord::cmp);
+        assert_order_kept(|draw| draw.number() as i64, |&n| Scalar::I64(n), Ord::cmp);
+        assert_order_kept(|draw| draw.number() as i128, |&n| Scalar::I128(n), Ord::cmp);
+        assert_order_kept(|draw| draw.number() as u8, |&n| Scalar::U8(n), Ord::cmp);
+        assert_order_kept(|draw| draw.number() as u16, |&n| Scalar::U16(n), Ord::cmp);
+        assert_order_kept(|draw| draw.number() as u32, |&n| Scalar::U32(n), Ord::cmp);
+        assert_order_kept(|draw| draw.number() as u64, |&n| Scalar::U64(n), Ord::cmp);
+        assert_order_kept(|draw| draw.number(), |&n| Scalar::U128(n), Ord::cmp);
+
+        // Any bits make a number, or one that is none, which stands past the infinity of its sign.
+        assert_order_kept(
+            |draw| f32::from_bits(draw.half() as u32),
+            |&n| Scalar::F32(n),
+            f32::total_cmp,
+        );
+        assert_order_kept(|draw| f64::from_bits(draw.half()), |&n| Scalar::F64(n), f64::total_cmp);
+
+        let mut bytes = |draw: &mut Draw| {
+            let len = draw.half() % 4;
+
+            (0..len)
+                .map(|_| [0x00, 0x01, b'a', 0x7F][draw.half() as usize % 4])
+                .collect::<Vec<_>>()
+        };
+        assert_order_kept(&mut bytes, |v| Scalar::Bytes(v.clone()), Ord::cmp);
+        assert_order_kept(
+            |draw| String::from_utf8(bytes(draw)).unwrap(),
+            |v| Scalar::Str(v.clone()),
+            Ord::cmp,
+        );
+        assert_order_kept(|draw| Uuid::from_u128(draw.number()), |&v| Scalar::Uuid(v), Ord::cmp);
+    }
+
+    #[test]
+    fn dates_and_times_drawn_at_random_encode_in_their_order() {
+        // An instant at most 2 000 years away from the epoch, whose nanoseconds have the sign of its seconds.
+        let instant = |draw: &mut Draw| {
+            let seconds = draw.number() as i64 % 63_000_000_000;
+            let nanos = (draw.number() % 1_000_000_000) as i32;
+
+            Timestamp::new(seconds, if seconds < 0 { -nanos } else { nanos }).unwrap()
+        };
+
+        assert_order_kept(instant, |&v| Scalar::DateTime(v), Ord::cmp);
+        assert_order_kept(
+            |draw| Offset::UTC.to_datetime(instant(draw)).date(),
+            |&v| Scalar::Date(v),
+            Ord::cmp,
+        );
+        assert_order_kept(
+            |draw| Offset::UTC.to_datetime(instant(draw)).time(),
+            |&v| Scalar::Time(v),
+            Ord::cmp,
+        );
+        assert_order_kept(
+            |draw| SignedDuration::from_nanos_i128(draw.number() as i128 >> 40),
+            |&v| Scalar::Duration(v),
+            Ord::cmp,
+        );
+    }
+
+    #[cfg(feature = "bignum-as-scalar")]
+    #[test]
+    fn big_numbers_drawn_at_random_encode_in_the_order_of_their_values() {
+        let signed = |draw: &mut Draw| {
+            let number = BigInt::from(draw.number()) << (draw.half() % 3 * 100);
+
+            if draw.half().is_multiple_of(2) { number } else { -number }
+        };
+
+        assert_order_kept(signed, |v| Scalar::BigInt(v.clone()), Ord::cmp);
+        assert_order_kept(
+            |draw| BigRational::new(signed(draw), BigInt::from(draw.number()) + 1),
+            |v| Scalar::Rational(v.clone()),
+            Ord::cmp,
+        );
+        assert_order_kept(
+            |draw| {
+                let sign = if draw.half().is_multiple_of(2) { "" } else { "-" };
+                let (digits, exponent) = (draw.number(), draw.half() as i64 % 100);
+
+                BigFloat::parse(&format!("{sign}{digits}e{exponent}")).unwrap()
+            },
+            |&v| Scalar::BigFloat(v),
+            |a, b| a.partial_cmp(b).unwrap(),
+        );
     }
 
     #[test]

@@ -40,7 +40,28 @@ fn indexes(c: &mut Criterion) {
         })
     });
 
-    // The same two queries, run in the ways that load no value.
+    // A range of ten ages, which returns as many hits as ten lookups, then the ten last hits of the whole index.
+    group.throughput(Throughput::Elements((DATASET / 10) as u64));
+    group.bench_function("range_by_age", |b| {
+        b.iter(|| {
+            let ages = black_box(Scalar::U32(40)..Scalar::U32(50));
+            let hits: Vec<User> = r.query(black_box("by_age")).range(ages).run().expect("range");
+
+            black_box(hits)
+        })
+    });
+
+    group.throughput(Throughput::Elements(10));
+    group.bench_function("last_10", |b| {
+        b.iter(|| {
+            let query = r.query(black_box("by_age")).reversed().limit(black_box(10));
+            let hits: Vec<User> = query.run().expect("limit");
+
+            black_box(hits)
+        })
+    });
+
+    // The first two queries, run in the ways that load no value.
     for (name, key, hits) in [
         ("by_age", vec![Scalar::U32(42)], DATASET / 100),
         ("all", Vec::new(), DATASET),

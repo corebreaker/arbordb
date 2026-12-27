@@ -1113,9 +1113,9 @@ impl WriteTxn {
         self.query(index).prefixed(values).run()
     }
 
-    /// Starts an [`IndexQuery`] against `index` — a builder for prefix matches, reverse order, and subtree scoping,
-    /// that also returns the paths of what it finds, the values of the columns there,
-    /// or how many entities they are, with no value loaded.
+    /// Starts an [`IndexQuery`] against `index` — a builder for prefix matches, ranges, limits,
+    /// reverse order, and subtree scoping, that also returns the paths of what it finds,
+    /// the values of the columns there, or how many entities they are, with no value loaded.
     /// Sees this transaction's own uncommitted changes as they stand when the query [runs](IndexQuery::run).
     pub fn query(&self, index: &str) -> IndexQuery<'_> {
         IndexQuery::new(QueryTxn::Write(self), index, APath::root())

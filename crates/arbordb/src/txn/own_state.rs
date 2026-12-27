@@ -27,6 +27,7 @@ use crate::{
         scan::{self, RowVisitor},
         Names,
         Pattern,
+        Span,
     },
     path::APath,
     AKey,
@@ -352,10 +353,10 @@ impl Grab for OwnState<'_> {
         registry::lookup(&meta, self.writer.table(), index)
     }
 
-    fn scan_index(&self, entry: &IndexEntry, cols: &[u8], visit: &mut RowVisitor<'_>) -> AdbResult<()> {
+    fn scan_index(&self, rows: &Span, backward: bool, visit: &mut RowVisitor<'_>) -> AdbResult<()> {
         let index_table = self.writer.txn().open_table(INDEX_TABLE)?;
 
-        scan::each_row(&index_table, entry.id(), cols, visit)
+        scan::each_row_of(&index_table, rows, backward, visit)
     }
 
     fn names_of(&self, pattern: &Pattern, scope: &APath, wanted: HashSet<AKey>) -> AdbResult<HashMap<AKey, Names>> {

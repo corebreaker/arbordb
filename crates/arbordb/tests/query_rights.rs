@@ -198,11 +198,29 @@ fn age_of(path: &str) -> i64 {
     *age
 }
 
+/// Asserts that each way to run `query` finds the values of the table at `paths` below `view`, in this order,
+/// and no other, or the first ones alone, or the last ones, up to a limit: a value closed to the user does not count.
+#[track_caller]
+fn assert_found<'t>(query: impl Fn() -> IndexQuery<'t>, view: &str, paths: &[&str], what: &str) {
+    let mut paths = paths.to_vec();
+    paths.retain(|path| path.starts_with(view));
+    assert_each_way(&query, view, &paths, what);
+
+    for limit in 0..=paths.len() + 1 {
+        assert_each_way(&|| query().limit(limit), view, &paths[..limit.min(paths.len())], what);
+    }
+
+    paths.reverse();
+    for limit in 0..=paths.len() + 1 {
+        let last = &paths[..limit.min(paths.len())];
+        assert_each_way(&|| query().reversed().limit(limit), view, last, what);
+    }
+}
+
 /// Asserts that each way to run `query` finds the values of the table at `paths`, in this order, and no other,
 /// and tells each of their paths without the first names, as many as those of `view`.
 #[track_caller]
-fn assert_found<'t>(query: impl Fn() -> IndexQuery<'t>, view: &str, paths: &[&str], what: &str) {
-    let paths = paths.iter().filter(|path| path.starts_with(view)).collect::<Vec<_>>();
+fn assert_each_way<'t>(query: &impl Fn() -> IndexQuery<'t>, view: &str, paths: &[&str], what: &str) {
     let ages = paths.iter().map(|path| age_of(path)).collect::<Vec<_>>();
     let told = paths
         .iter()
@@ -256,6 +274,16 @@ fn each_user_finds_the_values_that_it_may_load_alone() {
                 let at = || r.query("by_age").under(APath::parse(path).unwrap());
                 assert_eq!(at().run::<User>().unwrap().len(), is_readable, "{what}: {path}");
                 assert_eq!(at().count().unwrap(), is_readable, "{what}: {path}");
+
+                // Nor one that asks for a range of ages.
+                let from = |paths: &[&'static str]| {
+                    let mut paths = paths.to_vec();
+                    paths.retain(|path| age_of(path) >= age);
+
+                    paths
+                };
+                let from_age = || r.query("by_age").range(Scalar::I64(age)..);
+                assert_found(from_age, "", &from(readable), &format!("{what}, from {age}"));
             }
 
             for view in ["open", "hr", "own"] {

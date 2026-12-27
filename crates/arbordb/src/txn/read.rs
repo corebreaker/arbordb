@@ -29,6 +29,7 @@ use crate::{
         scan::{self, RowVisitor},
         Names,
         Pattern,
+        Span,
     },
     path::{APath, IntoArborPath, IntoValuePath},
     value::Value,
@@ -623,8 +624,8 @@ impl ReadTxn {
     /// `values` are matched against the index's leading columns (in column order):
     /// the full set is an exact lookup, fewer is a prefix lookup, and an empty
     /// slice matches every indexed entity. Results come back in index order
-    /// (ascending by the encoded key, honoring each column's ASC/DESC). For reverse
-    /// order or a subtree scope use [`query`](Self::query). Errors with
+    /// (ascending by the encoded key, honoring each column's ASC/DESC). For a range, a limit,
+    /// reverse order or a subtree scope use [`query`](Self::query). Errors with
     /// [`IndexNotFound`](crate::AdbError::IndexNotFound) for an unknown index and
     /// [`IndexArity`](crate::AdbError::IndexArity) for more values than the index has columns.
     ///
@@ -635,7 +636,7 @@ impl ReadTxn {
         self.query(index).prefixed(values).run()
     }
 
-    /// Starts an [`IndexQuery`] against `index` — a builder for prefix matches,
+    /// Starts an [`IndexQuery`] against `index` — a builder for prefix matches, ranges, limits,
     /// reverse order, and subtree scoping, that also returns the paths of what it finds,
     /// the values of the columns there, or how many entities they are, with no value loaded.
     pub fn query(&self, index: &str) -> IndexQuery<'_> {
@@ -735,12 +736,12 @@ impl Grab for ReadTxn {
         registry::lookup(&meta, &self.table, index)
     }
 
-    fn scan_index(&self, entry: &IndexEntry, cols: &[u8], visit: &mut RowVisitor<'_>) -> AdbResult<()> {
+    fn scan_index(&self, rows: &Span, backward: bool, visit: &mut RowVisitor<'_>) -> AdbResult<()> {
         let Some(index_table) = open_existing(&self.txn, INDEX_TABLE)? else {
             return Ok(());
         };
 
-        scan::each_row(&index_table, entry.id(), cols, visit)
+        scan::each_row_of(&index_table, rows, backward, visit)
     }
 
     fn names_of(&self, pattern: &Pattern, scope: &APath, wanted: HashSet<AKey>) -> AdbResult<HashMap<AKey, Names>> {
