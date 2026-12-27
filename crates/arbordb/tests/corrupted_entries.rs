@@ -320,6 +320,14 @@ const LIST_READS: &[(&str, Operation)] = &[
     }),
 ];
 
+/// A text, in a struct stored as a list.
+#[cfg(feature = "derive")]
+#[derive(arbordb::AData, Debug)]
+#[arbor(positional)]
+struct Listed {
+    text: String,
+}
+
 /// Each read of the value at `v`, a list of one text, by a type that tells how many elements its list holds.
 const ARRAY_READS: &[(&str, Operation)] = &[
     ("load of an array", |table| {
@@ -327,6 +335,10 @@ const ARRAY_READS: &[(&str, Operation)] = &[
     }),
     ("load of a tuple", |table| {
         table.read()?.load::<(String,)>("v").map(drop)
+    }),
+    #[cfg(feature = "derive")]
+    ("load of a positional struct", |table| {
+        table.read()?.load::<Listed>("v").map(drop)
     }),
     ("element of an array", |table| {
         let array: Array<'_, String, 1> = table.read()?.fetch("v")?.unwrap();

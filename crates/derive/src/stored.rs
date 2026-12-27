@@ -1,5 +1,6 @@
 //! The constants by which the `AData` impl of a type tells how it stores its values (`arbordb::data::Stored`):
 //! as an object whose fields it tells, for a struct ([`of_struct`]),
+//! as a list whose fields it tells, for a positional one ([`of_positional`]),
 //! as a container of which it tells nothing, for a tagged enum ([`of_tagged`]),
 //! or as one of its elements, bare, for an untagged one ([`of_untagged`]).
 //!
@@ -20,18 +21,30 @@ use syn::ext::IdentExt;
 /// whose fields are those in shape, since no value holds any other.
 /// `AData::FIELDS` tells the names of each, and the other two, how its type stores its own values.
 pub(crate) fn of_struct(fields: &[Field]) -> TokenStream {
-    let stored = || fields.iter().filter(|field| field.attrs().in_shape());
+    of_fields(fields, &quote! { Struct }, named)
+}
 
-    let named = stored().map(named);
-    let own = told(stored().map(Field::part), &quote! { STORED });
-    let or_delegated = told(stored().map(Field::part), &quote! { STORED_OR_DELEGATED });
+/// The constants of a positional struct whose fields are `fields`: a list, never a scalar,
+/// which holds those in shape, each at its index there. A column names one by its identifier, as that of any struct.
+pub(crate) fn of_positional(fields: &[Field]) -> TokenStream {
+    of_fields(fields, &quote! { Positional }, unnamed)
+}
+
+/// The constants of a struct whose fields are `fields`, the container of which `stored` tells, a variant of `Stored`:
+/// `field` gives what `AData::FIELDS` tells of each field in shape.
+fn of_fields(fields: &[Field], stored: &TokenStream, field: fn(&Field) -> TokenStream) -> TokenStream {
+    let in_shape = || fields.iter().filter(|field| field.attrs().in_shape());
+
+    let fields = in_shape().map(field);
+    let own = told(in_shape().map(Field::part), &quote! { STORED });
+    let or_delegated = told(in_shape().map(Field::part), &quote! { STORED_OR_DELEGATED });
 
     quote! {
-        const FIELDS: &'static [::arbordb::data::StoredField] = &[#(#named),*];
+        const FIELDS: &'static [::arbordb::data::StoredField] = &[#(#fields),*];
         const STORED: ::arbordb::data::Stored =
-            ::arbordb::data::Stored::Struct(<Self as ::arbordb::data::AData>::FIELDS, #own);
+            ::arbordb::data::Stored::#stored(<Self as ::arbordb::data::AData>::FIELDS, #own);
         const STORED_OR_DELEGATED: ::arbordb::data::Stored =
-            ::arbordb::data::Stored::Struct(<Self as ::arbordb::data::AData>::FIELDS, #or_delegated);
+            ::arbordb::data::Stored::#stored(<Self as ::arbordb::data::AData>::FIELDS, #or_delegated);
     }
 }
 
@@ -57,16 +70,23 @@ pub(crate) fn of_untagged<'p>(elements: impl Iterator<Item = Part<'p>> + Clone) 
     }
 }
 
+/// What names `field`, a field of a positional struct, for `AData::FIELDS`: its identifier, by which a column names it,
+/// a raw one without its `r#`, then no name at which `load` looks for it.
+fn unnamed(field: &Field) -> TokenStream {
+    let ident = field.ident().unraw().to_string();
+
+    quote! { (#ident, &[]) }
+}
+
 /// What names `field`, for `AData::FIELDS`: its identifier, by which a column names it, a raw one without its `r#`,
 /// then the names at which `load` looks for it, in turn: the one at which it is stored, then its aliases,
 /// or none for a flattened field, since the object of the struct holds the fields of its type.
 fn named(field: &Field) -> TokenStream {
-    let ident = field.ident().unraw().to_string();
-
     if field.attrs().is_flatten() {
-        return quote! { (#ident, &[]) };
+        return unnamed(field);
     }
 
+    let ident = field.ident().unraw().to_string();
     let (name, aliases) = (field.name(), field.attrs().aliases());
 
     quote! { (#ident, &[#name, #(#aliases),*]) }

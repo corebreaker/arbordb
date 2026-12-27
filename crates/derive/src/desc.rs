@@ -5,8 +5,25 @@ use quote::quote;
 use syn::{Ident, Visibility};
 
 /// Generates a zero-size `ArborXxxDesc` for a struct: its type name and fields.
-pub(crate) fn desc_struct(vis: &Visibility, desc_name: &Ident, type_name: &str, field_names: &[String]) -> TokenStream {
-    let doc = format!("The name of `{type_name}`, and those of its fields, as they are stored.");
+/// A `positional` struct stores none of their names: the place of each among them is its position in the list.
+pub(crate) fn desc_struct(
+    vis: &Visibility,
+    desc_name: &Ident,
+    type_name: &str,
+    field_names: &[String],
+    positional: bool,
+) -> TokenStream {
+    let (doc, fields_doc) = if positional {
+        (
+            format!("The name of `{type_name}`, and those of the fields that it stores, each at its position."),
+            "The names of the stored fields, each at the position of its field in the list.",
+        )
+    } else {
+        (
+            format!("The name of `{type_name}`, and those of its fields, as they are stored."),
+            "The stored field names, in declaration order.",
+        )
+    };
 
     quote! {
         #[doc = #doc]
@@ -16,7 +33,7 @@ pub(crate) fn desc_struct(vis: &Visibility, desc_name: &Ident, type_name: &str, 
             /// The Rust type name.
             #vis const TYPE_NAME: &'static ::core::primitive::str = #type_name;
 
-            /// The stored field names, in declaration order.
+            #[doc = #fields_doc]
             #vis const FIELDS: &'static [&'static ::core::primitive::str] = &[#(#field_names),*];
         }
     }

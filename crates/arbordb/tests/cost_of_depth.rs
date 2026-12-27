@@ -230,6 +230,23 @@ fn chain(depth: u32) -> Chain {
     })
 }
 
+/// A struct stored as a list, which holds the next one in an array, in a tuple.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(positional)]
+struct Listed {
+    n:    i64,
+    next: Vec<(i64, [Listed; 1])>,
+}
+
+fn listed(depth: u32) -> Listed {
+    let holding = |next| Listed {
+        n: 1,
+        next,
+    };
+
+    (0..depth / 4).fold(holding(Vec::new()), |value, _| holding(vec![(1, [value])]))
+}
+
 /// A struct whose flattened part holds the next one: its `store` builds the value in memory.
 #[derive(AData, Clone, Debug, PartialEq)]
 struct Flattened {
@@ -418,6 +435,7 @@ fn a_load_costs_as_much_more_as_the_value_is_deeper() {
         assert_loads_in_proportion("an internally tagged enum", internal);
         assert_loads_in_proportion("an adjacently tagged enum", adjacent);
         assert_loads_in_proportion("a struct", chain);
+        assert_loads_in_proportion("a positional struct, an array and a tuple", listed);
         assert_loads_in_proportion("a flattened struct", flattened);
         assert_loads_in_proportion("a type stored as another one", converted);
         assert_loads_in_proportion("an enum whose load comes back to it", ring);
@@ -432,6 +450,7 @@ fn a_store_costs_as_much_more_as_the_value_is_deeper() {
         assert_stores_in_proportion("an internally tagged enum", internal);
         assert_stores_in_proportion("an adjacently tagged enum", adjacent);
         assert_stores_in_proportion("a struct", chain);
+        assert_stores_in_proportion("a positional struct, an array and a tuple", listed);
         assert_stores_in_proportion("a flattened struct", flattened);
 
         // Not a type stored as another one: `into` takes it by value, so that each level clones all that it holds.

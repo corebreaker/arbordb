@@ -29,7 +29,7 @@ use std::{any::type_name, collections::BTreeSet};
 ///
 /// A column reads the field it names at the name at which the struct stores it,
 /// else at the first of the field's aliases present, as `load` reads the field
-/// (see the [module docs](crate::index#aliases)).
+/// (see the [module docs](crate::index#aliases)), or at its position in a positional struct.
 /// So it must name a field stored there: one that `skip` or `skip_store` never stores,
 /// or a flattened one, whose fields are stored in the object of the struct, fails to compile,
 /// since the index would hold every entity under `Null`, whatever the value of the field.

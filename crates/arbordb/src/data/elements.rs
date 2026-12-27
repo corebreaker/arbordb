@@ -1,14 +1,15 @@
 //! What a type stored as a list asks of that list, where the type knows how many elements it has:
-//! a tuple, an array, and a tuple variant of an enum.
+//! a tuple, an array, a positional struct (`#[arbor(positional)]`), and a tuple variant of an enum.
 //!
-//! The elements of a list have no name. A struct ignores the fields that it does not know,
+//! The elements of a list have no name. A struct stored as an object ignores the fields that it does not know,
 //! each of which tells what it is; nothing tells what an element past the last one of the type is.
 //! It would be lost with no error, and an untagged enum would take the value of one variant for another,
 //! which stores more elements. So a type loads from a list that holds no more elements than it has ([`elements_at`]).
 //!
 //! A list that holds fewer lacks the last ones. A tuple and an array need them all ([`elements_of`]).
-//! A tuple variant loads each one that is missing as a struct loads a missing field:
-//! by its `default`, or as `None`, or by an error.
+//! A positional struct and a tuple variant load each one that is missing as a struct loads a missing field:
+//! by its `default`, or as `None`, or by an error. An application may so add a field at the end of a positional struct,
+//! and read the values that it stored before.
 //!
 //! A `store` that finds a longer list in its place clears it first ([`list_for`]), as that of a `Vec` does:
 //! what it stores would otherwise be a list that it does not load.
@@ -25,7 +26,11 @@ use crate::{
 /// Has a list stand at `at`, through `writer`, for `len` elements to be stored there, each at its index, in order:
 /// one that stands there already is kept, with its elements, whose places those stored take,
 /// but one that holds more than `len` is cleared, so that none past that number survives.
-pub(super) fn list_for<W: Writer>(writer: &W, at: &VPath, len: usize) -> AdbResult<()> {
+///
+/// Public only so that the code the derive generates can call it from the user's crate;
+/// it is **not** part of the stable API.
+#[doc(hidden)]
+pub fn list_for<W: Writer>(writer: &W, at: &VPath, len: usize) -> AdbResult<()> {
     writer.ensure_container(at, true)?;
 
     if writer.len_at(at)? > len {

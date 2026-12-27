@@ -5,7 +5,7 @@ error[E0277]: `Option<String>` cannot be flattened: it is not stored as an objec
    |           ^^^^^^^^^^^^^^ flattened here
    |
    = help: the trait `AFlatten` is not implemented for `Option<String>`
-   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores as an object, unless it is `positional`
 help: the following other types implement trait `AFlatten`
   --> tests/ui/flatten/option.rs:7:10
    |
@@ -23,7 +23,7 @@ error[E0277]: `Option<Meta>` cannot be flattened: it is not stored as an object 
    |           ^^^^^^^^^^^^ flattened here
    |
    = help: the trait `AFlatten` is not implemented for `Option<Meta>`
-   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores as an object, unless it is `positional`
 help: the following other types implement trait `AFlatten`
   --> tests/ui/flatten/option.rs:7:10
    |

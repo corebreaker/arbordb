@@ -44,7 +44,7 @@ pub use self::{
     attempts::Attempts,
     bytes::Bytes,
     definition::AData,
-    elements::{elements_at, elements_if_list},
+    elements::{elements_at, elements_if_list, list_for},
     field_names::FieldNames,
     flatten::AFlatten,
     leaf::{Leaf, LeafMut},

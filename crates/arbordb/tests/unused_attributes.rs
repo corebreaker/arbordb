@@ -170,6 +170,16 @@ struct Note {
     title: Option<String>,
 }
 
+/// A struct stored as a list, whose second field a list too short for the first one lacks as well:
+/// an option, which loads without a `default` of its own.
+#[derive(AData, Debug, PartialEq)]
+#[arbor(positional)]
+struct Span {
+    #[arbor(default = "one")]
+    from: i64,
+    to:   Option<i64>,
+}
+
 /// An enum whose elements have a default: the first of a pair, which the second, an option, may miss as well,
 /// that of a newtype variant, whose payload stands in a field of its own, and one never loaded.
 #[derive(AData, Debug, PartialEq)]
@@ -197,6 +207,13 @@ fn a_default_fills_in_what_the_value_may_miss() {
         },
     );
 
+    loads_as(
+        Value::List(Vec::new()),
+        Span {
+            from: 1,
+            to:   None,
+        },
+    );
     loads_as(
         object([("t", text("Between")), ("c", Value::List(Vec::new()))]),
         Range::Between(1, None),

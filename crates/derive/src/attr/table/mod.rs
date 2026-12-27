@@ -32,7 +32,7 @@
 //! the second, a `content` where every variant is a unit, with no payload to store,
 //! or a `rename_all` where each name has a `rename`.
 //! The third is a bare `default` on an `Option`, which loads as `None` from a missing vnode without it,
-//! or one on an element of a tuple variant before another that has none:
+//! or one on a field of a positional struct, or on an element of a tuple variant, before another that has none:
 //! a list too short for the first misses the other too, which then loads only if it is an `Option`.
 
 mod fields;

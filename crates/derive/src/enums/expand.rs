@@ -237,9 +237,7 @@ fn payload_beside_tag(variants: &[VariantInfo], repr: &EnumRepr) -> SynResult<()
             Shape::Unit => {}
             Shape::Tuple(elements) => element::beside_tag(elements, info.ident(), tag)?,
             Shape::Named(fields) => {
-                let clash = fields
-                    .iter()
-                    .find(|field| field.is_stored_at_name() && field.name() == tag);
+                let clash = fields.iter().find(|field| field.has_own_vnode() && field.name() == tag);
 
                 if let Some(field) = clash {
                     // no-coverage:start — attribute-validation error (invalid input never compiles)

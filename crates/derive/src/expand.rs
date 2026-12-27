@@ -77,12 +77,20 @@ fn expand_shape(mut input: DeriveInput) -> SynResult<proc_macro2::TokenStream> {
 }
 
 /// Expands `#[derive(AData)]` for a struct into its impls, accessors, and descriptor.
+/// A positional one has no `AFlatten` impl: its list has no name at which its fields would stand in another object.
 fn expand_struct(
     input: &DeriveInput,
     container: &ContainerAttrs,
     generics: &Generics,
 ) -> SynResult<proc_macro2::TokenStream> {
-    let unused = refusal::all(unused_on_type(container, TypeShape::Struct, generics));
+    let positional = container.positional();
+    let shape = if positional {
+        TypeShape::Positional
+    } else {
+        TypeShape::Struct
+    };
+
+    let unused = refusal::all(unused_on_type(container, shape, generics));
     let ((), fields) = refusal::both(unused, fields::named_fields(input, container))?;
 
     let name = &input.ident;
@@ -91,7 +99,7 @@ fn expand_struct(
     let companions = Companions::of(name);
     let field_names: Vec<String> = fields
         .iter()
-        .filter(|field| field.is_stored_at_name())
+        .filter(|field| field.has_own_vnode())
         .map(|field| field.name().to_string())
         .collect();
 
@@ -100,10 +108,10 @@ fn expand_struct(
     checks.extend(flatten::alias_checks(&fields));
 
     let packed = is_packed(&input.attrs);
-    let adata = data::a_data_impl(name, &companions, &fields, packed, generics, &checks);
+    let adata = data::a_data_impl(name, &companions, &fields, positional, packed, generics, &checks);
     let accessors = accessors::accessors(&type_name, vis, &companions, &fields, generics);
-    let desc = desc::desc_struct(vis, companions.desc_name(), &type_name, &field_names);
-    let flatten = flatten::flatten_impl(name, &fields, generics, &checks);
+    let desc = desc::desc_struct(vis, companions.desc_name(), &type_name, &field_names, positional);
+    let flatten = (!positional).then(|| flatten::flatten_impl(name, &fields, generics, &checks));
     let indexed = index::indexed_impl(name, &fields, container.indexes(), generics)?;
 
     Ok(quote::quote! {

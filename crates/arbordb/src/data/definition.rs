@@ -29,7 +29,7 @@ pub trait AData: Sized {
     /// Read accessor produced by `ReadTxn::fetch` (an `ArborXxx` or [`Leaf`](super::Leaf)).
     type Ref<'t>: ARef<'t>;
 
-    /// The fields that a derived struct stores, with the names of each ([`StoredField`]):
+    /// The fields that a derived struct stores, with the names of each, or none in a positional one ([`StoredField`]):
     /// both [`STORED`](Self::STORED) and [`STORED_OR_DELEGATED`](Self::STORED_OR_DELEGATED) tell them.
     /// Any other type has none.
     /// Public only so that the code the derive generates can declare and read it from the user's crate;
@@ -38,7 +38,8 @@ pub trait AData: Sized {
     const FIELDS: &'static [StoredField] = &[];
 
     /// How [`store`](Self::store) stores a value ([`Stored`]): what an index column finds at its vnode.
-    /// It is [`Stored::Struct`] for a derived struct, which tells its fields,
+    /// It is [`Stored::Struct`] for a derived struct, or [`Stored::Positional`] for a positional one,
+    /// each of which tells its fields,
     /// and [`Stored::Container`] for any other type stored as a container, or as a `Null` leaf, whatever its value:
     /// a list, a map, and a derived enum, but for an untagged one,
     /// which stores the element of a newtype variant bare, as a scalar where the element's type may be one.
@@ -86,7 +87,8 @@ pub trait AData: Sized {
     /// Whether [`load`](Self::load) may give a value where nothing stands at the path that it was given:
     /// a field or an element of such a type may be missing from the value that holds it.
     /// A type whose parts may all be missing looks at its own vnode first,
-    /// since none of its parts would tell what stands there ([`object_or_nothing`](super::object_or_nothing)).
+    /// since none of its parts would tell what stands there ([`object_or_nothing`](super::object_or_nothing),
+    /// or [`elements_at`](super::elements_at) for one stored as a list).
     /// It is `false` for a type that needs its vnode: a scalar, a list, a map, and a tagged enum;
     /// and `true` for an `Option`, which is `None` where nothing stands.
     /// A derived struct has it `true` where it is for each of its fields, but for those that need no vnode,
@@ -133,8 +135,8 @@ pub trait AData: Sized {
     /// A scalar, `None` and a derived enum take the place of that vnode whole, and so do a list and a map:
     /// one that finds a container of its kind there, holding more than it stores, clears it first,
     /// so that none of the elements past its length, nor of the fields it does not hold, survives.
-    /// The list is that of a `Vec`, of an array or of a tuple.
-    /// A derived struct writes its fields into the object there, and leaves the others,
+    /// The list is that of a `Vec`, of an array, of a tuple, or of a positional struct.
+    /// Any other derived struct writes its fields into the object there, and leaves the others,
     /// as the fields of a flattened struct merge into the object of its parent ([`AFlatten`](super::AFlatten)):
     /// a field of another name keeps its vnode, and so does a field that the struct skips (`skip_store_if`).
     /// To put a struct in place of a vnode whole, vacate the place first: remove the vnode,

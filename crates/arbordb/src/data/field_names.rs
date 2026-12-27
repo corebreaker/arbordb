@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 /// in its own object or in that of a struct, or of a struct variant, that flattens it:
 /// those of its own fields, and those of the structs it flattens in turn, at any depth.
 ///
-/// `#[derive(AData)]` declares them in the `AFlatten` impl of each struct it stores field by field,
+/// `#[derive(AData)]` declares them in the `AFlatten` impl of each struct it stores as an object,
 /// and checks, in a constant per pair of fields of a struct or of a struct variant,
 /// that it stores no field at a name that a struct it flattens holds too,
 /// nor two structs it flattens a field at one name: a value holds one vnode per name,

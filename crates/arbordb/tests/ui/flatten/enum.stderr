@@ -9,7 +9,7 @@ help: the trait `AFlatten` is not implemented for `Shape`
    |
  9 | enum Shape {
    | ^^^^^^^^^^
-   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores field by field
+   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores as an object, unless it is `positional`
 help: the trait `AFlatten` is implemented for `FlatEnum`
   --> tests/ui/flatten/enum.rs:14:10
    |

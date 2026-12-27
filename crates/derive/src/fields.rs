@@ -1,5 +1,5 @@
 //! Extraction of the named fields of a struct, or of a struct variant of an enum,
-//! with their `#[arbor(...)]` naming applied.
+//! with their `#[arbor(...)]` naming applied, or, for a positional struct, with their positions.
 
 use crate::{
     attr::{table::FieldSite, ContainerAttrs, FieldAttrs, RenameRule},
@@ -7,23 +7,29 @@ use crate::{
     field_type::FieldType,
     missing::Part,
     path_name,
+    positions::{none_shifted, positions},
     refusal,
+    vpath::{child_index, child_name},
 };
 
-use proc_macro2::Span;
+use proc_macro2::{Span, TokenStream};
 use syn::{ext::IdentExt, Data, DeriveInput, Fields, FieldsNamed, Ident, LitStr, Result as SynResult};
 
 /// One named field of the derived struct, or of a struct variant of the derived enum.
 pub(crate) struct Field<'a> {
     /// The field identifier.
-    ident: &'a Ident,
+    ident:    &'a Ident,
     /// The field type, with the code by which the derive names it.
-    ty:    FieldType<'a>,
+    ty:       FieldType<'a>,
     /// The stored vnode name: an explicit `rename`, else the container's
     /// `rename_all` applied to the identifier, else the identifier verbatim — a raw one without its `r#`.
-    name:  String,
+    /// In a positional struct, it is the identifier, which no value holds.
+    name:     String,
     /// The field's parsed `#[arbor(...)]` attributes (aliases, skip family, default).
-    attrs: FieldAttrs,
+    attrs:    FieldAttrs,
+    /// The position of the field in the list of a positional struct,
+    /// or `None` for one that the struct never stores, and for any field that an object holds.
+    position: Option<usize>,
 }
 
 impl<'a> Field<'a> {
@@ -52,14 +58,30 @@ impl<'a> Field<'a> {
         &self.attrs
     }
 
-    /// The field as one part of the object that holds it ([`Part`]).
+    /// The field as one part of the container that holds it ([`Part`]).
     pub(crate) fn part(&self) -> Part<'_> {
         (&self.ty, &self.attrs)
     }
 
-    /// Whether the field is stored at its name, a child of the object that holds it:
-    /// a field in shape, which `skip_store_if` may yet skip, and not flattened.
-    pub(crate) fn is_stored_at_name(&self) -> bool {
+    /// The position of the field in the list of a positional struct, or `None` for one that the struct never stores,
+    /// and for any field that an object holds.
+    pub(crate) fn position(&self) -> Option<usize> {
+        self.position
+    }
+
+    /// The path of the vnode of the field in the container that holds it, at `container`, an expression of type
+    /// `&VPath`: one of type `VPath`, which ends with its position in a list, or with its name in an object.
+    /// The field must have a vnode of its own ([`has_own_vnode`](Self::has_own_vnode)).
+    pub(crate) fn path(&self, container: &TokenStream) -> TokenStream {
+        match self.position {
+            Some(position) => child_index(container, position as u64),
+            None => child_name(container, self.name()),
+        }
+    }
+
+    /// Whether the field has a vnode of its own, a child of the container that holds it, at its name or at its
+    /// position: a field in shape, which `skip_store_if` may yet skip, and not flattened.
+    pub(crate) fn has_own_vnode(&self) -> bool {
         self.attrs.in_shape() && !self.attrs.is_flatten()
     }
 }
@@ -69,6 +91,7 @@ impl<'a> Field<'a> {
 /// A path must carry the `rename` and each alias of a field as one name (see [`names_carried`]),
 /// two fields that the struct stores may not share a name (see [`distinct_names`]),
 /// nor may a field take an alias at a name that it reads before, or at the name of another (see [`aliases_apart`]).
+/// A positional struct stores each at its position instead, and none may shift another (see [`resolve_positions`]).
 pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttrs) -> SynResult<Vec<Field<'a>>> {
     let Data::Struct(data) = &input.data else {
         // no-coverage:start — dispatch guarantees a struct here (invalid input never compiles)
@@ -87,6 +110,10 @@ pub(crate) fn named_fields<'a>(input: &'a DeriveInput, container: &ContainerAttr
         ));
         // no-coverage:stop
     };
+
+    if container.positional() {
+        return resolve_positions(named);
+    }
 
     resolve(named, container.rename_all)
 }
@@ -117,6 +144,7 @@ fn resolve(named: &FieldsNamed, rename_all: RenameRule) -> SynResult<Vec<Field<'
             ty: FieldType::of(&field.ty),
             name,
             attrs,
+            position: None,
         })
     }))?;
 
@@ -125,6 +153,37 @@ fn resolve(named: &FieldsNamed, rename_all: RenameRule) -> SynResult<Vec<Field<'
     aliases_apart(&fields)?;
 
     Ok(fields)
+}
+
+/// Pairs each of the `named` fields of a positional struct with its parsed `#[arbor(...)]` attributes
+/// and its position among those that the struct stores (see [`positions`]):
+/// none may be left out of some values alone, where the fields after it would take its position ([`none_shifted`]).
+/// None takes an attribute that would name it (`attr::table`): its identifier alone tells it from the others.
+fn resolve_positions(named: &FieldsNamed) -> SynResult<Vec<Field<'_>>> {
+    let attrs = named
+        .named
+        .iter()
+        .map(|field| FieldAttrs::parse(&field.attrs, FieldSite::Positional));
+    let attrs = refusal::gather(attrs)?;
+
+    none_shifted(&attrs.iter().collect::<Vec<_>>(), "field", "a positional struct")?;
+
+    let positions = positions(&attrs);
+    let fields = named.named.iter().zip(attrs).zip(positions);
+
+    Ok(fields
+        .map(|((field, attrs), position)| {
+            let ident = field.ident.as_ref().expect("a named field has an identifier");
+
+            Field {
+                ident,
+                ty: FieldType::of(&field.ty),
+                name: ident.unraw().to_string(),
+                attrs,
+                position,
+            }
+        })
+        .collect())
 }
 
 /// Rejects a `rename` or an `alias` of a field that a path cannot carry as one name,
@@ -160,7 +219,7 @@ fn names_carried(fields: &[Field]) -> SynResult<()> {
 /// The names of a flattened field's type are known in a constant only,
 /// where the derive checks the other fields against them (`flatten::shadowing_checks`).
 fn distinct_names(fields: &[Field]) -> SynResult<()> {
-    let stored = || fields.iter().filter(|field| field.is_stored_at_name());
+    let stored = || fields.iter().filter(|field| field.has_own_vnode());
 
     for (position, field) in stored().enumerate() {
         if let Some(first) = stored().take(position).find(|first| first.name() == field.name()) {
@@ -196,7 +255,7 @@ fn aliases_apart(fields: &[Field]) -> SynResult<()> {
     let stored_at = |name: &str| {
         fields
             .iter()
-            .find(|stored| stored.is_stored_at_name() && stored.name() == name)
+            .find(|stored| stored.has_own_vnode() && stored.name() == name)
     };
     let mut refusals = Vec::new();
 

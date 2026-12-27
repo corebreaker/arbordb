@@ -36,6 +36,15 @@ enum Number {
     Text(String),
 }
 
+/// `positional` given in two attributes, a flag too.
+#[derive(AData)]
+#[arbor(positional)]
+#[arbor(positional)]
+struct Point {
+    x: i64,
+    y: i64,
+}
+
 /// `expecting` given twice.
 #[derive(AData)]
 #[arbor(expecting = "a level", expecting = "a rank")]

@@ -5,7 +5,7 @@
 //! The read fails then with [`UnexpectedNode`](AdbError::UnexpectedNode),
 //! which names the kind that it needs, the one that it finds, and the path of that vnode:
 //! the one that is read, or one on the way there, as the leaf in place of a struct, which holds none of its fields.
-//! A type that tells how many elements its list holds, as a tuple or a tuple variant does, needs it to end there:
+//! A type that tells how many elements its list holds, as a tuple or a positional struct does, needs it to end there:
 //! in a longer one, it finds the first element that it does not know.
 //! Each other error keeps to what it tells:
 //!
@@ -248,6 +248,22 @@ struct Flat {
     point: Point,
 }
 
+/// A struct stored as a list, whose first field is that of the list of [`vnodes`].
+#[derive(AData, Debug)]
+#[arbor(positional)]
+struct Tick {
+    at:    i64,
+    price: i64,
+}
+
+/// One whose last field is a later addition, which the values stored before it lack.
+#[derive(AData, Debug)]
+#[arbor(positional)]
+struct Extended {
+    at:    i64,
+    price: Option<i64>,
+}
+
 /// A type stored as a list.
 #[derive(AData, Clone, Debug)]
 #[arbor(from = "Vec<i64>", into = "Vec<i64>")]
@@ -358,9 +374,35 @@ struct Optional {
     flattened: Bare,
 }
 
+/// The same, stored as a list, but for what no list holds: an alias, and a flattened field.
+#[derive(AData, Clone, Debug)]
+#[arbor(positional)]
+#[expect(dead_code, reason = "nothing reads a field that is never stored")]
+struct OptionalList {
+    option:   Option<i64>,
+    #[arbor(default)]
+    default:  i64,
+    #[arbor(default = "seven")]
+    path:     i64,
+    #[arbor(skip)]
+    skipped:  i64,
+    #[arbor(skip_store)]
+    unstored: i64,
+    #[arbor(skip_load)]
+    unloaded: i64,
+    #[arbor(load_with = "or_zero")]
+    function: i64,
+    nested:   Empty,
+}
+
 /// A struct with no field.
 #[derive(AData, Clone, Debug)]
 struct Empty {}
+
+/// A struct with no field, stored as a list.
+#[derive(AData, Clone, Debug)]
+#[arbor(positional)]
+struct EmptyList {}
 
 /// A struct that another one flattens, whose field may be missing.
 #[derive(AData, Clone, Debug)]
@@ -512,6 +554,10 @@ fn a_load_tells_the_vnode_that_stands_in_place_of_the_one_that_its_type_needs() 
     assert_loads::<[i64; 2]>(PAIR);
     assert_loads::<[i64; 0]>(NONE);
 
+    // So does a positional struct, but for its last fields where each may be missing.
+    assert_loads::<Tick>(PAIR);
+    assert_loads::<Extended>(LIST);
+
     // An option is `None` where nothing stands, and needs what the value that it may hold does.
     assert_loads::<Option<i64>>([Reads, Needs("leaf"), Needs("leaf"), Reads]);
     assert_loads::<Option<Vec<i64>>>([Needs("list"), Reads, Needs("list"), Reads]);
@@ -525,6 +571,11 @@ fn a_load_tells_the_vnode_that_stands_in_place_of_the_one_that_its_type_needs() 
     assert_loads::<Held<Option<i64>>>(OPTIONAL);
     assert_loads::<Held<Held<Delegated>>>(OPTIONAL);
     assert_loads::<Held<Boxed<Optional>>>(OPTIONAL);
+
+    // One stored as a list needs its list, which holds no more elements than it has fields.
+    assert_loads::<OptionalList>(OPTIONAL_LIST);
+    assert_loads::<Option<OptionalList>>(OPTIONAL_LIST);
+    assert_loads::<EmptyList>([Needs("list"), Ends, Needs("list"), Reads]);
 
     // One field that must be there is enough: the struct needs its object, then the field.
     assert_loads::<Held<Celsius>>([Needs("object"), Needs("object"), Lacks("/at"), Lacks("/at")]);
@@ -695,6 +746,7 @@ fn an_accessor_tells_the_vnode_that_stands_in_place_of_the_one_that_it_reads() {
     assert_reads::<Point, _>(|point| point.x().get(), POINT);
     assert_reads::<(i64, i64), _>(|pair| pair.elements().0.get(), FIRST);
     assert_reads::<[i64; 2], _>(|pair| pair.elements()[0].get(), FIRST);
+    assert_reads::<Tick, _>(|tick| tick.at().get(), FIRST);
     assert_reads::<External, _>(|variant| variant.variant(), OBJECT);
     assert_reads::<Internal, _>(|variant| variant.variant(), TAGGED);
     assert_reads::<Adjacent, _>(|variant| variant.variant(), TAGGED);
@@ -708,6 +760,7 @@ fn an_accessor_tells_the_vnode_that_stands_in_place_of_the_one_that_it_reads() {
     assert_mut_reads::<Point, _>(|point| point.x_mut().get(), POINT);
     assert_mut_reads::<(i64, i64), _>(|pair| pair.elements().0.get(), FIRST);
     assert_mut_reads::<[i64; 2], _>(|pair| pair.elements()[0].get(), FIRST);
+    assert_mut_reads::<Tick, _>(|tick| tick.at_mut().get(), FIRST);
     assert_mut_reads::<External, _>(|variant| variant.variant(), OBJECT);
     assert_mut_reads::<Internal, _>(|variant| variant.variant(), TAGGED);
     assert_mut_reads::<Adjacent, _>(|variant| variant.variant(), TAGGED);

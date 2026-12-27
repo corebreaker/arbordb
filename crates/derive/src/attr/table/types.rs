@@ -19,6 +19,8 @@ pub(crate) enum TypeShape {
     Delegated,
     /// The object of its fields: a struct.
     Struct,
+    /// The list of its fields, each at its position: a struct marked `positional`.
+    Positional,
     /// One of its variants, told by its tagging: an enum.
     /// The flag says whether one of them is the `other` one, which loads any tag that no other variant takes.
     Enum(Tagging, bool),
@@ -40,7 +42,7 @@ pub(crate) fn unused_on_type(container: &ContainerAttrs, shape: TypeShape, gener
 
 /// The type, as the refusal of `key` ends, with why the key does nothing there, or none where the expansion reads it.
 fn unread(key: Key, shape: TypeShape, container: &ContainerAttrs, generics: &Generics) -> Option<&'static str> {
-    use TypeShape::{Delegated, Enum, Struct};
+    use TypeShape::{Delegated, Enum, Positional, Struct};
 
     match (key, shape) {
         // Each has the type stored as another one, whatever it is.
@@ -55,14 +57,21 @@ fn unread(key: Key, shape: TypeShape, container: &ContainerAttrs, generics: &Gen
         // The error of a value that matches no variant, which an `other` variant loads instead.
         (Key::Expecting, Enum(Untagged, _) | Enum(External | Internal | Adjacent, false)) => None,
         (Key::Bound, _) if binds(container, generics) => None,
-        (Key::Index, Struct) => None,
+        (Key::Index, Struct | Positional) => None,
+        // It selects the shape of the struct that has it.
+        (Key::Positional, Struct | Positional) => None,
 
         // no-coverage:start — attribute-validation error (invalid input never compiles)
-        (Key::RenameAll | Key::Tag | Key::Content | Key::Untagged | Key::Expecting | Key::Index, Delegated) => {
-            Some(STORED_AS_ANOTHER)
+        (
+            Key::RenameAll | Key::Tag | Key::Content | Key::Untagged | Key::Expecting | Key::Index | Key::Positional,
+            Delegated,
+        ) => Some(STORED_AS_ANOTHER),
+        (Key::Tag | Key::Content | Key::Untagged, Struct | Positional) => Some("a struct, which has no variant to tag"),
+        (Key::Expecting, Struct | Positional) => Some("a struct, which has no variant for a value to match"),
+        (Key::RenameAll, Positional) => Some("a positional struct, which stores each field at its position"),
+        (Key::Positional, Enum(..)) => {
+            Some("an enum, which stores the elements of a tuple variant at their positions without it")
         }
-        (Key::Tag | Key::Content | Key::Untagged, Struct) => Some("a struct, which has no variant to tag"),
-        (Key::Expecting, Struct) => Some("a struct, which has no variant for a value to match"),
         (Key::RenameAll, Enum(Untagged, _)) => Some("an untagged enum, which stores no tag to rename"),
         (Key::Tag, Enum(Untagged, _)) => Some("an untagged enum, which stores no tag"),
         (Key::Content, Enum(Untagged, _)) => Some("an untagged enum, which stores the payload of a variant bare"),

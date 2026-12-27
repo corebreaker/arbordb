@@ -103,6 +103,26 @@ struct Flattening {
     options: Options,
 }
 
+/// The same options, stored as a list, which holds no more elements than there are options.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(positional)]
+struct Listed {
+    theme:   Option<String>,
+    #[arbor(default)]
+    retries: i64,
+    #[arbor(default = "ten")]
+    size:    i64,
+}
+
+/// Listed options that hold no value.
+fn nothing_listed() -> Listed {
+    Listed {
+        theme:   None,
+        retries: 0,
+        size:    10,
+    }
+}
+
 /// A type stored as one.
 #[derive(AData, Clone, Debug, PartialEq)]
 #[arbor(from = "Options", into = "Options")]
@@ -239,6 +259,36 @@ fn an_untagged_enum_keeps_its_values_whatever_the_reason_why_none_of_the_parts_o
     assert_loads_back(Choice::First(None::<Options>));
 }
 
+#[test]
+fn a_positional_struct_whose_fields_may_all_be_missing_takes_no_vnode_but_a_list_as_long_as_it_at_most() {
+    assert_loads_back(Choice::First(nothing_listed()));
+    assert_loads_back(Choice::First(Listed {
+        theme: Some(String::from("dark")),
+        ..nothing_listed()
+    }));
+
+    assert_loads_back(Choice::<Listed>::Nothing);
+    assert_loads_back(Choice::<Listed>::Number(5));
+    assert_loads_back(Choice::<Listed>::Text(String::from("five")));
+
+    // A list is of its kind: it takes one that lacks some of its fields, or all of them,
+    // as a struct stored as an object takes an empty one, but none that holds an element it does not know.
+    let numbers = |numbers: &[i64]| load_from::<_, Choice<Listed>>(&numbers.to_vec()).unwrap();
+
+    assert_eq!(numbers(&[]), Choice::First(nothing_listed()));
+    assert_eq!(numbers(&[5]), Choice::Numbers(vec![5]));
+
+    let longer = (None::<String>, 3_i64, 20_i64, 4_i64, 5_i64);
+    assert_matches!(
+        load_from::<_, Choice<Listed>>(&longer),
+        Err(AdbError::VariantNotFound { .. })
+    );
+    assert_eq!(
+        load_from::<_, Listed>(&longer).unwrap_err().to_string(),
+        "unexpected vnode at '[3]': expected the end of the list, found leaf"
+    );
+}
+
 /// A profile, as the first version of an application stored it.
 #[derive(AData)]
 struct FirstProfile {
@@ -256,6 +306,7 @@ struct Profile {
     nested:    Nested,
     #[arbor(flatten)]
     flattened: Flattening,
+    listed:    Listed,
     stored:    Stored,
     boxed:     Boxed<Options>,
     pair:      Pair<Options>,
@@ -286,6 +337,7 @@ fn a_field_whose_parts_may_all_be_missing_loads_by_default_from_a_value_stored_b
             flattened: Flattening {
                 options: no_options(),
             },
+            listed: nothing_listed(),
             stored: Stored(no_options()),
             boxed: Boxed(Box::new(no_options())),
             pair: Pair {

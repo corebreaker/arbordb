@@ -688,6 +688,14 @@ mod typed {
         });
     }
 
+    /// A struct stored as a list, which holds a value.
+    #[derive(AData, Debug, PartialEq)]
+    #[arbor(positional)]
+    struct Listed {
+        n:     i64,
+        value: Nested,
+    }
+
     /// Asserts that what `hold` holds a value in takes one step of the depth, however it is stored.
     #[track_caller]
     fn assert_takes_a_step<T: AData + Debug + PartialEq>(w: &WriteTxn, max: u32, hold: impl Fn(Nested) -> T) {
@@ -714,6 +722,10 @@ mod typed {
 
                 assert_takes_a_step(&w, max, |value| (1_i64, value));
                 assert_takes_a_step(&w, max, |value| [value]);
+                assert_takes_a_step(&w, max, |value| Listed {
+                    n: 1,
+                    value,
+                });
             }
         });
     }
