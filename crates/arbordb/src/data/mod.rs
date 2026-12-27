@@ -2,10 +2,12 @@
 //! the composite [`AData`] trait and its [`AFlatten`] marker for flattened fields,
 //! the container adapters, and the accessor types.
 
+mod array;
 mod attempts;
 mod bytes;
 mod clear;
 mod definition;
+mod elements;
 mod encode;
 mod field_names;
 mod flatten;
@@ -19,6 +21,7 @@ mod refs;
 mod scalar;
 mod seq;
 mod stored;
+mod tuple;
 mod value;
 
 // Big-number `AData` via a `Bytes` leaf, only when a type is as-data but not as-scalar.
@@ -37,6 +40,7 @@ pub(crate) use self::encode::encode_data;
 pub use crate::codec::NodeEncoder;
 
 pub use self::{
+    array::{Array, ArrayMut},
     attempts::Attempts,
     bytes::Bytes,
     definition::AData,
@@ -51,5 +55,6 @@ pub use self::{
     scalar::Scalar,
     seq::{Seq, SeqMut},
     stored::{Stored, StoredField},
+    tuple::{Tuple, TupleMut},
     value::AValue,
 };

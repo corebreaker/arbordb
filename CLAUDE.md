@@ -284,8 +284,8 @@ since the index would hold every entity under `Null`.
 It refuses as well one whose type is never stored as a scalar other than `Null`, which the index would read as `Null`.
 It asks each `AData` type how its `store` writes a value (`AData::STORED`, hidden, a `data::Stored`):
 a derived struct tells its fields, and their names, so that a column goes through no other type;
-a list, a map and a derived enum, but an untagged one whose newtype variant may be a scalar, tell `Container`,
-as a new container type must, or a column on it would compile, and read `Null` alone;
+a list, a tuple, an array, a map and a derived enum, but an untagged one whose newtype variant may be a scalar,
+tell `Container`, as a new container type must, or a column on it would compile, and read `Null` alone;
 a scalar, and a type written by hand, tell nothing (`Any`, the default), and may so end a column.
 An `Option` and a type stored as another one tell what the type they store does.
 The latter takes it through `AData::STORED_OR_DELEGATED` (hidden), which looks into no type stored as another one:

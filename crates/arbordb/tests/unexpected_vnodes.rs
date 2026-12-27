@@ -5,6 +5,8 @@
 //! The read fails then with [`UnexpectedNode`](AdbError::UnexpectedNode),
 //! which names the kind that it needs, the one that it finds, and the path of that vnode:
 //! the one that is read, or one on the way there, as the leaf in place of a struct, which holds none of its fields.
+//! A type that tells how many elements its list holds, as a tuple does, needs it to end there:
+//! in a longer one, it finds the first element that it does not know.
 //! Each other error keeps to what it tells:
 //!
 //! - [`PathNotFound`](AdbError::PathNotFound): nothing stands there, though a vnode could, as at a missing field;
@@ -47,9 +49,11 @@ enum Answer {
     Mismatch(&'static str),
     /// It needs a variant that takes it, by this tag if it holds one.
     NoVariant(Option<&'static str>),
+    /// It needs a list that ends before the leaf that this one holds first.
+    Ends,
 }
 
-use Answer::{Lacks, Mismatch, Needs, NoVariant, Reads};
+use Answer::{Ends, Lacks, Mismatch, Needs, NoVariant, Reads};
 
 impl Answer {
     /// The message of the error with which the read fails, or `None` if it does not,
@@ -62,6 +66,7 @@ impl Answer {
             Mismatch(expected) => format!("type mismatch: expected {expected}, found i64"),
             NoVariant(None) => format!("no variant takes the value at '{at}'"),
             NoVariant(Some(tag)) => format!("no variant takes the value at '{at}', tagged '{tag}'"),
+            Ends => format!("unexpected vnode at '{at}[0]': expected the end of the list, found leaf"),
         };
 
         Some(message)
@@ -76,6 +81,12 @@ const LEAF: Answers = [Reads, Needs("leaf"), Needs("leaf"), Lacks("")];
 
 /// What a read that needs a list answers.
 const LIST: Answers = [Needs("list"), Reads, Needs("list"), Lacks("")];
+
+/// What a read that needs a list of two elements answers: that of [`vnodes`] lacks the second one.
+const PAIR: Answers = [Needs("list"), Lacks("[1]"), Needs("list"), Lacks("")];
+
+/// What a read that needs a list which holds none answers.
+const NONE: Answers = [Needs("list"), Ends, Needs("list"), Lacks("")];
 
 /// What a read that needs an object answers.
 const OBJECT: Answers = [Needs("object"), Needs("object"), Reads, Lacks("")];
@@ -468,6 +479,9 @@ const OPTIONAL: Answers = [Needs("object"), Needs("object"), Reads, Reads];
 /// What a read that needs the fields of a [`Point`] answers.
 const POINT: Answers = [Needs("object"), Needs("object"), Reads, Lacks("/x")];
 
+/// What a read of the first element of a list answers.
+const FIRST: Answers = [Needs("list"), Reads, Needs("list"), Lacks("[0]")];
+
 /// What a read that needs the tag of an [`Internal`] or of an [`Adjacent`] answers.
 const TAGGED: Answers = [Needs("object"), Needs("object"), Lacks("/kind"), Lacks("/kind")];
 
@@ -487,6 +501,13 @@ fn a_load_tells_the_vnode_that_stands_in_place_of_the_one_that_its_type_needs() 
     assert_loads::<BTreeMap<String, i64>>(OBJECT);
     assert_loads::<Point>(POINT);
     assert_loads::<Flat>(POINT);
+
+    // A tuple and an array need a list of their own length, whatever else a longer one holds.
+    assert_loads::<(i64,)>(LIST);
+    assert_loads::<[i64; 1]>(LIST);
+    assert_loads::<(i64, i64)>(PAIR);
+    assert_loads::<[i64; 2]>(PAIR);
+    assert_loads::<[i64; 0]>(NONE);
 
     // An option is `None` where nothing stands, and needs what the value that it may hold does.
     assert_loads::<Option<i64>>([Reads, Needs("leaf"), Needs("leaf"), Reads]);
@@ -670,6 +691,8 @@ fn an_accessor_tells_the_vnode_that_stands_in_place_of_the_one_that_it_reads() {
     assert_reads::<BTreeMap<String, i64>, _>(|map| map.len(), OBJECT);
     assert_reads::<BTreeMap<String, i64>, _>(|map| map.is_empty(), OBJECT);
     assert_reads::<Point, _>(|point| point.x().get(), POINT);
+    assert_reads::<(i64, i64), _>(|pair| pair.elements().0.get(), FIRST);
+    assert_reads::<[i64; 2], _>(|pair| pair.elements()[0].get(), FIRST);
     assert_reads::<External, _>(|variant| variant.variant(), OBJECT);
     assert_reads::<Internal, _>(|variant| variant.variant(), TAGGED);
     assert_reads::<Adjacent, _>(|variant| variant.variant(), TAGGED);
@@ -681,6 +704,8 @@ fn an_accessor_tells_the_vnode_that_stands_in_place_of_the_one_that_it_reads() {
     assert_mut_reads::<Vec<i64>, _>(|list| list.push(&2), LIST);
     assert_mut_reads::<BTreeMap<String, i64>, _>(|map| map.keys(), OBJECT);
     assert_mut_reads::<Point, _>(|point| point.x_mut().get(), POINT);
+    assert_mut_reads::<(i64, i64), _>(|pair| pair.elements().0.get(), FIRST);
+    assert_mut_reads::<[i64; 2], _>(|pair| pair.elements()[0].get(), FIRST);
     assert_mut_reads::<External, _>(|variant| variant.variant(), OBJECT);
     assert_mut_reads::<Internal, _>(|variant| variant.variant(), TAGGED);
     assert_mut_reads::<Adjacent, _>(|variant| variant.variant(), TAGGED);

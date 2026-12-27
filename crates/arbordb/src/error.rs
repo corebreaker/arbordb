@@ -45,13 +45,16 @@ pub enum AdbError {
     /// The vnode at a path was not of the kind the operation required: a list is read where a leaf stands, say,
     /// or a field of a struct, which only an object holds.
     ///
+    /// A type that tells how many elements its list holds, as a tuple does, finds so the first one past them,
+    /// in place of the end of the list.
+    ///
     /// The value is sound, and of another type than the one asked for,
     /// as where the type of a field changed from one version of an application to the next.
     #[error("unexpected vnode at '{path}': expected {expected}, found {found}")]
     UnexpectedNode {
         /// The path of that vnode: the one that was being accessed, or one on the way there.
         path:     VPath,
-        /// The vnode kind the operation required.
+        /// The vnode kind the operation required, or the end of the list.
         expected: &'static str,
         /// The vnode kind actually stored.
         found:    &'static str,

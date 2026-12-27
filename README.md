@@ -202,6 +202,41 @@ fn main() -> arbordb::AdbResult<()> {
 }
 ```
 
+### Tuples and arrays
+
+A tuple of one to twelve elements, and an array `[T; N]`, are stored as the list of their elements, as a `Vec` is.
+But the type tells how many there are: it loads only from a list of its own length,
+and its accessor opens the elements all at once, to take apart.
+
+```rust
+use arbordb::{AData, ArborDb};
+
+#[derive(AData)]
+struct Day {
+    range:  (f64, f64),
+    levels: [f64; 3],
+}
+
+fn main() -> arbordb::AdbResult<()> {
+    let days = ArborDb::create_in_memory()?.open_table("days")?;
+
+    let w = days.write()?;
+    w.store("monday", &Day { range: (99.5, 103.0), levels: [100.0, 101.0, 102.0] })?;
+    w.commit()?;
+
+    if let Some(day) = days.read()?.fetch::<ArborDay>("monday")? {
+        let (low, high) = day.range().elements();
+        let [first, ..] = day.levels().elements();
+
+        println!("from {} to {}, by {}", low.get()?, high.get()?, first.get()?);
+    }
+
+    Ok(())
+}
+```
+
+A `[u8; N]` holds one scalar for each byte, as a `Vec<u8>` does: `Bytes` holds them all in one.
+
 ### `#[arbor(...)]` attributes
 
 The derive supports a Serde-style attribute set under the `arbor` namespace:
@@ -424,7 +459,7 @@ A field that has no vnode at its name fails to compile as a column:
 one that `skip` or `skip_store` never stores, or a flattened one, whose fields merge into the object of the type,
 since the index would hold every entity under `Null`.
 So does a field whose type is never stored as a scalar other than `Null`:
-a struct, a list, a map, an `Option` of one of them, or an enum, even one of unit variants alone,
+a struct, a list, a tuple, an array, a map, an `Option` of one of them, or an enum, even one of unit variants alone,
 which its tag stores as an object (`{"Gold": Null}` under external tagging), and `untagged` as a `Null` leaf.
 An untagged enum compiles as a column where a newtype variant may hold a scalar, which it stores bare,
 and so does a type stored as another one (`into`) where that one may.
@@ -467,8 +502,8 @@ and goes through a flattened one, whose fields it finds in the object of the typ
 It reads `Null` where the value misses one of them, or holds `None` there.
 Each field on the way holds a derived struct, an `Option` of one, or a type stored as one (`into`),
 though only one such type in a column: the derive knows the fields of no other type.
-So a column that goes through a scalar, a list, a map, an enum, a type whose `AData` impl is written by hand,
-or a field that a function of its own stores, fails to compile,
+So a column that goes through a scalar, a list, a tuple, an array, a map, an enum, a type whose `AData` impl
+is written by hand, or a field that a function of its own stores, fails to compile,
 and so does one that names no field that the struct there stores.
 
 An index has one column at least: an `index(...)` whose `columns()` names none fails to compile,
@@ -925,6 +960,8 @@ and its error tells what stands there:
 
 All but `TypeMismatch` and `Conversion` name the path at which the value parts from the type, as in
 `unexpected vnode at 'pages[1]/size': expected object, found list`.
+A type that tells how many elements its list holds, a tuple or an array, fails so on a longer one,
+at the first element past its own: `unexpected vnode at 'range[2]': expected the end of the list, found leaf`.
 
 A field added to a type is missing from the values stored before. It loads all the same if it is an `Option`,
 if it has a `default`, or if it holds a struct whose own fields may all be missing.

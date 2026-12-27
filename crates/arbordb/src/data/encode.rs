@@ -67,6 +67,15 @@ mod tests {
     }
 
     #[test]
+    fn direct_matches_the_value_path_for_tuples_and_arrays() {
+        assert_matches(&(5i64, String::from("five"), Some(true)));
+        assert_matches(&(vec![(1i64, 2i64), (3, 4)],));
+        assert_matches(&[[1i64, 2], [3, 4]]);
+        assert_matches(&[None, Some((String::from("x"), [0i64; 0]))]);
+        assert_matches(&<[String; 0]>::default());
+    }
+
+    #[test]
     fn direct_matches_the_value_path_for_maps_and_nesting() {
         let mut map: BTreeMap<String, i64> = BTreeMap::new();
         map.insert(String::from("zoe"), 9);

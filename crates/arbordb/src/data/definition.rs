@@ -18,6 +18,8 @@ use crate::{
 /// Implemented automatically by `#[derive(AData)]`. Scalars implement it too (as a
 /// single leaf), so decomposition is uniform: every field is stored and loaded
 /// through this same trait, at a [`VPath`] relative to the value's root.
+/// So do the types that hold others: a `Vec<T>`, an array `[T; N]` and a tuple of one to twelve elements, as lists,
+/// a `BTreeMap<String, T>`, as an object, and an `Option<T>`, as the value that it holds, or as a `Null` leaf.
 /// So does the never type, `!`, which has no value: it stands for what cannot be, as an argument of a generic type.
 pub trait AData: Sized {
     /// Write accessor produced by `WriteTxn::fetch_mut` (an `ArborXxxMut` or
@@ -131,6 +133,7 @@ pub trait AData: Sized {
     /// A scalar, `None` and a derived enum take the place of that vnode whole, and so do a list and a map:
     /// one that finds a container of its kind there, holding more than it stores, clears it first,
     /// so that none of the elements past its length, nor of the fields it does not hold, survives.
+    /// The list is that of a `Vec`, of an array or of a tuple.
     /// A derived struct writes its fields into the object there, and leaves the others,
     /// as the fields of a flattened struct merge into the object of its parent ([`AFlatten`](super::AFlatten)):
     /// a field of another name keeps its vnode, and so does a field that the struct skips (`skip_store_if`).
@@ -149,6 +152,8 @@ pub trait AData: Sized {
     /// a scalar of another type ([`TypeMismatch`](crate::AdbError::TypeMismatch)),
     /// nothing ([`PathNotFound`](crate::AdbError::PathNotFound)),
     /// or a value that no variant of an enum takes ([`VariantNotFound`](crate::AdbError::VariantNotFound)).
+    /// A type that tells how many elements its list holds, as a tuple does, takes no longer one:
+    /// it would lose the elements past its own, and nothing tells what they are.
     /// An impl written by hand passes on what the methods of [`Reader`] that need a vnode of a given kind answer:
     /// [`leaf_at`](Reader::leaf_at), [`len_at`](Reader::len_at) and [`keys_at`](Reader::keys_at).
     ///
