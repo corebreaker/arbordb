@@ -8,11 +8,16 @@
 //! `Value`, no second walk. The scalars, containers, and simple derived structs
 //! override `encode_node` to take this path; anything with a custom or flattened
 //! store falls back to the (still correct) default, which builds the value in memory first.
+//!
+//! An override must write the bytes that the default would: [`encodes_as_stored`] checks it,
+//! in the tests of this crate as in those of a type written by hand.
 
 use crate::{
+    access::MemTree,
     codec::{Depth, NodeEncoder},
     data::AData,
     error::AdbResult,
+    path::VPath,
 };
 
 /// Encodes `value`, whose root stands at `depth`, straight into a value blob, bypassing the intermediate
@@ -21,25 +26,43 @@ pub(crate) fn encode_data<T: AData>(value: &T, depth: Depth) -> AdbResult<Vec<u8
     NodeEncoder::blob(depth, |enc| value.encode_node(enc))
 }
 
+/// Whether [`AData::encode_node`] writes `value` as the bytes that its [`store`](AData::store) comes to, as it must.
+/// It is for the tests of a type whose `encode_node` is written by hand.
+///
+/// [`WriteTxn::store`](crate::txn::WriteTxn::store) runs `encode_node`, and the mutable accessors run `store`:
+/// where the two differ, what is stored depends on which one ran.
+/// To compare the values that they store may not show it: where `encode_node` writes the names of an object
+/// out of order, the two values are equal, but a read of a field may miss it.
+///
+/// The answer is about `value` alone. Ask for each shape that the type takes:
+/// a map with no entry, for instance, then one with several.
+///
+/// # Errors
+///
+/// Those of `store` and of `encode_node`, [`TooDeep`](crate::AdbError::TooDeep) among them,
+/// for a value that is more than 128 steps deep.
+///
+/// # Panics
+///
+/// In a build with debug assertions, names out of order panic in [`NodeEncoder::object`], before there is an answer.
+pub fn encodes_as_stored<T: AData>(value: &T) -> AdbResult<bool> {
+    let stored = MemTree::new();
+    value.store(&stored, &VPath::root())?;
+
+    Ok(encode_data(value, Depth::default())? == stored.into_tree().blob()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{access::MemTree, codec::encode, data::Bytes, path::VPath};
+    use crate::data::Bytes;
+
     use std::collections::BTreeMap;
 
-    /// The reference blob: the pre-direct-encoder path — decompose into a `Value`
-    /// through `store`, then encode that tree.
-    fn reference<T: AData>(value: &T) -> Vec<u8> {
-        let writer = MemTree::new();
-        value.store(&writer, &VPath::root()).unwrap();
-
-        encode(&writer.into_value(), Depth::default()).unwrap()
-    }
-
-    /// Every `AData::encode_node` override MUST emit the byte-for-byte blob the
-    /// `Value`-based default produces, so the direct path is a faithful replacement.
+    /// Asserts that the direct encoder writes `value` as the default would, through its `store`.
+    #[track_caller]
     fn assert_matches<T: AData>(value: &T) {
-        assert_eq!(encode_data(value, Depth::default()).unwrap(), reference(value));
+        assert!(encodes_as_stored(value).unwrap());
     }
 
     #[test]

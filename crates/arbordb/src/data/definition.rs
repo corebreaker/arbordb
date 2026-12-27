@@ -24,6 +24,7 @@ use crate::{
 ///
 /// An impl written by hand needs the accessors of the type, a [`store`](Self::store) and a [`load`](Self::load).
 /// [`MemTree`] tests them with no database: its docs show such an impl.
+/// An [`encode_node`](Self::encode_node) may come later, for a store that takes less time.
 pub trait AData: Sized {
     /// Write accessor produced by `WriteTxn::fetch_mut` (an `ArborXxxMut` or
     /// [`LeafMut`](super::LeafMut)).
@@ -168,16 +169,65 @@ pub trait AData: Sized {
     /// an impl written by hand for such a type asks for the kind of its vnode first ([`kind_at`](Reader::kind_at)).
     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self>;
 
-    /// Emits `self` as one vnode into `enc`, children first, returning its offset —
-    /// the direct encode path behind `WriteTxn::store`, which bypasses the
-    /// intermediate [`Value`](crate::Value) tree.
+    /// Writes `self` into `enc` as one vnode, with all that it holds, and returns the offset of that vnode:
+    /// [`WriteTxn::store`](crate::txn::WriteTxn::store) gets the bytes of a value from it.
     ///
-    /// The default builds the value in memory through [`store`](Self::store) and encodes that,
-    /// so every implementor is correct with no extra work; the scalars, containers,
-    /// and simple derived structs override it to emit straight into the blob (a plain
-    /// `#[derive(AData)]` struct with a `flatten` or `store_with` field keeps the
-    /// default). An override MUST produce the byte-for-byte blob the default would.
-    #[doc(hidden)]
+    /// By default, it builds the value in memory through [`store`](Self::store), then writes the bytes of that one:
+    /// an impl written by hand is right without an `encode_node` of its own.
+    /// An override writes these bytes straight away, which takes less time.
+    /// The scalars and the types that hold others have one, and so does a derived struct,
+    /// unless one of its fields is flattened, or stored by a function of your own (`store_with`).
+    ///
+    /// An override MUST write the very bytes that the default would: what a container holds before the container,
+    /// the elements of a list in order, and the fields of an object in the order of their names.
+    /// [`encodes_as_stored`](super::encodes_as_stored) checks it, in a test.
+    ///
+    /// ```
+    /// use arbordb::{
+    ///     access::{Reader, Writer},
+    ///     data::{encodes_as_stored, Map, MapMut, NodeEncoder},
+    ///     path::VPath,
+    ///     AData,
+    ///     AdbResult,
+    /// };
+    /// use std::ops::Range;
+    ///
+    /// /// An interval, stored as an object that holds its two bounds.
+    /// struct Interval(Range<i64>);
+    ///
+    /// impl AData for Interval {
+    ///     type Mut<'t> = MapMut<'t, i64>;
+    ///     type Ref<'t> = Map<'t, i64>;
+    ///
+    ///     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+    ///         writer.ensure_container(at, false)?;
+    ///         self.0.start.store(writer, &at.child_name("start"))?;
+    ///         self.0.end.store(writer, &at.child_name("end"))
+    ///     }
+    ///
+    ///     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
+    ///         let start = i64::load(reader, &at.child_name("start"))?;
+    ///         let end = i64::load(reader, &at.child_name("end"))?;
+    ///
+    ///         Ok(Self(start..end))
+    ///     }
+    ///
+    ///     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
+    ///         enc.begin()?;
+    ///
+    ///         // In the order of their names, whatever that of `store`.
+    ///         let end = self.0.end.encode_node(enc)?;
+    ///         let start = self.0.start.encode_node(enc)?;
+    ///
+    ///         Ok(enc.object(&[("end", end), ("start", start)]))
+    ///     }
+    /// }
+    ///
+    /// # fn main() -> AdbResult<()> {
+    /// assert!(encodes_as_stored(&Interval(2..5))?);
+    /// # Ok(())
+    /// # }
+    /// ```
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
         let writer = MemTree::rooted_at(enc.depth());
         self.store(&writer, &VPath::root())?;

@@ -18,7 +18,7 @@
 #![cfg(feature = "derive")]
 
 use arbordb::{
-    data::{AIdentifiable, OptMut, Scalar, Seq},
+    data::{encodes_as_stored, AIdentifiable, OptMut, Scalar, Seq},
     index::{AIndexed, IndexColumn, IndexDef},
     path::VPath,
     txn::WriteTxn,
@@ -78,9 +78,11 @@ fn assert_refused<T: AData + Debug>(w: &WriteTxn, value: &Value, refusal: &str) 
 }
 
 /// Asserts that `typed` is stored as `value`, and loads back from it,
-/// whether its bytes are written straight, or through a writer, as an accessor does.
+/// whether its bytes, the same ones, are written straight, or through a writer, as an accessor does.
 #[track_caller]
 fn assert_stored<T: AData + Debug + PartialEq>(w: &WriteTxn, typed: &T, value: &Value) {
+    assert!(encodes_as_stored(typed).unwrap(), "{typed:?}");
+
     w.store("v", typed).unwrap();
     assert_eq!(w.load_value("v").unwrap().as_ref(), Some(value));
 
@@ -297,10 +299,10 @@ fn a_predicate_is_asked_once_for_each_store_and_leaves_the_last_field_out_alone(
         note: None,
     };
 
-    // Each is stored twice, straight, then through an accessor.
+    // Each is stored four times: straight and through a writer, in memory first, then in the file.
     assert_stored(&w, &noted, &list([int(1), text("first")]));
     assert_stored(&w, &bare, &list([int(2)]));
-    assert_eq!(ASKED.get(), 4);
+    assert_eq!(ASKED.get(), 8);
 }
 
 /// A point, as the first version of an application stores it.

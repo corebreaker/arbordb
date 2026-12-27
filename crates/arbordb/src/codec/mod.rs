@@ -34,7 +34,7 @@ pub(crate) use self::{
 #[cfg(feature = "serde")]
 pub(crate) use self::walk::{Elements, Fields};
 
-// The derive's code drives it from the crate of its user, through `data`.
+// The code of the derive drives it from the crate of its user, and so does an `AData` written by hand, through `data`.
 pub use self::encoder::NodeEncoder;
 
 #[cfg(test)]

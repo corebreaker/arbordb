@@ -1,13 +1,14 @@
 //! A type whose `AData` is written by hand is tested with no database, on a value in memory ([`MemTree`]):
 //! what its `store` writes, and leaves of a value already there, what its `load` makes of a value built by hand,
-//! and what its accessors do.
+//! what its accessors do, and whether its `encode_node` writes the bytes that its `store` comes to
+//! ([`encodes_as_stored`]).
 //!
 //! Such a test proves something of a type only if a tree answers as a database does:
 //! each answer here is compared with that of one.
 
 use arbordb::{
     access::{self, MemTree, Reader, Writer},
-    data::{AIdentifiable, AMut, ARef, Map, MapMut, Scalar, SeqMut},
+    data::{encodes_as_stored, AIdentifiable, AMut, ARef, Map, MapMut, NodeEncoder, Scalar, SeqMut},
     path::VPath,
     AData,
     AdbError,
@@ -18,7 +19,12 @@ use arbordb::{
     Value,
 };
 
-use std::{assert_matches, collections::HashMap, sync::Arc};
+use std::{
+    assert_matches,
+    collections::{BTreeMap, HashMap},
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::Arc,
+};
 
 /// A `HashMap`, stored as an object with one entry per player: its own iteration follows no order.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +81,18 @@ impl AData for Scores {
 
         scores.collect::<AdbResult<_>>().map(Self)
     }
+
+    fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
+        enc.begin()?;
+
+        let mut entries = Vec::with_capacity(self.0.len());
+        for (player, score) in self.0.iter().collect::<BTreeMap<_, _>>() {
+            Self::score(&VPath::root(), player)?;
+            entries.push((player.as_str(), score.encode_node(enc)?));
+        }
+
+        Ok(enc.object(&entries))
+    }
 }
 
 /// A type whose `store` is the function that it holds.
@@ -90,6 +108,29 @@ impl AData for StoredBy {
 
     fn load<R: Reader>(_: &R, _: &VPath) -> AdbResult<Self> {
         unreachable!("only stored")
+    }
+}
+
+/// A type stored as `{ "a": 1, "b": [2] }`, whose `encode_node` is the function that it holds.
+struct EncodedBy(fn(&mut NodeEncoder) -> AdbResult<u32>);
+
+impl AData for EncodedBy {
+    type Mut<'t> = MapMut<'t, i64>;
+    type Ref<'t> = Map<'t, i64>;
+
+    fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+        writer.ensure_container(at, false)?;
+        1_i64.store(writer, &at.child_name("a"))?;
+
+        vec![2_i64].store(writer, &at.child_name("b"))
+    }
+
+    fn load<R: Reader>(_: &R, _: &VPath) -> AdbResult<Self> {
+        unreachable!("only stored")
+    }
+
+    fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
+        (self.0)(enc)
     }
 }
 
@@ -196,7 +237,7 @@ fn the_store_and_the_load_of_a_type_are_tested_apart() {
             .collect::<Vec<_>>();
         let stored = object(&stored);
 
-        // What the `store` writes.
+        // What the `store` writes, which a database never runs: it stores a type through its `encode_node`.
         let tree = MemTree::new();
         scores.store(&tree, &VPath::root()).unwrap();
         assert_eq!(tree.into_value(), stored);
@@ -468,5 +509,175 @@ fn a_tree_goes_by_the_limit_of_a_database() {
             Err(AdbError::TooDeep { max_depth }) if max_depth == max
         );
         assert_eq!(tree.into_value(), value);
+    }
+}
+
+#[test]
+fn an_encode_node_is_checked_against_the_store_of_its_type() {
+    for team in [
+        &[][..],
+        &[("zoe", 9)],
+        &[("zoe", 9), ("amy", 1), ("mia", 5), ("bob", 2)],
+    ] {
+        assert!(encodes_as_stored(&Scores::of(team)).unwrap(), "{team:?}");
+    }
+
+    // A type that has none of its own is stored through its `store`.
+    assert!(encodes_as_stored(&Nested::new(3)).unwrap());
+
+    let right = EncodedBy(|enc| {
+        enc.begin()?;
+        let a = enc.leaf(&Scalar::I64(1))?;
+        enc.begin()?;
+        let element = enc.leaf(&Scalar::I64(2))?;
+        let b = enc.list(&[element]);
+
+        Ok(enc.object(&[("a", a), ("b", b)]))
+    });
+    assert!(encodes_as_stored(&right).unwrap());
+
+    let wrong = [
+        // The fields in another order than that of their names, under which the object lists them all the same.
+        EncodedBy(|enc| {
+            enc.begin()?;
+            let b = vec![2_i64].encode_node(enc)?;
+            let a = 1_i64.encode_node(enc)?;
+
+            Ok(enc.object(&[("a", a), ("b", b)]))
+        }),
+        // A field left out, or stored as another type, or as a vnode of another kind.
+        EncodedBy(|enc| {
+            enc.begin()?;
+            let b = vec![2_i64].encode_node(enc)?;
+
+            Ok(enc.object(&[("b", b)]))
+        }),
+        EncodedBy(|enc| {
+            enc.begin()?;
+            let a = 1_i32.encode_node(enc)?;
+            let b = vec![2_i64].encode_node(enc)?;
+
+            Ok(enc.object(&[("a", a), ("b", b)]))
+        }),
+        EncodedBy(|enc| {
+            enc.begin()?;
+            let a = 1_i64.encode_node(enc)?;
+            let b = 2_i64.encode_node(enc)?;
+
+            Ok(enc.object(&[("a", a), ("b", b)]))
+        }),
+        // The offset of another vnode.
+        EncodedBy(|enc| {
+            enc.begin()?;
+            let a = 1_i64.encode_node(enc)?;
+            let b = vec![2_i64].encode_node(enc)?;
+            enc.object(&[("a", a), ("b", b)]);
+
+            Ok(b)
+        }),
+    ];
+
+    for (index, wrong) in wrong.iter().enumerate() {
+        assert!(!encodes_as_stored(wrong).unwrap(), "the wrong one at {index}");
+    }
+}
+
+#[test]
+fn a_check_of_an_encode_node_fails_as_the_store_of_the_value_does() {
+    // The `store` fails, then the `encode_node` alone.
+    assert_matches!(
+        encodes_as_stored(&Scores::of(&[("..", 1)])),
+        Err(AdbError::InvalidPath(_))
+    );
+
+    let failing = EncodedBy(|_| Err(AdbError::Conversion(String::from("no bytes for it"))));
+    assert_matches!(encodes_as_stored(&failing), Err(AdbError::Conversion(why)) if why == "no bytes for it");
+
+    assert!(encodes_as_stored(&Nested::new(128)).unwrap());
+    assert_matches!(
+        encodes_as_stored(&Nested::new(129)),
+        Err(AdbError::TooDeep {
+            max_depth: 128,
+        })
+    );
+}
+
+/// The message of the panic of `run`, or `None` where it ends.
+fn panic_of(run: impl FnOnce()) -> Option<String> {
+    let payload = catch_unwind(AssertUnwindSafe(run)).err()?;
+
+    match payload.downcast::<String>() {
+        Ok(message) => Some(*message),
+        Err(payload) => payload.downcast::<&str>().ok().map(|message| String::from(*message)),
+    }
+}
+
+#[test]
+fn an_encode_node_that_misuses_the_encoder_panics_rather_than_store_a_damaged_value() {
+    // Whatever the build, a container that ends with no beginning, or one that begins with no end,
+    // be it the whole value or an element of a list.
+    let unbalanced = [
+        (
+            EncodedBy(|enc| Ok(enc.object(&[]))),
+            "a list or an object ends that `NodeEncoder::begin` did not begin",
+        ),
+        (
+            EncodedBy(|enc| Ok(enc.list(&[]))),
+            "a list or an object ends that `NodeEncoder::begin` did not begin",
+        ),
+        (
+            EncodedBy(|enc| {
+                enc.begin()?;
+
+                enc.leaf(&Scalar::Null)
+            }),
+            "a list or an object began that neither `NodeEncoder::list` nor `NodeEncoder::object` ended",
+        ),
+    ];
+
+    for (wrong, message) in unbalanced {
+        let table = table();
+        let w = table.write().unwrap();
+
+        assert_eq!(panic_of(|| drop(encodes_as_stored(&wrong))).as_deref(), Some(message));
+        assert_eq!(panic_of(|| drop(w.store("v", &wrong))).as_deref(), Some(message));
+
+        let held = vec![wrong];
+        assert_eq!(panic_of(|| drop(w.store("v", &held))).as_deref(), Some(message));
+        assert!(!w.exists("v").unwrap());
+    }
+
+    // Names out of order, or one that is there twice: a build with debug assertions panics, and any other one
+    // writes bytes that differ from those of the `store`, in which a read may miss a field.
+    let misnamed = [
+        EncodedBy(|enc| {
+            enc.begin()?;
+            let a = 1_i64.encode_node(enc)?;
+            let b = vec![2_i64].encode_node(enc)?;
+
+            Ok(enc.object(&[("b", b), ("a", a)]))
+        }),
+        EncodedBy(|enc| {
+            enc.begin()?;
+            let a = 1_i64.encode_node(enc)?;
+            let b = vec![2_i64].encode_node(enc)?;
+
+            Ok(enc.object(&[("a", a), ("a", b)]))
+        }),
+    ];
+
+    for wrong in misnamed {
+        let mut answer = None;
+        let message = panic_of(|| answer = Some(encodes_as_stored(&wrong).unwrap()));
+
+        if cfg!(debug_assertions) {
+            let message = message.unwrap();
+            assert!(
+                message.starts_with("the fields of an object go in the order of their names, each there once: ["),
+                "{message}"
+            );
+        } else {
+            assert_eq!((message, answer), (None, Some(false)));
+        }
     }
 }

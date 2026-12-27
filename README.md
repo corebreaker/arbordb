@@ -499,6 +499,9 @@ fn an_interval_is_stored_as_its_two_bounds() -> AdbResult<()> {
 - **`MemTree::new()`** builds a value, as `WriteTxn::store` does: a second write at one vnode is refused.
 - **`MemTree::from(value)`** edits a value, as an accessor from `fetch_mut` does:
   a test so sees what a `store` leaves of a value already there.
+- **`encode_node`,** which an `AData` may add, writes the bytes of a value straight away, in less time.
+  `WriteTxn::store` then runs it alone, where the accessors still run `store`:
+  `data::encodes_as_stored` checks, in a test, that both come to the same bytes.
 
 ---
 

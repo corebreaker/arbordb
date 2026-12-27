@@ -811,11 +811,11 @@ Deferred to the end: the benchmark-comparison tool.
   (`from = "v1::Config"`, on a deprecated `Config`), which nothing reports: `derived_everywhere` tells the type
   by its name alone, which a derive cannot resolve.
 - **A release of `arbordb` takes the derive made for it, and no other.**
-  The code of the derive names hidden items of `arbordb` (`AData::STORED`, `FieldNames`, `NodeEncoder`),
+  The code of the derive names hidden items of `arbordb` (`AData::STORED`, `FieldNames`, `Loading`),
   which change from one release to the next, with no change of the public API:
   with the derive of another release, a project fails to compile, on code that its author never wrote,
   or compiles, and fails when it runs: under the derive 1.0, whose code never calls `NodeEncoder::begin`,
-  a debug build of `arbordb` 2.1 panics at the first struct that it stores.
+  `arbordb` 2.1 panics at the first struct that it stores.
   So the two crates share the version of the workspace, and `arbordb` requires its derive at that version exactly (`=`),
   twice, both inherited from the workspace: behind the `derive` feature, and under `cfg(any())`, for no target,
   as serde does, so that a project that depends on the derive directly, the feature off, gets the same one.
@@ -839,6 +839,8 @@ Deferred to the end: the benchmark-comparison tool.
   A new one refuses a second write at a vnode, as that store does;
   one made from a `Value` replaces what is there, as a `MutCursor` does in its file:
   a change to how either answers goes into the other, and the tests of `mut_cursor.rs` compare the two.
+  `data::encodes_as_stored` tells whether an `encode_node` writes the bytes that the `store` of its type comes to:
+  a new one, or a new form of the derive, takes a test that asks it.
 - **The zero-copy win is on reads; a same-width scalar overwrite skips re-encoding.**
   A one-shot read, through a `ReadTxn`, a `WriteTxn` or a mutable accessor alike, borrows the redb page in place;
   only `fetch` (whose accessor outlives the transaction)

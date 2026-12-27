@@ -47,7 +47,10 @@ fn derived_struct_round_trips() {
 
 #[test]
 fn direct_encoder_matches_the_value_path_for_a_derived_struct() {
-    use arbordb::{data::Scalar, Value};
+    use arbordb::{
+        data::{encodes_as_stored, Scalar},
+        Value,
+    };
     use std::collections::BTreeMap;
 
     // Fields declared OUT of sorted-name order, with an `Option` and a `Vec`, to stress
@@ -98,6 +101,9 @@ fn direct_encoder_matches_the_value_path_for_a_derived_struct() {
     // Both paths decode to the same tree — the direct encoder is a faithful replacement.
     assert_eq!(r.load_value("direct").unwrap(), r.load_value("via_value").unwrap());
     assert_eq!(r.load_value("direct").unwrap(), Some(expected));
+
+    // So they would, were the names out of order: the bytes tell that they are not.
+    assert!(encodes_as_stored(&rec).unwrap());
 
     // Each field is reachable by name / index (binary search → correctly sorted).
     assert_eq!(r.get_as::<String>("direct", "alpha").unwrap(), Some(String::from("hi")));
