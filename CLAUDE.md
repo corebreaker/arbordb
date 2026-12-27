@@ -332,13 +332,26 @@ with the entries that the data implies (`index/check/`), found as its back-fill 
 by the walk of its pattern (`Pattern::walk`), and by `maintenance::physical_entry`.
 So what an index holds is told in one place, and a repair leaves what `create_index` would build.
 `PhysicalEntry::held_at` tells the row that holds an entry: a new form of entry goes there.
-The legacy form of 1.0.0 is no damage, though a repair writes it anew.
+The legacy form of 1.0.0 is no damage, nor is a row with no names, though a repair writes both anew.
 A check reads one snapshot, whatever its principal may read, checks no seal, and records no access time.
-`repair_index` writes the differences alone, in one transaction, and keeps the id and the definition of the index.
+`repair_index` writes the differences alone, or every row of an index that holds no names, in one transaction,
+and keeps the id and the definition of the index.
 It refuses a unique index of which several entities hold one key (`SharedKeys`, with the report), and changes nothing.
 Both require an index manager (`Principal::require_index_manager`) before they look for the index:
 a report names entities that a user may not read.
 The tests make each kind of damage through redb, since no operation is meant to (`tests/index_check.rs`).
+
+**Rows of an index.** The key of a row orders an entity by its columns, and is read back (`index/ordered`):
+a new scalar needs a decoder beside its encoder.
+Its value tells the names that the wildcards of the pattern take on the way to the entity,
+and whether that one holds a value (`index/row.rs`): a query so tells the paths, the columns or the number
+of what it finds, and loads none of it (`txn/query/search.rs`).
+Each new index does so, and makes the database require `index-entry-names`, a feature ArborDb 1.0.0 lacks.
+One that 1.0.0 registered holds no names (`IndexEntry::holds_names`):
+a query walks down its pattern for them, until a repair writes its rows anew.
+However it runs, a query finds what its principal may `load` at its path, and no other value.
+No row carries a seal: on a protected database, a query resolves each path that it tells,
+and reads the columns in the value, once verified.
 
 **Export (JSON/YAML).** A read-only, hand-written renderer (the `export` module — no external JSON/YAML crate,
 mirroring the hand-rolled codec) turns a stored value into text.
@@ -432,12 +445,14 @@ Deferred to the end: the benchmark-comparison tool.
   a write that bypasses them leaves a stale verification, grant or hint, and so a check skipped.
 - **A read of an a-node's content is an access of it; a read of its kind, times or ACL is none, nor is a write.**
   Under `entry-timestamps`, each path that reads the value of a file or the children of a directory —
-  `load`, `get`, `fetch`, `ls`, a read through an accessor, each value that an index query recomposes,
+  `load`, `get`, `fetch`, `ls`, a read through an accessor,
+  each value that an index query recomposes, or whose columns it returns,
   each a-node of the source of a `cp` — records the access once its principal may read it,
   through a `WriteTxn` as through a `ReadTxn`: through `Grab::record_access` (`record_accesses` for a batch),
   or, inside a mutation, through `Context::record_access`, whose accesses `WriteTxn::cp` records once the copy is over,
   those it read before a failure included; a read of a kind alone records none:
-  `kind`, `exists`, each child of an `ls`, a directory that an index query skips.
+  `kind`, `exists`, each child of an `ls`, a directory that an index query skips,
+  a query of paths or of their number.
   A new read path that skips the record leaves `accessed` stale.
 - **A read-only handle begins no write transaction, and its reads record no access time.**
   A handle is read-only (`is_readonly`) as the guest of a protected database,

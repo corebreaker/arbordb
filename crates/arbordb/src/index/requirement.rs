@@ -8,10 +8,18 @@
 //!   as plain unique, and record it so whenever it rewrote the registry, which would make its `Null`s distinct.
 //! - `index-column-aliases`, once an index with a column that reads aliases is registered: 1.0.0 would read the flag
 //!   that marks such a column as an unknown direction, and so could decode no registry that holds it.
+//! - `index-entry-names`, once an index whose rows hold the names that lead to their entities is registered, as each
+//!   one is now, or an older one is repaired into it: 1.0.0 would read the flag that marks such an index as a part of
+//!   its id, and so find none of its rows, and write others.
 
 use super::{IndexDef, Nulls};
 use crate::{
-    constants::{INDEX_COLUMN_ALIASES_FEATURE, UNIQUE_NULLS_DISTINCT_FEATURE, UNIQUE_NULLS_NOT_DISTINCT_FEATURE},
+    constants::{
+        INDEX_COLUMN_ALIASES_FEATURE,
+        INDEX_ENTRY_NAMES_FEATURE,
+        UNIQUE_NULLS_DISTINCT_FEATURE,
+        UNIQUE_NULLS_NOT_DISTINCT_FEATURE,
+    },
     db::DbInner,
     engine::{META_TABLE, require_feature},
     error::AdbResult,
@@ -63,4 +71,11 @@ pub(crate) fn require_column_aliases(
     }
 
     Ok(())
+}
+
+/// Records in `meta` that the database requires the `index-entry-names` feature,
+/// as an index whose rows hold the names that lead to their entities is being registered.
+/// Idempotent, and cheap enough for the rare registration.
+pub(crate) fn require_entry_names(meta: &mut Table<'_, &'static str, &'static [u8]>) -> AdbResult<()> {
+    require_feature(meta, INDEX_ENTRY_NAMES_FEATURE)
 }

@@ -14,8 +14,12 @@
 //! Removing an entry also purges its legacy form, which migrates such an index one
 //! entity at a time, as each is next re-indexed. Until then a legacy entry still
 //! answers queries, since it carries its entity in the value like every unique entry.
+//!
+//! An index whose rows [hold the names](super::registry::IndexEntry::holds_names) that lead to their entities
+//! has no entry in that form: ArborDb 1.0.0 never wrote it. The value of each of its entries tells more
+//! than the entity (see the `row` module), which takes no part in the uniqueness rule.
 
-use super::{IndexDef, IndexId, IndexJournal, Nulls, key};
+use super::{names::Names, row, IndexDef, IndexId, IndexJournal, Nulls, key};
 use crate::{
     data::Scalar,
     error::{AdbError, AdbResult},
@@ -30,7 +34,7 @@ pub(crate) type IndexTable<'txn> = Table<'txn, &'static [u8], &'static [u8]>;
 /// How an entry takes part in its index's uniqueness rule, which fixes its layout.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Form {
-    /// A non-unique index's entry: `id · cols · entity` → nothing.
+    /// A non-unique index's entry: `id · cols · entity` → no entity.
     Plain,
     /// A unique index's entry over a tuple with no `Null` column, or over any tuple
     /// when the index's `Null`s are not distinct: `id · cols` → entity, so a second
@@ -46,17 +50,28 @@ enum Form {
 pub(super) struct PhysicalEntry {
     /// The table key: the index id, the encoded columns and — unless the entry is
     /// [`Form::Unique`] — the entity key.
-    key:    Vec<u8>,
+    key:           Vec<u8>,
+    /// What the row that holds the entry holds beside its key (see [`row::value_of`]).
+    value:         Vec<u8>,
     /// The indexed entity.
-    entity: AKey,
+    entity:        AKey,
     /// How the entry takes part in its index's uniqueness rule.
-    form:   Form,
+    form:          Form,
+    /// Whether ArborDb 1.0.0 may have written the entry in its legacy form.
+    may_be_legacy: bool,
 }
 
 impl PhysicalEntry {
     /// The entry that index `id`, defined by `def`, holds for `entity`, whose column
     /// values (one per column, in column order) are `values`.
-    pub(super) fn new(id: IndexId, def: &IndexDef, values: &[Scalar], entity: AKey) -> Self {
+    /// In an index whose rows hold names, `told` gives those that lead to the entity, and whether it holds a value.
+    pub(super) fn new(
+        id: IndexId,
+        def: &IndexDef,
+        values: &[Scalar],
+        entity: AKey,
+        told: Option<(&Names, bool)>,
+    ) -> Self {
         let form = if !def.unique() {
             Form::Plain
         } else if def.nulls() == Nulls::Distinct && values.iter().any(|value| matches!(value, Scalar::Null)) {
@@ -69,23 +84,16 @@ impl PhysicalEntry {
 
         Self {
             key: key::entry_key(id, &def.encode_columns(values), tie_break),
+            value: row::value_of(entity, def.unique(), told),
             entity,
             form,
+            may_be_legacy: form == Form::NullDistinct && told.is_none(),
         }
     }
 
     /// The key of the row that holds the entry.
     pub(super) fn key(&self) -> &[u8] {
         &self.key
-    }
-
-    /// The value of the row that holds the entry, and of the one that holds its legacy form: the entity,
-    /// or nothing in a non-unique index, whose keys all end with it.
-    fn value(&self) -> &[u8] {
-        match self.form {
-            Form::Plain => &[],
-            Form::Unique | Form::NullDistinct => self.entity.as_bytes(),
-        }
     }
 
     /// The indexed entity.
@@ -106,21 +114,28 @@ impl PhysicalEntry {
         self.form == Form::NullDistinct
     }
 
-    /// The key of the entry in its legacy form, `id · cols`, which holds the entity as its value:
-    /// that of a [`Form::NullDistinct`] entry alone, since every release keys any other as this one does.
+    /// The key of the entry in its legacy form, `id · cols`, which holds the value of the entry too, the entity:
+    /// that of a [`Form::NullDistinct`] entry alone, in an index whose rows hold no names,
+    /// since every release keys any other as this one does.
     fn legacy_key(&self) -> Option<&[u8]> {
-        self.keeps_null_distinct()
+        self.may_be_legacy
             .then(|| &self.key[..self.key.len() - key::ENTITY_LEN])
     }
 
+    /// Whether a row that holds `value`, at the key of the entry or at that of its legacy form in a unique index,
+    /// leads to this entity, whatever else it tells of it.
+    fn is_led_to_by(&self, value: &[u8]) -> bool {
+        value.starts_with(self.entity.as_bytes())
+    }
+
     /// The key of the row at which `index` holds the entry: its own, else the one of its legacy form.
-    /// `None` when neither row is there, or when it leads to another entity:
-    /// one that shares the tuple, or one that is gone.
+    /// `None` when neither row is there, or when it holds another value: it leads to another entity,
+    /// one that shares the tuple, or one that is gone, or it tells other names than those that lead to this one.
     pub(super) fn held_at<R>(&self, index: &R) -> AdbResult<Option<&[u8]>>
     where
         R: ReadableTable<&'static [u8], &'static [u8]>, {
         for key in [Some(self.key()), self.legacy_key()].into_iter().flatten() {
-            if index.get(key)?.is_some_and(|held| held.value() == self.value()) {
+            if index.get(key)?.is_some_and(|held| held.value() == self.value) {
                 return Ok(Some(key));
             }
         }
@@ -144,14 +159,14 @@ impl PhysicalEntry {
     ) -> AdbResult<()> {
         if self.collides()
             && let Some(existing) = index.get(self.key.as_slice())?
-            && existing.value() != self.value()
+            && !self.is_led_to_by(existing.value())
         {
             return Err(AdbError::UniqueViolation {
                 index: name.to_string(),
             });
         }
 
-        let before = index.insert(self.key.as_slice(), self.value())?;
+        let before = index.insert(self.key.as_slice(), self.value.as_slice())?;
         IndexJournal::record(journal, &self.key, before);
 
         Ok(())
@@ -193,7 +208,7 @@ impl PhysicalEntry {
             return Ok(());
         };
 
-        if before.value() == self.entity.into_bytes().as_slice() {
+        if self.is_led_to_by(before.value()) {
             IndexJournal::record(journal, key, Some(before));
         } else {
             let other = before.value().to_vec();
@@ -223,6 +238,11 @@ mod tests {
             vec![IndexColumn::asc(VPath::root().child_name("age"))],
             unique,
         )
+    }
+
+    /// The entry of `entity`, whose columns hold `values`, in the index that `def` defines, whose rows hold no names.
+    fn entry_of(def: &IndexDef, values: &[Scalar], entity: AKey) -> PhysicalEntry {
+        PhysicalEntry::new(ID, def, values, entity, None)
     }
 
     fn db() -> Database {
@@ -281,7 +301,7 @@ mod tests {
         let mut index = txn.open_table(INDEX_TABLE).unwrap();
 
         for (unique, value, form, key, stored) in cases {
-            let entry = PhysicalEntry::new(ID, &by_age(unique), &[value], entity);
+            let entry = entry_of(&by_age(unique), &[value], entity);
             assert_eq!(entry.form, form);
 
             entry.insert(&mut index, "by_age", None).unwrap();
@@ -302,24 +322,24 @@ mod tests {
         let mut index = txn.open_table(INDEX_TABLE).unwrap();
 
         // Two `Null` tuples: distinct, so both are written.
-        PhysicalEntry::new(ID, &unique, &[Scalar::Null], alice)
+        entry_of(&unique, &[Scalar::Null], alice)
             .insert(&mut index, "by_age", None)
             .unwrap();
-        PhysicalEntry::new(ID, &unique, &[Scalar::Null], bob)
+        entry_of(&unique, &[Scalar::Null], bob)
             .insert(&mut index, "by_age", None)
             .unwrap();
         assert_eq!(rows(&index).len(), 2);
 
         // A present value: re-writing an entity's own entry is fine, a second entity is not.
         let age = [Scalar::I64(30)];
-        PhysicalEntry::new(ID, &unique, &age, alice)
+        entry_of(&unique, &age, alice)
             .insert(&mut index, "by_age", None)
             .unwrap();
-        PhysicalEntry::new(ID, &unique, &age, alice)
+        entry_of(&unique, &age, alice)
             .insert(&mut index, "by_age", None)
             .unwrap();
 
-        let err = PhysicalEntry::new(ID, &unique, &age, bob)
+        let err = entry_of(&unique, &age, bob)
             .insert(&mut index, "by_age", None)
             .unwrap_err();
         assert_matches!(err, AdbError::UniqueViolation { index: name } if name == "by_age");
@@ -330,7 +350,7 @@ mod tests {
         let (alice, bob) = (AKey::generate(), AKey::generate());
         let strict = by_age(true).with_nulls(Nulls::NotDistinct);
 
-        let entry = PhysicalEntry::new(ID, &strict, &[Scalar::Null], alice);
+        let entry = entry_of(&strict, &[Scalar::Null], alice);
         assert_eq!(entry.form, Form::Unique);
         assert!(!entry.keeps_null_distinct());
 
@@ -339,15 +359,15 @@ mod tests {
         let mut index = txn.open_table(INDEX_TABLE).unwrap();
 
         entry.insert(&mut index, "by_age", None).unwrap();
-        let err = PhysicalEntry::new(ID, &strict, &[Scalar::Null], bob)
+        let err = entry_of(&strict, &[Scalar::Null], bob)
             .insert(&mut index, "by_age", None)
             .unwrap_err();
         assert_matches!(err, AdbError::UniqueViolation { index: name } if name == "by_age");
 
         // Only the default keeps a `Null` distinct, and only in a unique index.
-        assert!(PhysicalEntry::new(ID, &by_age(true), &[Scalar::Null], bob).keeps_null_distinct());
-        assert!(!PhysicalEntry::new(ID, &by_age(true), &[Scalar::I64(30)], bob).keeps_null_distinct());
-        assert!(!PhysicalEntry::new(ID, &by_age(false), &[Scalar::Null], bob).keeps_null_distinct());
+        assert!(entry_of(&by_age(true), &[Scalar::Null], bob).keeps_null_distinct());
+        assert!(!entry_of(&by_age(true), &[Scalar::I64(30)], bob).keeps_null_distinct());
+        assert!(!entry_of(&by_age(false), &[Scalar::Null], bob).keeps_null_distinct());
     }
 
     #[test]
@@ -359,7 +379,7 @@ mod tests {
         let mut index = txn.open_table(INDEX_TABLE).unwrap();
 
         for (unique, value) in [(false, Scalar::I64(30)), (true, Scalar::I64(30)), (true, Scalar::Null)] {
-            let entry = PhysicalEntry::new(ID, &by_age(unique), &[value], alice);
+            let entry = entry_of(&by_age(unique), &[value], alice);
             assert_eq!(entry.held_at(&index).unwrap(), None);
 
             entry.insert(&mut index, "by_age", None).unwrap();
@@ -372,7 +392,7 @@ mod tests {
         for value in [Scalar::I64(30), Scalar::Null] {
             let columns = unique.encode_columns(std::slice::from_ref(&value));
             let key = key::entry_key(ID, &columns, None);
-            let entry = PhysicalEntry::new(ID, &unique, &[value], alice);
+            let entry = entry_of(&unique, &[value], alice);
 
             // bob's entry holds the tuple that alice holds too, as ArborDb 1.0.0 keyed it: it does not serve alice.
             index.insert(key.as_slice(), bob.into_bytes().as_slice()).unwrap();
@@ -388,6 +408,95 @@ mod tests {
     }
 
     #[test]
+    fn a_row_that_holds_names_tells_them_past_its_entity_and_whether_it_holds_a_value() {
+        let entity = AKey::generate();
+        let ann = Names::default().then("ann");
+
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut index = txn.open_table(INDEX_TABLE).unwrap();
+
+        for (unique, value) in [(false, Scalar::I64(30)), (true, Scalar::I64(30)), (true, Scalar::Null)] {
+            let def = by_age(unique);
+            let bare = entry_of(&def, std::slice::from_ref(&value), entity);
+
+            for (holds_value, end) in [(true, &b"ann\xFF"[..]), (false, b"ann\xFF\xFE")] {
+                let told = PhysicalEntry::new(
+                    ID,
+                    &def,
+                    std::slice::from_ref(&value),
+                    entity,
+                    Some((&ann, holds_value)),
+                );
+                assert_eq!(told.form, bare.form);
+
+                // The key is that of a row that holds no names, whose value begins the one here.
+                told.insert(&mut index, "by_age", None).unwrap();
+                assert_eq!(rows(&index), [(bare.key.clone(), [&bare.value, end].concat())]);
+
+                assert_eq!(told.held_at(&index).unwrap(), Some(told.key()));
+                assert_eq!(bare.held_at(&index).unwrap(), None);
+
+                told.remove(&mut index, None).unwrap();
+                assert!(rows(&index).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn the_names_of_a_row_take_no_part_in_the_uniqueness_of_its_key() {
+        let (alice, bob) = (AKey::generate(), AKey::generate());
+        let unique = by_age(true);
+        let age = [Scalar::I64(30)];
+        let [ann, eve] = ["ann", "eve"].map(|name| Names::default().then(name));
+
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut index = txn.open_table(INDEX_TABLE).unwrap();
+
+        // An entity takes its own row again under another name.
+        let [first, second] =
+            [&ann, &eve].map(|names| PhysicalEntry::new(ID, &unique, &age, alice, Some((names, true))));
+        first.insert(&mut index, "by_age", None).unwrap();
+        second.insert(&mut index, "by_age", None).unwrap();
+        assert_eq!(first.held_at(&index).unwrap(), None);
+        assert_eq!(second.held_at(&index).unwrap(), Some(second.key()));
+
+        // Another entity takes neither, even under the same name.
+        let other = PhysicalEntry::new(ID, &unique, &age, bob, Some((&eve, true)));
+        assert_matches!(
+            other.insert(&mut index, "by_age", None),
+            Err(AdbError::UniqueViolation { .. })
+        );
+
+        other.remove(&mut index, None).unwrap();
+        assert_eq!(rows(&index).len(), 1);
+
+        // Whatever the names that it tells, the row goes with its entity.
+        first.remove(&mut index, None).unwrap();
+        assert!(rows(&index).is_empty());
+    }
+
+    #[test]
+    fn an_index_whose_rows_hold_names_has_no_legacy_form() {
+        let entity = AKey::generate();
+        let unique = by_age(true);
+        let legacy = key::entry_key(ID, &unique.encode_columns(&[Scalar::Null]), None);
+
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut index = txn.open_table(INDEX_TABLE).unwrap();
+        index.insert(legacy.as_slice(), entity.into_bytes().as_slice()).unwrap();
+
+        // A row in that form is none of its entry, which leaves it where it is.
+        let told = PhysicalEntry::new(ID, &unique, &[Scalar::Null], entity, Some((&Names::default(), true)));
+        assert_eq!(told.held_at(&index).unwrap(), None);
+
+        told.remove(&mut index, None).unwrap();
+        assert_eq!(rows(&index).len(), 1);
+    }
+
+    #[test]
     fn removing_a_unique_entry_leaves_another_entity_s() {
         let (alice, bob) = (AKey::generate(), AKey::generate());
         let unique = by_age(true);
@@ -399,13 +508,13 @@ mod tests {
         let mut index = txn.open_table(INDEX_TABLE).unwrap();
 
         // alice's entry holds the tuple bob holds too, with no entry of his own.
-        PhysicalEntry::new(ID, &unique, &age, alice)
+        entry_of(&unique, &age, alice)
             .insert(&mut index, "by_age", None)
             .unwrap();
 
         // Removing bob's entry leaves alice's, which the insertion of bob's then refuses.
         let mut journal = IndexJournal::default();
-        let entry = PhysicalEntry::new(ID, &unique, &age, bob);
+        let entry = entry_of(&unique, &age, bob);
 
         entry.remove(&mut index, Some(&mut journal)).unwrap();
         assert_eq!(rows(&index), [(key.clone(), alice.into_bytes().to_vec())]);
@@ -418,9 +527,7 @@ mod tests {
         assert_eq!(rows(&index), [(key, alice.into_bytes().to_vec())]);
 
         // Removing alice's deletes it.
-        PhysicalEntry::new(ID, &unique, &age, alice)
-            .remove(&mut index, None)
-            .unwrap();
+        entry_of(&unique, &age, alice).remove(&mut index, None).unwrap();
         assert!(rows(&index).is_empty());
     }
 
@@ -436,18 +543,18 @@ mod tests {
 
         // alice's `Null` tuple as ArborDb 1.0.0 keyed it, and bob's in today's form.
         index.insert(legacy.as_slice(), alice.into_bytes().as_slice()).unwrap();
-        PhysicalEntry::new(ID, &unique, &[Scalar::Null], bob)
+        entry_of(&unique, &[Scalar::Null], bob)
             .insert(&mut index, "by_age", None)
             .unwrap();
 
         // Removing bob's entry leaves the legacy one, which is alice's.
-        PhysicalEntry::new(ID, &unique, &[Scalar::Null], bob)
+        entry_of(&unique, &[Scalar::Null], bob)
             .remove(&mut index, None)
             .unwrap();
         assert_eq!(rows(&index), [(legacy.clone(), alice.into_bytes().to_vec())]);
 
         // Removing alice's purges it.
-        PhysicalEntry::new(ID, &unique, &[Scalar::Null], alice)
+        entry_of(&unique, &[Scalar::Null], alice)
             .remove(&mut index, None)
             .unwrap();
         assert!(rows(&index).is_empty());

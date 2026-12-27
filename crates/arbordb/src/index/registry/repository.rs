@@ -17,6 +17,10 @@ use redb::{ReadableTable, Table};
 /// The write handle to the metadata table.
 pub(crate) type MetaTable<'txn> = Table<'txn, &'static str, &'static [u8]>;
 
+/// The bit that a record adds to the id of its index where each row of the index holds the names that lead to its
+/// entity ([`IndexEntry::holds_names`]). No id takes it: the registry hands out those below it alone.
+const HOLDS_NAMES: u32 = 1 << 31;
+
 /// The whole registry: an id allocator plus every registered entry.
 #[derive(Default)]
 pub(super) struct RegistryRepository {
@@ -41,9 +45,10 @@ impl RegistryRepository {
                 .map(str::to_string)
                 .map_err(|_| AdbError::Corrupt("invalid utf-8 in index registry".into()))?;
 
-            let id = IndexId(r.u32()?);
+            let id = r.u32()?;
             let def = IndexDef::decode(&mut r)?;
-            entries.push(IndexEntry::new(table, id, def));
+            let holds_names = id & HOLDS_NAMES != 0;
+            entries.push(IndexEntry::new(table, IndexId(id & !HOLDS_NAMES), def, holds_names));
         }
 
         Ok(Self {
@@ -76,8 +81,10 @@ impl RegistryRepository {
         codec::put_u32(&mut buf, count);
 
         for entry in &self.entries {
+            let holds_names = if entry.holds_names() { HOLDS_NAMES } else { 0 };
+
             codec::put_bytes(&mut buf, entry.table().as_bytes());
-            codec::put_u32(&mut buf, entry.id().0);
+            codec::put_u32(&mut buf, entry.id().0 | holds_names);
             entry.def().encode(&mut buf);
         }
 
@@ -187,12 +194,29 @@ impl RegistryRepository {
         Ok(Some(entry))
     }
 
+    /// Records that each row of the index named `name` on `table` holds the names that lead to its entity from now on,
+    /// and that the database requires a release which maintains them.
+    /// The caller writes each row of the index anew in the same transaction.
+    pub(super) fn hold_names(meta: &mut MetaTable<'_>, table: &str, name: &str) -> AdbResult<()> {
+        let mut registry = Self::load(meta)?;
+
+        for entry in &mut registry.entries {
+            if entry.table() == table && entry.def().name() == name {
+                entry.hold_names();
+            }
+        }
+
+        registry.store(meta)?;
+        requirement::require_entry_names(meta)
+    }
+
     /// Registers `def`, returning whether a new index was created
     /// (`false` when an identical one already existed — idempotent).
     /// It refuses, first of all, a definition that no table may register ([`IndexDef::validate`]).
     /// It records the requirements that keep ArborDb 1.0.0 from the database (see [`requirement`]):
     /// a unique index whose `Null`s are not distinct, which that release would rewrite as one whose `Null`s are,
-    /// and a column with aliases, which it could not decode.
+    /// a column with aliases, which it could not decode, and the names that each row of the new index holds,
+    /// which it would not maintain. An index that exists already keeps the form of its rows.
     pub(super) fn create(meta: &mut MetaTable<'_>, table: &str, def: &IndexDef) -> AdbResult<bool> {
         def.validate()?;
 
@@ -213,23 +237,37 @@ impl RegistryRepository {
             )));
         }
 
-        let id = IndexId(registry.next_id);
-        registry.next_id = registry
-            .next_id
-            .checked_add(1)
-            // no-coverage:start — no registry hands out u32::MAX index ids
-            .ok_or_else(|| AdbError::Corrupt("index registry id counter overflow".into()))?;
-        // no-coverage:stop
+        // No registry hands out that many ids: it holds other bytes than those that were written.
+        let id = registry.next_id;
+        if id >= HOLDS_NAMES {
+            return Err(AdbError::Corrupt("index registry id counter overflow".into()));
+        }
 
+        registry.next_id += 1;
         registry
             .entries
-            .push(IndexEntry::new(table.to_string(), id, def.clone()));
+            .push(IndexEntry::new(table.to_string(), IndexId(id), def.clone(), true));
 
         registry.store(meta)?;
         requirement::require_unique_nulls_not_distinct(meta, def)?;
         requirement::require_column_aliases(meta, def)?;
+        requirement::require_entry_names(meta)?;
 
         Ok(true)
+    }
+
+    /// Registers `def` on `table` as ArborDb 1.0.0 did: no row of the index holds names. Returns its entry.
+    #[cfg(test)]
+    pub(super) fn create_older(meta: &mut MetaTable<'_>, table: &str, def: &IndexDef) -> IndexEntry {
+        let mut registry = Self::load(meta).unwrap();
+        let older = || IndexEntry::new(table.to_string(), IndexId(registry.next_id), def.clone(), false);
+        let (recorded, entry) = (older(), older());
+
+        registry.next_id += 1;
+        registry.entries.push(recorded);
+        registry.store(meta).unwrap();
+
+        entry
     }
 
     /// Registers `def` unless an index of its name is registered on `table` already, whatever its definition,
@@ -325,8 +363,92 @@ mod tests {
     }
 
     #[test]
+    fn a_new_index_holds_names_and_an_older_one_does_once_it_is_told_to() {
+        use crate::{constants::INDEX_ENTRY_NAMES_FEATURE, engine::required_features};
+
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut meta = txn.open_table(META_TABLE).unwrap();
+
+        RegistryRepository::create_older(&mut meta, "t", &def("by_age", false));
+
+        let holds_names = |meta: &MetaTable<'_>, name: &str| {
+            let entry = RegistryRepository::lookup(meta, "t", name).unwrap().unwrap();
+
+            (entry.id(), entry.holds_names())
+        };
+        assert_eq!(holds_names(&meta, "by_age"), (IndexId(0), false));
+
+        // An index that exists already keeps the form of its rows.
+        assert!(!RegistryRepository::create(&mut meta, "t", &def("by_age", false)).unwrap());
+        assert!(!RegistryRepository::ensure(&mut meta, "t", &def("by_age", true)).unwrap());
+        assert_eq!(holds_names(&meta, "by_age"), (IndexId(0), false));
+        assert!(required_features(&meta).unwrap().is_empty());
+
+        assert!(RegistryRepository::create(&mut meta, "t", &def("by_rank", true)).unwrap());
+        assert_eq!(holds_names(&meta, "by_rank"), (IndexId(1), true));
+        assert_eq!(holds_names(&meta, "by_age"), (IndexId(0), false));
+        assert_eq!(required_features(&meta).unwrap(), [INDEX_ENTRY_NAMES_FEATURE]);
+
+        // Another index of that name, or of that table, keeps its own.
+        for (table, name) in [("u", "by_age"), ("t", "by_size")] {
+            RegistryRepository::create_older(&mut meta, table, &def(name, false));
+        }
+
+        RegistryRepository::hold_names(&mut meta, "t", "by_age").unwrap();
+        assert_eq!(holds_names(&meta, "by_age"), (IndexId(0), true));
+        assert_eq!(holds_names(&meta, "by_size"), (IndexId(3), false));
+
+        let other = RegistryRepository::lookup(&meta, "u", "by_age").unwrap().unwrap();
+        assert!(!other.holds_names());
+    }
+
+    #[test]
+    fn an_older_index_told_to_hold_names_records_the_requirement() {
+        use crate::{constants::INDEX_ENTRY_NAMES_FEATURE, engine::required_features};
+
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut meta = txn.open_table(META_TABLE).unwrap();
+
+        RegistryRepository::create_older(&mut meta, "t", &def("by_age", false));
+        assert!(required_features(&meta).unwrap().is_empty());
+
+        RegistryRepository::hold_names(&mut meta, "t", "by_age").unwrap();
+        assert_eq!(required_features(&meta).unwrap(), [INDEX_ENTRY_NAMES_FEATURE]);
+    }
+
+    #[test]
+    fn an_id_that_would_take_the_bit_of_the_names_is_never_handed_out() {
+        let db = db();
+        let txn = db.begin_write().unwrap();
+        let mut meta = txn.open_table(META_TABLE).unwrap();
+
+        let counting = |next_id: u32| RegistryRepository {
+            next_id,
+            entries: Vec::new(),
+        };
+
+        counting(HOLDS_NAMES - 1).store(&mut meta).unwrap();
+        RegistryRepository::create(&mut meta, "t", &def("by_age", false)).unwrap();
+        let last = RegistryRepository::lookup(&meta, "t", "by_age").unwrap().unwrap();
+        assert_eq!(last.id(), IndexId(HOLDS_NAMES - 1));
+
+        for next_id in [HOLDS_NAMES, u32::MAX] {
+            counting(next_id).store(&mut meta).unwrap();
+
+            let created = RegistryRepository::create(&mut meta, "t", &def("by_age", false));
+            assert_matches!(created, Err(AdbError::Corrupt(_)));
+        }
+    }
+
+    #[test]
     fn registering_an_index_whose_nulls_are_not_distinct_records_its_requirement() {
-        use crate::{constants::UNIQUE_NULLS_NOT_DISTINCT_FEATURE, engine::required_features, index::Nulls};
+        use crate::{
+            constants::{INDEX_ENTRY_NAMES_FEATURE, UNIQUE_NULLS_NOT_DISTINCT_FEATURE},
+            engine::required_features,
+            index::Nulls,
+        };
 
         let db = db();
         let txn = db.begin_write().unwrap();
@@ -335,17 +457,23 @@ mod tests {
         // Neither a plain index nor a unique one whose `Null`s are distinct needs it.
         RegistryRepository::create(&mut meta, "t", &def("by_age", false)).unwrap();
         RegistryRepository::create(&mut meta, "t", &def("by_age_u", true)).unwrap();
-        assert!(required_features(&meta).unwrap().is_empty());
+        assert_eq!(required_features(&meta).unwrap(), [INDEX_ENTRY_NAMES_FEATURE]);
 
         let strict = def("by_age_strict", true).with_nulls(Nulls::NotDistinct);
         RegistryRepository::create(&mut meta, "t", &strict).unwrap();
         RegistryRepository::create(&mut meta, "u", &strict).unwrap();
-        assert_eq!(required_features(&meta).unwrap(), [UNIQUE_NULLS_NOT_DISTINCT_FEATURE]);
+        assert_eq!(
+            required_features(&meta).unwrap(),
+            [INDEX_ENTRY_NAMES_FEATURE, UNIQUE_NULLS_NOT_DISTINCT_FEATURE]
+        );
     }
 
     #[test]
     fn registering_an_index_with_a_column_that_reads_aliases_records_its_requirement() {
-        use crate::{constants::INDEX_COLUMN_ALIASES_FEATURE, engine::required_features};
+        use crate::{
+            constants::{INDEX_COLUMN_ALIASES_FEATURE, INDEX_ENTRY_NAMES_FEATURE},
+            engine::required_features,
+        };
 
         let db = db();
         let txn = db.begin_write().unwrap();
@@ -353,7 +481,7 @@ mod tests {
 
         // No column of these reads an alias.
         RegistryRepository::create(&mut meta, "t", &def("by_age", true)).unwrap();
-        assert!(required_features(&meta).unwrap().is_empty());
+        assert_eq!(required_features(&meta).unwrap(), [INDEX_ENTRY_NAMES_FEATURE]);
 
         let at = |name: &str| VPath::root().child_name(name);
         let aliased = IndexDef::new(
@@ -365,7 +493,10 @@ mod tests {
 
         RegistryRepository::create(&mut meta, "t", &aliased).unwrap();
         RegistryRepository::create(&mut meta, "t", &def("by_rank", false)).unwrap();
-        assert_eq!(required_features(&meta).unwrap(), [INDEX_COLUMN_ALIASES_FEATURE]);
+        assert_eq!(
+            required_features(&meta).unwrap(),
+            [INDEX_ENTRY_NAMES_FEATURE, INDEX_COLUMN_ALIASES_FEATURE]
+        );
 
         // The registry keeps the aliases, and its walk by name steps over them to the next record.
         let entry = RegistryRepository::lookup(&meta, "t", "by_years").unwrap().unwrap();

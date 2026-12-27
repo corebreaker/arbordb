@@ -1,6 +1,7 @@
 //! Secondary indexes: declare one on a type, create + back-fill in one call, and
 //! query it — empty-prefix (all, in index order), a prefix on the leading column,
-//! and an exact match on the full column tuple.
+//! and an exact match on the full column tuple — then count what a query finds,
+//! and tell where each value stands, with none of them loaded.
 //!
 //! Run with: `cargo run --example indexed --features derive`
 
@@ -60,6 +61,17 @@ fn main() -> AdbResult<()> {
     // An exact match on the full column tuple.
     let exact = r.find::<User>("by_city_age", &[Scalar::Str(String::from("lyon")), Scalar::I64(25)])?;
     println!("lyon@25: {:?}", exact.iter().map(|u| &u.name).collect::<Vec<_>>());
+
+    // The residents of Paris again, with none of them loaded: how many they are, then one field of each.
+    let in_paris = || r.query("by_city_age").prefixed(&[Scalar::Str(String::from("paris"))]);
+    println!("in paris: {}", in_paris().count()?);
+
+    for path in in_paris().run_paths()? {
+        println!("{path}: {:?}", r.get_as::<String>(&path, "name")?);
+    }
+
+    // Each of them with the values of its columns, from the index alone.
+    println!("columns: {:?}", in_paris().run_entries()?);
 
     Ok(())
 }

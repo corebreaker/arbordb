@@ -1,7 +1,7 @@
 //! [`RootedWrite`] — a write view that prefixes every access path with a fixed root
 //! before forwarding to the underlying [`WriteTxn`].
 
-use super::super::{IndexQuery, WriteTxn};
+use super::super::{query::QueryTxn, IndexQuery, WriteTxn};
 use crate::{
     data::{AData, AMut, ARef, AValue, Scalar},
     entry::{Entry, EntryKind},
@@ -159,9 +159,10 @@ impl<'a> RootedWrite<'a> {
     }
 
     /// Starts an [`IndexQuery`] scoped to this view's root: only entities at or
-    /// under the root are kept.
+    /// under the root are kept. The scope that [`under`](IndexQuery::under) gives it is relative to the root,
+    /// as are the paths that it returns.
     pub fn query(&self, index: &str) -> IndexQuery<'a> {
-        self.txn.query(index).under(self.root.clone())
+        IndexQuery::new(QueryTxn::Write(self.txn), index, self.root.clone())
     }
 
     /// Finds the entities an index points at, keeping only those at or under this
@@ -169,7 +170,8 @@ impl<'a> RootedWrite<'a> {
     ///
     /// Under `entry-timestamps`, it records the read of each value it recomposes as an access of its file,
     /// as a `load` does, and records none of an entity it skips: one out of this view's root,
-    /// a directory that the pattern of the index matches, or, under `permissions`, a file its principal may not read.
+    /// a directory that the pattern of the index matches,
+    /// or, under `permissions`, a file its principal may not read, or may not reach by its path.
     pub fn find<T: AData>(&self, index: &str, values: &[Scalar]) -> AdbResult<Vec<T>> {
         self.query(index).prefixed(values).run()
     }

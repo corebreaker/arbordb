@@ -41,6 +41,12 @@ pub(crate) const UNIQUE_NULLS_NOT_DISTINCT_FEATURE: &str = "unique-nulls-not-dis
 /// the file must be refused by it.
 pub(crate) const INDEX_COLUMN_ALIASES_FEATURE: &str = "index-column-aliases";
 
+/// The required feature recording that the index registry holds an index whose rows hold
+/// the names that lead to their entities. ArborDb 1.0.0 would read the flag that marks such an index
+/// as a part of its id, and so find none of its rows, and write others:
+/// the file must be refused by it.
+pub(crate) const INDEX_ENTRY_NAMES_FEATURE: &str = "index-entry-names";
+
 /// The metadata key holding the serialized user + keyring store (protected DBs).
 #[cfg(feature = "permissions")]
 pub(crate) const META_USERS_KEY: &str = "users";

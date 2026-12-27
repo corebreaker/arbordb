@@ -31,7 +31,8 @@ pub(crate) fn data_def(name: &str) -> TableDefinition<'_, u128, EntryBytes> {
 }
 
 /// The shared secondary-index table: an order-preserving byte key
-/// (`index-id · encoded-columns · entity`) → an entity key (unique) or nothing.
+/// (`index-id · encoded-columns · entity`) → an entity key (unique) or nothing,
+/// then the names that lead to the entity (see the `row` module of the indexes).
 pub(crate) const INDEX_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new(INDEX_TABLE_NAME);
 
 /// Opens the table `def` as the snapshot `txn` holds it, or returns `None` where it holds none of that name:

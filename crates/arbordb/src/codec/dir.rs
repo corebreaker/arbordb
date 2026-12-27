@@ -84,6 +84,16 @@ impl<'a> ArchivedDir<'a> {
 
         Ok(out)
     }
+
+    /// Those of its [`entries`](Self::entries) whose child `takes` takes: the names of the others are left unread.
+    pub(crate) fn entries_of(&self, takes: impl Fn(AKey) -> bool) -> impl Iterator<Item = AdbResult<(&'a str, AKey)>> {
+        let unread = Unread::new(self.blob.len());
+
+        self.table
+            .iter()
+            .filter(move |entry| takes(child(entry)))
+            .map(move |entry| Ok((walk_name(self.blob, entry, &unread)?, child(entry))))
+    }
 }
 
 /// The child key that `entry` holds, after the offset and the length of a name.
@@ -126,6 +136,26 @@ mod tests {
 
         let names: Vec<&str> = view.entries().unwrap().into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, vec!["amy", "mia", "zoe"]);
+    }
+
+    #[test]
+    fn the_entries_of_some_children_leave_the_names_of_the_others_unread() {
+        let mut blob = encode_dir(&dir(&[("amy", 1), ("mia", 5), ("zoe", 9)]));
+
+        // The names end the blob: that of `zoe` is no text any more.
+        *blob.last_mut().unwrap() = 0xFF;
+        let view = ArchivedDir::new(&blob).unwrap();
+
+        let of = |akeys: &[u128]| {
+            view.entries_of(|akey| akeys.contains(&u128::from(akey)))
+                .collect::<AdbResult<Vec<_>>>()
+        };
+        assert_eq!(of(&[1, 5]).unwrap(), [("amy", AKey::from(1)), ("mia", AKey::from(5))]);
+        assert_eq!(of(&[5, 7]).unwrap(), [("mia", AKey::from(5))]);
+        assert_eq!(of(&[]).unwrap(), []);
+
+        assert_matches!(of(&[1, 9]), Err(AdbError::Corrupt(_)));
+        assert_matches!(view.entries(), Err(AdbError::Corrupt(_)));
     }
 
     #[test]

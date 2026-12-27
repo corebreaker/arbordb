@@ -24,7 +24,8 @@ use crate::{
     error::AdbResult,
     index::{
         registry::{self, IndexEntry},
-        scan,
+        scan::{self, RowVisitor},
+        Names,
         Pattern,
     },
     path::APath,
@@ -32,6 +33,7 @@ use crate::{
 };
 
 use redb::{ReadableTable, Table};
+use std::collections::{HashMap, HashSet};
 
 #[cfg(feature = "entry-timestamps")]
 use crate::inode::{read_timestamps, InodeTable, NodeTimestamps, INODES_TABLE};
@@ -350,14 +352,20 @@ impl Grab for OwnState<'_> {
         registry::lookup(&meta, self.writer.table(), index)
     }
 
-    fn scan_index(&self, entry: &IndexEntry, cols: &[u8]) -> AdbResult<Vec<AKey>> {
+    fn scan_index(&self, entry: &IndexEntry, cols: &[u8], visit: &mut RowVisitor<'_>) -> AdbResult<()> {
         let index_table = self.writer.txn().open_table(INDEX_TABLE)?;
 
-        scan::scan_prefix(&index_table, entry.id(), cols, entry.def().unique())
+        scan::each_row(&index_table, entry.id(), cols, visit)
     }
 
-    fn affected_under(&self, pattern: &Pattern, root: &APath) -> AdbResult<Vec<AKey>> {
-        pattern.affected_entities(&self.data, root)
+    fn names_of(&self, pattern: &Pattern, scope: &APath, wanted: HashSet<AKey>) -> AdbResult<HashMap<AKey, Names>> {
+        // No directory is buffered here: a table with an index has each of its mutations written straight through.
+        pattern.names_of(&self.data, scope, wanted)
+    }
+
+    #[cfg(feature = "permissions")]
+    fn principal(&self) -> &Principal {
+        self.writer.principal()
     }
 
     #[cfg(feature = "permissions")]

@@ -2,7 +2,7 @@
 //!
 //! A file records a feature name here only when opening it *without* that feature
 //! would be unsafe — for example `permissions`, which access-controls the file, or
-//! `unique-nulls-distinct`, `unique-nulls-not-distinct` and `index-column-aliases`,
+//! `unique-nulls-distinct`, `unique-nulls-not-distinct`, `index-column-aliases` and `index-entry-names`,
 //! index formats ArborDb 1.0.0 cannot maintain.
 //! Features that degrade gracefully (a reader can simply ignore their data, as
 //! with `entry-timestamps`) are never recorded, so an unaware binary opens the
@@ -15,6 +15,7 @@ use crate::{
     codec::{self, Reader},
     constants::{
         INDEX_COLUMN_ALIASES_FEATURE,
+        INDEX_ENTRY_NAMES_FEATURE,
         META_REQUIRED_FEATURES_KEY,
         UNIQUE_NULLS_DISTINCT_FEATURE,
         UNIQUE_NULLS_NOT_DISTINCT_FEATURE,
@@ -34,7 +35,10 @@ fn is_supported(name: &str) -> bool {
     match name {
         "permissions" => permissions,
         "entry-timestamps" => timestamps,
-        UNIQUE_NULLS_DISTINCT_FEATURE | UNIQUE_NULLS_NOT_DISTINCT_FEATURE | INDEX_COLUMN_ALIASES_FEATURE => true,
+        UNIQUE_NULLS_DISTINCT_FEATURE
+        | UNIQUE_NULLS_NOT_DISTINCT_FEATURE
+        | INDEX_COLUMN_ALIASES_FEATURE
+        | INDEX_ENTRY_NAMES_FEATURE => true,
         _ => false,
     }
 }
@@ -131,6 +135,7 @@ mod tests {
         assert!(is_supported(UNIQUE_NULLS_DISTINCT_FEATURE));
         assert!(is_supported(UNIQUE_NULLS_NOT_DISTINCT_FEATURE));
         assert!(is_supported(INDEX_COLUMN_ALIASES_FEATURE));
+        assert!(is_supported(INDEX_ENTRY_NAMES_FEATURE));
         assert!(!is_supported("some-unknown-feature"));
     }
 

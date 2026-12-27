@@ -41,6 +41,8 @@ impl IndexReport {
     ///
     /// An entry that ArborDb 1.0.0 wrote for a `Null`, in a form of its own, is no finding: it serves as any other,
     /// until its entity is next written, or its index repaired, which writes it in the form of this release.
+    /// Neither is it one that an index created by that release does not hold the names that lead to its entities,
+    /// which a repair writes there (see the [module docs](crate::index#queries-that-load-no-value)).
     pub fn is_sound(&self) -> bool {
         self.missing.is_empty() && self.stale.is_empty() && self.shared.is_empty()
     }
@@ -73,7 +75,8 @@ impl IndexReport {
     }
 }
 
-/// An entry that no entity implies: its entity is gone, or holds other values than those that the entry orders it by.
+/// An entry that no entity implies: its entity is gone, holds other values than those that the entry orders it by,
+/// or stands at another path than the one that the entry tells.
 ///
 /// A query on the index finds such an entity where it no longer belongs, or skips one that is gone,
 /// while a unique index refuses the key of the entry to every other entity.
@@ -100,7 +103,8 @@ impl StaleEntry {
         self.entity
     }
 
-    /// The path of the entity that the entry leads to: it holds other values, and has an entry of its own under them,
+    /// The path of the entity that the entry leads to, where it stands now:
+    /// it holds other values, or the entry tells another path, and it has an entry of its own,
     /// unless it is [`missing`](IndexReport::missing) as well.
     /// `None` where the pattern of the index selects no such entity: it was removed, or moved away.
     pub fn path(&self) -> Option<&APath> {

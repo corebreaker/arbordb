@@ -44,6 +44,24 @@ impl Principal {
         matches!(self, Self::Guest { .. })
     }
 
+    /// Whether this is a principal of a protected database, whatever its rights:
+    /// each a-node that it reads carries an integrity tag, which it verifies.
+    pub(crate) fn is_of_protected(&self) -> bool {
+        !matches!(self, Self::Unrestricted)
+    }
+
+    /// Whether an ACL may refuse this principal anything: not on an unprotected database, which has none,
+    /// nor for the master user of a protected one, which bypasses them.
+    pub(crate) fn is_bound_by_rights(&self) -> bool {
+        match self {
+            Self::Unrestricted => false,
+            Self::Guest {
+                ..
+            } => true,
+            Self::User(session) => !session.is_master(),
+        }
+    }
+
     /// Requires a principal that may write: fails with [`PermissionDenied`](AdbError::PermissionDenied)
     /// for the guest of a protected database, which is read-only.
     /// Every call that begins a write transaction makes this check first, even where it would change nothing:

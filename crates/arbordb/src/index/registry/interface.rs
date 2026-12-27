@@ -19,6 +19,12 @@ pub(crate) fn create(meta: &mut MetaTable<'_>, table: &str, def: &IndexDef) -> A
     RegistryRepository::create(meta, table, def)
 }
 
+/// Registers `def` for `table` as ArborDb 1.0.0 did: no row of the index holds names. Returns its entry.
+#[cfg(test)]
+pub(crate) fn create_older(meta: &mut MetaTable<'_>, table: &str, def: &IndexDef) -> IndexEntry {
+    RegistryRepository::create_older(meta, table, def)
+}
+
 /// Registers `def` for `table` unless an index of its name is registered there already, whatever its definition,
 /// returning whether it registered it: only then does it refuse what [`create`] refuses.
 pub(crate) fn ensure(meta: &mut MetaTable<'_>, table: &str, def: &IndexDef) -> AdbResult<bool> {
@@ -52,6 +58,12 @@ pub(crate) fn has<T: ReadableTable<&'static str, &'static [u8]>>(meta: &T, table
 /// registry's entry count.
 pub(crate) fn any<T: ReadableTable<&'static str, &'static [u8]>>(meta: &T) -> AdbResult<bool> {
     RegistryRepository::any(meta)
+}
+
+/// Records that each row of the index named `name` on `table` holds the names that lead to its entity from now on:
+/// the caller writes each of its rows anew.
+pub(crate) fn hold_names(meta: &mut MetaTable<'_>, table: &str, name: &str) -> AdbResult<()> {
+    RegistryRepository::hold_names(meta, table, name)
 }
 
 /// Removes the index named `name` from `table`, returning the removed entry (or

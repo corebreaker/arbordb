@@ -26,7 +26,8 @@ use crate::{
     error::AdbResult,
     index::{
         registry::{self, IndexEntry},
-        scan,
+        scan::{self, RowVisitor},
+        Names,
         Pattern,
     },
     path::{APath, IntoArborPath, IntoValuePath},
@@ -35,7 +36,10 @@ use crate::{
 };
 
 use redb::{ReadOnlyTable, ReadTransaction, ReadableTable};
-use std::sync::{Arc, OnceLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, OnceLock},
+};
 
 #[cfg(any(feature = "permissions", feature = "entry-timestamps"))]
 use super::lock::lock;
@@ -55,10 +59,7 @@ use crate::{
 };
 
 #[cfg(feature = "entry-timestamps")]
-use std::{collections::HashMap, sync::Mutex};
-
-#[cfg(feature = "permissions")]
-use std::collections::HashSet;
+use std::sync::Mutex;
 
 /// A read transaction over one table — a consistent, concurrent snapshot.
 ///
@@ -443,15 +444,23 @@ impl ReadTxn {
     /// Resolves `path` with a `walk` check on every directory traversed, bypassing
     /// the shared path cache (which is not principal-scoped). `None` if a component
     /// along the way is missing.
+    ///
+    /// Both checks of a directory are remembered for the life of the snapshot: the resolution of many paths,
+    /// as those that an index query finds, checks each directory once, however many of them go through it.
     #[cfg(feature = "permissions")]
     fn resolve_enforced(&self, table: &ReadOnlyTable<u128, EntryBytes>, path: &APath) -> AdbResult<Option<AKey>> {
         let mut akey = AKey::ROOT;
         for name in path.names() {
             // One (cache-served) inode fetch per directory: the ACL authorizes the
             // traversal and, with a tag, verifies the directory blob just below.
-            let (acl, mac, sig) = self.meta(akey)?;
+            let meta = if self.access_memoed(akey) && self.verify_memoed(akey) {
+                None
+            } else {
+                let meta = self.meta(akey)?;
+                perm::access::authorize(&self.principal, akey, meta.0.as_ref(), Rights::Access)?;
 
-            perm::access::authorize(&self.principal, akey, acl.as_ref(), Rights::Access)?;
+                Some(meta)
+            };
 
             let Some(blob) = self.blob_at(table, akey)? else {
                 return Ok(None);
@@ -459,7 +468,11 @@ impl ReadTxn {
 
             // A tampered directory blob could redirect a name to another a-node, so
             // verify each directory descended through (for a keyed principal).
-            self.check_tag(akey, &blob, acl.as_ref(), mac, sig)?;
+            if let Some((acl, mac, sig)) = meta {
+                self.check_tag(akey, &blob, acl.as_ref(), mac, sig)?;
+                self.memo_access(akey);
+                self.memo_verified(akey);
+            }
 
             let (kind, payload) = entry_split(&blob)?;
             if kind != EntryKind::Dir {
@@ -617,15 +630,16 @@ impl ReadTxn {
     ///
     /// Under `entry-timestamps`, it records the read of each value it recomposes as an access of its file,
     /// as a `load` does, and records none of an entity it skips: a directory that the pattern of the index matches,
-    /// or, under `permissions`, a file its principal may not read.
+    /// or, under `permissions`, a file its principal may not read, or may not reach by its path.
     pub fn find<T: AData>(&self, index: &str, values: &[Scalar]) -> AdbResult<Vec<T>> {
-        grab::find(self, index, values)
+        self.query(index).prefixed(values).run()
     }
 
     /// Starts an [`IndexQuery`] against `index` — a builder for prefix matches,
-    /// reverse order, and subtree scoping.
+    /// reverse order, and subtree scoping, that also returns the paths of what it finds,
+    /// the values of the columns there, or how many entities they are, with no value loaded.
     pub fn query(&self, index: &str) -> IndexQuery<'_> {
-        IndexQuery::new(QueryTxn::Read(self), index)
+        IndexQuery::new(QueryTxn::Read(self), index, APath::root())
     }
 
     /// A view of this transaction whose access paths are relative to `root`.
@@ -721,19 +735,24 @@ impl Grab for ReadTxn {
         registry::lookup(&meta, &self.table, index)
     }
 
-    fn scan_index(&self, entry: &IndexEntry, cols: &[u8]) -> AdbResult<Vec<AKey>> {
+    fn scan_index(&self, entry: &IndexEntry, cols: &[u8], visit: &mut RowVisitor<'_>) -> AdbResult<()> {
         let Some(index_table) = open_existing(&self.txn, INDEX_TABLE)? else {
-            return Ok(Vec::new());
+            return Ok(());
         };
 
-        scan::scan_prefix(&index_table, entry.id(), cols, entry.def().unique())
+        scan::each_row(&index_table, entry.id(), cols, visit)
     }
 
-    fn affected_under(&self, pattern: &Pattern, root: &APath) -> AdbResult<Vec<AKey>> {
+    fn names_of(&self, pattern: &Pattern, scope: &APath, wanted: HashSet<AKey>) -> AdbResult<HashMap<AKey, Names>> {
         match self.data()? {
-            Some(data) => pattern.affected_entities(data, root),
-            None => Ok(Vec::new()),
+            Some(data) => pattern.names_of(data, scope, wanted),
+            None => Ok(HashMap::new()),
         }
+    }
+
+    #[cfg(feature = "permissions")]
+    fn principal(&self) -> &Principal {
+        &self.principal
     }
 
     #[cfg(feature = "permissions")]

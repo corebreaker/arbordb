@@ -17,12 +17,14 @@ use crate::{
 };
 
 use redb::ReadableTable;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// The rows that an index holds, beside the entries that the data implies:
 /// what a check reports of the index, and what a repair changes in it.
 ///
-/// Repaired, the index holds the rows that its creation over the same data would give it, and no other.
+/// Both have the form that the rows of the index have, with the names that lead to their entities, or with none.
+///
+/// Repaired, the index holds the rows that its back-fill over the same data would give it, and no other.
 /// A repair so changes more than its report tells where ArborDb 1.0.0 wrote the entry of a `Null`:
 /// that legacy form is no damage, but gives way to the one that this release writes (see [`PhysicalEntry`]).
 pub(crate) struct Comparison {
@@ -60,12 +62,12 @@ impl Comparison {
             None => Vec::new(),
         };
 
-        let mut missing = Vec::new();
         let mut lacking = Vec::new();
         let mut surplus = Vec::new();
 
-        // The keys of the rows that hold an implied entry: every other row is stale.
-        let mut held = HashSet::new();
+        // The keys of the rows that hold an implied entry, each with its entity: every other row is stale.
+        let mut held = HashMap::new();
+        let mut unheld = Vec::new();
 
         for implied in &implied {
             let row = match index {
@@ -73,32 +75,39 @@ impl Comparison {
                 None => None,
             };
 
-            match row {
-                Some(key) => {
-                    held.insert(key);
-                }
-                None => missing.push(implied.path.clone()),
-            }
+            let Some(key) = row else {
+                unheld.push(implied);
 
-            if row != Some(implied.entry.key()) {
+                continue;
+            };
+
+            held.insert(key, implied.entry.entity());
+
+            if key != implied.entry.key() {
                 lacking.push(implied.entry.clone());
-                surplus.extend(row.map(<[u8]>::to_vec));
+                surplus.push(key.to_vec());
             }
         }
 
+        // Several paths may lead to one entity in a corrupted directory: the entry of one of them serves it.
+        unheld.retain(|implied| held.get(implied.entry.key()) != Some(&implied.entry.entity()));
+        lacking.extend(unheld.iter().map(|implied| implied.entry.clone()));
+
         let mut stale = Vec::new();
         if let Some(index) = index {
-            scan::each_row(index, entry.id(), |key, value| {
-                if !held.contains(key) {
+            scan::each_row(index, entry.id(), &[], |key, value| {
+                if !held.contains_key(key) {
                     stale.push(key::entity_of(key, value, entry.def().unique()).ok());
                     surplus.push(key.to_vec());
                 }
+
+                Ok(())
             })?;
         }
 
         let report = IndexReport::new(
             entry.def().name(),
-            missing,
+            unheld.iter().map(|implied| implied.path.clone()).collect(),
             stale_entries(stale, &implied),
             shared_keys(&implied),
         );
@@ -110,7 +119,7 @@ impl Comparison {
         })
     }
 
-    /// Whether the index holds the very rows that its creation would give it: a repair has nothing to change.
+    /// Whether the index holds the very rows that its back-fill would give it: a repair has nothing to change.
     pub(crate) fn is_in_step(&self) -> bool {
         self.lacking.is_empty() && self.surplus.is_empty()
     }
@@ -120,32 +129,44 @@ impl Comparison {
         self.report
     }
 
-    /// Brings `index`, the shared table that was compared, in step with the data.
-    /// It fails with [`SharedKeys`](AdbError::SharedKeys), and changes nothing, where several entities hold one key:
+    /// This comparison, where a repair may follow. It fails with [`SharedKeys`](AdbError::SharedKeys),
+    /// which holds what the check found, where several entities hold one key:
     /// which of them is to give it up is for the application to tell.
+    pub(crate) fn repairable(self) -> AdbResult<Self> {
+        if self.report.shared().is_empty() {
+            return Ok(self);
+        }
+
+        Err(AdbError::SharedKeys {
+            report: Box::new(self.report),
+        })
+    }
+
+    /// Brings `index`, the shared table that was compared, in step with the data.
+    /// It fails where no repair may follow the comparison ([`repairable`](Self::repairable)), and changes nothing.
     ///
     /// Returns what the check found, and whether it wrote a unique-index entry keeping its `Null` distinct:
     /// the transaction must then record the requirement before it commits (see [`maintenance::insert`]).
     ///
     /// [`maintenance::insert`]: crate::index::maintenance::insert
     pub(crate) fn repair(self, index: &mut IndexTable<'_>) -> AdbResult<(IndexReport, bool)> {
-        if !self.report.shared().is_empty() {
-            return Err(AdbError::SharedKeys {
-                report: Box::new(self.report),
-            });
-        }
+        let Self {
+            report,
+            lacking,
+            surplus,
+        } = self.repairable()?;
 
-        for key in &self.surplus {
+        for key in &surplus {
             index.remove(key.as_slice())?;
         }
 
         let mut keeps_null_distinct = false;
-        for entry in &self.lacking {
-            entry.insert(index, self.report.index(), None)?;
+        for entry in &lacking {
+            entry.insert(index, report.index(), None)?;
             keeps_null_distinct |= entry.keeps_null_distinct();
         }
 
-        Ok((self.report, keeps_null_distinct))
+        Ok((report, keeps_null_distinct))
     }
 }
 
@@ -154,12 +175,14 @@ impl Comparison {
 fn implied_entries<D>(data: &D, entry: &IndexEntry) -> AdbResult<Vec<Implied>>
 where
     D: ReadableTable<u128, EntryBytes>, {
-    let entities = Pattern::parse(entry.def().pattern())?.entities(data)?;
+    let pattern = Pattern::parse(entry.def().pattern())?;
+    let entities = pattern.affected_entities(data, &APath::root())?;
 
     entities
         .into_iter()
-        .map(|(path, entity)| {
-            let entry = physical_entry(data, entry.id(), entry.def(), entity).map_err(|err| naming(&path, err))?;
+        .map(|(names, entity)| {
+            let path = pattern.path(names.as_bytes())?;
+            let entry = physical_entry(data, entry, entity, &names).map_err(|err| naming(&path, err))?;
 
             Ok(Implied {
                 path,
@@ -252,8 +275,10 @@ mod tests {
     /// The rows of an index, each key beside its value, in key order.
     fn rows(index: &IndexTable<'_>, entry: &IndexEntry) -> Vec<(Vec<u8>, Vec<u8>)> {
         let mut rows = Vec::new();
-        scan::each_row(index, entry.id(), |key, value| {
-            rows.push((key.to_vec(), value.to_vec()))
+        scan::each_row(index, entry.id(), &[], |key, value| {
+            rows.push((key.to_vec(), value.to_vec()));
+
+            Ok(())
         })
         .unwrap();
 
@@ -262,8 +287,10 @@ mod tests {
 
     /// Hands `test` an index of the users by their age, `unique` or not, which holds no entry yet,
     /// then its table, whose root leads by the name of each of `users` to an a-node of its age, and the index table.
+    /// The rows of the index hold names, or none where it is `older`, as those of ArborDb 1.0.0.
     fn with_users(
         unique: bool,
+        older: bool,
         users: &[(&str, AKey, i64)],
         test: impl FnOnce(&IndexEntry, &mut Table<'_, u128, EntryBytes>, &mut IndexTable<'_>),
     ) {
@@ -274,8 +301,13 @@ mod tests {
         let def = IndexDef::new(String::from("by_age"), String::from("*"), columns, unique);
 
         let mut meta = txn.open_table(META_TABLE).unwrap();
-        registry::create(&mut meta, "t", &def).unwrap();
-        let entry = registry::lookup(&meta, "t", "by_age").unwrap().unwrap();
+        let entry = if older {
+            registry::create_older(&mut meta, "t", &def)
+        } else {
+            registry::create(&mut meta, "t", &def).unwrap();
+
+            registry::lookup(&meta, "t", "by_age").unwrap().unwrap()
+        };
 
         let mut data = txn.open_table(data_def("t")).unwrap();
         for (_, akey, age) in users {
@@ -299,36 +331,44 @@ mod tests {
     fn an_entity_that_two_names_lead_to_shares_its_key_with_none() {
         let [ann, cid] = [(); 2].map(|()| AKey::generate());
 
-        // Only a corrupted directory holds two names for one a-node: each path is told, but one entry serves both.
-        with_users(true, &[("ann", ann, 30), ("twin", ann, 30)], |entry, data, index| {
-            let comparison = compare(entry, data, index).unwrap();
-            assert_eq!(comparison.report.missing().len(), 2);
-            assert!(comparison.report.shared().is_empty());
+        for older in [false, true] {
+            // Only a corrupted directory holds two names for one a-node: each path is told, but one entry serves both.
+            with_users(
+                true,
+                older,
+                &[("ann", ann, 30), ("twin", ann, 30)],
+                |entry, data, index| {
+                    let comparison = compare(entry, data, index).unwrap();
+                    assert_eq!(comparison.report.missing().len(), 2);
+                    assert!(comparison.report.shared().is_empty());
 
-            comparison.repair(index).unwrap();
-            assert_eq!(rows(index, entry).len(), 1);
-            assert!(compare(entry, data, index).unwrap().is_in_step());
-        });
+                    comparison.repair(index).unwrap();
+                    assert_eq!(rows(index, entry).len(), 1);
+                    assert!(compare(entry, data, index).unwrap().is_in_step());
+                },
+            );
 
-        // Another entity that holds the key shares it with both.
-        with_users(
-            true,
-            &[("ann", ann, 30), ("cid", cid, 30), ("twin", ann, 30)],
-            |entry, data, index| {
-                let report = compare(entry, data, index).unwrap().into_report();
+            // Another entity that holds the key shares it with both.
+            with_users(
+                true,
+                older,
+                &[("ann", ann, 30), ("cid", cid, 30), ("twin", ann, 30)],
+                |entry, data, index| {
+                    let report = compare(entry, data, index).unwrap().into_report();
 
-                assert_eq!(report.shared().len(), 1);
-                assert_eq!(report.shared()[0].entities(), report.missing());
-            },
-        );
+                    assert_eq!(report.shared().len(), 1);
+                    assert_eq!(report.shared()[0].entities(), report.missing());
+                },
+            );
+        }
     }
 
     #[test]
     fn a_repair_puts_a_row_back_whichever_of_its_bits_flips() {
         let users = [("ann", 30), ("bob", 40), ("cid", 50)].map(|(name, age)| (name, AKey::generate(), age));
 
-        for unique in [false, true] {
-            with_users(unique, &users, |entry, data, index| {
+        for (unique, older) in [(false, false), (false, true), (true, false), (true, true)] {
+            with_users(unique, older, &users, |entry, data, index| {
                 compare(entry, data, index).unwrap().repair(index).unwrap();
 
                 let sound = rows(index, entry);
@@ -368,30 +408,35 @@ mod tests {
     fn a_check_names_the_value_that_it_cannot_read_whichever_of_its_bits_flips() {
         let [ann, bob] = [(); 2].map(|()| AKey::generate());
 
-        with_users(false, &[("ann", ann, 30), ("bob", bob, 40)], |entry, data, index| {
-            let sound = data.get(u128::from(bob)).unwrap().unwrap().value().to_vec();
+        with_users(
+            false,
+            false,
+            &[("ann", ann, 30), ("bob", bob, 40)],
+            |entry, data, index| {
+                let sound = data.get(u128::from(bob)).unwrap().unwrap().value().to_vec();
 
-            // A flip that leaves the value readable, with another age or with none, fails no check.
-            let mut failures = Vec::new();
-            for bit in 0..8 * sound.len() {
-                let mut altered = sound.clone();
-                altered[bit / 8] ^= 1 << (bit % 8);
-                data.insert(u128::from(bob), altered.as_slice()).unwrap();
+                // A flip that leaves the value readable, with another age or with none, fails no check.
+                let mut failures = Vec::new();
+                for bit in 0..8 * sound.len() {
+                    let mut altered = sound.clone();
+                    altered[bit / 8] ^= 1 << (bit % 8);
+                    data.insert(u128::from(bob), altered.as_slice()).unwrap();
 
-                if let Err(error) = compare(entry, data, index) {
-                    assert!(error.to_string().contains("'bob': "), "bit {bit}: {error}");
-                    failures.push(error);
+                    if let Err(error) = compare(entry, data, index) {
+                        assert!(error.to_string().contains("'bob': "), "bit {bit}: {error}");
+                        failures.push(error);
+                    }
                 }
-            }
 
-            // One byte tells the format of the value. The other failures find bytes that cannot be decoded.
-            let of_another_format = failures
-                .iter()
-                .filter(|error| matches!(error, AdbError::SchemaMismatch(_)))
-                .count();
-            assert_eq!(of_another_format, 8);
-            assert!(failures.len() > of_another_format);
-        });
+                // One byte tells the format of the value. The other failures find bytes that cannot be decoded.
+                let of_another_format = failures
+                    .iter()
+                    .filter(|error| matches!(error, AdbError::SchemaMismatch(_)))
+                    .count();
+                assert_eq!(of_another_format, 8);
+                assert!(failures.len() > of_another_format);
+            },
+        );
     }
 
     #[test]

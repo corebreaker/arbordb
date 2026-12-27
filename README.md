@@ -44,7 +44,8 @@ rather than shredding every scalar into its own keyed node.
   (rename, skip, default, custom (de)serialization, `from`/`into`/`try_from`, enum representations, generics, flatten).
 - **Secondary indexes.** Named, composite, per-column ASC/DESC, optionally unique, over fields at any depth,
   scoped to a path pattern (`users/*`).
-  The key encoding is order-preserving, so prefix queries are correct; write-time maintenance keeps them in sync,
+  The key encoding is order-preserving, so prefix queries are correct; a query loads the values that it finds,
+  or tells their paths, their columns or their number alone; write-time maintenance keeps the indexes in sync,
   and a check tells one that is not, for a repair to bring it back.
 - **Rooted views.** A view that makes every path relative to a fixed root, and scopes index queries to that subtree.
 - **JSON / YAML export.** Render a stored value — or an in-memory `Value` subtree — to JSON or YAML
@@ -395,7 +396,9 @@ so that an application may create or ensure its indexes at each start, whoever i
 The guest of a protected database, which is read-only, can neither register nor drop an index:
 each of these calls refuses it, as `Table::write` does, even where the call would change nothing.
 
-A query skips the entities its user may not read, yet a unique index judges every entity its pattern matches:
+A query finds the values that its user may load, and no other: it skips one that the user may not read,
+or that stands below a directory that the user may not go down.
+Yet a unique index judges every entity its pattern matches:
 a store that it refuses (`AdbError::UniqueViolation`) tells the writer that another entity holds those values.
 Register a unique index only where every user that may write an entity of its pattern may read all of them.
 
@@ -526,6 +529,70 @@ An index that 1.0.0 registered over a field with an alias reads the field at its
 declared again, it is another schema, which `create_indexes` refuses (`AdbError::SchemaMismatch`)
 and `ensure_indexes` keeps as it is. Delete it and create it again, so that it reads the alias.
 
+### Queries that load no value
+
+`find` loads each value that it finds, whole, and so does the `run` of a `query`.
+To list the values, to count them, or to read a field or two of large ones, run the query in another way:
+
+```rust
+use arbordb::{data::Scalar, AData, ArborDb};
+
+#[derive(AData)]
+#[arbor(index(name = "by_author", columns(author, year desc)))]
+struct Book {
+    author: String,
+    year:   i64,
+    title:  String,
+    text:   String, // the whole of it
+}
+
+fn main() -> arbordb::AdbResult<()> {
+    let db = ArborDb::create_in_memory()?;
+    let library = db.open_table("library")?;
+    library.create_indexes::<Book>("books/*")?;
+
+    // …
+
+    let r = library.read()?;
+    let verne = [Scalar::Str(String::from("Verne"))];
+
+    // How many there are.
+    println!("{} books by Verne", r.query("by_author").prefixed(&verne).count()?);
+
+    // Where each stands, the latest first: any call of the transaction takes such a path.
+    for path in r.query("by_author").prefixed(&verne).run_paths()? {
+        println!("{path}: {:?}", r.get_as::<String>(&path, "title")?);
+    }
+
+    // Where each stands, with the values of the columns: here, an author and a year.
+    for (path, columns) in r.query("by_author").run_entries()? {
+        println!("{path}: {columns:?}");
+    }
+
+    Ok(())
+}
+```
+
+`count`, `run_paths` and `run_entries` find the same values as `run`, in the same order, and answer from the index:
+what they cost depends on how many values they find, never on how large these are.
+Where an index is out of step with the data (see [Check and repair](#check-and-repair)),
+they may find a value that is gone, which `run` leaves out.
+
+An index that ArborDb 1.0.0 created does not hold the paths of its values, and answers every query all the same:
+one that returns paths, or that has a scope (`under`, or a [rooted view](#rooted-views)),
+looks for its values down the directories that the pattern of the index matches,
+which takes longer as these hold more of them.
+On a protected database, so does every query of a user other than the master, `find` included,
+since it checks whether the user may reach each value.
+`repair_index` writes the paths into such an index, and so does creating it again, once it is deleted.
+Each index that this release creates, or repairs, holds them. 1.0.0 would not keep them right:
+a database that holds such an index records that it requires the `index-entry-names` feature,
+so 1.0.0 refuses to open it (`AdbError::FeatureRequired`).
+
+On a protected database (`permissions`), each value and each directory carries a seal, and no entry of an index does.
+So a query that returns paths checks each directory that leads to them, and `run_entries` reads the columns
+in the values, whose integrity it checks: there, it takes longer as these are larger.
+
 ### Check and repair
 
 ArborDb 1.0.0 could leave an index out of step with the data:
@@ -566,7 +633,7 @@ one for each entity that its pattern selects. A report (`IndexReport`) names eac
 
 - `missing()`: the entities with no entry.
   Queries miss them, and a unique index may let another entity take their key.
-- `stale()`: the entries that no entity implies, whose entity is gone, or holds other values now.
+- `stale()`: the entries that no entity implies, whose entity is gone, holds other values now, or stands elsewhere.
   Queries find such an entity where it no longer belongs, and a unique index refuses the key to every other one.
 - `shared()`: the keys that several entities hold under a unique index, which leads to one of them at most.
 
@@ -577,6 +644,8 @@ and changes nothing. Change these entities, or remove them, until one alone hold
 
 The entry that ArborDb 1.0.0 wrote for a `Null` under a unique index, in a form of its own, is no damage:
 the check reports none, and a repair writes it in the form of this release.
+Nor is it damage that an index of that release does not hold the paths of its values: a repair writes them there,
+even where the check finds nothing, and 1.0.0 then refuses to open the database.
 
 Under `permissions`, only the master user and the members of the master group check or repair an index,
 since a report names entities of every owner, whatever their rights.
@@ -586,7 +655,8 @@ since a report names entities of every owner, whatever their rights.
 ## Rooted views
 
 `txn.rooted(root)` returns a view that interprets every path relative to a fixed root,
-and scopes index queries to that subtree. Views nest.
+and scopes index queries to that subtree: the scope given to one (`under`), and the paths that it returns,
+are relative to the root too. Views nest.
 
 ```rust
 # use arbordb::ArborDb;
@@ -663,7 +733,8 @@ and it becomes durable on the next committed write or an explicit `flush_access_
 so a read burst never turns into a write burst.
 A read of a file's value or of a directory's listing is an access, even through `cp`, which reads its source:
 the copy records one of each file and directory it reads, those it read before a failure included.
-A write records none, nor does a read of a kind, of the times or of an ACL.
+An index query records one of each value that it loads, or whose columns it returns (`run_entries`).
+A write records none, nor does a read of a kind, of the times or of an ACL, nor a query of paths, or of their number.
 A read-only handle — on a database opened read-only, or, under `permissions`, the guest of a protected database —
 records no access time on a read, and `flush_access_times` refuses it (`AdbError::PermissionDenied`),
 as `Table::write` does: it leaves no trace of its reads in the file.

@@ -13,12 +13,14 @@
 //! It does so whatever the limit that the application sets, or were there none:
 //! what a store and a read of a sound value answer around it is told in `max_depth.rs`.
 
+mod older_indexes;
+
 use arbordb::{
     data::{Map, MapMut, Scalar, Seq, SeqMut},
     export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef, Nulls},
-    path::VPath,
-    txn::WriteTxn,
+    path::{APath, VPath},
+    txn::{IndexQuery, WriteTxn},
     AdbError,
     AdbResult,
     ArborDb,
@@ -26,7 +28,7 @@ use arbordb::{
     Value,
 };
 
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use tempfile::TempDir;
 
 use std::{assert_matches, collections::BTreeMap, fmt::Debug, path::PathBuf, thread};
@@ -37,6 +39,9 @@ const DATA: TableDefinition<u128, &'static [u8]> = TableDefinition::new("t");
 
 /// The records of the whole database.
 const METADATA: TableDefinition<&'static str, &'static [u8]> = TableDefinition::new("$metadata");
+
+/// The rows of every index.
+const INDEX: TableDefinition<&'static [u8], &'static [u8]> = TableDefinition::new("$index");
 
 /// The key of the root directory.
 const ROOT: u128 = 0;
@@ -218,6 +223,26 @@ impl Stored {
         txn.commit().unwrap();
     }
 
+    /// Has `edit` alter the key and the value of the one row of the index of the table `t`.
+    fn edit_row(&self, edit: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>)) {
+        let db = Database::open(&self.path).unwrap();
+        let txn = db.begin_write().unwrap();
+        {
+            let mut index = txn.open_table(INDEX).unwrap();
+            let (mut key, mut value) = {
+                let (key, value) = index.pop_first().unwrap().unwrap();
+
+                (key.value().to_vec(), value.value().to_vec())
+            };
+            assert!(index.is_empty().unwrap(), "the index has one row");
+
+            edit(&mut key, &mut value);
+            index.insert(key.as_slice(), value.as_slice()).unwrap();
+        }
+
+        txn.commit().unwrap();
+    }
+
     /// Has the record `key` of the database announce more than its bytes have room for,
     /// by the count that `at` finds in it.
     fn overcount(&self, key: &str, at: impl FnOnce(&[u8]) -> usize) {
@@ -383,9 +408,128 @@ fn a_query_that_an_index_leads_to_a_corrupted_value_is_corrupt() {
     let query = || table.read().unwrap().query("by_x").run::<Vec<String>>();
     assert_corrupt("query", query());
 
+    // The queries that load no value answer from the index, and find where it is.
+    let v = APath::parse("v").unwrap();
+    let r = table.read().unwrap();
+    assert_eq!(r.query("by_x").run_paths().unwrap(), std::slice::from_ref(&v));
+    assert_eq!(r.query("by_x").run_entries().unwrap(), [(v, vec![Scalar::Null])]);
+    assert_eq!(r.query("by_x").count().unwrap(), 1);
+
     // A list has no field `x`: it goes, and its entry in the index with it.
     within(&table, |w| w.rm("v").map(drop)).unwrap();
     assert!(query().unwrap().is_empty());
+}
+
+/// A database whose table `t` holds at `a/ann` a value whose field `x` is 1, by which the index `by_x` orders it.
+/// Its one row holds the name `ann`, or none where it is `older`, as those of ArborDb 1.0.
+fn indexed_ann(older: bool) -> Stored {
+    let stored = Stored::new(|db| {
+        let table = db.open_table("t").unwrap();
+        table.create_index(&index("a/*", false)).unwrap();
+        within(&table, |w| {
+            w.store("a/ann", &BTreeMap::from([(String::from("x"), 1_i64)]))
+        })
+        .unwrap();
+    });
+
+    if older {
+        older_indexes::forget_names(&stored.path, &[false]);
+    }
+
+    stored
+}
+
+/// The value at `a/ann`, as a query finds it.
+type Ann = BTreeMap<String, i64>;
+
+/// Asserts that `query` finds the value at `a/ann` where it needs none of the names that its row holds,
+/// and is corrupt where it does.
+#[track_caller]
+fn assert_names_needed<'t>(what: &str, query: impl Fn() -> IndexQuery<'t>) {
+    assert_corrupt(what, query().run_paths());
+    assert_corrupt(what, query().run_entries());
+
+    assert_eq!(query().run::<Ann>().unwrap().len(), 1, "{what}");
+    assert_eq!(query().count().unwrap(), 1, "{what}");
+}
+
+#[test]
+fn a_query_that_needs_the_names_of_a_corrupted_row_is_corrupt() {
+    // What the row holds in place of `ann` and its end, 0xFF.
+    let altered: [(&str, &[u8]); 7] = [
+        ("no name", b""),
+        ("a name with no end", b"ann"),
+        ("two names", b"ann\xFFbob\xFF"),
+        ("a name, then an empty one", b"ann\xFF\xFF"),
+        ("a name that is no text", b"\xE9\xFF"),
+        ("a step to the parent for a name", b"..\xFF"),
+        ("a step to the directory for a name", b".\xFF"),
+    ];
+
+    for (what, names) in altered {
+        let stored = indexed_ann(false);
+        stored.edit_row(|_, value| {
+            assert_eq!(value, b"ann\xFF");
+            *value = names.to_vec();
+        });
+
+        let table = stored.table();
+        {
+            let r = table.read().unwrap();
+            assert_names_needed(what, || r.query("by_x"));
+
+            let w = table.write().unwrap();
+            assert_names_needed(what, || w.query("by_x"));
+        }
+
+        // A repair puts the row back.
+        assert_eq!(table.repair_index("by_x").unwrap().stale().len(), 1, "{what}");
+        assert_eq!(
+            table.read().unwrap().query("by_x").run_paths().unwrap().len(),
+            1,
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn a_query_that_needs_the_columns_of_a_corrupted_row_is_corrupt() {
+    for older in [false, true] {
+        let stored = indexed_ann(older);
+        stored.edit_row(|key, _| {
+            // The tag of the type of the column, past the id of the index: none is 0xEE.
+            key[4] = 0xEE;
+        });
+
+        let table = stored.table();
+        let r = table.read().unwrap();
+        assert_corrupt("the entries", r.query("by_x").run_entries());
+
+        // It leads to its entity all the same.
+        assert_eq!(r.query("by_x").run::<Ann>().unwrap().len(), 1);
+        assert_eq!(r.query("by_x").run_paths().unwrap().len(), 1);
+        assert_eq!(r.query("by_x").count().unwrap(), 1);
+    }
+}
+
+#[test]
+fn a_query_of_a_row_that_leads_to_no_entity_fails() {
+    for older in [false, true] {
+        let stored = indexed_ann(older);
+        stored.edit_row(|key, _| key.truncate(8));
+
+        let table = stored.table();
+        let r = table.read().unwrap();
+        let query = || r.query("by_x");
+        for (way, answer) in [
+            ("run", query().run::<Ann>().map(drop)),
+            ("run_paths", query().run_paths().map(drop)),
+            ("run_entries", query().run_entries().map(drop)),
+            ("count", query().count().map(|_| ())),
+        ] {
+            assert_matches!(answer, Err(AdbError::BadKey(_)), "{way}");
+        }
+    }
 }
 
 #[test]
@@ -808,6 +952,35 @@ fn the_check_of_an_index_over_directories_that_make_no_tree_is_corrupt() {
 }
 
 #[test]
+fn the_search_of_an_entity_down_directories_that_make_no_tree_is_corrupt() {
+    // The entity stands as deep as the pattern of the index goes.
+    let deep = "a/b/f/3/4/5/6/7/8/9/10/11/12";
+
+    for (what, tangle) in TANGLES {
+        let stored = Stored::new(|db| {
+            let table = db.open_table("t").unwrap();
+            table.create_index(&index(WHOLE_OF_A, false)).unwrap();
+            within(&table, |w| w.store(deep, &Ann::new())).unwrap();
+        });
+
+        // The rows of the index hold no name, as those of ArborDb 1.0: a query looks for the entity down `a`.
+        older_indexes::forget_names(&stored.path, &[false]);
+        stored.tangle(tangle);
+
+        let table = stored.table();
+        let r = table.read().unwrap();
+        let query = || r.query("by_x");
+        assert_corrupt(what, query().run_paths());
+        assert_corrupt(what, query().run_entries());
+        assert_corrupt(what, query().under(APath::parse("a").unwrap()).count());
+
+        // The one that needs no path goes straight to the entity.
+        assert_eq!(query().run::<Ann>().unwrap(), [Ann::new()], "{what}");
+        assert_eq!(query().count().unwrap(), 1, "{what}");
+    }
+}
+
+#[test]
 fn a_directory_that_leads_to_nothing_is_not_copied_but_goes() {
     let stored = Stored::holding(&["a/f"]);
     let a = first_child(&stored.entries()[&ROOT]);
@@ -844,6 +1017,9 @@ fn no_depth_of_directories_ends_a_walk() {
         // The pattern of the index goes as deep as the value that it selects.
         let pattern = ["*"; 3_001].join("/");
         table.create_index(&index(&pattern, false)).unwrap();
+
+        let paths = table.read().unwrap().query("by_x").run_paths().unwrap();
+        assert_eq!(paths, [APath::parse(&format!("{deep}/v")).unwrap()]);
 
         within(&table, |w| w.cp("d", "copy")).unwrap();
         within(&table, |w| w.rm("copy").map(drop)).unwrap();

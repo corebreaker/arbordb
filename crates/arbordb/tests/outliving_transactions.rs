@@ -129,6 +129,9 @@ fn reads() -> Vec<(&'static str, Read)> {
         ("ls", |r| text(r.ls("notes"))),
         ("find", |r| text(r.find::<Note>("by_count", ONE))),
         ("query", |r| text(r.query("by_count").reversed().run::<Note>())),
+        ("query paths", |r| text(r.query("by_count").run_paths())),
+        ("query entries", |r| text(r.query("by_count").run_entries())),
+        ("query count", |r| text(r.query("by_count").count())),
         ("export_to_json", |r| text(r.export_to_json("notes/a", None))),
         ("export_to_yaml", |r| text(r.export_to_yaml("notes/a"))),
         ("rooted load", |r| text(notes(r)?.load::<Note>("a"))),
@@ -141,6 +144,7 @@ fn reads() -> Vec<(&'static str, Read)> {
         ("rooted ls", |r| text(notes(r)?.ls(""))),
         ("rooted find", |r| text(notes(r)?.find::<Note>("by_count", ONE))),
         ("rooted query", |r| text(notes(r)?.query("by_count").run::<Note>())),
+        ("rooted paths", |r| text(notes(r)?.query("by_count").run_paths())),
         ("rooted export_to_json", |r| text(notes(r)?.export_to_json("a", None))),
         ("rooted export_to_yaml", |r| text(notes(r)?.export_to_yaml("a"))),
     ];
