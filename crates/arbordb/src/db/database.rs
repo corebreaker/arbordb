@@ -29,7 +29,6 @@ use std::{
         atomic::{AtomicBool, AtomicU64},
         Arc,
         Mutex,
-        RwLock,
     },
 };
 
@@ -104,14 +103,15 @@ impl ArborDb {
     /// build without that feature.
     pub fn is_protected(&self) -> AdbResult<bool> {
         cfg_select! {
-            feature = "permissions" => perm::store::is_protected(self.inner.db()),
+            feature = "permissions" => perm::store::is_protected(&self.inner.begin_read()?.txn),
             _ => Ok(false),
         }
     }
 
     /// Whether this handle is read-only: every write is refused,
-    /// the registration and the deletion of an index included, and so is the flush of the access times
-    /// ([`PermissionDenied`](AdbError::PermissionDenied)), which its reads do not record.
+    /// the registration and the deletion of an index included, and so are the [compaction](Self::compact)
+    /// of the database and the flush of the access times ([`PermissionDenied`](AdbError::PermissionDenied)),
+    /// which its reads do not record.
     /// True on a database that [`open`](Self::open) opened read-only, since the system refuses to let this process
     /// write its file, whatever the principal of the handle; and for a guest on a protected database,
     /// which holds no write key, a handle kept across the promotion of its database included;
@@ -128,7 +128,7 @@ impl ArborDb {
             }
         }
 
-        self.inner.db().is_read_only()
+        self.inner.is_read_only()
     }
 
     /// Bootstraps the metadata table then wraps the engine handle, for a database that works
@@ -154,24 +154,25 @@ impl ArborDb {
 
         // Current at the first epoch of the principals, from which the database starts.
         #[cfg(feature = "permissions")]
-        let principal = if perm::store::is_protected(&db)? {
-            // A guest carries the public verification key so its reads still verify
-            // each value's signature (it has no private key to seal one).
-            Arc::new(PrincipalCell::new(
+        let principal = {
+            let txn = db.begin_read()?;
+            let principal = if perm::store::is_protected(&txn)? {
+                // A guest carries the public verification key so its reads still verify
+                // each value's signature (it has no private key to seal one).
                 Principal::Guest {
-                    pubkey: perm::store::load_pubkey(&db)?,
-                },
-                0,
-            ))
-        } else {
-            Arc::new(PrincipalCell::new(Principal::Unrestricted, 0))
+                    pubkey: perm::store::load_pubkey(&txn)?,
+                }
+            } else {
+                Principal::Unrestricted
+            };
+
+            Arc::new(PrincipalCell::new(principal, 0))
         };
 
         Ok(Self {
             inner: Arc::new(DbInner::new(
                 db,
                 AtomicU64::new(0),
-                RwLock::new(()),
                 Mutex::new(HashMap::new()),
                 settings,
                 AtomicBool::new(has_indexes),
@@ -214,7 +215,7 @@ impl ArborDb {
     /// its first write, so one that was [`open_table`](Self::open_table)ed but
     /// never written to does not appear yet.
     pub fn list_tables(&self) -> AdbResult<Vec<String>> {
-        let txn = self.inner.db().begin_read()?;
+        let txn = self.inner.begin_read()?.txn;
 
         // Collect owned names before the transaction is dropped; the reserved
         // (`$`-prefixed) tables are engine bookkeeping, not user tables.
@@ -227,6 +228,72 @@ impl ArborDb {
         names.sort();
 
         Ok(names)
+    }
+
+    /// Compacts the database: packs what its file holds at the start of it, and gives the space that this frees
+    /// back to the system. Returns whether the file is now shorter.
+    ///
+    /// The space of a value that is removed, or replaced, stays in the file, for later writes to fill,
+    /// and a bulk load leaves some free too: the file seldom gets shorter on its own.
+    /// So call it after a bulk load or a large deletion, or before a copy of the file.
+    /// One call does all that can be done.
+    ///
+    /// It suits a database that is then read more than it is written: a compact file has hardly any free space,
+    /// so that one of the next writes may double its length, as happens each time that the file is full.
+    ///
+    /// ```
+    /// # use arbordb::ArborDb;
+    /// # fn main() -> arbordb::AdbResult<()> {
+    /// # let dir = tempfile::tempdir().expect("a directory for the database");
+    /// # let path = dir.path().join("data.adb");
+    /// let db = ArborDb::create(path)?;
+    /// let table = db.open_table("notes")?;
+    ///
+    /// let w = table.write()?;
+    /// for n in 0..500 {
+    ///     w.store(format!("drafts/{n}"), &"text ".repeat(100))?;
+    /// }
+    /// w.commit()?;
+    ///
+    /// let w = table.write()?;
+    /// w.rm("drafts")?;
+    /// w.commit()?;
+    ///
+    /// assert!(db.compact()?);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// It needs the database to itself: while a transaction is open, a [`ReadTxn`](crate::txn::ReadTxn)
+    /// or a [`WriteTxn`](crate::txn::WriteTxn), whichever handle began it,
+    /// it fails with [`TransactionInProgress`](AdbError::TransactionInProgress), and changes nothing.
+    /// It waits for none of them to end. The handles and the tables may stay open:
+    /// a transaction that would begin during the compaction waits for its end,
+    /// some milliseconds for a small file, and seconds for one of several gigabytes.
+    ///
+    /// A large deletion leaves free space enough in the file for the compaction to work in.
+    /// Where there is little, as after a bulk load, the file first grows, to about twice its length at most.
+    /// On a disk that has no room for it, the call fails and loses nothing, but the database,
+    /// as after any failure of its disk, refuses every write, and every read that needs the disk,
+    /// until it is opened again.
+    /// A process that ends in the middle of a compaction loses nothing either.
+    /// Once the call returns, each commit made before it is durable,
+    /// even with [`Durability::None`](crate::Durability::None).
+    ///
+    /// A database kept [in memory](Self::create_in_memory) has no file, and gives no memory back:
+    /// the call returns `false`.
+    ///
+    /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) for a read-only handle
+    /// ([`is_readonly`](Self::is_readonly)), even where there is nothing to compact.
+    /// Under `permissions`, only the master user and the members of the master group compact a protected database,
+    /// since its file holds the values of every owner: it fails likewise for any other user.
+    pub fn compact(&self) -> AdbResult<bool> {
+        cfg_select! {
+            feature = "permissions" => self
+                .inner
+                .compact(|snapshot| self.principal.in_snapshot(&snapshot)?.require_compactor()),
+            _ => self.inner.compact(|_| Ok(())),
+        }
     }
 
     /// Persists buffered a-node access times to the `$inodes` table.
@@ -248,7 +315,7 @@ impl ArborDb {
     pub fn flush_access_times(&self) -> AdbResult<()> {
         // A read-only handle is refused before the drain:
         // the guest leaves buffered the access times of the other handles of its database.
-        self.inner.db().require_writable()?;
+        self.inner.require_writable()?;
 
         #[cfg(feature = "permissions")]
         self.principal.current(&self.inner)?.require_writer()?;
@@ -257,7 +324,7 @@ impl ArborDb {
             return Ok(());
         }
 
-        let txn = self.inner.db().begin_write()?;
+        let txn = self.inner.begin_write()?;
 
         // Confirmed once the transaction holds the write lock, and before the drain:
         // a handle that a change committed since the check made read-only leaves the access times buffered.
@@ -332,7 +399,7 @@ impl ArborDb {
     /// ([`PermissionDenied`](AdbError::PermissionDenied)): either change writes the database.
     pub fn change_password(self, new_password: &str) -> AdbResult<Self> {
         // Refused before it derives a key from the password.
-        self.inner.db().require_writable()?;
+        self.inner.require_writable()?;
 
         // So is a principal that may not change a password; each arm checks again once its transaction holds
         // the write lock, since a change may commit meanwhile.
@@ -348,7 +415,7 @@ impl ArborDb {
                 // The secrets are minted, and the key derived from the password, before the transaction begins.
                 let promotion = perm::store::Promotion::new(new_password)?;
 
-                let txn = self.inner.db().begin_write()?;
+                let txn = self.inner.begin_write()?;
 
                 // Refused where another promotion protected the database since the check.
                 let session = promotion.apply(&txn)?;
@@ -368,7 +435,7 @@ impl ArborDb {
                 // The key is derived from the new password before the transaction begins.
                 let entry = perm::store::KeyringEntry::wrap(new_password, session.key(), session.sign_seed())?;
 
-                let txn = self.inner.db().begin_write()?;
+                let txn = self.inner.begin_write()?;
 
                 // A user removed since the check has no password left to change.
                 self.principal.within(&self.inner, &txn)?;
@@ -422,7 +489,9 @@ impl ArborDb {
             return Err(AdbError::NoPermissions);
         }
 
-        Ok(PublicKey::from_bytes(perm::store::load_pubkey(self.inner.db())?))
+        let txn = self.inner.begin_read()?.txn;
+
+        Ok(PublicKey::from_bytes(perm::store::load_pubkey(&txn)?))
     }
 
     /// Returns a handle that verifies value signatures against `pubkey` — a trusted
@@ -499,7 +568,7 @@ impl ArborDb {
     ) -> AdbResult<T> {
         self.principal.current(&self.inner)?.administrator()?;
 
-        let txn = self.inner.db().begin_write()?;
+        let txn = self.inner.begin_write()?;
 
         let principal = self.principal.within(&self.inner, &txn)?;
         let session = principal.administrator()?;
@@ -647,7 +716,7 @@ mod tests {
         data::Scalar,
         index::{AIndexed, IndexColumn, IndexDef},
         path::VPath,
-        AdbError,
+        Durability,
         Value,
     };
 
@@ -655,7 +724,8 @@ mod tests {
     use std::{
         assert_matches,
         collections::BTreeMap,
-        sync::{OnceLock, Weak},
+        io::{self, ErrorKind},
+        sync::{atomic::Ordering, OnceLock, Weak},
     };
 
     /// A storage in memory that notes, each time a commit syncs it,
@@ -713,6 +783,98 @@ mod tests {
         }
     }
 
+    /// A disk that holds the file of one database, in memory.
+    #[derive(Debug)]
+    struct Disk {
+        /// The file.
+        file:   Mutex<Vec<u8>>,
+        /// What a crash would leave of it: the file as the last sync found it.
+        synced: Mutex<Vec<u8>>,
+        /// How long the file may be.
+        room:   AtomicU64,
+    }
+
+    impl Disk {
+        /// A disk that holds `file`, and has room for whatever the engine asks for.
+        fn new(file: Vec<u8>) -> Arc<Self> {
+            Arc::new(Self {
+                file:   Mutex::new(file.clone()),
+                synced: Mutex::new(file),
+                room:   AtomicU64::new(u64::MAX),
+            })
+        }
+
+        /// The disk as a crash would leave it now.
+        fn after_a_crash(&self) -> Arc<Self> {
+            Self::new(self.synced.lock().unwrap().clone())
+        }
+
+        /// Leaves the disk no room but that of its file as it is now.
+        fn fill(&self) {
+            let length = self.file.lock().unwrap().len();
+
+            self.room.store(length as u64, Ordering::Relaxed);
+        }
+
+        /// Opens the database that the disk holds, or creates one there.
+        fn open(self: &Arc<Self>) -> ArborDb {
+            let storage = Mounted(Arc::clone(self));
+
+            wrap(Database::builder().create_with_backend(storage).unwrap())
+        }
+    }
+
+    /// The storage of the engine on a [`Disk`].
+    #[derive(Debug)]
+    struct Mounted(Arc<Disk>);
+
+    impl StorageBackend for Mounted {
+        fn len(&self) -> Result<u64, BackendError> {
+            Ok(self.0.file.lock().unwrap().len() as u64)
+        }
+
+        fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
+            let start = offset as usize;
+            out.copy_from_slice(&self.0.file.lock().unwrap()[start..start + out.len()]);
+
+            Ok(())
+        }
+
+        fn set_len(&self, len: u64) -> Result<(), BackendError> {
+            if len > self.0.room.load(Ordering::Relaxed) {
+                return Err(BackendError::Io(io::Error::from(ErrorKind::StorageFull)));
+            }
+
+            self.0.file.lock().unwrap().resize(len as usize, 0);
+
+            Ok(())
+        }
+
+        fn sync_data(&self) -> Result<(), BackendError> {
+            let file = self.0.file.lock().unwrap();
+            self.0.synced.lock().unwrap().clone_from(&file);
+
+            Ok(())
+        }
+
+        fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
+            let start = offset as usize;
+            self.0.file.lock().unwrap()[start..start + data.len()].copy_from_slice(data);
+
+            Ok(())
+        }
+    }
+
+    /// The database that the engine holds as `db`, in a storage of the test.
+    fn wrap(db: Database) -> ArborDb {
+        let engine = EngineDb::Writable {
+            db,
+            file: None,
+        };
+
+        ArborDb::wrap(engine, Settings::default()).unwrap()
+    }
+
     /// A database in a [`Watched`] storage, with what the storage notes.
     fn watched_db() -> (ArborDb, Arc<Notes>) {
         let notes = Arc::<Notes>::default();
@@ -721,8 +883,7 @@ mod tests {
             notes:  Arc::clone(&notes),
         };
 
-        let engine = Database::builder().create_with_backend(storage).unwrap();
-        let db = ArborDb::wrap(EngineDb::Writable(engine), Settings::default()).unwrap();
+        let db = wrap(Database::builder().create_with_backend(storage).unwrap());
         notes.database.set(Arc::downgrade(&db.inner)).unwrap();
 
         (db, notes)
@@ -809,6 +970,69 @@ mod tests {
 
         let refused = table.write();
         assert_matches!(refused.map(drop), Err(AdbError::PermissionDenied(_)));
+    }
+
+    #[test]
+    fn a_compaction_that_the_disk_has_no_room_for_loses_nothing() {
+        /// How many texts the database holds.
+        const TEXTS: usize = 40;
+
+        fn text(n: usize) -> String {
+            format!("text {n}, ").repeat(1_000)
+        }
+
+        let disk = Disk::new(Vec::new());
+        let db = disk.open();
+        let table = db.open_table("t").unwrap();
+
+        let w = table.write().unwrap();
+        for n in 0..TEXTS {
+            w.store(format!("texts/{n}"), &text(n)).unwrap();
+        }
+        w.commit().unwrap();
+
+        // The file has no free space left once it is compact, so that another compaction makes it grow first.
+        db.compact().unwrap();
+        disk.fill();
+        assert_matches!(db.compact(), Err(AdbError::Engine(_)));
+
+        // The database then refuses every write, whatever room the disk has again.
+        // A read finds what it would find otherwise, or fails.
+        disk.room.store(u64::MAX, Ordering::Relaxed);
+        assert_matches!(table.write().map(drop), Err(AdbError::Engine(_)));
+        assert_matches!(db.compact(), Err(AdbError::Engine(_)));
+
+        // Opened again, it holds every text, and compacts.
+        drop((db, table));
+        let db = disk.open();
+        db.compact().unwrap();
+
+        let r = db.open_table("t").unwrap().read().unwrap();
+        for n in 0..TEXTS {
+            assert_eq!(r.load(format!("texts/{n}")).unwrap(), Some(text(n)));
+        }
+    }
+
+    #[test]
+    fn a_compaction_makes_every_commit_before_it_durable() {
+        let disk = Disk::new(Vec::new());
+        let db = disk.open();
+        let table = db.open_table("t").unwrap();
+
+        // What a crash would leave of the note.
+        let left = || {
+            let table = disk.after_a_crash().open().open_table("t").unwrap();
+
+            table.read().unwrap().load::<i64>("note").unwrap()
+        };
+
+        let w = table.write().unwrap().with_durability(Durability::None);
+        w.store::<i64>("note", &1).unwrap();
+        w.commit().unwrap();
+        assert_eq!(left(), None);
+
+        db.compact().unwrap();
+        assert_eq!(left(), Some(1));
     }
 
     #[test]

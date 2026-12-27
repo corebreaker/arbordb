@@ -67,6 +67,7 @@ impl Principal {
     /// Every call that begins a write transaction makes this check first, even where it would change nothing:
     /// those of a [`Table`](crate::Table), through its own `require_writer`,
     /// and [`ArborDb::flush_access_times`](crate::ArborDb::flush_access_times).
+    /// So does a compaction, which writes the file ([`require_compactor`](Self::require_compactor)).
     pub(crate) fn require_writer(&self) -> AdbResult<()> {
         if self.is_guest() {
             return Err(AdbError::PermissionDenied(String::from("the guest user is read-only")));
@@ -110,11 +111,27 @@ impl Principal {
     /// It makes it before it checks or repairs an index, whatever it would find:
     /// the report names entities of every owner.
     pub(crate) fn require_index_manager(&self) -> AdbResult<()> {
+        self.require_manager("managing indexes")
+    }
+
+    /// Requires a principal that may compact the database, whose file holds the values of every owner,
+    /// and which keeps every transaction waiting meanwhile: one that may manage its indexes.
+    /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) for any other user,
+    /// and for the guest, as a write does ([`require_writer`](Self::require_writer)).
+    pub(crate) fn require_compactor(&self) -> AdbResult<()> {
+        self.require_writer()?;
+
+        self.require_manager("compacting a database")
+    }
+
+    /// Requires a principal that may do `task`, which concerns every owner of the database at once:
+    /// any principal of an unprotected database, the master user, or a member of the master group.
+    fn require_manager(&self, task: &str) -> AdbResult<()> {
         match self {
             Self::Unrestricted => Ok(()),
             Self::User(session) if session.is_master() || session.in_master_group() => Ok(()),
-            _ => Err(AdbError::PermissionDenied(String::from(
-                "managing indexes requires the master user or a master-group member",
+            _ => Err(AdbError::PermissionDenied(format!(
+                "{task} requires the master user or a master-group member"
             ))),
         }
     }
@@ -191,7 +208,7 @@ impl Session {
     }
 
     /// Whether the user belongs to the master group, which administers users and
-    /// groups, and manages indexes (but does not bypass ACLs).
+    /// groups, manages indexes, and compacts the database (but does not bypass ACLs).
     pub(crate) fn in_master_group(&self) -> bool {
         self.gids.contains(&MASTER_GID)
     }

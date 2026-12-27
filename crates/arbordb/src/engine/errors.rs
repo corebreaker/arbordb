@@ -1,10 +1,11 @@
 //! Conversions from the storage engine's error types into [`AdbError`].
 //!
 //! Kept in one place so the concrete engine (redb) never leaks into the public
-//! API — every engine error surfaces as an opaque [`AdbError::Engine`].
+//! API — every engine error surfaces as an opaque [`AdbError::Engine`],
+//! but the one that a caller mends by itself: a transaction that keeps a compaction from running.
 
 use crate::error::AdbError;
-use redb::{CommitError, DatabaseError, SetDurabilityError, StorageError, TableError, TransactionError};
+use redb::{CommitError, CompactionError, DatabaseError, SetDurabilityError, StorageError, TableError, TransactionError};
 
 macro_rules! from_engine_error {
     ($($err:ty),+ $(,)?) => {
@@ -26,6 +27,16 @@ from_engine_error!(
     CommitError,
     SetDurabilityError
 );
+
+impl From<CompactionError> for AdbError {
+    fn from(error: CompactionError) -> Self {
+        match error {
+            CompactionError::TransactionInProgress => AdbError::TransactionInProgress,
+            // A failure of the storage, or a savepoint, which ArborDb never makes.
+            error => AdbError::engine(error),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

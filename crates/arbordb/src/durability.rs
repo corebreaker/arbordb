@@ -24,8 +24,8 @@ use redb::Durability as EngineDurability;
 pub enum Durability {
     /// No flush on commit: the fastest, but a crash may lose an unbounded suffix of
     /// recent commits — they persist only once a later [`Immediate`](Self::Immediate)
-    /// commit or a clean shutdown flushes them. For rebuildable, replayable, or
-    /// bulk-loaded data where throughput outweighs the last writes' crash-survival,
+    /// commit, a [compaction](crate::ArborDb::compact) or a clean shutdown flushes them.
+    /// For rebuildable, replayable, or bulk-loaded data where throughput outweighs the last writes' crash-survival,
     /// and for a database kept [in memory](crate::ArborDb::create_in_memory),
     /// which no crash spares.
     ///

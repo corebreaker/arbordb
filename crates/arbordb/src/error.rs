@@ -177,6 +177,13 @@ pub enum AdbError {
     #[error("schema mismatch: {0}")]
     SchemaMismatch(String),
 
+    /// [`ArborDb::compact`](crate::ArborDb::compact) needs the database to itself, and a transaction is open:
+    /// a snapshot or a write, whichever handle of the database began it. Nothing changed.
+    ///
+    /// The call waits for no transaction to end: make it again once each of them is dropped, or committed.
+    #[error("a transaction is in progress, where the call needs the database to itself")]
+    TransactionInProgress,
+
     /// A data access cannot be fulfilled: a directory is read as a file, for instance,
     /// or a `load` leads back to its own type, and would never end.
     #[error("impossible access: {0}")]

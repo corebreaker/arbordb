@@ -23,7 +23,7 @@ use super::{
     Principal,
 };
 use crate::{
-    db::DbInner,
+    db::{DbInner, Snapshot},
     engine::META_TABLE,
     error::{AdbError, AdbResult},
 };
@@ -144,6 +144,13 @@ impl PrincipalCell {
         self.at(epoch, &open()?)
     }
 
+    /// The principal current in `snapshot`, which reads a change that committed before it began:
+    /// that of its epoch, as [`at_with`](Self::at_with) finds it.
+    /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) once the user of the handle was removed.
+    pub(crate) fn in_snapshot(&self, snapshot: &Snapshot) -> AdbResult<Arc<Principal>> {
+        self.at_with(snapshot.principals, || Ok(snapshot.txn.open_table(META_TABLE)?))
+    }
+
     /// The principal current now: the last one, where no change committed since it,
     /// or the one that the changes made of it, loaded again from a snapshot of the database.
     /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) once the user of the handle was removed.
@@ -152,9 +159,7 @@ impl PrincipalCell {
             return Ok(principal);
         }
 
-        let snapshot = inner.begin_read()?;
-
-        self.at_with(snapshot.principals, || Ok(snapshot.txn.open_table(META_TABLE)?))
+        self.in_snapshot(&inner.begin_read()?)
     }
 
     /// The principal current for `txn`, a write transaction that holds the write lock of the database,

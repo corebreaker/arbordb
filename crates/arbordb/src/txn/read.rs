@@ -67,7 +67,7 @@ use std::sync::Mutex;
 /// It keeps its database open for as long as it lives, as a handle does:
 /// a function may hand out a snapshot of a database that it opened itself,
 /// and a thread read on once every [`ArborDb`](crate::ArborDb) and every [`Table`](crate::Table) of it is dropped.
-/// The file of the database stays locked meanwhile.
+/// The file of the database stays locked meanwhile, and no [compaction](crate::ArborDb::compact) of it runs.
 ///
 /// Path resolution and hot reads of small a-nodes are amortized through the table's shared caches,
 /// tagged with the snapshot's `generation` so a stale entry reads as a miss;
@@ -215,7 +215,7 @@ impl ReadTxn {
             return;
         }
 
-        if self.inner.db().is_read_only() {
+        if self.inner.is_read_only() {
             return;
         }
 

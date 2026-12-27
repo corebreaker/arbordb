@@ -160,7 +160,7 @@ A per-table `PathCache` — a path LRU (`APath → AKey`),
 a blob LRU (`AKey →` a private `Arc<[u8]>` copy of an entry within a size limit:
 by default ≤ 64 KiB each and 32 MiB per table, counting a fixed bookkeeping cost per entry,
 both set through `ArborDb::builder()`) and a kind LRU (`AKey → EntryKind`) — amortizes resolution and hot reads,
-kept coherent by a DB-wide generation counter + a `version_lock` (StratoDb-style).
+kept coherent by a DB-wide generation counter + a version lock (StratoDb-style).
 Each LRU holds a **single** generation: a commit bumps the generation and retires every table's caches at once,
 and a snapshot older than the caches neither reads nor fills them.
 A miss (or a larger entry) borrows the redb page in place for the span of the read (`engine::EntryBlob`).
@@ -409,7 +409,7 @@ Deferred to the end: the benchmark-comparison tool.
   only the index registry, which records a column as its text, needs to refuse one (`IndexDef::check_recordable`).
 - **Caches are generation-keyed; writers never use them.**
   A read snapshot's `(begin_read, generation)` is captured atomically
-  against a commit's `(commit, generation bump)` via the `version_lock`,
+  against a commit's `(commit, generation bump)` via the version lock,
   so a snapshot never borrows another version's resolution.
   A commit that changes a data table or `$inodes` must go through `DbInner::commit`,
   which bumps the generation and retires the caches (outside the lock);
@@ -431,6 +431,12 @@ Deferred to the end: the benchmark-comparison tool.
   a new field that reads the snapshot, as a table that it opened does, goes before it.
   `tests/outliving_transactions.rs` asks for no feature, and must ask for none:
   a snapshot once held its database under `entry-timestamps` alone, which every test run of the CI but one turns on.
+- **The engine's database is reached through the version lock alone, and nothing waits for a transaction under it.**
+  `ArborDb::compact` needs the database to itself: it holds the lock from the check of its principal to its end,
+  and refuses (`TransactionInProgress`) while a transaction lives, rather than wait for it.
+  So a transaction begins through `DbInner::begin_read` or `DbInner::begin_write`, and the latter lets the lock go
+  before it waits for another writer, whose commit takes it.
+  Left alone: a database in memory gives no memory back, since the engine's storage keeps it.
 - **A change to the users, the groups or the protection reaches what depends on it before it returns.**
   Each administration commits through `ArborDb::administer`, and the promotion through `change_password`,
   with `DbInner::commit_principals`, which retires the caches, as `DbInner::commit` does,
@@ -469,9 +475,9 @@ Deferred to the end: the benchmark-comparison tool.
   Every call of a `Table` that begins one calls `Table::require_writer` first,
   which refuses both (`PermissionDenied`), even where the call would change nothing:
   `write`, and the registration or the deletion of indexes (`Table::register_all`, `Table::unregister`).
-  So does `ArborDb::flush_access_times`, through `EngineDb::require_writable` and `Principal::require_writer`,
+  So does `ArborDb::flush_access_times`, through `DbInner::require_writable` and `Principal::require_writer`,
   before it drains the access times buffered for the database: those of another handle stay buffered.
-  A new one that calls `EngineDb::begin_write` directly is refused on a database opened read-only,
+  A new one that calls `DbInner::begin_write` directly is refused on a database opened read-only,
   but lets the guest write, whatever `is_readonly` reports.
   No open begins one on an existing database: `bootstrap_metadata` reads its format version and the features
   it requires, and writes only on a fresh database, which a database opened read-only cannot be.

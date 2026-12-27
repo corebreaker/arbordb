@@ -41,6 +41,9 @@ const ADMINS_ONLY: &str = "administration requires the master user or a master-g
 /// The message with which a call that would register or drop an index refuses a user that administers nothing.
 const MANAGERS_ONLY: &str = "managing indexes requires the master user or a master-group member";
 
+/// The message with which a compaction refuses a user that administers nothing.
+const COMPACTORS_ONLY: &str = "compacting a database requires the master user or a master-group member";
+
 /// The message with which a write refuses the guest.
 const GUEST_READ_ONLY: &str = "the guest user is read-only";
 
@@ -331,7 +334,7 @@ fn a_handle_loses_each_group_its_user_leaves() {
         let clone = alice.clone();
         let table = alice.open_table("t").unwrap();
 
-        // While in both groups, alice modifies the file, administers users and manages indexes.
+        // While in both groups, alice modifies the file, administers users, manages indexes and compacts the database.
         {
             let w = table.write().unwrap();
             w.store_value("docs/plan", &leaf(2)).unwrap();
@@ -341,6 +344,7 @@ fn a_handle_loses_each_group_its_user_leaves() {
         alice.add_user("eve", "e", false).unwrap();
         table.create_index(&by_email()).unwrap();
         assert!(table.check_index("by_email").unwrap().is_sound());
+        assert!(alice.compact().is_ok());
 
         master.remove_user_from_group("alice", "master").unwrap();
         master.remove_user_from_group("alice", "staff").unwrap();
@@ -360,6 +364,7 @@ fn a_handle_loses_each_group_its_user_leaves() {
         assert!(refused(table.delete_index("by_email"), MANAGERS_ONLY));
         assert!(refused(table.check_index("by_email"), MANAGERS_ONLY));
         assert!(refused(table.repair_index("by_email"), MANAGERS_ONLY));
+        assert!(refused(alice.compact(), COMPACTORS_ONLY));
         assert!(denied(alice.list_users()));
 
         assert_eq!(master.list_users().unwrap(), vec!["alice", "eve", "guest", "master"]);
@@ -461,6 +466,7 @@ fn a_handle_of_a_removed_user_is_refused_every_call() {
         assert!(refused(table.repair_index("by_email"), REMOVED));
         assert!(refused(alice.add_user("mallory", "x", false), REMOVED));
         assert!(refused(alice.list_groups(), REMOVED));
+        assert!(refused(alice.compact(), REMOVED));
         assert!(refused(alice.flush_access_times(), REMOVED));
         assert!(refused(alice.clone().change_password("x"), REMOVED));
 
@@ -532,6 +538,7 @@ fn a_handle_kept_across_the_promotion_acts_as_the_guest() {
             assert!(refused(table.repair_index("by_email"), GUEST_READ_ONLY));
         }
 
+        assert!(refused(old.compact(), GUEST_READ_ONLY));
         assert!(refused(old.flush_access_times(), GUEST_READ_ONLY));
         assert!(refused(old.add_group("staff"), ADMINS_ONLY));
         assert!(denied(old.clone().change_password("x")));

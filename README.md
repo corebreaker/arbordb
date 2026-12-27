@@ -54,6 +54,8 @@ rather than shredding every scalar into its own keyed node.
   with a hand-written, dependency-free, read-only writer.
 - **Transactional.** Concurrent readers, a single serialized writer, snapshot-consistent reads,
   durable-on-commit writes.
+- **Compaction.** One call gives the free space of the file back to the system,
+  after a large deletion or a bulk load. See [The size of the file](#the-size-of-the-file).
 - **Opaque engine.** The underlying key-value engine never appears in the public API.
 
 ---
@@ -932,10 +934,11 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   The **master user** bypasses all ACLs;
   the **master group** administers users and groups (without bypassing value ACLs);
   only the master user and the master group register, drop, check or repair an index,
-  which spans the values of every owner (see [Secondary indexes](#secondary-indexes));
+  which spans the values of every owner (see [Secondary indexes](#secondary-indexes)),
+  and [compact the file](#the-size-of-the-file), which holds them all;
   the **guest** is strictly read-only (it may only `Access`):
   `Table::write` and the calls that manage the indexes refuse it (`AdbError::PermissionDenied`),
-  as `flush_access_times` does, and its reads record no access time.
+  as `compact` and `flush_access_times` do, and its reads record no access time.
 - **Integrity.** Every value carries two tamper tags over the same bytes — the value *and* its ACL:
   a keyed BLAKE3 MAC an authenticated reader verifies (fast, unforgeable without `K`),
   and an Ed25519 signature a keyless **guest** verifies with the public key (stored in the clear).
@@ -1147,6 +1150,41 @@ so each release of `arbordb` requires the derive at its own version, and at no o
   so that a refused one leaves the value as it was, and the index sees no state halfway through it.
   So does `access::store`, which stores a value through the writer of an accessor of the caller's own:
   `AData::store` through that writer makes one mutation per vnode it writes, each judged alone.
+
+---
+
+## The size of the file
+
+The space of a value that is removed, or replaced, stays in the file, for later writes to fill,
+and a bulk load leaves some free too: the file seldom gets shorter on its own.
+`compact` packs what the file holds at the start of it, gives the space that this frees back to the system,
+and returns whether the file is now shorter.
+Call it after a bulk load or a large deletion, or before a copy of the file:
+
+```rust
+let w = table.write()?;
+w.rm("drafts")?;
+w.commit()?;
+
+let shorter = db.compact()?;
+```
+
+Once 50 000 small values are loaded, `compact` takes their file from 36 MB down to 14 in a tenth of a second;
+once four of five of them are removed, it takes it from 71 MB down to 4.
+
+- **It needs the database to itself.** While a transaction is open, a snapshot or a write,
+  it fails (`AdbError::TransactionInProgress`), and changes nothing: it waits for none of them to end.
+  The handles and the tables may stay open, and a transaction that would begin meanwhile waits for its end:
+  some milliseconds for a small file, and seconds for one of several gigabytes.
+- **It may need room on the disk.** A large deletion leaves free space enough in the file for the compaction to work in.
+  Where there is little, as after a bulk load, the file first grows, to about twice its length at most.
+  On a disk that has no room for it, the call fails and loses nothing,
+  but the database refuses every write until it is opened again.
+- **It suits a database that is then read more than it is written.** A compact file has hardly any free space,
+  so that one of the next writes may double its length, as happens each time that the file is full.
+- A process that ends in the middle of a compaction loses nothing.
+  Once the call returns, each commit made before it is on the disk, even with `Durability::None`.
+- A database in memory has no file, and gives no memory back: the call returns `false`.
 
 ---
 

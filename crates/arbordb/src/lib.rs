@@ -21,6 +21,7 @@
 //!   / `mkdir` / `rm`, plus `store` / `load` / `get` / `kind`.
 //! - Concurrent [reads](txn::ReadTxn) and a single serialized [writer](txn::WriteTxn); snapshot-consistent reads,
 //!   durable-on-commit writes.
+//! - A [compaction](ArborDb::compact) of the database file, which gives its free space back to the system.
 //! - The dynamic [`Value`] document type, and the typed [`AData`] trait with `#[derive(AData)]` (behind the `derive`
 //!   feature) and its Serde-style `#[arbor(...)]` attributes.
 //! - Named, composite, optionally-unique [secondary indexes](index) with an order-preserving key encoding, declared

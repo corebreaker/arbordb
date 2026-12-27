@@ -120,7 +120,7 @@ fn read_note(table: &Table) {
 
 /// Every write that a handle may ask of `db`, each beside its name: a write transaction on the table of the note,
 /// the registration, the deletion and the repair of its indexes, whether they would change any or not,
-/// the flush of the access times, with none buffered, and the change of a password.
+/// the compaction, the flush of the access times, with none buffered, and the change of a password.
 fn writes(db: &ArborDb) -> Vec<(&'static str, AdbResult<()>)> {
     let table = db.open_table("t").unwrap();
 
@@ -137,6 +137,7 @@ fn writes(db: &ArborDb) -> Vec<(&'static str, AdbResult<()>)> {
         ("ensure_indexes (no-op)", table.ensure_indexes::<Plain>(NOTES)),
         ("delete_indexes (no-op)", table.delete_indexes::<Plain>().map(|_| ())),
         ("repair_index (no-op)", table.repair_index("by_count").map(|_| ())),
+        ("compact", db.compact().map(|_| ())),
     ];
 
     #[cfg(feature = "entry-timestamps")]
