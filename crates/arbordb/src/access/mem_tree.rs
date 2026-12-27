@@ -1,10 +1,11 @@
-//! A [`Writer`] that builds a value in memory, used by `store`.
+//! [`MemTree`] — a value in memory, read and written through [`Reader`] and [`Writer`].
 //!
-//! `AData::store` drives this to assemble a value, vnode by vnode, in a [`Tree`]; the transaction then
+//! `AData::store` drives one to assemble a value, vnode by vnode, in a [`Tree`]; the transaction then
 //! encodes the finished value into one blob. Interior mutability (`RefCell`) lets
 //! the `Writer` methods take `&self`, matching the shared-cursor shape.
+//! It is public for the tests of a type whose `AData` is written by hand, which it spares a database.
 //!
-//! A write adds to the value under construction, or fails and changes nothing.
+//! A write to a new tree adds to the value under construction, or fails and changes nothing.
 //! One that the value has no room for — through a leaf or a container of the other kind, or past the end of a list —
 //! fails with `UnexpectedNode` or `IndexOutOfRange`, as through a mutable accessor,
 //! and one deeper than the database takes a value, with `TooDeep`.
@@ -18,6 +19,11 @@
 //! where an earlier write placed the element, that leaf is refused, as any second write at a vnode is.
 //! So is the `Null` leaf with which a list or a map clears a container of its kind that holds more than it stores,
 //! where an earlier write placed that container: the store fails, rather than drop what that write put in it.
+//!
+//! A write to a tree made from a [`Value`] takes the place of the vnode that it finds, which no write placed,
+//! as through the cursor of a file ([`MutCursor`](super::MutCursor)): so a test sees what a `store` leaves
+//! of a value already there. Were such a write refused, the right `store` of a map would fail,
+//! since it first clears the map that it finds.
 
 use super::{
     tree::{Tree, Vnode},
@@ -28,68 +34,175 @@ use crate::{
     codec::{Depth, NodeEncoder},
     data::Scalar,
     error::{AdbError, AdbResult},
-    vnode::NodeKind,
     path::VPath,
+    value::Value,
+    vnode::NodeKind,
 };
 
 use std::cell::{Cell, RefCell};
 
-/// A value being assembled in memory, or a part of one.
-pub(crate) struct MemWriter {
-    /// The value under construction; `RefCell` lets the `Writer` methods take `&self`.
-    tree:    RefCell<Tree>,
-    /// Whether a write has placed a vnode yet. Until one has, the root is a placeholder,
-    /// the empty object a fresh builder starts from, which a first write at the root replaces whatever its kind.
-    started: Cell<bool>,
+/// A value in memory, to read and write through [`Reader`] and [`Writer`], with no database.
+///
+/// It is for the tests of a type whose [`AData`](crate::data::AData) is written by hand:
+/// they see what its `store` writes, and what its `load` makes of a value built by hand.
+///
+/// ```
+/// use arbordb::{
+///     access::{MemTree, Reader, Writer},
+///     data::{Map, MapMut, Scalar},
+///     path::VPath,
+///     AData,
+///     AdbResult,
+///     Value,
+/// };
+/// use std::{collections::BTreeMap, ops::Range};
+///
+/// /// An interval, stored as an object that holds its two bounds.
+/// #[derive(Debug, PartialEq)]
+/// struct Interval(Range<i64>);
+///
+/// impl AData for Interval {
+///     type Mut<'t> = MapMut<'t, i64>;
+///     type Ref<'t> = Map<'t, i64>;
+///
+///     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+///         writer.ensure_container(at, false)?;
+///         self.0.start.store(writer, &at.child_name("start"))?;
+///         self.0.end.store(writer, &at.child_name("end"))
+///     }
+///
+///     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
+///         let start = i64::load(reader, &at.child_name("start"))?;
+///         let end = i64::load(reader, &at.child_name("end"))?;
+///
+///         Ok(Self(start..end))
+///     }
+/// }
+///
+/// # fn main() -> AdbResult<()> {
+/// let stored = Value::Node(BTreeMap::from([
+///     (String::from("start"), Value::Leaf(Scalar::I64(2))),
+///     (String::from("end"), Value::Leaf(Scalar::I64(5))),
+/// ]));
+///
+/// // What `store` writes.
+/// let tree = MemTree::new();
+/// Interval(2..5).store(&tree, &VPath::root())?;
+/// assert_eq!(tree.into_value(), stored);
+///
+/// // What `load` makes of a value built by hand.
+/// let tree = MemTree::from(stored);
+/// assert_eq!(Interval::load(&tree, &VPath::root())?, Interval(2..5));
+/// # Ok(())
+/// # }
+/// ```
+///
+/// What a write does with a vnode that it finds in its place depends on how the tree was made:
+///
+/// - A [new](Self::new) tree builds a value, as [`WriteTxn::store`](crate::txn::WriteTxn::store) does: the write fails,
+///   rather than replace what an earlier one placed.
+/// - A tree made from a [`Value`] edits it, as a mutable accessor from [`fetch_mut`](crate::txn::WriteTxn::fetch_mut)
+///   does: the write takes the place of what it finds. So a test sees what a `store` leaves of a value already there.
+///
+/// Either way, a container of the kind that the write asks for is kept, with what it holds.
+///
+/// To test an accessor, [open](crate::data::AMut::open) it on a tree made from a value, behind an `Arc`.
+/// Clippy reports that `Arc` (`arc_with_non_send_sync`), since a tree serves one thread at a time:
+/// allow it in the test.
+pub struct MemTree {
+    /// The value; `RefCell` lets the `Writer` methods take `&self`.
+    tree: RefCell<Tree>,
+    /// What a write does with a vnode that it finds in its place.
+    rule: Cell<Rule>,
 }
 
-impl MemWriter {
-    /// A fresh builder rooted at an empty object, which stands at `depth`:
-    /// that of the root of the value, or further down, for a part of it.
-    pub(crate) fn new(depth: Depth) -> Self {
+/// What a write does with a vnode that it finds in its place.
+/// A container of the kind that the write asks for is kept, but for the placeholder of [`Start`](Self::Start).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    /// The value is under construction, and no write has placed a vnode yet: the root is a placeholder,
+    /// the empty object that a new tree starts from, which a first write at the root replaces whatever its kind.
+    Start,
+    /// The value is under construction: an earlier write placed the vnode, and the write is refused.
+    Build,
+    /// The value was there first: the write takes the place of the vnode, with all that it holds.
+    Edit,
+}
+
+impl MemTree {
+    /// A tree to build a value in: an empty object, which the first write may replace by a vnode of any kind.
+    pub fn new() -> Self {
+        Self::rooted_at(Depth::default())
+    }
+
+    /// A [new](Self::new) tree whose root stands at `depth`: that of the root of a value,
+    /// or further down, for a part of one.
+    pub(crate) fn rooted_at(depth: Depth) -> Self {
         Self {
-            tree:    RefCell::new(Tree::new(depth)),
-            started: Cell::new(false),
+            tree: RefCell::new(Tree::new(depth)),
+            rule: Cell::new(Rule::Start),
         }
     }
 
-    /// Consumes the builder, yielding the assembled value.
+    /// The same tree, under the limit that an application may set to its database
+    /// ([`ArborDbBuilder::max_depth`](crate::ArborDbBuilder::max_depth)):
+    /// a vnode more than `max_depth` steps below the root is neither read nor written ([`TooDeep`](AdbError::TooDeep)).
+    /// Unless set, it is 128, as that of a database is.
+    pub fn with_max_depth(self, max_depth: u32) -> Self {
+        Self {
+            tree: RefCell::new(self.tree.into_inner().with_max_depth(max_depth)),
+            ..self
+        }
+    }
+
+    /// The value that the tree holds: the whole of it, with the vnodes past the limit, if any.
+    pub fn into_value(self) -> Value {
+        self.into_tree().into_value()
+    }
+
+    /// A copy of the value that the tree holds, as [`into_value`](Self::into_value) gives it,
+    /// for a look at it between two writes.
+    pub fn to_value(&self) -> Value {
+        self.tree.borrow().to_value()
+    }
+
+    /// The tree that holds the value.
     pub(crate) fn into_tree(self) -> Tree {
         self.tree.into_inner()
     }
 
-    /// The assembled value, as a [`Value`](crate::Value), for a test to compare it with one.
-    #[cfg(test)]
-    pub(crate) fn into_value(self) -> crate::Value {
-        self.into_tree().into_value()
-    }
-
-    /// Emits the assembled value into `enc`, and returns the offset of its root.
+    /// Emits the value into `enc`, and returns the offset of its root.
     pub(crate) fn encode(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
         self.tree.borrow().encode(enc)
     }
 
-    /// Places `vnode`, which holds nothing, at `at`, where no earlier write placed one.
-    /// A container of the kind of `vnode` is kept, with what other writes put in it.
-    /// A leaf, or a container of the other kind, is not replaced: the value would lose what an earlier write stored.
+    /// Places `vnode`, which holds nothing, at `at`, by the rule of the tree for the vnode there, if any.
+    /// A container of the kind of `vnode` is kept, with what it holds.
     fn place(&self, at: &VPath, vnode: Vnode) -> AdbResult<()> {
         let mut tree = self.tree.borrow_mut();
+        let rule = self.rule.get();
         let reached = tree.reach(at);
 
-        if self.started.get()
+        if rule != Rule::Start
             && let Some(found) = reached.found()
         {
-            let wanted = vnode.kind();
+            tree.check_reach(at)?;
 
-            return if found == wanted && wanted != NodeKind::Leaf {
-                Ok(())
-            } else {
-                Err(refusal(at, wanted, found))
-            };
+            let wanted = vnode.kind();
+            if found == wanted && wanted != NodeKind::Leaf {
+                return Ok(());
+            }
+
+            if rule == Rule::Build {
+                return Err(refusal(at, wanted, found));
+            }
         }
 
         tree.put(at, reached, vnode)?;
-        self.started.set(true);
+
+        if rule == Rule::Start {
+            self.rule.set(Rule::Build);
+        }
 
         Ok(())
     }
@@ -109,7 +222,30 @@ fn refusal(at: &VPath, expected: NodeKind, found: NodeKind) -> AdbError {
     }
 }
 
-impl Reader for MemWriter {
+impl Default for MemTree {
+    /// A [new](MemTree::new) tree.
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl From<Value> for MemTree {
+    /// A tree that holds the whole of `value`, for writes to edit: each takes the place of the vnode that it finds.
+    ///
+    /// It holds the vnodes past the limit too, which a `load` then refuses, as it does in a database.
+    /// The code that goes down `value` calls itself at each step, as does that of [`into_value`](MemTree::into_value)
+    /// and of [`to_value`](MemTree::to_value), and a stack that overflows ends the process:
+    /// the depths that [`ArborDbBuilder::max_depth`](crate::ArborDbBuilder::max_depth) gives for each size of stack
+    /// hold here too.
+    fn from(value: Value) -> Self {
+        Self {
+            tree: RefCell::new(Tree::of(value, Depth::default())),
+            rule: Cell::new(Rule::Edit),
+        }
+    }
+}
+
+impl Reader for MemTree {
     fn scalar_at(&self, at: &VPath) -> AdbResult<Option<Scalar>> {
         self.tree.borrow().scalar_at(at)
     }
@@ -139,7 +275,7 @@ impl Reader for MemWriter {
     }
 }
 
-impl Writer for MemWriter {
+impl Writer for MemTree {
     fn put_scalar(&self, at: &VPath, scalar: Scalar) -> AdbResult<()> {
         self.place(at, Vnode::Leaf(scalar))
     }
@@ -149,12 +285,15 @@ impl Writer for MemWriter {
     }
 
     fn remove(&self, at: &VPath) -> AdbResult<bool> {
+        let mut tree = self.tree.borrow_mut();
+        tree.check_reach(at)?;
+
         // Removing the root leaves a `Null` leaf in its place, a placeholder again that the next write replaces.
-        if at.is_root() {
-            self.started.set(false);
+        if at.is_root() && self.rule.get() == Rule::Build {
+            self.rule.set(Rule::Start);
         }
 
-        Ok(self.tree.borrow_mut().remove(at))
+        Ok(tree.remove(at))
     }
 }
 
@@ -162,8 +301,11 @@ impl Writer for MemWriter {
 mod tests {
     use super::*;
     use crate::{
-        access::edits::{assert_remembers, innermost},
-        value::Value,
+        access::{
+            edits::{assert_remembers, each_edit, far_down, innermost, reads, told, Edit},
+            ArchivedReader,
+        },
+        codec::encode,
     };
 
     use std::{assert_matches, sync::Arc};
@@ -173,8 +315,8 @@ mod tests {
     }
 
     /// Builds `{ n: 5, xs: [1] }` through the writer methods.
-    fn built() -> MemWriter {
-        let w = MemWriter::new(Depth::default());
+    fn built() -> MemTree {
+        let w = MemTree::new();
         w.put_scalar(&vp("n"), Scalar::I64(5)).unwrap();
         w.ensure_container(&vp("xs"), true).unwrap();
         w.put_scalar(&vp("xs[0]"), Scalar::I64(1)).unwrap();
@@ -183,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn mem_writer_reads_back_what_it_built() {
+    fn a_new_tree_reads_back_what_was_built_in_it() {
         let w = built();
 
         assert_eq!(w.scalar_at(&vp("n")).unwrap(), Some(Scalar::I64(5)));
@@ -235,34 +377,118 @@ mod tests {
     }
 
     #[test]
-    fn each_read_and_each_write_has_the_paths_remember_where_the_vnodes_stand() {
-        let w = MemWriter::new(Depth::default());
-        w.ensure_container(&VPath::root(), true).unwrap();
-        w.ensure_container(&innermost(), true).unwrap();
+    fn a_tree_made_from_a_value_reads_it_as_a_stored_one_is_read_and_holds_the_whole_of_it() {
+        for steps in [0, 15, 30] {
+            let (value, paths, _) = each_edit(steps);
+            let blob = encode(&value, Depth::default()).unwrap();
 
-        let list = innermost();
-        w.put_scalar(&list.child_index(0), Scalar::I64(1)).unwrap();
-        assert!(list.remembers());
+            // Under a limit that the value stays within, then under each one that stops a read on the way down.
+            for max in [128].into_iter().chain(0..steps as u32 + 3) {
+                let stored = ArchivedReader::new(blob.as_slice(), 0, Depth::root(max)).unwrap();
+                let tree = MemTree::from(value.clone()).with_max_depth(max);
 
-        assert_remembers(&w);
+                for at in &paths {
+                    assert_eq!(reads(&tree, at), reads(&stored, at), "at '{at}', within {max} steps");
+                }
 
-        // A removal follows the path of the container alone, through the one above it.
-        let list = innermost();
-        assert!(w.remove(&list.child_index(0)).unwrap());
-        assert!(list.parent().unwrap().remembers());
+                assert_eq!(tree.max_depth(), max);
+                assert_eq!(tree.to_value(), value);
+                assert_eq!(tree.into_value(), value);
+            }
+        }
     }
 
     #[test]
-    fn the_first_write_replaces_the_root_a_fresh_builder_starts_from_whatever_its_kind() {
-        // A scalar or a list stored as the whole value takes the place of the empty object the builder starts from.
-        let scalar = MemWriter::new(Depth::default());
+    fn a_tree_writes_and_removes_no_vnode_past_its_limit_whatever_stands_there() {
+        let (value, _, edits) = each_edit(0);
+        let limited = |max| MemTree::from(value.clone()).with_max_depth(max);
+
+        for (max, edit) in (0..=3).flat_map(|max| edits.iter().map(move |edit| (max, edit))) {
+            let tree = limited(max);
+
+            let (made, past) = match edit {
+                Edit::Scalar(at, scalar) => {
+                    let made = tree.put_scalar(at, scalar.clone());
+
+                    (made.map(|()| false), at.len() > max as usize)
+                }
+                Edit::Container(at, list) => {
+                    let made = tree.ensure_container(at, *list);
+
+                    (made.map(|()| false), at.len() > max as usize)
+                }
+                // Where nothing stands, there is nothing to remove: the removal fails where a read there does.
+                Edit::Removal(at) => (tree.remove(at), limited(max).exists_at(at).is_err()),
+                // Not a write of its own: it takes several.
+                Edit::Vnode(..) => continue,
+            };
+
+            let mut expected = value.clone();
+            if past {
+                assert_matches!(made, Err(AdbError::TooDeep { max_depth }) if max_depth == max, "{edit:?}");
+            } else {
+                assert_eq!(told(made), told(edit.on(&mut expected)), "{edit:?}, within {max} steps");
+            }
+
+            assert_eq!(tree.into_value(), expected, "{edit:?}, within {max} steps");
+        }
+
+        // So it goes in a tree under construction whose limit came after its writes: no refusal names what they placed.
+        let w = built().with_max_depth(0);
+        for refused in [
+            w.put_scalar(&vp("n"), Scalar::I64(0)),
+            w.ensure_container(&vp("xs"), true),
+            w.ensure_container(&vp("xs"), false),
+            w.remove(&vp("n")).map(drop),
+        ] {
+            assert_matches!(
+                refused,
+                Err(AdbError::TooDeep {
+                    max_depth: 0,
+                })
+            );
+        }
+
+        assert_eq!(w.into_value(), built().into_value());
+    }
+
+    #[test]
+    fn each_read_and_each_write_has_the_paths_remember_where_the_vnodes_stand() {
+        let built = MemTree::new();
+        built.ensure_container(&VPath::root(), true).unwrap();
+        built.ensure_container(&innermost(), true).unwrap();
+
+        for w in [built, MemTree::from(far_down())] {
+            let list = innermost();
+            w.put_scalar(&list.child_index(0), Scalar::I64(1)).unwrap();
+            assert!(list.remembers());
+
+            assert_remembers(&w);
+
+            // A removal follows the path of the container alone, through the one above it.
+            let list = innermost();
+            assert!(w.remove(&list.child_index(0)).unwrap());
+            assert!(list.parent().unwrap().remembers());
+        }
+    }
+
+    #[test]
+    fn the_first_write_replaces_the_root_a_new_tree_starts_from_whatever_its_kind() {
+        // A scalar or a list stored as the whole value takes the place of the empty object that the tree starts from.
+        let scalar = MemTree::new();
         scalar.put_scalar(&VPath::root(), Scalar::I64(1)).unwrap();
         assert_eq!(scalar.into_value(), Value::Leaf(Scalar::I64(1)));
 
-        let list = MemWriter::new(Depth::default());
+        let list = MemTree::new();
         list.ensure_container(&VPath::root(), true).unwrap();
         list.put_scalar(&vp("[0]"), Scalar::I64(1)).unwrap();
         assert_eq!(list.into_value(), Value::List(vec![Value::Leaf(Scalar::I64(1))]));
+
+        // A write that is refused places nothing: the next one is the first.
+        let refused = MemTree::new();
+        assert!(refused.put_scalar(&vp("[0]"), Scalar::I64(1)).is_err());
+        refused.ensure_container(&VPath::root(), true).unwrap();
+        assert_eq!(refused.into_value(), Value::new_empty_list());
 
         // An enum's store removes its vnode first: at the root, whatever the root held, the next write takes its place.
         let variant = built();
@@ -314,7 +540,7 @@ mod tests {
 
         // A second scalar at a leaf, at the root or inside it, is a write twice at one vnode;
         // a container there would replace the leaf. Both are refused, naming the leaf, rather than dropping it.
-        let root = MemWriter::new(Depth::default());
+        let root = MemTree::new();
         root.put_scalar(&VPath::root(), Scalar::I64(1)).unwrap();
 
         let refusals = [
@@ -364,7 +590,7 @@ mod tests {
         assert_eq!(w.kind_at(&vp("n")).unwrap(), Some(NodeKind::List));
 
         // Removing the root leaves a placeholder that the next write replaces, as an untagged unit variant does.
-        let root = MemWriter::new(Depth::default());
+        let root = MemTree::new();
         root.put_scalar(&VPath::root(), Scalar::I64(1)).unwrap();
         assert!(root.remove(&VPath::root()).unwrap());
         root.put_scalar(&VPath::root(), Scalar::Null).unwrap();
@@ -406,7 +632,7 @@ mod tests {
     }
 
     // The production `Arc<dyn Writer>` wraps a `Send + Sync` cursor; here it wraps a
-    // single-threaded `MemWriter` purely to exercise the forwarding impls in one place.
+    // single-threaded `MemTree` purely to exercise the forwarding impls in one place.
     #[allow(clippy::arc_with_non_send_sync)]
     #[test]
     fn boxed_and_arced_handles_forward_every_method() {
@@ -453,7 +679,7 @@ mod tests {
 
         // Each passes on how much further down the vnodes may go, rather than what a reader answers by default:
         // here, from two steps below the root of a value which goes five steps down.
-        let part = || MemWriter::new(Depth::root(5).below(2));
+        let part = || MemTree::rooted_at(Depth::root(5).below(2));
         let boxed: Box<dyn Writer> = Box::new(part());
         let arced: Arc<dyn Writer> = Arc::new(part());
         let boxed_reader: Box<dyn Reader> = Box::new(part());

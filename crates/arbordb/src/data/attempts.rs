@@ -97,8 +97,7 @@ fn tells_of_the_read(error: &AdbError) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        access::{MemWriter, Writer},
-        codec::Depth,
+        access::{MemTree, Writer},
         data::Scalar,
     };
 
@@ -106,7 +105,7 @@ mod tests {
 
     /// The error of an enum loaded from `path` in `{ amount: 5 }`, whose variants failed by each of `errors` in turn.
     fn error_at(path: &str, errors: impl IntoIterator<Item = AdbError>, expecting: Option<&'static str>) -> AdbError {
-        let reader = MemWriter::new(Depth::default());
+        let reader = MemTree::new();
         reader
             .put_scalar(&VPath::root().child_name("amount"), Scalar::I64(5))
             .unwrap();
@@ -174,7 +173,7 @@ mod tests {
 
     #[test]
     fn the_first_variant_that_asks_whether_nothing_stands_has_it_looked_at_for_them_all() {
-        let reader = MemWriter::new(Depth::default());
+        let reader = MemTree::new();
         let [amount, price] = ["amount", "price"].map(|name| VPath::root().child_name(name));
         reader.put_scalar(&amount, Scalar::I64(5)).unwrap();
 

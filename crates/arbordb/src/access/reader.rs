@@ -7,8 +7,8 @@ use std::sync::Arc;
 /// Read access to the vnode tree of a single stored value.
 ///
 /// Every method addresses a vnode by a [`VPath`] relative to the value's root.
-/// Implemented by the codec-backed cursor over a stored blob and by the in-memory
-/// builder; accessors hold one behind an `Arc<dyn Reader + 't>`.
+/// Implemented by the codec-backed cursor over a stored blob and by a value in memory
+/// ([`MemTree`](super::MemTree)); accessors hold one behind an `Arc<dyn Reader + 't>`.
 ///
 /// A method that needs a vnode of a given kind, [`leaf_at`](Self::leaf_at), [`len_at`](Self::len_at)
 /// or [`keys_at`](Self::keys_at), fails with [`UnexpectedNode`](crate::AdbError::UnexpectedNode)

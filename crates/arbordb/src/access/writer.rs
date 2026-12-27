@@ -9,7 +9,8 @@ use std::sync::Arc;
 /// A write that the value has no room for — through a leaf or a container of the other kind,
 /// or past the end of a list — fails with [`UnexpectedNode`](crate::AdbError::UnexpectedNode)
 /// or [`IndexOutOfRange`](crate::AdbError::IndexOutOfRange), and changes nothing.
-/// Building a value for `store`, so does a write that would replace a vnode an earlier write placed:
+/// Building a value for `store`, in a new [`MemTree`](super::MemTree),
+/// so does a write that would replace a vnode an earlier write placed:
 /// a container, with what the other writes put in it, or a leaf,
 /// which a second scalar there refuses with [`NodeWrittenTwice`](crate::AdbError::NodeWrittenTwice).
 ///

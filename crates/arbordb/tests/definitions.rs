@@ -13,7 +13,7 @@
 
 use arbordb::{
     access::{Reader, Writer},
-    data::{AFlatten, FieldNames, Scalar},
+    data::{encodes_as_stored, AFlatten, FieldNames, Scalar},
     index::AIndexed,
     path::VPath,
     AData,
@@ -25,9 +25,12 @@ use arbordb::{
 
 use std::{fmt::Debug, marker::PhantomData};
 
-/// A table whose file `v` holds `value`, which loads back from it.
+/// A table whose file `v` holds `value`, which loads back from it,
+/// and is stored as the same bytes, whether through its `store` or straight away.
 #[track_caller]
 fn table_of<T: AData + Debug + PartialEq>(value: &T) -> Table {
+    assert!(encodes_as_stored(value).unwrap(), "{value:?}");
+
     let db = ArborDb::create_in_memory().unwrap();
     let table = db.open_table("t").unwrap();
     let w = table.write().unwrap();

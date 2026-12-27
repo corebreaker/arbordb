@@ -190,8 +190,9 @@ It follows its `APath`, not the `AKey` it was opened on: once no file is there (
 each of its reads and writes fails with `ValueNotFound`, and none recreates the file.
 *Write:* `store(apath, &T)` drives `AData::store` into a builder in memory, encodes what it built to one blob,
 writes the file node and links it into its parent directory.
-The builder (`MemWriter`, over a `Tree`) refuses a write the value has no room for, and one that would replace a vnode
-an earlier write placed (a container, or a leaf: a second scalar there is `NodeWrittenTwice`):
+The builder (a new `MemTree`, over a `Tree`) refuses a write the value has no room for,
+and one that would replace a vnode an earlier write placed
+(a container, or a leaf: a second scalar there is `NodeWrittenTwice`):
 the store then fails, and writes nothing, rather than drop what other fields wrote.
 The derive refuses at compile time two fields of a struct or of a struct variant stored at one name
 — a field of a flattened struct included, at any depth, through the names its `AFlatten` impl declares —,
@@ -500,7 +501,7 @@ Deferred to the end: the benchmark-comparison tool.
   which record it: one that bypasses them escapes the undo.
 - **An accessor operation that stores a value is one write.** `MapMut::insert`, `OptMut::set` and `SeqMut::push`
   replace a vnode, which takes several calls of the public `Writer` trait: a removal, the container, each value in it.
-  Through `access::replace` (`access::append` for a push), the operation builds the vnode in a `MemWriter`,
+  Through `access::replace` (`access::append` for a push), the operation builds the vnode in a `MemTree`,
   as `store` builds a value, and offers it, in a thread-local slot that names the writer by its address,
   with the write it asks for to vacate its place: a removal, or a `Null` leaf in place of an element of a list.
   A `MutCursor` takes it there and grafts it into the value of its file (`Tree::graft`), in one write,
@@ -601,7 +602,8 @@ Deferred to the end: the benchmark-comparison tool.
     as on a corrupted one, and a type of a user whose code takes more of it at each step than those measured:
     the docs of the setting tell how deep each size of stack goes;
   - a Serde type that holds itself bare in an untagged enum, which calls itself inside the code of Serde;
-  - a `Value` in memory deeper than the stack of its thread, which its owner drops, clones, compares or exports.
+  - a `Value` in memory deeper than the stack of its thread, which its owner drops, clones, compares, exports,
+    or turns into a `MemTree`.
 - **A value costs what its size does, however deep it goes, and a path remembers a place only while it holds.**
   A typed `load` reaches each vnode by its path from the root, and so does a `store` that builds a value:
   were each path copied whole, or followed whole, both would take a time that grows with the square of the depth.
@@ -809,11 +811,11 @@ Deferred to the end: the benchmark-comparison tool.
   (`from = "v1::Config"`, on a deprecated `Config`), which nothing reports: `derived_everywhere` tells the type
   by its name alone, which a derive cannot resolve.
 - **A release of `arbordb` takes the derive made for it, and no other.**
-  The code of the derive names hidden items of `arbordb` (`AData::STORED`, `FieldNames`, `NodeEncoder`),
+  The code of the derive names hidden items of `arbordb` (`AData::STORED`, `FieldNames`, `Loading`),
   which change from one release to the next, with no change of the public API:
   with the derive of another release, a project fails to compile, on code that its author never wrote,
   or compiles, and fails when it runs: under the derive 1.0, whose code never calls `NodeEncoder::begin`,
-  a debug build of `arbordb` 2.1 panics at the first struct that it stores.
+  `arbordb` 2.1 panics at the first struct that it stores.
   So the two crates share the version of the workspace, and `arbordb` requires its derive at that version exactly (`=`),
   twice, both inherited from the workspace: behind the `derive` feature, and under `cfg(any())`, for no target,
   as serde does, so that a project that depends on the derive directly, the feature off, gets the same one.
@@ -831,6 +833,14 @@ Deferred to the end: the benchmark-comparison tool.
   Any other derived struct writes its fields into the object there, and leaves the others,
   since the fields of a flattened struct merge into its parent's object.
   A new container type's `store` must clear what it would not write over; only an `AFlatten` type may merge.
+- **A test on a `MemTree` proves what a database does.**
+  It is public for the tests of an `AData` written by hand,
+  and `WriteTxn::store` builds each value that it cannot encode straight away in one, with no wrapper.
+  A new one refuses a second write at a vnode, as that store does;
+  one made from a `Value` replaces what is there, as a `MutCursor` does in its file:
+  a change to how either answers goes into the other, and the tests of `mut_cursor.rs` compare the two.
+  `data::encodes_as_stored` tells whether an `encode_node` writes the bytes that the `store` of its type comes to:
+  a new one, or a new form of the derive, takes a test that asks it.
 - **The zero-copy win is on reads; a same-width scalar overwrite skips re-encoding.**
   A one-shot read, through a `ReadTxn`, a `WriteTxn` or a mutable accessor alike, borrows the redb page in place;
   only `fetch` (whose accessor outlives the transaction)

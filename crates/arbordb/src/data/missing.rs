@@ -75,14 +75,14 @@ fn endless<T>() -> AdbError {
 mod tests {
     use super::*;
     use crate::{
-        access::{ArchivedReader, MemWriter, Writer},
+        access::{ArchivedReader, MemTree, Writer},
         codec,
         data::Scalar,
     };
 
     /// The value `{ n: 5, none: null, xs: [{}] }`.
-    fn sample() -> MemWriter {
-        let writer = MemWriter::new(Depth::default());
+    fn sample() -> MemTree {
+        let writer = MemTree::new();
         let at = |name| VPath::root().child_name(name);
 
         writer.put_scalar(&at("n"), Scalar::I64(5)).unwrap();
@@ -133,7 +133,7 @@ mod tests {
 
         for max in [0, 3, 128, 200] {
             // The deepest vnode that a value may hold, then those that a type may ask for below it.
-            let reader = MemWriter::new(Depth::root(max));
+            let reader = MemTree::new().with_max_depth(max);
             let deepest = max + 16;
             for count in [0, 1, max, max + 1, deepest] {
                 assert!(

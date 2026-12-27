@@ -1,6 +1,6 @@
 //! The typed data model: [`Scalar`] leaves, the [`AValue`] scalar-mapping trait,
 //! the composite [`AData`] trait and its [`AFlatten`] marker for flattened fields,
-//! the container adapters, and the accessor types.
+//! the container adapters, the accessor types, and the [`NodeEncoder`] that an `AData` may write its bytes into.
 
 mod array;
 mod attempts;
@@ -45,6 +45,7 @@ pub use self::{
     bytes::Bytes,
     definition::AData,
     elements::{elements_at, elements_if_list, list_for},
+    encode::encodes_as_stored,
     field_names::FieldNames,
     flatten::AFlatten,
     leaf::{Leaf, LeafMut},

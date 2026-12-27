@@ -7,6 +7,7 @@
 #![allow(non_snake_case)]
 
 use arbordb::{
+    data::encodes_as_stored,
     index::{AIndexed, IndexColumn},
     path::VPath,
     AData,
@@ -14,10 +15,13 @@ use arbordb::{
 };
 
 /// Stores then loads `value`, asserting it survives — driving the derived `store` and
-/// `load`, which embed whatever field/variant names the attributes produced.
+/// `load`, which embed whatever field/variant names the attributes produced —,
+/// and that it is stored as the same bytes, whether through that `store` or straight away.
 fn roundtrip<T>(value: T)
 where
     T: AData + PartialEq + std::fmt::Debug, {
+    assert!(encodes_as_stored(&value).unwrap(), "{value:?}");
+
     let db = ArborDb::create_in_memory().unwrap();
     let table = db.open_table("t").unwrap();
 

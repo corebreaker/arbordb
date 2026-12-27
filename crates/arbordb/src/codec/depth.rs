@@ -75,18 +75,22 @@ impl Depth {
         })
     }
 
-    /// One step back up.
+    /// One step back up, as a container ends.
+    /// It panics at the root, where no container has begun, whatever the build:
+    /// an [`encode_node`](crate::data::AData::encode_node) written by hand forgot to begin the one that it ends.
     #[inline]
     pub(super) fn above(self) -> Self {
+        let steps = self.steps.checked_sub(1);
+
         Self {
-            steps: self.steps - 1,
+            steps: steps.expect("a list or an object ends that `NodeEncoder::begin` did not begin"),
             ..self
         }
     }
 
     /// Whether a vnode may stand there.
     #[inline]
-    pub(super) fn is_allowed(self) -> bool {
+    pub(crate) fn is_allowed(self) -> bool {
         self.steps <= self.max
     }
 

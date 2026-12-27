@@ -21,11 +21,24 @@ pub(crate) fn encode(value: &Value, depth: Depth) -> AdbResult<Vec<u8>> {
     NodeEncoder::blob(depth, |enc| enc.value(value))
 }
 
-/// A sink that emits one value blob's vnodes children-first, driven by
-/// [`AData::encode_node`](crate::data::AData::encode_node).
-/// Public only so the `#[derive(AData)]` macro's generated
-/// code can drive it from the user's crate; it is **not** part of the stable API.
-#[doc(hidden)]
+/// Writes the bytes that a value is stored as, one vnode after the other:
+/// [`AData::encode_node`](crate::data::AData::encode_node) writes a value into it.
+///
+/// Each call that writes a vnode returns its offset, for the container that holds it to take.
+/// So all that a container holds is written before it:
+///
+/// - a scalar takes one call ([`leaf`](Self::leaf));
+/// - a list [begins](Self::begin), its elements come in order, and [`list`](Self::list) ends it;
+/// - an object begins too, its fields come in the order of their names, and [`object`](Self::object) ends it.
+///
+/// An element or a field is most often written by its own type, through the `encode_node` of that one.
+/// Give an offset to one container alone, and once: bytes that lead twice to one vnode are damaged.
+/// Where a call fails, pass its error on: the value cannot be written.
+///
+/// # Panics
+///
+/// Each container that begins must end, and none may end that has not begun:
+/// otherwise the store panics, once the whole value is written at the latest.
 pub struct NodeEncoder {
     /// The blob being built.
     buf:   Vec<u8>,
@@ -48,6 +61,13 @@ impl NodeEncoder {
         };
 
         let root = emit(&mut enc)?;
+
+        // A container left open has each vnode after it stand one step too deep: past the limit, in a long list.
+        assert!(
+            enc.depth == depth,
+            "a list or an object began that neither `NodeEncoder::list` nor `NodeEncoder::object` ended"
+        );
+
         enc.buf[1..HEADER_LEN].copy_from_slice(&root.to_be_bytes());
 
         Ok(enc.buf)
@@ -58,9 +78,9 @@ impl NodeEncoder {
         self.depth
     }
 
-    /// Emits a leaf vnode holding `scalar`, returning its offset.
-    /// Fails where it would stand deeper than the database takes a value.
-    #[doc(hidden)]
+    /// Writes a leaf that holds `scalar`, and returns its offset.
+    ///
+    /// Fails with [`TooDeep`](crate::AdbError::TooDeep) where it would stand deeper than the database takes a value.
     pub fn leaf(&mut self, scalar: &Scalar) -> AdbResult<u32> {
         self.depth.check()?;
 
@@ -71,10 +91,10 @@ impl NodeEncoder {
         Ok(off)
     }
 
-    /// Begins a list or an object, before any of its children is emitted:
-    /// each stands one step below it, until [`list`](Self::list) or [`object`](Self::object) ends it.
-    /// Fails where it would stand deeper than the database takes a value.
-    #[doc(hidden)]
+    /// Begins a list or an object, before anything that it holds is written:
+    /// each vnode then stands one step below it, until [`list`](Self::list) or [`object`](Self::object) ends it.
+    ///
+    /// Fails with [`TooDeep`](crate::AdbError::TooDeep) where it would stand deeper than the database takes a value.
     pub fn begin(&mut self) -> AdbResult<()> {
         self.depth.check()?;
         self.depth = self.depth.below(1);
@@ -82,9 +102,12 @@ impl NodeEncoder {
         Ok(())
     }
 
-    /// Ends, as a list, the container that [`begin`](Self::begin) began last:
-    /// emits its vnode over `children` (their already-emitted offsets, in order), returning its offset.
-    #[doc(hidden)]
+    /// Ends, as a list, the container that [`begin`](Self::begin) began last: writes it, and returns its offset.
+    /// `children` are the offsets of its elements, in order.
+    ///
+    /// # Panics
+    ///
+    /// Panics where there is no container to end.
     pub fn list(&mut self, children: &[u32]) -> u32 {
         self.depth = self.depth.above();
 
@@ -98,14 +121,25 @@ impl NodeEncoder {
         off
     }
 
-    /// Ends, as an object, the container that [`begin`](Self::begin) began last:
-    /// emits its vnode over `entries` — `(field name, already-emitted child offset)` pairs that MUST be name-sorted
-    /// and unique, since lookups binary-search the table —, returning its offset.
-    /// The bytes of the names come first, then the vnode.
-    #[doc(hidden)]
+    /// Ends, as an object, the container that [`begin`](Self::begin) began last: writes it, and returns its offset.
+    /// `entries` tell the name of each of its fields, then its offset. They MUST go in the order of the names,
+    /// as `str` compares them, and hold each name once:
+    /// a read looks for a field by halves, and misses one that stands out of order.
+    ///
+    /// # Panics
+    ///
+    /// Panics where there is no container to end,
+    /// and, in a build with debug assertions, where the names are out of order, or one is there twice.
     pub fn object(&mut self, entries: &[(&str, u32)]) -> u32 {
+        debug_assert!(
+            entries.is_sorted_by(|(name, _), (next, _)| name < next),
+            "the fields of an object go in the order of their names, each there once: {:?}",
+            entries.iter().map(|(name, _)| name).collect::<Vec<_>>()
+        );
+
         self.depth = self.depth.above();
 
+        // The bytes of the names come first, then the vnode.
         let mut records: Vec<(u32, u32, u32)> = Vec::with_capacity(entries.len());
         for (name, child_off) in entries {
             let name_off = self.offset();

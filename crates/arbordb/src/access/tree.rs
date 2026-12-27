@@ -1,13 +1,13 @@
 //! [`Tree`] — a value in memory that writes edit, one vnode at a time.
 //!
 //! A `store` writes a value through a [`Writer`](super::Writer), each vnode at its path from the root:
-//! the builder of a value ([`MemWriter`](super::MemWriter)) writes them into a tree,
-//! and so does the draft of a file's entry ([`Draft`](crate::txn::Draft)), into that of the value that the file holds.
+//! a value in memory ([`MemTree`](super::MemTree)), whether built or edited, takes them in a tree,
+//! and so does the draft of a file's entry ([`Draft`](crate::txn::Draft)), in that of the value that the file holds.
 //! The cursor of a file ([`MutCursor`](super::MutCursor)) makes each of its structural writes in such a tree as well,
 //! and grafts there the one that an operation of an accessor built.
 //!
 //! A tree holds its containers side by side, each at a number, by which the one above names it,
-//! where a [`Value`](crate::Value) holds them one in the other.
+//! where a [`Value`] holds them one in the other.
 //! A path that was followed down to a container so remembers its number,
 //! and those that go on below it start from there ([`VPath::follow`]):
 //! each write takes the same time, however deep its vnode stands.
@@ -26,6 +26,7 @@ use crate::{
     data::Scalar,
     error::{AdbError, AdbResult},
     path::{Arrival, Segment, TreeId, TreeIds, VPath, Vnodes},
+    value::Value,
     vnode::NodeKind,
 };
 
@@ -213,12 +214,63 @@ impl Tree {
     /// It fails, as [`ArchivedNode::to_value`] does, where the value cannot be read whole.
     pub(crate) fn read(root: ArchivedNode<'_>) -> AdbResult<Self> {
         let mut tree = Self::bare(root.depth());
-        tree.root = match tree.add_stored(root, &Unread::new(root.blob_len()))? {
-            Child::Leaf(scalar) => tree.add(Vnode::Leaf(scalar)),
+        let root = tree.add_stored(root, &Unread::new(root.blob_len()))?;
+
+        Ok(tree.rooted(root))
+    }
+
+    /// The tree of `value`, whose root stands at `depth`: it holds the whole of it,
+    /// even what stands deeper than a vnode may, which neither a read nor a write of the tree then reaches.
+    pub(crate) fn of(value: Value, depth: Depth) -> Self {
+        let mut tree = Self::bare(depth);
+        let root = tree.add_value(value);
+
+        tree.rooted(root)
+    }
+
+    /// The same tree, with `root` for its root, which it holds already where that is a container.
+    fn rooted(mut self, root: Child) -> Self {
+        self.root = match root {
+            Child::Leaf(scalar) => self.add(Vnode::Leaf(scalar)),
             Child::Container(number) => number,
         };
 
-        Ok(tree)
+        self
+    }
+
+    /// The same tree, no vnode of which is read or written more than `max_depth` steps below its root.
+    pub(crate) fn with_max_depth(self, max_depth: u32) -> Self {
+        Self {
+            depth: Depth::root(max_depth),
+            ..self
+        }
+    }
+
+    /// The vnode of a value in memory, for a container to hold, once each container below it is added.
+    ///
+    /// No limit stops it on the way down, on purpose: the tree holds the whole value,
+    /// and leaves it to its reads and its writes to refuse what stands too deep.
+    /// It calls itself at each step, as the clone of a value does, and takes more of the stack than that:
+    /// a value too deep for the stack of its thread is left to its owner.
+    /// So it is on the way back, through [`value_of`](Self::value_of) and [`copy_of`](Self::copy_of).
+    fn add_value(&mut self, value: Value) -> Child {
+        let container = match value {
+            Value::Leaf(scalar) => return Child::Leaf(scalar),
+            Value::List(elements) => {
+                let elements = elements.into_iter().map(|element| self.add_value(element));
+
+                Vnode::List(elements.collect())
+            }
+            Value::Node(fields) => {
+                let fields = fields
+                    .into_iter()
+                    .map(|(name, field)| (SmolStr::from(name), self.add_value(field)));
+
+                Vnode::Object(fields.collect())
+            }
+        };
+
+        Child::Container(self.add(container))
     }
 
     /// The vnode of a stored value, for a container to hold, once each container below it is added,
@@ -324,8 +376,7 @@ impl Tree {
     /// in place of the vnode there, with all that it held, or as a new one, in the containers that lacked on the way.
     /// The containers that it holds, if any, have their numbers here already.
     ///
-    /// It fails as [`Value::try_set_value`](crate::Value::try_set_value) does
-    /// where the value has no room for a vnode there, and changes nothing.
+    /// It fails as [`Value::try_set_value`] does where the value has no room for a vnode there, and changes nothing.
     pub(crate) fn put(&mut self, at: &VPath, reached: Reached, vnode: Vnode) -> AdbResult<()> {
         self.depth.below(at.len()).check()?;
 
@@ -485,7 +536,7 @@ impl Tree {
     }
 
     /// Removes the vnode at `at`, with all that it holds, and returns whether there was one.
-    /// The root gives way to a `Null` leaf, as [`Value::remove_value`](crate::Value::remove_value) has it.
+    /// The root gives way to a `Null` leaf, as [`Value::remove_value`] has it.
     pub(crate) fn remove(&mut self, at: &VPath) -> bool {
         let Some(last) = at.last() else {
             // The numbers are given anew, from the first one: the paths forget those that they remember.
@@ -674,22 +725,103 @@ impl Tree {
         }
     }
 
-    /// The value that the tree holds, as a [`Value`](crate::Value), for a test to compare it with one.
-    #[cfg(test)]
-    pub(crate) fn into_value(self) -> crate::Value {
-        crate::codec::decode(&self.blob().unwrap(), self.depth).unwrap()
+    /// The value that the tree holds.
+    pub(crate) fn into_value(mut self) -> Value {
+        let root = self.taken(self.root);
+
+        self.value_of(root)
+    }
+
+    /// The value of `vnode`, taken out of the tree with each container that it holds.
+    fn value_of(&mut self, vnode: Vnode) -> Value {
+        match vnode {
+            Vnode::Leaf(scalar) => Value::Leaf(scalar),
+            Vnode::List(elements) => {
+                let elements = elements.into_iter().map(|element| self.value_of_child(element));
+
+                Value::List(elements.collect())
+            }
+            Vnode::Object(fields) => {
+                let fields = fields
+                    .into_iter()
+                    .map(|(name, field)| (String::from(name), self.value_of_child(field)));
+
+                Value::Node(fields.collect())
+            }
+        }
+    }
+
+    /// The value of the vnode that a container held as `child`, taken out of the tree as well.
+    fn value_of_child(&mut self, child: Child) -> Value {
+        match child {
+            Child::Leaf(scalar) => Value::Leaf(scalar),
+            Child::Container(number) => {
+                let container = self.taken(number);
+
+                self.value_of(container)
+            }
+        }
+    }
+
+    /// A copy of the value that the tree holds.
+    pub(crate) fn to_value(&self) -> Value {
+        self.copy_of(self.vnode(self.root).view())
+    }
+
+    /// A copy of the value of `vnode`, with all that it holds.
+    fn copy_of(&self, vnode: View<'_>) -> Value {
+        match vnode {
+            View::Leaf(scalar) => Value::Leaf(scalar.clone()),
+            View::List(elements) => {
+                let elements = elements.iter().map(|element| self.copy_of(self.view(element)));
+
+                Value::List(elements.collect())
+            }
+            View::Object(fields) => {
+                let fields = fields
+                    .iter()
+                    .map(|(name, field)| (name.to_string(), self.copy_of(self.view(field))));
+
+                Value::Node(fields.collect())
+            }
+        }
+    }
+
+    /// Fails with [`TooDeep`](AdbError::TooDeep) where `at` leads to a vnode that stands deeper than one may,
+    /// or through one, as a read of a stored value does: a tree made from a value in memory may hold some.
+    #[inline]
+    pub(crate) fn check_reach(&self, at: &VPath) -> AdbResult<()> {
+        // No vnode on the way stands deeper than the path is long.
+        if self.depth.below(at.len()).is_allowed() {
+            return Ok(());
+        }
+
+        self.check_last(at)
+    }
+
+    /// Fails with [`TooDeep`](AdbError::TooDeep) where the last vnode on the way to the one at `at`,
+    /// that one included, stands deeper than one may.
+    #[cold]
+    fn check_last(&self, at: &VPath) -> AdbResult<()> {
+        let (steps, _) = self.last_on_the_way(at, self.above(at));
+
+        self.depth.below(steps).check()
     }
 
     /// The vnode at `at`, if any.
     #[inline]
-    fn find(&self, at: &VPath) -> Option<View<'_>> {
-        self.held(at, self.above(at))
+    fn find(&self, at: &VPath) -> AdbResult<Option<View<'_>>> {
+        self.check_reach(at)?;
+
+        Ok(self.held(at, self.above(at)))
     }
 
     /// What `read` takes of the vnode at `at`, which must be of the kind `needed`:
     /// `read` answers `None` for a vnode of any other, and the read then fails, as it does where nothing stands,
     /// by the error of the same read of a stored value ([`InPlace`](super::InPlace)).
     fn read_at<T>(&self, at: &VPath, needed: NodeKind, read: impl FnOnce(View<'_>) -> Option<T>) -> AdbResult<T> {
+        self.check_reach(at)?;
+
         let above = self.above(at);
 
         self.held(at, above)
@@ -701,12 +833,20 @@ impl Tree {
     /// where [`above`](Self::above) led to `above`.
     #[cold]
     fn refused(&self, at: &VPath, above: Arrival, needed: NodeKind) -> AdbError {
+        let (steps, last) = self.last_on_the_way(at, above);
+
+        stopped(at, steps, last.kind(), needed.as_str())
+    }
+
+    /// The last vnode on the way to the one at `at`, that one included, where [`above`](Self::above) led to `above`:
+    /// how many steps lead to it, then the vnode.
+    fn last_on_the_way(&self, at: &VPath, above: Arrival) -> (usize, View<'_>) {
         let container = self.vnode(above.vnode);
 
-        // The last vnode on the way is what that container holds next, if anything: the one at `at`, or a leaf.
+        // It is what that container holds next, if anything: the vnode at `at`, or a leaf.
         match at.segment(above.steps).and_then(|segment| container.child(segment)) {
-            Some(child) => stopped(at, above.steps + 1, self.view(child).kind(), needed.as_str()),
-            None => stopped(at, above.steps, container.kind(), needed.as_str()),
+            Some(child) => (above.steps + 1, self.view(child)),
+            None => (above.steps, container.view()),
         }
     }
 }
@@ -751,14 +891,14 @@ impl Vnodes for &Tree {
 
 impl Reader for Tree {
     fn scalar_at(&self, at: &VPath) -> AdbResult<Option<Scalar>> {
-        Ok(match self.find(at) {
+        Ok(match self.find(at)? {
             Some(View::Leaf(scalar)) => Some(scalar.clone()),
             _ => None,
         })
     }
 
     fn kind_at(&self, at: &VPath) -> AdbResult<Option<NodeKind>> {
-        Ok(self.find(at).map(View::kind))
+        Ok(self.find(at)?.map(View::kind))
     }
 
     fn len_at(&self, at: &VPath) -> AdbResult<usize> {
@@ -776,7 +916,7 @@ impl Reader for Tree {
     }
 
     fn exists_at(&self, at: &VPath) -> AdbResult<bool> {
-        Ok(self.find(at).is_some())
+        Ok(self.find(at)?.is_some())
     }
 
     fn leaf_at(&self, at: &VPath) -> AdbResult<Scalar> {
@@ -797,7 +937,6 @@ mod tests {
     use crate::{
         access::edits::{assert_leads, each_edit, reads, reads_of, told, Edit, Edits},
         codec::{encode, flipped, ArchivedValue},
-        value::Value,
     };
 
     use std::{assert_matches, iter};
@@ -809,7 +948,7 @@ mod tests {
 
     /// The tree of `value`, to graft into another one.
     fn built(value: &Value) -> Tree {
-        read(&encode(value, Depth::default()).unwrap(), Depth::default()).unwrap()
+        Tree::of(value.clone(), Depth::default())
     }
 
     /// Makes `edit` on `tree`, and returns whether it removed a vnode.
@@ -837,11 +976,14 @@ mod tests {
             let blob = encode(&value, Depth::default()).unwrap();
 
             for edit in &edits {
-                let (mut tree, mut value) = (read(&blob, Depth::default()).unwrap(), value.clone());
-                assert_leads(&tree, &paths, &value, None);
+                // The tree of the bytes that store the value, and that of the value itself.
+                for mut tree in [read(&blob, Depth::default()).unwrap(), built(&value)] {
+                    let mut value = value.clone();
+                    assert_leads(&tree, &paths, &value, None);
 
-                assert_eq!(told(make(edit, &mut tree)), told(edit.on(&mut value)), "{edit:?}");
-                assert_leads(&tree, &paths, &value, Some(edit));
+                    assert_eq!(told(make(edit, &mut tree)), told(edit.on(&mut value)), "{edit:?}");
+                    assert_leads(&tree, &paths, &value, Some(edit));
+                }
             }
         }
     }

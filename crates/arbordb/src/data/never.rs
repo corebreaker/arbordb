@@ -62,7 +62,7 @@ impl AData for ! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{access::MemWriter, codec::Depth};
+    use crate::access::MemTree;
     use std::{assert_matches, convert::Infallible};
 
     #[test]
@@ -78,7 +78,7 @@ mod tests {
 
     #[test]
     fn no_vnode_loads_as_a_value_of_the_never_type() {
-        let value = MemWriter::new(Depth::default());
+        let value = MemTree::new();
         let name = VPath::root().child_name("name");
         value.put_scalar(&name, Scalar::Bool(true)).unwrap();
 
