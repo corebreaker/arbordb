@@ -40,7 +40,8 @@ rather than shredding every scalar into its own keyed node.
   Access paths are resolved by walking the directory tree, amortized by a per-table cache.
 - **Two path kinds.** An `APath` (names only) addresses a whole value in the filesystem;
   a `VPath` (names plus list indices) navigates *inside* a value down to a scalar leaf.
-- **Typed access.** Implement `AData` by hand, or `#[derive(AData)]` with Serde-style `#[arbor(...)]` attributes
+- **Typed access.** Implement `AData` [by hand](#adata-by-hand),
+  or `#[derive(AData)]` with Serde-style `#[arbor(...)]` attributes
   (rename, skip, default, custom (de)serialization, `from`/`into`/`try_from`, enum representations, generics, flatten,
   and structs stored as lists, which spare the names of their fields).
 - **Secondary indexes.** Named, composite, per-column ASC/DESC, optionally unique, over fields at any depth,
@@ -435,6 +436,69 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   and a bare `default` on an `Option`, which loads as `None` without it.
   It takes as well an alias that two fields share, for a field that the two replace,
   and a variant of an untagged enum after one that takes its values: the first that loads wins, as with Serde.
+
+### `AData` by hand
+
+The derive reads the definition of a type. For a type that another crate defines, such as `std::ops::Range`,
+write the `AData` of a wrapper: the accessors of a type stored alike, a `store` and a `load`.
+
+```rust
+use arbordb::{
+    access::{Reader, Writer},
+    data::{Map, MapMut},
+    path::VPath,
+    AData,
+    AdbResult,
+};
+use std::ops::Range;
+
+/// An interval, stored as an object that holds its two bounds.
+#[derive(Debug, PartialEq)]
+struct Interval(Range<i64>);
+
+impl AData for Interval {
+    type Mut<'t> = MapMut<'t, i64>;
+    type Ref<'t> = Map<'t, i64>;
+
+    fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+        writer.ensure_container(at, false)?; // an object: `true` is for a list
+        self.0.start.store(writer, &at.child_name("start"))?;
+        self.0.end.store(writer, &at.child_name("end"))
+    }
+
+    fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
+        let start = i64::load(reader, &at.child_name("start"))?;
+        let end = i64::load(reader, &at.child_name("end"))?;
+
+        Ok(Self(start..end))
+    }
+}
+```
+
+Its tests need no database: a `MemTree` holds a value in memory, for `store` to write, and for `load` to read.
+
+```rust
+use arbordb::{access::MemTree, data::Scalar, Value};
+
+#[test]
+fn an_interval_is_stored_as_its_two_bounds() -> AdbResult<()> {
+    let tree = MemTree::new();
+    Interval(2..5).store(&tree, &VPath::root())?;
+
+    let stored = tree.into_value();
+    assert_eq!(stored.get_value("start"), Some(Value::Leaf(Scalar::I64(2))));
+    assert_eq!(stored.get_value("end"), Some(Value::Leaf(Scalar::I64(5))));
+
+    let tree = MemTree::from(stored);
+    assert_eq!(Interval::load(&tree, &VPath::root())?, Interval(2..5));
+
+    Ok(())
+}
+```
+
+- **`MemTree::new()`** builds a value, as `WriteTxn::store` does: a second write at one vnode is refused.
+- **`MemTree::from(value)`** edits a value, as an accessor from `fetch_mut` does:
+  a test so sees what a `store` leaves of a value already there.
 
 ---
 

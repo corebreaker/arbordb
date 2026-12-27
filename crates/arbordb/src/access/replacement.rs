@@ -22,7 +22,7 @@
 //! Any other writer, one of the caller's own or one that wraps a cursor, leaves the offer:
 //! it makes the write it is asked for, and the value is then stored at the path through it, one write at a time.
 
-use super::{MemWriter, Reader, Tree, Writer};
+use super::{MemTree, Reader, Tree, Writer};
 use crate::{
     codec::Depth,
     data::{AData, Scalar},
@@ -96,7 +96,7 @@ fn offer<D: AData>(
 ) -> AdbResult<()> {
     // Built where it is to stand, so that no vnode of it goes deeper than the value it is a part of may.
     let depth = Depth::root(writer.max_depth()).below(at.len());
-    let built = MemWriter::new(depth);
+    let built = MemTree::rooted_at(depth);
     data.store(&built, &VPath::root())?;
 
     let offered = offer_to(Arc::as_ptr(writer).cast(), built.into_tree());
@@ -158,7 +158,7 @@ mod tests {
 
     /// A vnode to offer: a leaf that holds `n`.
     fn vnode(n: i64) -> Tree {
-        let built = MemWriter::new(Depth::default());
+        let built = MemTree::new();
         built.put_scalar(&VPath::root(), Scalar::I64(n)).unwrap();
 
         built.into_tree()
@@ -168,7 +168,7 @@ mod tests {
     /// and counts the writes it is asked for.
     struct Counting {
         /// Where the writes land.
-        inner:  MemWriter,
+        inner:  MemTree,
         /// How many writes it was asked for.
         writes: Cell<usize>,
     }
@@ -176,7 +176,7 @@ mod tests {
     impl Counting {
         fn new() -> Self {
             Self {
-                inner:  MemWriter::new(Depth::default()),
+                inner:  MemTree::new(),
                 writes: Cell::new(0),
             }
         }
@@ -272,7 +272,7 @@ mod tests {
     #[allow(clippy::arc_with_non_send_sync)]
     #[test]
     fn a_builder_refuses_an_option_set_at_an_element_of_a_list_it_placed_rather_than_shift_the_list() {
-        let writer = Arc::new(MemWriter::new(Depth::default()));
+        let writer = Arc::new(MemTree::new());
         let shared: Arc<dyn Writer + '_> = Arc::clone(&writer) as Arc<dyn Writer + '_>;
         vec![1_i64, 2, 3].store(&shared, &VPath::root()).unwrap();
 
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn only_the_writer_an_offer_names_takes_its_vnode() {
-        let (named, other) = (MemWriter::new(Depth::default()), MemWriter::new(Depth::default()));
+        let (named, other) = (MemTree::new(), MemTree::new());
 
         let offered = offer_to(ptr::from_ref(&named).cast(), vnode(1));
         assert!(take(&other).is_none());
@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn an_offer_made_while_another_is_pending_leaves_the_first_as_it_found_it() {
-        let (outer, inner) = (MemWriter::new(Depth::default()), MemWriter::new(Depth::default()));
+        let (outer, inner) = (MemTree::new(), MemTree::new());
 
         let first = offer_to(ptr::from_ref(&outer).cast(), vnode(1));
         {

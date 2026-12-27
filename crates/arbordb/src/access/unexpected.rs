@@ -57,7 +57,7 @@ pub(super) fn stopped(at: &VPath, steps: usize, found: NodeKind, expected: &'sta
 mod tests {
     use super::*;
     use crate::{
-        access::{ArchivedReader, MemWriter, Writer},
+        access::{ArchivedReader, MemTree, Writer},
         codec::{self, Depth},
         data::Scalar,
         error::AdbResult,
@@ -98,8 +98,8 @@ mod tests {
     }
 
     /// `{ n: 5, xs: [1, { k: true }] }`, built through a writer.
-    fn sample() -> MemWriter {
-        let writer = MemWriter::new(Depth::default());
+    fn sample() -> MemTree {
+        let writer = MemTree::new();
         let xs = VPath::root().child_name("xs");
         writer
             .put_scalar(&VPath::root().child_name("n"), Scalar::I64(5))

@@ -106,7 +106,7 @@ fn of_another_length<R: Reader>(reader: &R, at: &VPath, first: usize) -> AdbErro
 mod tests {
     use super::*;
     use crate::{
-        access::{ArchivedReader, MemWriter},
+        access::{ArchivedReader, MemTree},
         codec::{self, Depth},
         data::Scalar,
     };
@@ -114,8 +114,8 @@ mod tests {
     use std::{fmt::Debug, sync::Arc};
 
     /// The value `{ n: 5, none: null, empty: [], xs: [1, [2]] }`.
-    fn sample() -> MemWriter {
-        let writer = MemWriter::new(Depth::default());
+    fn sample() -> MemTree {
+        let writer = MemTree::new();
         let at = |name| VPath::root().child_name(name);
 
         writer.put_scalar(&at("n"), Scalar::I64(5)).unwrap();

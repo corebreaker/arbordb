@@ -8,7 +8,7 @@ use super::{
 };
 
 use crate::{
-    access::{MemWriter, Reader, Writer},
+    access::{MemTree, Reader, Writer},
     error::AdbResult,
     path::VPath,
 };
@@ -21,6 +21,9 @@ use crate::{
 /// So do the types that hold others: a `Vec<T>`, an array `[T; N]` and a tuple of one to twelve elements, as lists,
 /// a `BTreeMap<String, T>`, as an object, and an `Option<T>`, as the value that it holds, or as a `Null` leaf.
 /// So does the never type, `!`, which has no value: it stands for what cannot be, as an argument of a generic type.
+///
+/// An impl written by hand needs the accessors of the type, a [`store`](Self::store) and a [`load`](Self::load).
+/// [`MemTree`] tests them with no database: its docs show such an impl.
 pub trait AData: Sized {
     /// Write accessor produced by `WriteTxn::fetch_mut` (an `ArborXxxMut` or
     /// [`LeafMut`](super::LeafMut)).
@@ -176,7 +179,7 @@ pub trait AData: Sized {
     /// default). An override MUST produce the byte-for-byte blob the default would.
     #[doc(hidden)]
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
-        let writer = MemWriter::new(enc.depth());
+        let writer = MemTree::rooted_at(enc.depth());
         self.store(&writer, &VPath::root())?;
 
         writer.encode(enc)

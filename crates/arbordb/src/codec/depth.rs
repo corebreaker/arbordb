@@ -86,7 +86,7 @@ impl Depth {
 
     /// Whether a vnode may stand there.
     #[inline]
-    pub(super) fn is_allowed(self) -> bool {
+    pub(crate) fn is_allowed(self) -> bool {
         self.steps <= self.max
     }
 

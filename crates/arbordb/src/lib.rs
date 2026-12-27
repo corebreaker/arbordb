@@ -24,6 +24,7 @@
 //! - A [compaction](ArborDb::compact) of the database file, which gives its free space back to the system.
 //! - The dynamic [`Value`] document type, and the typed [`AData`] trait with `#[derive(AData)]` (behind the `derive`
 //!   feature) and its Serde-style `#[arbor(...)]` attributes.
+//! - A [value in memory](access::MemTree), on which an [`AData`] written by hand is tested with no database.
 //! - Named, composite, optionally-unique [secondary indexes](index) with an order-preserving key encoding, declared
 //!   with `#[arbor(index(...))]` or built with [`Table::create_index`], queried with
 //!   [`ReadTxn::find`](txn::ReadTxn::find), or with [`ReadTxn::query`](txn::ReadTxn::query), which takes a range and a

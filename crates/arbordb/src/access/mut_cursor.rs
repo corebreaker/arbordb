@@ -347,6 +347,7 @@ mod tests {
             },
             replace,
             store,
+            MemTree,
         },
         codec::{encode, Depth},
         data::{AData, AIdentifiable, AMut, Map, MapMut},
@@ -751,10 +752,10 @@ mod tests {
         Ok(false)
     }
 
-    /// Edits drawn at random, made through a cursor, and on a value in memory.
+    /// Edits drawn at random, made through a writer that edits a value, and on that value.
     struct Drawn<'t> {
-        /// The cursor.
-        cursor: Arc<dyn Writer + 't>,
+        /// The writer: a cursor, or a tree made from the value.
+        writer: Arc<dyn Writer + 't>,
         /// The edits left to draw, and the value in memory.
         state:  RefCell<(Edits, Value)>,
     }
@@ -766,12 +767,12 @@ mod tests {
 
             for _ in 0..count {
                 let edit = edits.draw(value);
-                assert_eq!(told(make(&edit, &self.cursor)), told(edit.on(value)), "{edit:?}");
+                assert_eq!(told(make(&edit, &self.writer)), told(edit.on(value)), "{edit:?}");
 
                 for _ in 0..4 {
                     let at = edits.path();
                     assert_eq!(
-                        reads(&self.cursor, &at),
+                        reads(&self.writer, &at),
                         reads_of(value, &at),
                         "at '{at}', after {edit:?}"
                     );
@@ -831,7 +832,7 @@ mod tests {
 
             let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
             let drawn = Drawn {
-                cursor: Arc::clone(&raw.cursor),
+                writer: Arc::clone(&raw.cursor),
                 state:  RefCell::new((Edits::new(steps), Value::new_empty_node())),
             };
 
@@ -840,6 +841,39 @@ mod tests {
                 drawn.run(100);
                 with_a_draft(&raw.cursor, |_| drawn.run(300));
                 assert_eq!(w.load_value("v").unwrap().as_ref(), Some(&drawn.state.borrow().1));
+            }
+        }
+    }
+
+    #[test]
+    fn a_tree_made_from_a_value_answers_and_writes_as_a_cursor_does_over_a_file_that_holds_it() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let w = table.write().unwrap();
+        w.store_value("v", &sample()).unwrap();
+
+        let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
+        let tree = MemTree::from(sample());
+
+        assert_eq!(run(&tree), run(&*raw.cursor));
+        assert_eq!(Some(tree.to_value()), w.load_value("v").unwrap());
+        assert_ne!(tree.into_value(), sample());
+    }
+
+    // A tree serves one thread at a time, here behind the `Arc<dyn Writer>` that an accessor holds.
+    #[allow(clippy::arc_with_non_send_sync)]
+    #[test]
+    fn a_tree_made_from_a_value_answers_each_edit_and_each_read_as_that_value_does() {
+        for steps in [0, 15, 30] {
+            let tree = Arc::new(MemTree::from(Value::new_empty_node()));
+            let drawn = Drawn {
+                writer: Arc::clone(&tree) as Arc<dyn Writer>,
+                state:  RefCell::new((Edits::new(steps), Value::new_empty_node())),
+            };
+
+            for _ in 0..16 {
+                drawn.run(100);
+                assert_eq!(tree.to_value(), drawn.state.borrow().1);
             }
         }
     }

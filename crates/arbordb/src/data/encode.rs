@@ -24,13 +24,13 @@ pub(crate) fn encode_data<T: AData>(value: &T, depth: Depth) -> AdbResult<Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{access::MemWriter, codec::encode, data::Bytes, path::VPath};
+    use crate::{access::MemTree, codec::encode, data::Bytes, path::VPath};
     use std::collections::BTreeMap;
 
     /// The reference blob: the pre-direct-encoder path — decompose into a `Value`
     /// through `store`, then encode that tree.
     fn reference<T: AData>(value: &T) -> Vec<u8> {
-        let writer = MemWriter::new(Depth::default());
+        let writer = MemTree::new();
         value.store(&writer, &VPath::root()).unwrap();
 
         encode(&writer.into_value(), Depth::default()).unwrap()
