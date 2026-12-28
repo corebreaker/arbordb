@@ -7,6 +7,9 @@
 //! - A [`VPath`] navigates **inside** a value, to a vnode or a scalar leaf. Object fields are named (`a/b`); list
 //!   elements are indexed (`a/t[5]`), the index binding to the preceding name without a separator.
 //!
+//! The text of an `APath` may start with a `/`, which changes nothing: `/users/alice` is `users/alice`.
+//! That of a `VPath` may not, which tells the two apart.
+//!
 //! Both normalize `.` (current, dropped) and `..` (parent, removes the preceding
 //! segment) at parse time and never store them; a `..` above the root is an error.
 //! A `VPath` holds either as a name in one case alone: the path of the entry of a map at such a key (see [`VPath`]).
@@ -43,5 +46,6 @@ pub use self::{
 
 pub(crate) use self::{
     follow::{Arrival, Vnodes},
+    functions::strip_root_slash,
     tree_id::{TreeId, TreeIds, TreeState},
 };

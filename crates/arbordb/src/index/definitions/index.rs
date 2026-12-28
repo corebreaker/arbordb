@@ -8,6 +8,7 @@ use crate::{
     data::Scalar,
     error::{AdbError, AdbResult},
     index::ordered,
+    path::strip_root_slash,
 };
 
 /// The registry byte recording whether an index is unique and, if so, how it
@@ -32,6 +33,7 @@ mod uniqueness {
 /// `pattern` is a path pattern selecting which nodes are indexed *entities*:
 /// a slash-separated access path where `*` matches any single child and every other segment matches literally
 /// (e.g. `users/*` indexes every direct child of `users`).
+/// It may start with a `/`, as the text of an [`APath`](crate::path::APath) may: `/users/*` is the same pattern.
 /// A table refuses to create an index whose pattern can select no value ([`InvalidPath`](AdbError::InvalidPath)):
 /// the empty string, which selects the root of the table alone, a directory, where no value is ever stored,
 /// or a pattern with a segment `.` or `..`,
@@ -79,10 +81,14 @@ impl IndexDef {
     /// Assembles a definition from its `name`, entity `pattern`, sort `columns`,
     /// and uniqueness flag. A unique index treats `Null`s as distinct unless
     /// [`with_nulls`](Self::with_nulls) says otherwise.
+    ///
+    /// A `/` that `pattern` starts with is left out, since `/users/*` is `users/*`:
+    /// [`pattern`](Self::pattern) gives it so, and two definitions that this `/` alone tells apart are equal,
+    /// so that a table which holds an index over the one takes the other for the same index.
     pub fn new(name: String, pattern: String, columns: Vec<IndexColumn>, unique: bool) -> Self {
         Self {
             name,
-            pattern,
+            pattern: String::from(strip_root_slash(&pattern)),
             columns,
             unique,
             nulls: Nulls::Distinct,
@@ -259,6 +265,27 @@ mod tests {
 
         // `decode_name` reads only the name, without materializing the columns.
         assert_eq!(IndexDef::decode_name(&mut Reader::new(&buf)).unwrap(), "by_city_age");
+    }
+
+    #[test]
+    fn the_slash_that_a_pattern_may_start_with_is_left_out_of_the_definition_and_of_its_record() {
+        let over = |pattern: &str| {
+            let email = IndexColumn::asc(VPath::root().child_name("email"));
+
+            IndexDef::new(String::from("by_email"), String::from(pattern), vec![email], false)
+        };
+
+        for (pattern, held) in [("/users/*", "users/*"), ("/*", "*"), ("/", "")] {
+            assert_eq!(over(pattern).pattern(), held);
+            assert_eq!(over(pattern), over(held));
+        }
+
+        let mut buf = Vec::new();
+        over("/users/*").encode(&mut buf);
+        assert_eq!(IndexDef::decode(&mut Reader::new(&buf)).unwrap().pattern(), "users/*");
+
+        // One that starts with two is no pattern: it is kept whole, so that its refusal tells it as it was given.
+        assert_eq!(over("//users/*").pattern(), "//users/*");
     }
 
     #[test]

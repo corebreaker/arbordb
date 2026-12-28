@@ -119,6 +119,39 @@ fn accepts_prebuilt_arbor_and_value_paths() {
 }
 
 #[test]
+fn an_access_path_may_start_with_a_slash_which_changes_nothing() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    let w = table.write().unwrap();
+    w.store_value("/users/alice", &user("Alice", 30)).unwrap();
+    w.cp("/users/alice", "users/bob").unwrap();
+    w.mv("users/bob", "/users/carol").unwrap();
+    w.mkdir("/teams").unwrap();
+    assert!(w.rm("/teams").unwrap());
+
+    // Alone, it is the root, where no value is ever stored.
+    assert_matches!(w.store_value("/", &user("Root", 0)), Err(AdbError::CannotAccess(_)));
+    w.commit().unwrap();
+
+    let r = table.read().unwrap();
+    assert_eq!(r.ls("/").unwrap(), [Entry::new(String::from("users"), EntryKind::Dir)]);
+
+    for name in ["alice", "carol"] {
+        for path in [format!("users/{name}"), format!("/users/{name}")] {
+            assert_eq!(r.load_value(&path).unwrap(), Some(user("Alice", 30)), "{path}");
+            assert_eq!(r.get_as::<u32>(&path, "age").unwrap(), Some(30), "{path}");
+        }
+    }
+
+    // The path of a scalar in a value starts with none: that of a file, given in its place, is refused for it.
+    assert_matches!(
+        r.get("/users/alice", "/users/alice"),
+        Err(AdbError::InvalidPath(told)) if told == "'/users/alice' starts with a '/', which only an access path may do"
+    );
+}
+
+#[test]
 fn a_text_that_is_no_path_is_refused_where_one_that_leads_nowhere_answers_nothing() {
     let db = ArborDb::create_in_memory().unwrap();
     let table = db.open_table("t").unwrap();

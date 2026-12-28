@@ -1,6 +1,6 @@
 //! [`APath`]: a slash-separated, name-only address of a whole stored value.
 
-use super::functions::validate_name;
+use super::functions::{strip_root_slash, validate_name};
 use crate::error::{AdbError, AdbResult};
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -25,6 +25,26 @@ type Names = SmallVec<SmolStr, INLINE_NAMES>;
 /// order-preservingly straight into the storage key, so a common prefix groups
 /// related values (listing a "directory" is a prefix scan). Parsing normalizes
 /// `.`/`..` the same way `VPath` does.
+///
+/// Its text may start with a `/`, as in a file system, which changes nothing: `/users/alice` is `users/alice`,
+/// and `/` is the root, as the empty text is. The path keeps no trace of it, and prints without it.
+/// The text of a `VPath` may not, so that this `/` tells one from the other where nothing else does, as in a constant:
+///
+/// ```
+/// use arbordb::path::{APath, VPath};
+///
+/// /// The path of a value in its table.
+/// const ALICE: &str = "/users/alice";
+/// /// The path of a field in that value.
+/// const CITY: &str = "home/city";
+///
+/// # fn main() -> arbordb::AdbResult<()> {
+/// assert_eq!(APath::parse(ALICE)?, APath::parse("users/alice")?);
+/// assert_eq!(VPath::parse(CITY)?, VPath::root() / "home" / "city");
+/// assert!(VPath::parse(ALICE).is_err());
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct APath {
     /// The path's names, from root to leaf (empty for the root path).
@@ -39,7 +59,7 @@ impl APath {
         }
     }
 
-    /// Parses a path string such as `users/alice`.
+    /// Parses a path string such as `users/alice`, or `/users/alice`, which is the same path.
     pub fn parse(s: &str) -> AdbResult<Self> {
         s.parse()
     }
@@ -132,12 +152,13 @@ impl FromStr for APath {
     type Err = AdbError;
 
     fn from_str(s: &str) -> AdbResult<Self> {
-        if s.is_empty() {
+        let text = strip_root_slash(s);
+        if text.is_empty() {
             return Ok(APath::root());
         }
 
         let mut names = Names::new();
-        for token in s.split('/') {
+        for token in text.split('/') {
             match token {
                 "" => return Err(AdbError::InvalidPath(format!("empty segment in '{s}'"))),
                 "." => {} // current path — a no-op
@@ -186,6 +207,8 @@ impl Debug for APath {
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
     #[test]
     fn parses_and_displays() {
         let p = APath::parse("users/alice").unwrap();
@@ -207,10 +230,45 @@ mod tests {
     }
 
     #[test]
-    fn rejects_list_index_and_empty_segments() {
-        assert!(APath::parse("users/alice[0]").is_err());
-        assert!(APath::parse("a//b").is_err());
-        assert!(APath::parse("/a").is_err());
+    fn a_text_may_start_with_a_slash_which_the_path_does_not_keep() {
+        for (text, same) in [
+            ("/users/alice", "users/alice"),
+            ("/users", "users"),
+            ("/", ""),
+            ("/.", ""),
+            ("/./a", "a"),
+            ("/a/..", ""),
+            ("/a/../b", "b"),
+        ] {
+            let path = APath::parse(text).unwrap();
+
+            assert_eq!(path, APath::parse(same).unwrap(), "{text}");
+            assert_eq!(path.to_string(), same, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_text_that_is_no_path_is_refused_for_what_is_wrong_in_it() {
+        // What follows the `/` that a text may start with is refused as it is without it, and told with it.
+        for (text, refusal) in [
+            ("a//b", "empty segment in 'a//b'"),
+            ("a/", "empty segment in 'a/'"),
+            ("/a/", "empty segment in '/a/'"),
+            ("/a//b", "empty segment in '/a//b'"),
+            ("//", "empty segment in '//'"),
+            ("//a", "empty segment in '//a'"),
+            ("///a", "empty segment in '///a'"),
+            ("..", "'..' rises above the root"),
+            ("/..", "'/..' rises above the root"),
+            ("/a/../../b", "'/a/../../b' rises above the root"),
+            (
+                "users/alice[0]",
+                "reserved character in segment 'alice[0]' of 'users/alice[0]'",
+            ),
+            ("/a[0]", "reserved character in segment 'a[0]' of '/a[0]'"),
+        ] {
+            assert_matches!(APath::parse(text), Err(AdbError::InvalidPath(told)) if told == refusal, "{text}");
+        }
     }
 
     #[test]

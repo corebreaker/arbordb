@@ -18,7 +18,7 @@ use crate::acl::{AclClass, Rights};
 #[cfg(feature = "entry-timestamps")]
 use crate::inode::NodeTimestamps;
 
-/// A [`ReadTxn`] whose access paths are relative to a fixed root.
+/// A [`ReadTxn`] whose access paths are relative to a fixed root, those that start with a `/` included.
 pub struct RootedRead<'a> {
     /// The transaction every path is forwarded to.
     txn:  &'a ReadTxn,
