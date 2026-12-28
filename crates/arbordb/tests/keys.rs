@@ -421,6 +421,7 @@ fn code_that_takes_a_path_or_a_key_takes_a_location() {
 mod protected {
     use super::*;
     use crate::raw_entries::{children, directory, entries, file, parent, payload_at, RECORDS_PARENTS, ROOT};
+
     use redb::{Database, TableDefinition};
     use std::path::Path;
 
