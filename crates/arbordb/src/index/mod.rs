@@ -128,13 +128,15 @@
 //! # Queries that load no value
 //!
 //! A query loads each value that it finds, whole ([`IndexQuery::run`](crate::txn::IndexQuery::run)).
-//! Where that is more than what an application needs, three other ways to run it find the same values,
+//! Where that is more than what an application needs, four other ways to run it find the same values,
 //! in the same order, and load none of them:
 //!
+//! - [`run_keys`](crate::txn::IndexQuery::run_keys) returns the key of each, by which any read finds the value again,
+//!   in this transaction or in a later one, wherever it is moved meanwhile;
 //! - [`run_paths`](crate::txn::IndexQuery::run_paths) returns the path of each, which any call of the transaction then
 //!   takes: to read one field there, to move the value, or to remove it;
-//! - [`run_entries`](crate::txn::IndexQuery::run_entries) returns the path of each, with the scalar that each column of
-//!   the index reads there;
+//! - [`run_entries`](crate::txn::IndexQuery::run_entries) returns the key and the path of each, with the scalar that
+//!   each column of the index reads there ([`FoundEntry`](crate::txn::FoundEntry));
 //! - [`count`](crate::txn::IndexQuery::count) returns how many they are.
 //!
 //! ```
@@ -173,17 +175,20 @@
 //!
 //! // The authors, each of them once: the entries come in the order of the index.
 //! let entries = r.query("by_author").run_entries()?;
-//! let mut authors: Vec<Scalar> = entries
-//!     .into_iter()
-//!     .flat_map(|(_, columns)| columns)
-//!     .collect();
+//! let mut authors: Vec<&Scalar> = entries.iter().flat_map(|entry| entry.columns()).collect();
 //! authors.dedup();
-//! assert_eq!(authors, [hugo, verne]);
+//! assert_eq!(authors, [&hugo, &verne]);
+//!
+//! // A key still leads to its value once that one is moved, even where the index covers it no more.
+//! let keys = r.query("by_author").prefixed(&[hugo.clone()]).run_keys()?;
+//! let w = table.write()?;
+//! w.mv("books/hernani", "plays/hernani")?;
+//! assert_eq!(w.get(keys[0], "author")?, Some(hugo));
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! They answer from the index, whose entry for a value holds its columns, and the names that lead to it:
+//! They answer from the index, whose entry for a value holds its key, its columns, and the names that lead to it:
 //! what they cost depends on how many values they find, never on how large these are.
 //! So they trust it: where the index is out of step with the data (see [below](#check-and-repair)),
 //! they may find a value that is gone, which `run` leaves out.
@@ -193,7 +198,8 @@
 //! looks for its values down the directories that the pattern of the index matches,
 //! which takes longer as these hold more of them.
 //! On a protected database, so does every query of a principal other than the master user, `run` included,
-//! since it checks whether the principal may reach each value.
+//! since it checks whether the principal may reach each value,
+//! and one that returns keys, whoever runs it, since it checks that a path leads to each (see [below](#permissions)).
 //! [`Table::repair_index`](crate::Table::repair_index) writes the names into such an index,
 //! and so does creating it again, once it is deleted.
 //!
@@ -216,11 +222,12 @@
 //! A query finds the values that its principal may load at their paths alone, whichever way it runs:
 //! it skips one that the principal may not read, or that stands below a directory that it may not go down.
 //! Each value and each directory of a protected database carries a seal, but no entry of an index does.
-//! So a query that returns paths checks there that each leads to its value,
+//! So a query that returns keys or paths checks there that the path of each value leads to it,
 //! through directories whose integrity it checks, and one that returns the columns reads them in the values,
 //! whose integrity it checks as well: it takes longer as they are larger.
 //! Whoever alters an entry without the key of the database may hide a value from the queries,
-//! have them find it twice, or order it elsewhere, but not have them return a path or a scalar that is not there.
+//! have them find it twice, or order it elsewhere,
+//! but not have them return a key, a path or a scalar that is not there.
 //!
 //! Yet a unique index judges every entity its pattern matches, whoever may read it:
 //! a write that it refuses ([`UniqueViolation`](crate::AdbError::UniqueViolation))

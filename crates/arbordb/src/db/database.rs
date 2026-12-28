@@ -74,6 +74,10 @@ impl ArborDb {
 
     /// Opens an existing database file at `path`. Opening an existing database commits nothing to it.
     ///
+    /// A database that ArborDb 1.0 created keeps its format, whatever is written there. A new one is of a later format,
+    /// which ArborDb 1.0 refuses to open, as this release refuses that of a release to come
+    /// ([`SchemaMismatch`](AdbError::SchemaMismatch)).
+    ///
     /// Where the system refuses to let this process write the file (a file it may not write,
     /// or one on a read-only mount or medium), it opens the database read-only: the handle reads,
     /// and so does every handle that shares its database, a clone or one authenticated from it,
@@ -135,7 +139,7 @@ impl ArborDb {
     /// by `settings`. A protected database opens as the guest
     /// principal; an unprotected one is unrestricted.
     pub(super) fn wrap(db: EngineDb, settings: Settings) -> AdbResult<Self> {
-        engine::bootstrap_metadata(&db)?;
+        let format = engine::bootstrap_metadata(&db)?;
 
         // Prime the write-path flags from `$metadata`: whether any index exists, so an
         // index-free database never touches the registry on a mutation, and whether the
@@ -172,6 +176,7 @@ impl ArborDb {
         Ok(Self {
             inner: Arc::new(DbInner::new(
                 db,
+                format,
                 AtomicU64::new(0),
                 Mutex::new(HashMap::new()),
                 settings,

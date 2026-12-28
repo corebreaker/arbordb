@@ -21,7 +21,7 @@ fn main() -> AdbResult<()> {
         let w = table.write()?;
         w.store_value("users/alice", &user("Alice", 30))?;
         w.store_value("users/bob", &user("Bob", 40))?;
-        w.mv("users/bob", "users/robert")?; // relink: identity preserved, O(1)
+        w.mv("users/bob", "users/robert")?; // relink: identity preserved
         w.cp("users/alice", "archive/alice")?; // deep copy under fresh keys
         w.commit()?;
     }

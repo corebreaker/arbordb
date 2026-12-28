@@ -14,6 +14,7 @@
 //! what a store and a read of a sound value answer around it is told in `max_depth.rs`.
 
 mod older_indexes;
+mod raw_entries;
 
 use arbordb::{
     data::{Array, Map, MapMut, Scalar, Seq, SeqMut},
@@ -21,6 +22,7 @@ use arbordb::{
     index::{IndexColumn, IndexDef, Nulls},
     path::{APath, VPath},
     txn::{IndexQuery, WriteTxn},
+    AKey,
     AdbError,
     AdbResult,
     ArborDb,
@@ -28,13 +30,13 @@ use arbordb::{
     Value,
 };
 
+use raw_entries::{directory, file, is_file, payload_at, RECORDS_PARENTS, ROOT};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use tempfile::TempDir;
 
 use std::{assert_matches, collections::BTreeMap, fmt::Debug, path::PathBuf, thread};
 
 /// The table `t`: the entry of each a-node, by its key.
-/// An entry is a byte that tells a directory (0) from a file (1), then what the one holds, or the value of the other.
 const DATA: TableDefinition<u128, &'static [u8]> = TableDefinition::new("t");
 
 /// The records of the whole database.
@@ -42,9 +44,6 @@ const METADATA: TableDefinition<&'static str, &'static [u8]> = TableDefinition::
 
 /// The rows of every index.
 const INDEX: TableDefinition<&'static [u8], &'static [u8]> = TableDefinition::new("$index");
-
-/// The key of the root directory.
-const ROOT: u128 = 0;
 
 /// How deep a value may be nested in the database of an application that sets no limit, then in one that allows any.
 const LIMITS: [u32; 2] = [128, u32::MAX];
@@ -115,34 +114,9 @@ impl Blob {
     }
 }
 
-/// The entry of the file that holds the value of `blob`.
-fn file(blob: &[u8]) -> Vec<u8> {
-    [&[1], blob].concat()
-}
-
-/// The entry of a directory of `children`, each a name and a key, by name.
-fn directory(children: &[(&str, u128)]) -> Vec<u8> {
-    let mut entry = vec![0];
-    entry.extend((children.len() as u32).to_be_bytes());
-
-    let mut name_at = 4 + 24 * children.len() as u32;
-    for (name, akey) in children {
-        entry.extend(name_at.to_be_bytes());
-        entry.extend((name.len() as u32).to_be_bytes());
-        entry.extend(akey.to_be_bytes());
-        name_at += name.len() as u32;
-    }
-
-    for (name, _) in children {
-        entry.extend(name.as_bytes());
-    }
-
-    entry
-}
-
 /// The key of the first child of a directory, from its entry.
 fn first_child(entry: &[u8]) -> u128 {
-    u128::from_be_bytes(entry[13..29].try_into().unwrap())
+    raw_entries::children(entry)[0].1
 }
 
 /// A database in a file of its own, which a test alters while no one has it open.
@@ -182,7 +156,7 @@ impl Stored {
     fn of(blob: &[u8]) -> Self {
         let stored = Self::holding(&["v"]);
         let v = first_child(&stored.entries()[&ROOT]);
-        stored.put([(v, file(blob))]);
+        stored.put([(v, file(ROOT, blob))]);
 
         stored
     }
@@ -429,18 +403,24 @@ fn a_query_that_an_index_leads_to_a_corrupted_value_is_corrupt() {
     let mut blob = Blob::new();
     let list = blob.next();
     blob.list(&[list]);
-    stored.put([(v, file(&blob.rooted_at(list)))]);
+    stored.put([(v, file(ROOT, &blob.rooted_at(list)))]);
 
     let table = stored.table();
     let query = || table.read().unwrap().query("by_x").run::<Vec<String>>();
     assert_corrupt("query", query());
 
     // The queries that load no value answer from the index, and find where it is.
-    let v = APath::parse("v").unwrap();
     let r = table.read().unwrap();
-    assert_eq!(r.query("by_x").run_paths().unwrap(), std::slice::from_ref(&v));
-    assert_eq!(r.query("by_x").run_entries().unwrap(), [(v, vec![Scalar::Null])]);
+    let key = AKey::from(v);
+    let path = APath::parse("v").unwrap();
+    assert_eq!(r.query("by_x").run_keys().unwrap(), [key]);
+    assert_eq!(r.query("by_x").run_paths().unwrap(), std::slice::from_ref(&path));
     assert_eq!(r.query("by_x").count().unwrap(), 1);
+
+    let [entry] = &r.query("by_x").run_entries().unwrap()[..] else {
+        panic!("one entry");
+    };
+    assert_eq!(entry.clone().into_parts(), (key, path, vec![Scalar::Null]));
 
     // A list has no field `x`: it goes, and its entry in the index with it.
     within(&table, |w| w.rm("v").map(drop)).unwrap();
@@ -477,6 +457,7 @@ fn assert_names_needed<'t>(what: &str, query: impl Fn() -> IndexQuery<'t>) {
     assert_corrupt(what, query().run_entries());
 
     assert_eq!(query().run::<Ann>().unwrap().len(), 1, "{what}");
+    assert_eq!(query().run_keys().unwrap().len(), 1, "{what}");
     assert_eq!(query().count().unwrap(), 1, "{what}");
 }
 
@@ -534,6 +515,7 @@ fn a_query_that_needs_the_columns_of_a_corrupted_row_is_corrupt() {
 
         // It leads to its entity all the same.
         assert_eq!(r.query("by_x").run::<Ann>().unwrap().len(), 1);
+        assert_eq!(r.query("by_x").run_keys().unwrap().len(), 1);
         assert_eq!(r.query("by_x").run_paths().unwrap().len(), 1);
         assert_eq!(r.query("by_x").count().unwrap(), 1);
     }
@@ -550,6 +532,7 @@ fn a_query_of_a_row_that_leads_to_no_entity_fails() {
         let query = || r.query("by_x");
         for (way, answer) in [
             ("run", query().run::<Ann>().map(drop)),
+            ("run_keys", query().run_keys().map(drop)),
             ("run_paths", query().run_paths().map(drop)),
             ("run_entries", query().run_entries().map(drop)),
             ("count", query().count().map(|_| ())),
@@ -596,13 +579,11 @@ fn a_query_reads_nothing_past_its_range_nor_past_its_limit() {
         }
 
         // The value of `cid`: its root now leads out of it.
-        let holds_cid = |entry: &[u8]| entry[0] == 1 && entry.windows(8).any(|bytes| bytes == 3_i64.to_be_bytes());
-        let (cid, _) = stored
-            .entries()
-            .into_iter()
-            .find(|(_, entry)| holds_cid(entry))
-            .unwrap();
-        stored.put([(cid, file(&[1, 0xFF, 0xFF, 0xFF, 0xFF]))]);
+        let entries = stored.entries();
+        let a = first_child(&entries[&ROOT]);
+        let holds_cid = |entry: &[u8]| is_file(entry) && entry.windows(8).any(|bytes| bytes == 3_i64.to_be_bytes());
+        let (cid, _) = entries.into_iter().find(|(_, entry)| holds_cid(entry)).unwrap();
+        stored.put([(cid, file(a, &[1, 0xFF, 0xFF, 0xFF, 0xFF]))]);
         assert_last_is_corrupt(&stored.table(), |query| query.run::<Ann>().map(|found| found.len()));
 
         // The name that its row holds: it has no end.
@@ -627,7 +608,7 @@ fn a_value_whose_indexed_column_is_corrupted_stays_until_its_index_is_deleted() 
     let mut blob = Blob::new();
     let name = blob.bytes(b"x");
     let object = blob.object(&[(name, 1, u32::MAX)]);
-    stored.put([(v, file(&blob.rooted_at(object)))]);
+    stored.put([(v, file(ROOT, &blob.rooted_at(object)))]);
 
     let table = stored.table();
     assert_corrupt("store", within(&table, |w| w.store_value("v", &nested(1))));
@@ -692,7 +673,8 @@ fn a_count_that_the_bytes_have_no_room_for_is_corrupt() {
         let stored = Stored::holding(&["d/v"]);
         let d = first_child(&stored.entries()[&ROOT]);
         let mut entry = stored.entries()[&d].clone();
-        entry[1..5].copy_from_slice(&count.to_be_bytes());
+        let at = payload_at(&entry);
+        entry[at..at + 4].copy_from_slice(&count.to_be_bytes());
         stored.put([(d, entry)]);
 
         let table = stored.table();
@@ -856,23 +838,24 @@ fn assert_every_read_ends(index: Option<IndexDef>) {
     let number = blob.bytes(&[0, 7, 1]);
     let names = blob.bytes(b"kx");
     let object = blob.object(&[(names, 1, list), (names + 1, 1, number)]);
-    let value = file(&blob.rooted_at(object));
+    let value = blob.rooted_at(object);
 
     // The entries of the `n`th tree, with the bit `flip` of one of them flipped.
     let tree = |n: u128, (altered, bit): (usize, usize)| {
         let akeys = [(n << 8) + 1, n << 8, (n << 8) + 2];
         let mut entries = [
-            value.clone(),
-            directory(&[("e", akeys[2]), ("v", akeys[0])]),
-            directory(&[]),
+            file(akeys[1], &value),
+            directory(ROOT, &[("e", akeys[2]), ("v", akeys[0])]),
+            directory(akeys[1], &[]),
         ];
         entries[altered][bit / 8] ^= 1 << (bit % 8);
 
         akeys.into_iter().zip(entries)
     };
 
-    let directory_len = directory(&[("e", 0), ("v", 0)]).len();
-    let flips: Vec<(usize, usize)> = [value.len(), directory_len]
+    let file_len = file(0, &value).len();
+    let directory_len = directory(0, &[("e", 0), ("v", 0)]).len();
+    let flips: Vec<(usize, usize)> = [file_len, directory_len]
         .into_iter()
         .enumerate()
         .flat_map(|(altered, len)| (0..len * 8).map(move |bit| (altered, bit)))
@@ -890,7 +873,7 @@ fn assert_every_read_ends(index: Option<IndexDef>) {
         }
     });
 
-    stored.put([(ROOT, directory(&trees))]);
+    stored.put([(ROOT, directory(ROOT, &trees))]);
     stored.put((1..).zip(flips).flat_map(|(n, flip)| tree(n, flip)));
 
     for max in [1].into_iter().chain(LIMITS) {
@@ -926,7 +909,9 @@ fn assert_reads_end(table: &Table, name: &str) {
 
     // The transaction is dropped, not committed: each tree is left as it is, and the test waits for no disk.
     let _ = w.cp(name, "copy");
+    let _ = w.mv(at.as_str(), "moved/v");
     let _ = w.store_value(at.as_str(), &nested(1));
+    let _ = w.mv(name, "moved/again");
     let _ = w.rm(name);
 }
 
@@ -938,6 +923,82 @@ fn every_read_ends_whichever_bit_of_an_entry_flips() {
 #[test]
 fn every_read_ends_whichever_bit_of_an_indexed_entry_flips() {
     assert_every_read_ends(Some(index("*/*", false)));
+}
+
+#[test]
+fn every_read_by_a_key_ends_whichever_bit_of_an_entry_flips() {
+    const D: u128 = 1;
+    const V: u128 = 2;
+
+    // The value `null` at `d/v`: the entries of the file, of the directory that holds it, then of the root.
+    let mut blob = Blob::new();
+    let null = blob.bytes(&[0, 0]);
+    let entries = [
+        (V, file(D, &blob.rooted_at(null))),
+        (D, directory(ROOT, &[("v", V)])),
+        (ROOT, directory(ROOT, &[("d", D)])),
+    ];
+
+    // One table for each bit, where that bit is flipped, and one where none is.
+    let stored = Stored::new(|_| {});
+    let mut tables = vec![String::from("sound")];
+    {
+        let db = Database::open(&stored.path).unwrap();
+        let txn = db.begin_write().unwrap();
+        let put = |table: &str, entries: &[(u128, Vec<u8>)]| {
+            let mut table = txn.open_table(TableDefinition::<u128, &[u8]>::new(table)).unwrap();
+            for (akey, entry) in entries {
+                table.insert(akey, entry.as_slice()).unwrap();
+            }
+        };
+
+        put("sound", &entries);
+        for (at, (_, entry)) in entries.iter().enumerate() {
+            for bit in 0..entry.len() * 8 {
+                let mut altered = entries.clone();
+                altered[at].1[bit / 8] ^= 1 << (bit % 8);
+
+                tables.push(format!("{at}_{bit}"));
+                put(tables.last().unwrap(), &altered);
+            }
+        }
+
+        txn.commit().unwrap();
+    }
+
+    // The file has its entry, whatever its bits: a read that does not find its way there never tells that it is gone.
+    let v = AKey::from(V);
+    let mut told = [0; 2];
+    let mut check = |what: String, path: AdbResult<Option<APath>>| {
+        assert_matches!(path, Ok(Some(_)) | Err(AdbError::Corrupt(_)), "{what}");
+        told[usize::from(path.is_ok())] += 1;
+    };
+
+    let db = ArborDb::open(&stored.path).unwrap();
+    for name in &tables {
+        let table = db.open_table(name).unwrap();
+
+        let r = table.read().unwrap();
+        check(format!("{name}, in a read"), r.path_of(v));
+        let _ = r.load_value(v);
+        let _ = r.ls(AKey::from(D));
+        if let Ok(view) = r.rooted("d") {
+            let _ = view.load_value(v);
+            let _ = view.path_of(v);
+        }
+
+        let w = table.write().unwrap();
+        check(format!("{name}, in a write"), w.path_of(v));
+        let _ = w.load_value(v);
+        if let Ok(view) = w.rooted("d") {
+            let _ = view.load_value(v);
+            let _ = view.path_of(v);
+        }
+    }
+
+    // A bit of the value, or of a name, leaves the way as it was, and one of a key, or of a count, does not.
+    let [lost, found] = told;
+    assert!(lost > 500 && found > 100, "{lost} lost, {found} found");
 }
 
 /// Runs `edit` in a transaction of `table`, and commits it, whether `edit` failed or not.
@@ -961,21 +1022,23 @@ type Tangle = fn(u128, u128, u128) -> Vec<(u128, Vec<u8>)>;
 
 /// Each way for directories to make no tree, beside its name.
 const TANGLES: [(&str, Tangle); 4] = [
-    ("a directory in itself", |a, _, _| vec![(a, directory(&[("b", a)]))]),
-    ("a directory in the one that it holds", |a, b, _| {
-        vec![(b, directory(&[("f", a)]))]
+    ("a directory in itself", |a, _, _| {
+        vec![(a, directory(ROOT, &[("b", a)]))]
     }),
-    ("the root in a directory", |_, b, _| {
-        vec![(b, directory(&[("f", ROOT)]))]
+    ("a directory in the one that it holds", |a, b, _| {
+        vec![(b, directory(a, &[("f", a)]))]
+    }),
+    ("the root in a directory", |a, b, _| {
+        vec![(b, directory(a, &[("f", ROOT)]))]
     }),
     // Ten directories, each of which holds the next one ten times over: ten billion files.
-    ("a directory that ten names lead to", |_, b, f| {
+    ("a directory that ten names lead to", |a, b, f| {
         let names = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
-        let ten_times = |akey| directory(&names.map(|name| (name, akey)));
+        let ten_times = |parent, akey| directory(parent, &names.map(|name| (name, akey)));
 
-        let mut entries = vec![(b, ten_times(1))];
-        entries.extend((1..10).map(|n| (n, ten_times(n + 1))));
-        entries.push((10, ten_times(f)));
+        let mut entries = vec![(b, ten_times(a, 1)), (1, ten_times(b, 2))];
+        entries.extend((2..10).map(|n| (n, ten_times(n - 1, n + 1))));
+        entries.push((10, ten_times(9, f)));
 
         entries
     }),
@@ -1066,11 +1129,61 @@ fn the_search_of_an_entity_down_directories_that_make_no_tree_is_corrupt() {
         let query = || r.query("by_x");
         assert_corrupt(what, query().run_paths());
         assert_corrupt(what, query().run_entries());
+        assert_corrupt(what, query().under(APath::parse("a").unwrap()).run_keys());
         assert_corrupt(what, query().under(APath::parse("a").unwrap()).count());
 
         // The one that needs no path goes straight to the entity.
         assert_eq!(query().run::<Ann>().unwrap(), [Ann::new()], "{what}");
+        assert_eq!(query().run_keys().unwrap().len(), 1, "{what}");
         assert_eq!(query().count().unwrap(), 1, "{what}");
+    }
+}
+
+#[test]
+fn the_path_of_a_key_through_directories_that_make_no_tree_is_corrupt() {
+    for (what, tangle) in TANGLES {
+        let stored = Stored::holding(&["a/b/f"]);
+
+        let table = stored.table();
+        let f = table.read().unwrap().key_of("a/b/f").unwrap().unwrap();
+        drop(table);
+        stored.tangle(tangle);
+
+        let table = stored.table();
+        let r = table.read().unwrap();
+        assert_corrupt(what, r.path_of(f));
+        assert_corrupt(what, r.rooted("a").unwrap().path_of(f));
+
+        let w = table.write().unwrap();
+        assert_corrupt(what, w.path_of(f));
+
+        // The key itself leads straight to the entry of the file.
+        assert_eq!(r.load_value(f).unwrap(), Some(Value::Leaf(Scalar::Null)), "{what}");
+    }
+}
+
+#[test]
+fn the_parents_that_lead_up_without_end_are_corrupt() {
+    if !RECORDS_PARENTS {
+        return;
+    }
+
+    // The directory `a` records as its parent the one that it holds, `b`, or itself.
+    for in_itself in [false, true] {
+        let stored = Stored::holding(&["a/b/f"]);
+        let entries = stored.entries();
+        let a = first_child(&entries[&ROOT]);
+        let b = first_child(&entries[&a]);
+        let f = AKey::from(first_child(&entries[&b]));
+        stored.put([(a, directory(if in_itself { a } else { b }, &[("b", b)]))]);
+
+        let table = stored.table();
+        let r = table.read().unwrap();
+        assert_corrupt("path_of", r.path_of(f));
+        assert_corrupt("kind, through a view", r.rooted("a").unwrap().kind(f));
+
+        // The paths lead there as before.
+        assert!(r.exists("a/b/f").unwrap());
     }
 }
 
@@ -1078,7 +1191,7 @@ fn the_search_of_an_entity_down_directories_that_make_no_tree_is_corrupt() {
 fn a_directory_that_leads_to_nothing_is_not_copied_but_goes() {
     let stored = Stored::holding(&["a/f"]);
     let a = first_child(&stored.entries()[&ROOT]);
-    stored.put([(a, directory(&[("f", 1)]))]);
+    stored.put([(a, directory(ROOT, &[("f", 1)]))]);
 
     let table = stored.table();
     assert_corrupt("cp", within(&table, |w| w.cp("a", "c")));
@@ -1112,8 +1225,13 @@ fn no_depth_of_directories_ends_a_walk() {
         let pattern = ["*"; 3_001].join("/");
         table.create_index(&index(&pattern, false)).unwrap();
 
-        let paths = table.read().unwrap().query("by_x").run_paths().unwrap();
-        assert_eq!(paths, [APath::parse(&format!("{deep}/v")).unwrap()]);
+        let r = table.read().unwrap();
+        let path = APath::parse(&format!("{deep}/v")).unwrap();
+        assert_eq!(r.query("by_x").run_paths().unwrap(), std::slice::from_ref(&path));
+
+        let key = r.key_of(&path).unwrap().unwrap();
+        assert_eq!(r.path_of(key).unwrap(), Some(path));
+        assert!(r.rooted("d/d").unwrap().exists(key).unwrap());
 
         within(&table, |w| w.cp("d", "copy")).unwrap();
         within(&table, |w| w.rm("copy").map(drop)).unwrap();

@@ -4,8 +4,8 @@
 //!
 //! **Directories.** Linking a child into a directory rewrites that directory's whole
 //! blob, so a plain loop of `store` under one parent rewrites (and re-encodes) it once
-//! per child — O(N²). With buffering on, a directory mutated in the transaction keeps
-//! its child-map here, decoded and mutated **in place**; its blob is encoded and
+//! per child — O(N²). With buffering on, a directory mutated in the transaction is kept
+//! here, decoded and mutated **in place**; its blob is encoded and
 //! written to the engine just once, at commit — O(N).
 //!
 //! **Files.** Editing a file's value re-encodes and rewrites (and, under `permissions`,
@@ -36,10 +36,11 @@
 //! actually buffered, so a transaction that neither grows a directory nor re-edits a
 //! file (a fresh bulk load, a single overwrite) pays nothing for the cache.
 
+use super::Directory;
 use crate::{txn::lock::lock, AKey};
-use smol_str::SmolStr;
+
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
@@ -50,12 +51,7 @@ use std::{
 #[cfg(feature = "permissions")]
 use std::collections::HashSet;
 
-/// The children of a single directory, buffered for in-place mutation. A short child
-/// name (the common case) is stored inline by [`SmolStr`], so seeding and mutating a
-/// buffered directory allocates nothing per name.
-type Children = BTreeMap<SmolStr, AKey>;
-
-/// A file's entry bytes (tag + value blob), buffered as its edited state and shared with the reads that take them:
+/// A file's entry bytes (head + value blob), buffered as its edited state and shared with the reads that take them:
 /// an edit replaces them whole, never changes them in place.
 type FileEntry = Arc<Vec<u8>>;
 
@@ -72,12 +68,12 @@ pub(in crate::txn) struct WriteBuffer {
     /// Whether any directory is currently buffered — the cheap gate a directory read
     /// checks before the mutex.
     dirs_dirty:     AtomicBool,
-    /// The buffered directory child-maps, keyed by a-node.
-    dirs:           Mutex<HashMap<AKey, Children>>,
+    /// The buffered directories, keyed by a-node.
+    dirs:           Mutex<HashMap<AKey, Directory>>,
     /// Whether any file is currently buffered — the cheap gate a file read checks
     /// before the mutex.
     files_dirty:    AtomicBool,
-    /// The buffered file entry blobs (tag + value blob), keyed by a-node, each shared with the reads that take it.
+    /// The buffered file entry blobs (head + value blob), keyed by a-node, each shared with the reads that take it.
     files:          Mutex<HashMap<AKey, FileEntry>>,
     /// Whether any a-node awaits its seal — the cheap gate a read checks before the mutex.
     #[cfg(feature = "permissions")]
@@ -122,12 +118,12 @@ impl WriteBuffer {
     /// Locks the directory buffer and reads it through `f`.
     /// Callers gate this on [`dirty`](Self::dirty), so it is not taken until a
     /// directory is buffered.
-    pub(in crate::txn) fn read<R>(&self, f: impl FnOnce(&HashMap<AKey, Children>) -> R) -> R {
+    pub(in crate::txn) fn read<R>(&self, f: impl FnOnce(&HashMap<AKey, Directory>) -> R) -> R {
         f(&lock(&self.dirs))
     }
 
     /// Locks the directory buffer, mutates it through `f`, and marks it dirty.
-    pub(in crate::txn) fn write<R>(&self, f: impl FnOnce(&mut HashMap<AKey, Children>) -> R) -> R {
+    pub(in crate::txn) fn write<R>(&self, f: impl FnOnce(&mut HashMap<AKey, Directory>) -> R) -> R {
         let result = f(&mut lock(&self.dirs));
         self.dirs_dirty.store(true, Ordering::Relaxed);
 
@@ -262,7 +258,7 @@ impl WriteBuffer {
 
     /// Takes every buffered directory and file out, clearing the dirty flags — the
     /// commit-time flush.
-    pub(in crate::txn) fn take(&self) -> (HashMap<AKey, Children>, HashMap<AKey, FileEntry>) {
+    pub(in crate::txn) fn take(&self) -> (HashMap<AKey, Directory>, HashMap<AKey, FileEntry>) {
         self.dirs_dirty.store(false, Ordering::Relaxed);
         self.files_dirty.store(false, Ordering::Relaxed);
 
@@ -276,7 +272,7 @@ impl WriteBuffer {
     /// transaction. Used the moment a mutation needs the engine to reflect the current
     /// structure — index maintenance reads the engine directly — so no later write
     /// hides an entry in the buffer where that maintenance would miss it.
-    pub(in crate::txn) fn take_and_disable(&self) -> (HashMap<AKey, Children>, HashMap<AKey, FileEntry>) {
+    pub(in crate::txn) fn take_and_disable(&self) -> (HashMap<AKey, Directory>, HashMap<AKey, FileEntry>) {
         self.buffering.store(false, Ordering::Relaxed);
 
         self.take()

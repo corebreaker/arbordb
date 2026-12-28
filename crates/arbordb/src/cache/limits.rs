@@ -82,7 +82,7 @@ mod tests {
 
     #[test]
     fn a_zero_limit_admits_no_entry() {
-        // Every entry holds at least its kind tag, so none is empty.
+        // Every entry holds at least the tag of its head, so none is empty.
         assert!(!limits(0, DEFAULT_SIZE).admits(1));
         assert!(!limits(DEFAULT_MAX_ENTRY, 0).admits(1));
     }

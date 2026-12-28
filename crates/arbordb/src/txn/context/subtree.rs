@@ -7,10 +7,14 @@
 //! Nor does any of them trust the directories to make a tree: each notes those that it goes down ([`Reached`]),
 //! and fails with [`Corrupt`](crate::error::AdbError::Corrupt) where a corrupted one leads it down one of them again.
 
-use super::{ctx::Context, table::put_dir};
+use super::{
+    ctx::{missing_entry, Context},
+    table::put_dir,
+    Directory,
+};
 use crate::{
     engine::{EntryKind, Reached},
-    error::{AdbError, AdbResult},
+    error::AdbResult,
     AKey,
 };
 
@@ -82,19 +86,20 @@ pub(super) fn remove_all(ctx: &mut Context, subtree: Vec<AKey>) -> AdbResult<()>
 }
 
 /// Deep-copies a-node `akey` (a file's blob verbatim, a directory with its whole subtree) under
-/// freshly generated keys, returning that of its copy.
+/// freshly generated keys, returning that of its copy, which goes in directory `parent`:
+/// the link to it there is left to the caller.
 ///
 /// Pushes each fresh key onto `written` once its a-node is written, so that a caller can take back a copy
 /// that fails midway.
 /// Under `entry-timestamps`, records through `ctx` its read of each a-node it reaches, once its principal may read it,
 /// as an access of it (`Context::record_access`): of each one it read before a failure too.
-pub(super) fn deep_copy(ctx: &mut Context, akey: AKey, written: &mut Vec<AKey>) -> AdbResult<AKey> {
+pub(super) fn deep_copy(ctx: &mut Context, akey: AKey, parent: AKey, written: &mut Vec<AKey>) -> AdbResult<AKey> {
     let copy = AKey::generate();
     let mut reached = Reached::default();
 
-    // Each a-node left to copy, with the key of its copy, which the copy of its directory leads to already.
-    let mut left = vec![(akey, copy)];
-    while let Some((akey, fresh)) = left.pop() {
+    // Each a-node left to copy, with the key of its copy, and that of the directory which leads to this one already.
+    let mut left = vec![(akey, copy, parent)];
+    while let Some((akey, fresh, parent)) = left.pop() {
         #[cfg(feature = "permissions")]
         ctx.check(akey, Rights::Access)?;
 
@@ -106,26 +111,29 @@ pub(super) fn deep_copy(ctx: &mut Context, akey: AKey, written: &mut Vec<AKey>) 
         #[cfg(feature = "entry-timestamps")]
         ctx.record_access(akey);
 
-        // `kind`, `dir_children` and `read_verified` read the write-back cache first,
+        // `kind`, `dir_children` and `entry_in` read the write-back cache first,
         // so an a-node this transaction has already changed is copied in its current state, not the stale engine one:
         // a directory or a file edit it buffered, which it trusts as its own.
         // Each copy is a fresh a-node, whose seal waits for the commit.
-        match ctx.kind(akey)?.ok_or_else(missing)? {
+        match ctx.kind(akey)?.ok_or_else(missing_entry)? {
             EntryKind::File => {
-                let entry = ctx.read_verified(akey)?.ok_or_else(missing)?;
+                let entry = ctx.entry_in(akey, parent)?.ok_or_else(missing_entry)?;
 
-                ctx.put_entry(fresh, entry.as_slice())?;
+                ctx.put_entry(fresh, &entry)?;
             }
             EntryKind::Dir => {
-                let mut children = ctx.dir_children(akey)?;
+                let mut dir = Directory {
+                    parent:   ctx.recorded_parent(parent),
+                    children: ctx.dir_children(akey)?,
+                };
 
                 // The last one first, so that the first one is the next to be copied.
-                for child in children.values_mut().rev() {
-                    let fresh = AKey::generate();
-                    left.push((replace(child, fresh), fresh));
+                for child in dir.children.values_mut().rev() {
+                    let copied = AKey::generate();
+                    left.push((replace(child, copied), copied, fresh));
                 }
 
-                put_dir(ctx, fresh, &children)?;
+                put_dir(ctx, fresh, dir)?;
             }
         }
 
@@ -133,11 +141,6 @@ pub(super) fn deep_copy(ctx: &mut Context, akey: AKey, written: &mut Vec<AKey>) 
     }
 
     Ok(copy)
-}
-
-/// The failure to copy an a-node that a directory leads to, and that has no entry.
-fn missing() -> AdbError {
-    AdbError::Corrupt("copying a missing a-node".into())
 }
 
 /// The top-most a-nodes that `uid` owns in the table, in the order of their paths.

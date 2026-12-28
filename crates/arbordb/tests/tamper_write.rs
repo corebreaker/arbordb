@@ -5,6 +5,8 @@
 
 #![cfg(feature = "permissions")]
 
+mod raw_entries;
+
 use arbordb::{
     data::{Leaf, Scalar},
     export::JsonExporter,
@@ -143,6 +145,54 @@ fn a_write_descending_through_a_tampered_directory_is_rejected() {
         w.store_value("dir_alpha/new_file", &Value::Leaf(Scalar::I32(1))),
         Err(AdbError::Tampered(_))
     );
+}
+
+/// The entry of an a-node records the directory that holds it: a move to another one writes the entry again,
+/// and seals it again. One altered outside the library must not take a seal that way.
+#[test]
+fn a_move_has_no_tampered_a_node_sealed() {
+    let cases = [
+        (&b"payload_gamma"[..], "dir_alpha/file_beta", "dir_delta/file"),
+        (b"payload_gamma", "dir_alpha/file_beta", "dir_alpha/renamed"),
+        (b"file_beta", "dir_alpha", "dir_delta/dir"),
+        (b"file_beta", "dir_alpha", "dir_renamed"),
+    ];
+
+    for (needle, src, dst) in cases {
+        let (_dir, path) = tmp();
+        seed(&path);
+        tamper_entry_containing(&path, needle);
+        let before = raw_entries::entries(&path, "t");
+
+        // A new name in the same directory writes the entry of that one alone, as each move does where no entry
+        // records a directory: the altered one stays as it is, under the seal that it does not match.
+        let within = |path: &str| path.rsplit_once('/').map(|(dir, _)| dir.to_string());
+        let refused = raw_entries::RECORDS_PARENTS && within(src) != within(dst);
+
+        let db = ArborDb::open_with_authentication(&path, "master", "pw").unwrap();
+        let table = db.open_table("t").unwrap();
+        {
+            let w = table.write().unwrap();
+            let moved = w.mv(src, dst);
+
+            if refused {
+                assert_matches!(moved, Err(AdbError::Tampered(_)), "{src} to {dst}");
+            } else {
+                moved.unwrap();
+            }
+
+            w.commit().unwrap();
+        }
+
+        // Wherever the a-node stands now, what reads it is refused.
+        let r = table.read().unwrap();
+        assert_matches!(r.kind(if refused { src } else { dst }), Err(AdbError::Tampered(_)));
+        drop((r, table, db));
+
+        if refused {
+            assert_eq!(raw_entries::entries(&path, "t"), before, "{src} to {dst}");
+        }
+    }
 }
 
 #[test]

@@ -1,16 +1,15 @@
 //! The [`JsonExporter`] / [`YamlExporter`] traits and their implementations.
 //!
-//! Both a [`ReadTxn`] (rendering the value stored at an access path) and a
+//! Both a [`ReadTxn`] (rendering the value of a stored file) and a
 //! [`Value`] (rendering an in-memory subtree) export through the same two writers
 //! in `json`/`yaml`. They differ only in how the address is interpreted: a
-//! `ReadTxn` takes an [`APath`] to a stored file, a `Value` takes a [`VPath`] into
-//! itself — so each trait is generic over the path type its implementor accepts.
+//! `ReadTxn` takes an [`APath`](crate::path::APath) to a stored file, or its [`AKey`](crate::AKey),
+//! a `Value` takes a [`VPath`] into itself — so each trait is generic over the type its implementor accepts.
 
 use super::{json::to_json, yaml::to_yaml};
 use crate::{
-    engine::EntryKind,
     error::{AdbError, AdbResult},
-    path::{APath, IntoArborPath, IntoValuePath, VPath},
+    path::{IntoLocation, IntoValuePath, Location, VPath},
     txn::{
         grab::{self, Grab},
         ReadTxn,
@@ -21,8 +20,8 @@ use crate::{
 
 /// Renders a document to JSON.
 ///
-/// Implemented by [`ReadTxn`] (rendering the value stored at an [`APath`]) and by
-/// [`Value`] (rendering the in-memory subtree at a [`VPath`]).
+/// Implemented by [`ReadTxn`] (rendering the value stored at an [`APath`](crate::path::APath),
+/// or that of an [`AKey`](crate::AKey)) and by [`Value`] (rendering the in-memory subtree at a [`VPath`]).
 pub trait JsonExporter<P> {
     /// Exports the value addressed by `path` as a JSON document. `indent` selects
     /// the layout: `None` yields compact JSON (no whitespace), `Some(n)`
@@ -34,8 +33,9 @@ pub trait JsonExporter<P> {
     /// non-finite floats (`NaN`, `±∞`) as `null`.
     ///
     /// On a [`ReadTxn`], `path` must name a file: a directory is refused with
-    /// [`CannotAccess`](crate::AdbError::CannotAccess) and an absent path with
-    /// [`ValueNotFound`](crate::AdbError::ValueNotFound). On a [`Value`], a `path`
+    /// [`CannotAccess`](crate::AdbError::CannotAccess), an absent path with
+    /// [`ValueNotFound`](crate::AdbError::ValueNotFound), and a key that nothing has with
+    /// [`KeyNotFound`](crate::AdbError::KeyNotFound). On a [`Value`], a `path`
     /// that leads nowhere errors with
     /// [`PathNotFound`](crate::AdbError::PathNotFound).
     fn export_to_json(&self, path: P, indent: Option<usize>) -> AdbResult<String>;
@@ -52,35 +52,35 @@ pub trait YamlExporter<P> {
     fn export_to_yaml(&self, path: P) -> AdbResult<String>;
 }
 
-impl<P: IntoArborPath> JsonExporter<P> for ReadTxn {
+impl<P: IntoLocation> JsonExporter<P> for ReadTxn {
     fn export_to_json(&self, path: P, indent: Option<usize>) -> AdbResult<String> {
-        Ok(to_json(&txn_value(self, path.into_arbor_path()?)?, indent))
+        Ok(to_json(&txn_value(self, path.into_location()?)?, indent))
     }
 }
 
-impl<P: IntoArborPath> YamlExporter<P> for ReadTxn {
+impl<P: IntoLocation> YamlExporter<P> for ReadTxn {
     fn export_to_yaml(&self, path: P) -> AdbResult<String> {
-        Ok(to_yaml(&txn_value(self, path.into_arbor_path()?)?))
+        Ok(to_yaml(&txn_value(self, path.into_location()?)?))
     }
 }
 
-impl<P: IntoArborPath> JsonExporter<P> for WriteTxn {
+impl<P: IntoLocation> JsonExporter<P> for WriteTxn {
     /// Exports the value the write transaction stores at `path` — including its own
     /// uncommitted changes — as JSON.
     fn export_to_json(&self, path: P, indent: Option<usize>) -> AdbResult<String> {
-        let path = path.into_arbor_path()?;
+        let location = path.into_location()?;
 
-        Ok(to_json(&txn_value(&self.own_state()?, path)?, indent))
+        Ok(to_json(&txn_value(&self.own_state()?, location)?, indent))
     }
 }
 
-impl<P: IntoArborPath> YamlExporter<P> for WriteTxn {
+impl<P: IntoLocation> YamlExporter<P> for WriteTxn {
     /// Exports the value the write transaction stores at `path` — including its own
     /// uncommitted changes — as YAML.
     fn export_to_yaml(&self, path: P) -> AdbResult<String> {
-        let path = path.into_arbor_path()?;
+        let location = path.into_location()?;
 
-        Ok(to_yaml(&txn_value(&self.own_state()?, path)?))
+        Ok(to_yaml(&txn_value(&self.own_state()?, location)?))
     }
 }
 
@@ -96,18 +96,15 @@ impl<P: IntoValuePath> YamlExporter<P> for Value {
     }
 }
 
-/// The [`Value`] a transaction exports for `path`: the whole value stored in the
+/// The [`Value`] a transaction exports for `location`: the whole value stored in the
 /// file there. A directory has no value of its own — its children are separate
-/// a-nodes — so it is refused; a path that resolves to nothing is not found. Works
+/// a-nodes — so it is refused; a path or a key that leads to nothing is not found. Works
 /// for a read snapshot or a writer's own uncommitted state alike.
-fn txn_value(src: &dyn Grab, path: APath) -> AdbResult<Value> {
-    match grab::kind(src, &path)? {
-        Some(EntryKind::File) => grab::load_value(src, &path)?.ok_or_else(|| AdbError::ValueNotFound(path)),
-        Some(EntryKind::Dir) => Err(AdbError::CannotAccess(format!(
-            "'{path}' is a directory and cannot be exported"
-        ))),
-        None => Err(AdbError::ValueNotFound(path)),
-    }
+///
+/// It looks for the file once, and so never asks for its kind first:
+/// in a database that ArborDb 1.0 created, each search by a key may go over the whole table.
+fn txn_value(src: &dyn Grab, location: Location) -> AdbResult<Value> {
+    grab::load_value(src, &location)?.ok_or_else(|| location.not_found())
 }
 
 /// Resolves `base` within an in-memory [`Value`] to the addressed subtree, or

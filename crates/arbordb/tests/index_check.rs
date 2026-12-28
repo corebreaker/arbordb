@@ -13,6 +13,7 @@
 //! which a repair has hold them: each damage is made in both forms.
 
 mod older_indexes;
+mod raw_entries;
 
 use arbordb::{
     data::{MapMut, Scalar},
@@ -124,16 +125,14 @@ fn forms() -> Vec<Form> {
         .collect()
 }
 
-/// The key of the child `name` of a directory, from its entry: a byte that tells a directory, then a count,
-/// then the offset and the length of the name of each child, and its key.
+/// The key of the child `name` of a directory, from its entry.
 fn child(entry: &[u8], name: &str) -> u128 {
-    let children = &entry[1..];
-    let u32_at = |at: usize| u32::from_be_bytes(children[at..at + 4].try_into().unwrap()) as usize;
+    let children = raw_entries::children(entry);
 
-    (0..u32_at(0))
-        .map(|n| 4 + 24 * n)
-        .find(|&at| &children[u32_at(at)..][..u32_at(at + 4)] == name.as_bytes())
-        .map(|at| u128::from_be_bytes(children[at + 8..at + 24].try_into().unwrap()))
+    children
+        .into_iter()
+        .find(|(child, _)| child == name)
+        .map(|(_, akey)| akey)
         .expect("the directory has a child of that name")
 }
 
@@ -1117,8 +1116,8 @@ fn a_query_that_loads_no_value_answers_from_the_entries_whatever_the_damage() {
             query
                 .run_entries()
                 .unwrap()
-                .into_iter()
-                .map(|(path, columns)| (path.to_string(), columns))
+                .iter()
+                .map(|entry| (entry.path().to_string(), entry.columns().to_vec()))
                 .collect::<Vec<_>>()
         };
         let entry = |path: &str, age: i64| (String::from(path), vec![Scalar::I64(age)]);
@@ -1137,6 +1136,14 @@ fn a_query_that_loads_no_value_answers_from_the_entries_whatever_the_damage() {
         assert_eq!(query().run::<User>().unwrap(), [user(45), user(50)], "{form}");
         assert_eq!(query().count().unwrap(), 3, "{form}");
 
+        // Each entry tells a key, whatever its form, and needs no path for it: that of `bob` leads to nothing.
+        let keys = query().run_keys().unwrap().into_iter();
+        assert_eq!(
+            keys.map(|key| r.load::<User>(key).unwrap()).collect::<Vec<_>>(),
+            [Some(user(45)), None, Some(user(50))],
+            "{form}"
+        );
+
         // Once the index is in step, each way finds the values that stand there: `eve` and `ann`.
         drop(r);
         table.repair_index("by_age").unwrap();
@@ -1148,6 +1155,7 @@ fn a_query_that_loads_no_value_answers_from_the_entries_whatever_the_damage() {
             [entry("users/eve", 35), entry("users/ann", 45)],
             "{form}"
         );
+        assert_eq!(query().run_keys().unwrap().len(), 2, "{form}");
         assert_eq!(query().run_paths().unwrap().len(), 2, "{form}");
         assert_eq!(query().run::<User>().unwrap(), [user(35), user(45)], "{form}");
         assert_eq!(query().count().unwrap(), 2, "{form}");

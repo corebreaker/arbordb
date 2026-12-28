@@ -8,6 +8,7 @@
 //! [`DataTable`]: ctx::DataTable
 
 mod ctx;
+mod directory;
 mod journal;
 mod subtree;
 mod write_buffer;
@@ -21,6 +22,7 @@ mod owned;
 pub(super) mod table;
 
 pub(super) use ctx::Context;
+pub(super) use directory::Directory;
 pub(super) use journal::Journal;
 pub(super) use write_buffer::WriteBuffer;
 

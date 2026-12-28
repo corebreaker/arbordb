@@ -13,12 +13,20 @@ use crate::{
     db::DbInner,
     engine::{
         data_def,
+        directories_of,
         entry_split,
         fetch_entry_kind,
         get_entry_kind,
+        held_by_entry,
+        name_in_entry,
         open_existing,
+        read_head,
+        with_entry,
+        Directories,
         EntryBlob,
         EntryBytes,
+        Format,
+        Head,
         INDEX_TABLE,
         META_TABLE,
     },
@@ -31,12 +39,13 @@ use crate::{
         Pattern,
         Span,
     },
-    path::{APath, IntoArborPath, IntoValuePath},
+    path::{APath, IntoArborPath, IntoLocation, IntoValuePath},
     value::Value,
     AKey,
 };
 
 use redb::{ReadOnlyTable, ReadTransaction, ReadableTable};
+use smol_str::SmolStr;
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, OnceLock},
@@ -68,6 +77,17 @@ use std::sync::Mutex;
 /// a function may hand out a snapshot of a database that it opened itself,
 /// and a thread read on once every [`ArborDb`](crate::ArborDb) and every [`Table`](crate::Table) of it is dropped.
 /// The file of the database stays locked meanwhile, and no [compaction](crate::ArborDb::compact) of it runs.
+///
+/// Each read takes the path of a file or a directory, or its [key](AKey), which leads to it wherever it is moved
+/// ([`IntoLocation`]): [`key_of`](Self::key_of) tells the one, and [`path_of`](Self::path_of) the other.
+/// A key that leads to nothing, since what had it is removed, is read as a path where nothing stands.
+/// Under `permissions`, a read by a key asks for the rights that the read by the path does:
+/// it fails with [`PermissionDenied`](crate::AdbError::PermissionDenied) where the principal may not go down
+/// each directory that leads there, and never answers that nothing has the key.
+///
+/// By a key, a read finds the entry at once, whatever the depth. It has to find the directories that lead there
+/// through a [view](Self::rooted), and, under `permissions`, for any user but the master one, as `path_of` does:
+/// in a database that ArborDb 1.0 created, a pass over the whole table finds them.
 ///
 /// Path resolution and hot reads of small a-nodes are amortized through the table's shared caches,
 /// tagged with the snapshot's `generation` so a stale entry reads as a miss;
@@ -287,6 +307,19 @@ impl ReadTxn {
         self.cache.put_blob(self.generation, akey, Arc::clone(&blob))?;
 
         Ok(Some(EntryBlob::shared(blob)))
+    }
+
+    /// Hands `read` the entry of `akey` where it stands: the copy that the blob cache holds, or else the engine's page,
+    /// of which it leaves no copy there. `None` if the a-node is absent.
+    fn read_in_place<R>(&self, akey: AKey, read: impl FnOnce(&[u8]) -> AdbResult<R>) -> AdbResult<Option<R>> {
+        if let Some(blob) = self.cache.get_blob(self.generation, akey)? {
+            return read(&blob).map(Some);
+        }
+
+        match self.data()? {
+            Some(table) => with_entry(table, akey, read),
+            None => Ok(None),
+        }
     }
 
     /// Whether ACL enforcement applies — a protected database read as a real
@@ -515,108 +548,134 @@ impl ReadTxn {
         Ok(Some(akey))
     }
 
-    /// Loads a typed value from the file at `path`, or `None` if absent. Errors if
-    /// `path` names a directory.
-    pub fn load<T: AData>(&self, path: impl IntoArborPath) -> AdbResult<Option<T>> {
-        grab::load(self, path)
+    /// The key of the file or the directory at `path`, or `None` if nothing is there.
+    ///
+    /// It is the identity of what stands there, which it keeps where it is moved, and where another value is stored
+    /// over that of the file. A copy has a key of its own, and so has what is stored where something else was removed.
+    /// It means something in its table alone, and is no secret: it gives no right.
+    ///
+    /// It asks for the rights that a `load` does, and reads no value: it records no access under `entry-timestamps`.
+    pub fn key_of(&self, path: impl IntoArborPath) -> AdbResult<Option<AKey>> {
+        grab::key_of(self, path)
     }
 
-    /// Loads a file stored at `path` into any [`serde::de::DeserializeOwned`] value,
+    /// The path of the file or the directory that has `key`, or `None` if nothing has.
+    ///
+    /// Give it to any call of a [`WriteTxn`](crate::txn::WriteTxn) that writes, which takes a path alone.
+    /// It asks for the rights that a `load` does, and reads no value: it records no access under `entry-timestamps`.
+    ///
+    /// It goes up from one directory to the next, looking in each one for the name of what it holds:
+    /// in a database that ArborDb 1.0 created, it finds them by a pass over the whole table.
+    pub fn path_of(&self, key: AKey) -> AdbResult<Option<APath>> {
+        grab::path_of(self, key, &APath::root())
+    }
+
+    /// Loads a typed value from the file at `location`, or `None` if absent. Errors if
+    /// `location` names a directory.
+    pub fn load<T: AData>(&self, location: impl IntoLocation) -> AdbResult<Option<T>> {
+        grab::load(self, location)
+    }
+
+    /// Loads a file stored at `location` into any [`serde::de::DeserializeOwned`] value,
     /// reading the value blob **directly** over the zero-copy codec — no intermediate
     /// [`Value`] tree — the counterpart of
     /// [`WriteTxn::store_serde_value`](crate::txn::WriteTxn::store_serde_value).
-    /// `None` if absent; errors if `path` names a directory.
+    /// `None` if absent; errors if `location` names a directory.
     ///
     /// Errors as well for a type that holds itself through options and newtypes alone,
     /// as a `struct Nest(Option<Box<Nest>>)` does, where it reads any value but a `Null`:
     /// it asks for that value again, and would never end.
     #[cfg(feature = "serde")]
-    pub fn load_serde_value<T: serde::de::DeserializeOwned>(&self, path: impl IntoArborPath) -> AdbResult<Option<T>> {
-        grab::load_serde_value(self, path)
+    pub fn load_serde_value<T: serde::de::DeserializeOwned>(
+        &self,
+        location: impl IntoLocation,
+    ) -> AdbResult<Option<T>> {
+        grab::load_serde_value(self, location)
     }
 
-    /// Loads the whole dynamic [`Value`] stored in the file at `path`, or `None` if
-    /// there is nothing there. Errors if `path` names a directory.
-    pub fn load_value(&self, path: impl IntoArborPath) -> AdbResult<Option<Value>> {
-        grab::load_value(self, path)
+    /// Loads the whole dynamic [`Value`] stored in the file at `location`, or `None` if
+    /// there is nothing there. Errors if `location` names a directory.
+    pub fn load_value(&self, location: impl IntoLocation) -> AdbResult<Option<Value>> {
+        grab::load_value(self, location)
     }
 
-    /// Opens a read accessor over the file at `path`, navigating its value blob
-    /// zero-copy. `None` if the file is absent; errors if `path` names a directory.
+    /// Opens a read accessor over the file at `location`, navigating its value blob
+    /// zero-copy. `None` if the file is absent; errors if `location` names a directory.
     /// The accessor holds its own copy of the blob, so it may outlive the transaction.
     ///
     /// It checks the bytes that it reads, and no others: it may read a field of a value corrupted elsewhere,
     /// until its reads have taken several times the bytes of the value. It then checks the whole of it,
     /// and each of its reads fails from then on where the value is corrupted ([`Corrupt`](crate::AdbError::Corrupt)).
-    pub fn fetch<A: ARef<'static>>(&self, path: impl IntoArborPath) -> AdbResult<Option<A>> {
-        grab::fetch(self, path)
+    pub fn fetch<A: ARef<'static>>(&self, location: impl IntoLocation) -> AdbResult<Option<A>> {
+        grab::fetch(self, location)
     }
 
-    /// Reads the scalar at `at` inside the file at `path`, navigating the value
+    /// Reads the scalar at `at` inside the file at `location`, navigating the value
     /// blob zero-copy. `None` if the file or the inner path is absent, or if the
     /// inner path does not land on a scalar leaf.
-    pub fn get(&self, path: impl IntoArborPath, at: impl IntoValuePath) -> AdbResult<Option<Scalar>> {
-        grab::get(self, path, at)
+    pub fn get(&self, location: impl IntoLocation, at: impl IntoValuePath) -> AdbResult<Option<Scalar>> {
+        grab::get(self, location, at)
     }
 
-    /// Reads a typed scalar at `at` inside the file at `path`.
-    pub fn get_as<V: AValue>(&self, path: impl IntoArborPath, at: impl IntoValuePath) -> AdbResult<Option<V>> {
-        grab::get_as(self, path, at)
+    /// Reads a typed scalar at `at` inside the file at `location`.
+    pub fn get_as<V: AValue>(&self, location: impl IntoLocation, at: impl IntoValuePath) -> AdbResult<Option<V>> {
+        grab::get_as(self, location, at)
     }
 
-    /// The filesystem kind (file or directory) at `path`, or `None` if absent.
-    pub fn kind(&self, path: impl IntoArborPath) -> AdbResult<Option<EntryKind>> {
-        grab::kind(self, path)
+    /// The filesystem kind (file or directory) at `location`, or `None` if absent.
+    pub fn kind(&self, location: impl IntoLocation) -> AdbResult<Option<EntryKind>> {
+        grab::kind(self, location)
     }
 
-    /// Whether a file or directory exists at `path`.
-    pub fn exists(&self, path: impl IntoArborPath) -> AdbResult<bool> {
-        grab::exists(self, path)
+    /// Whether a file or directory exists at `location`.
+    pub fn exists(&self, location: impl IntoLocation) -> AdbResult<bool> {
+        grab::exists(self, location)
     }
 
-    /// Lists the direct children of the directory at `path`, as `(name, kind)`
-    /// pairs in name order. Errors if `path` names a file.
-    pub fn ls(&self, path: impl IntoArborPath) -> AdbResult<Vec<Entry>> {
-        grab::ls(self, path)
+    /// Lists the direct children of the directory at `location`, each with its name, its kind
+    /// and its key, in name order. Errors if `location` names a file, or if nothing is there.
+    pub fn ls(&self, location: impl IntoLocation) -> AdbResult<Vec<Entry>> {
+        grab::ls(self, location)
     }
 
-    /// The created / modified / accessed timestamps of the a-node at `path`, or
+    /// The created / modified / accessed timestamps of the a-node at `location`, or
     /// `None` if the a-node is absent or has no recorded metadata yet (for instance
     /// an a-node last written by a binary built without `entry-timestamps`).
     ///
     /// The `accessed` field reflects committed access times; a read in the current
     /// snapshot is buffered and persisted later (see the crate docs), so it may lag.
     #[cfg(feature = "entry-timestamps")]
-    pub fn times(&self, path: impl IntoArborPath) -> AdbResult<Option<NodeTimestamps>> {
-        grab::times(self, path)
+    pub fn times(&self, location: impl IntoLocation) -> AdbResult<Option<NodeTimestamps>> {
+        grab::times(self, location)
     }
 
-    /// The [`Rights`] the file or directory at `path` grants `class`.
+    /// The [`Rights`] the file or directory at `location` grants `class`.
     ///
     /// Returns [`Rights::None`] when the a-node has no ACL (a non-protected database,
     /// the special root, or a node predating protection) or when a
     /// [`Group`](AclClass::Group) names one the a-node is not in. Errors with
-    /// [`ValueNotFound`](AdbError::ValueNotFound) if nothing exists at `path`. Read
+    /// [`ValueNotFound`](AdbError::ValueNotFound) if nothing exists at the path that `location` is,
+    /// and with [`KeyNotFound`](AdbError::KeyNotFound) if nothing has the key. Read
     /// the owner's name and the group list with [`owner`](Self::owner) and
     /// [`groups`](Self::groups).
     #[cfg(feature = "permissions")]
-    pub fn get_acl(&self, path: impl IntoArborPath, class: AclClass) -> AdbResult<Rights> {
-        grab::get_acl(self, path, class)
+    pub fn get_acl(&self, location: impl IntoLocation, class: AclClass) -> AdbResult<Rights> {
+        grab::get_acl(self, location, class)
     }
 
-    /// The name of the owner of the file or directory at `path`, or `None` if the
+    /// The name of the owner of the file or directory at `location`, or `None` if the
     /// a-node is absent or has no ACL. Falls back to the numeric id if the owning user
     /// is no longer in the store.
     #[cfg(feature = "permissions")]
-    pub fn owner(&self, path: impl IntoArborPath) -> AdbResult<Option<String>> {
-        grab::owner(self, path)
+    pub fn owner(&self, location: impl IntoLocation) -> AdbResult<Option<String>> {
+        grab::owner(self, location)
     }
 
-    /// The names of the groups the file or directory at `path` belongs to, sorted;
+    /// The names of the groups the file or directory at `location` belongs to, sorted;
     /// empty when the a-node is absent, has no ACL, or is in no group.
     #[cfg(feature = "permissions")]
-    pub fn groups(&self, path: impl IntoArborPath) -> AdbResult<Vec<String>> {
-        grab::groups(self, path)
+    pub fn groups(&self, location: impl IntoLocation) -> AdbResult<Vec<String>> {
+        grab::groups(self, location)
     }
 
     /// Finds the entities an index points at, recomposing each as a `T`.
@@ -644,8 +703,30 @@ impl ReadTxn {
     }
 
     /// A view of this transaction whose access paths are relative to `root`.
+    /// By a [key](AKey), it finds what stands at `root`, or below it, and nothing else.
     pub fn rooted(&self, root: impl IntoArborPath) -> AdbResult<RootedRead<'_>> {
         Ok(RootedRead::new(self, root.into_arbor_path()?))
+    }
+}
+
+/// Each entry is read in place: a search that goes through many directories takes no other entry out of the caches.
+impl Directories for ReadTxn {
+    fn head(&self, akey: AKey) -> AdbResult<Option<Head>> {
+        self.read_in_place(akey, read_head)
+    }
+
+    fn directories(&self) -> AdbResult<HashSet<AKey>> {
+        Ok(self.data()?.map(directories_of).transpose()?.unwrap_or_default())
+    }
+
+    fn name_in(&self, dir: AKey, akey: AKey) -> AdbResult<Option<SmolStr>> {
+        Ok(self.read_in_place(dir, |entry| name_in_entry(entry, akey))?.flatten())
+    }
+
+    fn held_by(&self, dir: AKey, among: &HashSet<AKey>) -> AdbResult<Vec<AKey>> {
+        Ok(self
+            .read_in_place(dir, |entry| held_by_entry(entry, among))?
+            .unwrap_or_default())
     }
 }
 
@@ -724,6 +805,10 @@ impl Grab for ReadTxn {
         }
 
         Ok(kind)
+    }
+
+    fn format(&self) -> &'static dyn Format {
+        self.inner.format()
     }
 
     fn root_depth(&self) -> Depth {

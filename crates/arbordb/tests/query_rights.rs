@@ -4,10 +4,10 @@
 //! An index spans the values of every owner, whoever may read them.
 //! So a query skips, whichever way it runs, a value that the ACL of its file closes to the user,
 //! and one below a directory that the user may not go down, whatever the ACL of the file:
-//! it tells neither the value, nor its path, nor that it is there.
+//! it tells neither the value, nor its key, nor its path, nor that it is there.
 //!
 //! The rows of an index carry no seal, where each a-node does.
-//! A path that a query tells leads to the entity of the row, by directories whose seal it checks,
+//! A query tells the key or the path of an entity where the path leads to it, by directories whose seal it checks,
 //! and the columns that it tells are read from the value, sealed as well:
 //! whoever alters a row may hide a value, misplace it among the others,
 //! or have a directory pass for one where no value is read, and nothing more.
@@ -15,23 +15,26 @@
 #![cfg(feature = "permissions")]
 
 mod older_indexes;
+mod raw_entries;
 
 use arbordb::{
     acl::{AclClass, Rights},
     data::Scalar,
     index::{IndexColumn, IndexDef},
     path::{APath, VPath},
-    txn::IndexQuery,
+    txn::{FoundEntry, IndexQuery},
+    AKey,
     AdbError,
     AdbResult,
     ArborDb,
     Table,
 };
 
+use raw_entries::is_file;
 use redb::{Database, ReadableTable, TableDefinition};
 use tempfile::TempDir;
 
-use std::{assert_matches, collections::BTreeMap, path::PathBuf};
+use std::{assert_matches, collections::BTreeMap, iter::zip, path::PathBuf};
 
 /// The table `t`: the entry of each a-node, by its key.
 const DATA: TableDefinition<u128, &[u8]> = TableDefinition::new("t");
@@ -72,6 +75,8 @@ const USERS: [(&str, &[&str]); 4] = [
 struct Stored {
     /// The path of the file.
     path: PathBuf,
+    /// The key of each of [`VALUES`].
+    keys: [AKey; VALUES.len()],
     /// Its folder, removed with it.
     _dir: TempDir,
 }
@@ -107,6 +112,7 @@ impl Stored {
             w.set_acl(path, AclClass::Other, Rights::None).unwrap();
         }
 
+        let keys = VALUES.map(|(path, _)| w.key_of(path).unwrap().unwrap());
         w.commit().unwrap();
         drop(table);
         drop(master);
@@ -117,8 +123,16 @@ impl Stored {
 
         Self {
             path,
+            keys,
             _dir: dir,
         }
+    }
+
+    /// The key of the value at `path`.
+    fn key_of(&self, path: &str) -> AKey {
+        let (_, key) = zip(VALUES, self.keys).find(|((at, _), _)| *at == path).unwrap();
+
+        key
     }
 
     /// The table `t`, as `user` opens the database.
@@ -198,42 +212,53 @@ fn age_of(path: &str) -> i64 {
     *age
 }
 
-/// Asserts that each way to run `query` finds the values of the table at `paths` below `view`, in this order,
-/// and no other, or the first ones alone, or the last ones, up to a limit: a value closed to the user does not count.
-#[track_caller]
-fn assert_found<'t>(query: impl Fn() -> IndexQuery<'t>, view: &str, paths: &[&str], what: &str) {
-    let mut paths = paths.to_vec();
-    paths.retain(|path| path.starts_with(view));
-    assert_each_way(&query, view, &paths, what);
+impl Stored {
+    /// Asserts that each way to run `query` finds the values of the table at `paths` below `view`, in this order,
+    /// and no other, or the first ones alone, or the last ones, up to a limit:
+    /// a value closed to the user does not count.
+    #[track_caller]
+    fn assert_found<'t>(&self, query: impl Fn() -> IndexQuery<'t>, view: &str, paths: &[&str], what: &str) {
+        let mut paths = paths.to_vec();
+        paths.retain(|path| path.starts_with(view));
+        self.assert_each_way(&query, view, &paths, what);
 
-    for limit in 0..=paths.len() + 1 {
-        assert_each_way(&|| query().limit(limit), view, &paths[..limit.min(paths.len())], what);
+        for limit in 0..=paths.len() + 1 {
+            self.assert_each_way(&|| query().limit(limit), view, &paths[..limit.min(paths.len())], what);
+        }
+
+        paths.reverse();
+        for limit in 0..=paths.len() + 1 {
+            let last = &paths[..limit.min(paths.len())];
+            self.assert_each_way(&|| query().reversed().limit(limit), view, last, what);
+        }
     }
 
-    paths.reverse();
-    for limit in 0..=paths.len() + 1 {
-        let last = &paths[..limit.min(paths.len())];
-        assert_each_way(&|| query().reversed().limit(limit), view, last, what);
+    /// Asserts that each way to run `query` finds the values of the table at `paths`, in this order, and no other,
+    /// tells the key of each, and its path without the first names, as many as those of `view`.
+    #[track_caller]
+    fn assert_each_way<'t>(&self, query: &impl Fn() -> IndexQuery<'t>, view: &str, paths: &[&str], what: &str) {
+        let ages = paths.iter().map(|path| age_of(path)).collect::<Vec<_>>();
+        let keys = paths.iter().map(|path| self.key_of(path)).collect::<Vec<_>>();
+        let told = paths
+            .iter()
+            .map(|path| APath::parse(path[view.len()..].trim_start_matches('/')).unwrap())
+            .collect::<Vec<_>>();
+
+        let users = query().run::<User>().unwrap();
+        assert_eq!(users.iter().map(|user| user["age"]).collect::<Vec<_>>(), ages, "{what}");
+
+        let entries = query().run_entries().unwrap();
+        assert!(entries.iter().map(FoundEntry::key).eq(keys.iter().copied()), "{what}");
+        assert!(entries.iter().map(FoundEntry::path).eq(&told), "{what}");
+        assert!(
+            zip(&entries, &ages).all(|(entry, age)| entry.columns() == [Scalar::I64(*age)]),
+            "{what}"
+        );
+
+        assert_eq!(query().run_keys().unwrap(), keys, "{what}");
+        assert_eq!(query().run_paths().unwrap(), told, "{what}");
+        assert_eq!(query().count().unwrap(), paths.len(), "{what}");
     }
-}
-
-/// Asserts that each way to run `query` finds the values of the table at `paths`, in this order, and no other,
-/// and tells each of their paths without the first names, as many as those of `view`.
-#[track_caller]
-fn assert_each_way<'t>(query: &impl Fn() -> IndexQuery<'t>, view: &str, paths: &[&str], what: &str) {
-    let ages = paths.iter().map(|path| age_of(path)).collect::<Vec<_>>();
-    let told = paths
-        .iter()
-        .map(|path| APath::parse(path[view.len()..].trim_start_matches('/')).unwrap())
-        .collect::<Vec<_>>();
-
-    let users = query().run::<User>().unwrap();
-    assert_eq!(users.iter().map(|user| user["age"]).collect::<Vec<_>>(), ages, "{what}");
-
-    let entries = std::iter::zip(told.clone(), ages.iter().map(|age| vec![Scalar::I64(*age)]));
-    assert_eq!(query().run_entries().unwrap(), entries.collect::<Vec<_>>(), "{what}");
-    assert_eq!(query().run_paths().unwrap(), told, "{what}");
-    assert_eq!(query().count().unwrap(), paths.len(), "{what}");
 }
 
 #[test]
@@ -260,13 +285,14 @@ fn each_user_finds_the_values_that_it_may_load_alone() {
                 }
             }
 
-            assert_found(|| r.query("by_age"), "", readable, &what);
+            stored.assert_found(|| r.query("by_age"), "", readable, &what);
             assert_eq!(r.find::<User>("by_age", &[]).unwrap().len(), readable.len(), "{what}");
 
             // Neither does a value closed to the user answer a query that asks for its age, or for its directory.
             for (path, age) in VALUES {
                 let is_readable = usize::from(readable.contains(&path));
                 let of_age = || r.query("by_age").prefixed(&[Scalar::I64(age)]);
+                assert_eq!(of_age().run_keys().unwrap().len(), is_readable, "{what}: {path}");
                 assert_eq!(of_age().run_paths().unwrap().len(), is_readable, "{what}: {path}");
                 assert_eq!(of_age().run_entries().unwrap().len(), is_readable, "{what}: {path}");
                 assert_eq!(of_age().count().unwrap(), is_readable, "{what}: {path}");
@@ -283,12 +309,12 @@ fn each_user_finds_the_values_that_it_may_load_alone() {
                     paths
                 };
                 let from_age = || r.query("by_age").range(Scalar::I64(age)..);
-                assert_found(from_age, "", &from(readable), &format!("{what}, from {age}"));
+                stored.assert_found(from_age, "", &from(readable), &format!("{what}, from {age}"));
             }
 
             for view in ["open", "hr", "own"] {
                 let rooted = r.rooted(view).unwrap();
-                assert_found(|| rooted.query("by_age"), view, readable, &format!("{what}, in {view}"));
+                stored.assert_found(|| rooted.query("by_age"), view, readable, &format!("{what}, in {view}"));
             }
 
             // The guest begins no write transaction.
@@ -299,11 +325,11 @@ fn each_user_finds_the_values_that_it_may_load_alone() {
             }
 
             let w = table.write().unwrap();
-            assert_found(|| w.query("by_age"), "", readable, &what);
+            stored.assert_found(|| w.query("by_age"), "", readable, &what);
             assert_eq!(w.find::<User>("by_age", &[]).unwrap().len(), readable.len(), "{what}");
 
             let rooted = w.rooted("open").unwrap();
-            assert_found(|| rooted.query("by_age"), "open", readable, &what);
+            stored.assert_found(|| rooted.query("by_age"), "open", readable, &what);
         }
     }
 }
@@ -318,6 +344,7 @@ fn a_query_follows_the_rights_and_the_values_that_its_transaction_changes() {
             let paths = w.query("by_age").run_paths().unwrap();
             assert_eq!(w.query("by_age").count().unwrap(), paths.len());
             assert_eq!(w.query("by_age").run::<User>().unwrap().len(), paths.len());
+            assert_eq!(w.query("by_age").run_keys().unwrap().len(), paths.len());
             assert_eq!(w.query("by_age").run_entries().unwrap().len(), paths.len());
 
             paths.iter().map(APath::to_string).collect::<Vec<_>>()
@@ -354,9 +381,10 @@ fn a_query_follows_the_rights_and_the_values_that_its_transaction_changes() {
 type Way = fn(IndexQuery<'_>) -> AdbResult<()>;
 
 /// Each of them, beside its name.
-const WAYS: [(&str, Way); 4] = [
+const WAYS: [(&str, Way); 5] = [
     ("run", |query| query.run::<User>().map(drop)),
     ("run_entries", |query| query.run_entries().map(drop)),
+    ("run_keys", |query| query.run_keys().map(drop)),
     ("run_paths", |query| query.run_paths().map(drop)),
     ("count", |query| query.count().map(|_| ())),
 ];
@@ -396,29 +424,30 @@ fn a_query_checks_the_seal_of_each_a_node_that_it_reads() {
         // The value of `ann`, by its age: no user needs it to find where it is.
         let stored = Stored::new(older);
         let age = age_of("open/ann").to_be_bytes();
-        stored.tamper(|entry| entry[0] == 1 && entry.windows(age.len()).any(|bytes| bytes == age));
+        stored.tamper(|entry| is_file(entry) && entry.windows(age.len()).any(|bytes| bytes == age));
         assert_tampered(&stored, [&["run", "run_entries"]; 2]);
 
         // Its directory: the master, whom no right binds, goes down none to load a value, nor to count one.
         let stored = Stored::new(older);
-        stored.tamper(|entry| entry[0] == 0 && entry.windows(3).any(|bytes| bytes == b"ann"));
+        stored.tamper(|entry| !is_file(entry) && entry.windows(3).any(|bytes| bytes == b"ann"));
         assert_tampered(
             &stored,
             [
-                &["run_entries", "run_paths"],
-                &["run", "run_entries", "run_paths", "count"],
+                &["run_entries", "run_keys", "run_paths"],
+                &["run", "run_entries", "run_keys", "run_paths", "count"],
             ],
         );
 
         // A user that may read the directory, and finds it altered, goes down it no more than before.
         let r = stored.open_as("alice").read().unwrap();
         assert_matches!(r.ls("open"), Err(AdbError::Tampered(_)));
+        assert_matches!(r.query("by_age").run_keys(), Err(AdbError::Tampered(_)));
         assert_matches!(r.query("by_age").run_paths(), Err(AdbError::Tampered(_)));
     }
 }
 
 #[test]
-fn a_forged_row_tells_neither_the_path_nor_the_columns_of_another_value() {
+fn a_forged_row_tells_neither_the_key_nor_the_path_nor_the_columns_of_another_value() {
     // The rows of `ann`, `bob`, `cid` and `dan`, once that of the directory, whose age is `Null`, is left out.
     let forge = |stored: &Stored, edit: fn(&mut [[Vec<u8>; 3]])| {
         stored.forge(|rows| {
@@ -431,14 +460,21 @@ fn a_forged_row_tells_neither_the_path_nor_the_columns_of_another_value() {
         let table = stored.open_as(name);
         let r = table.read().unwrap();
         let entries = r.query("by_age").run_entries().unwrap();
+        let keys = r.query("by_age").run_keys().unwrap();
         let paths = r.query("by_age").run_paths().unwrap();
-        assert!(entries.iter().map(|(path, _)| path).eq(&paths));
+        assert!(entries.iter().map(FoundEntry::key).eq(keys));
+        assert!(entries.iter().map(FoundEntry::path).eq(&paths));
 
         entries
             .into_iter()
-            .map(|(path, columns)| match columns[..] {
-                [Scalar::I64(age)] => (path.to_string(), age),
-                _ => panic!("{columns:?}"),
+            .map(|entry| {
+                let path = entry.path().to_string();
+                assert_eq!(entry.key(), stored.key_of(&path));
+
+                match entry.columns() {
+                    [Scalar::I64(age)] => (path, *age),
+                    columns => panic!("{columns:?}"),
+                }
             })
             .collect::<Vec<_>>()
     };
@@ -457,7 +493,7 @@ fn a_forged_row_tells_neither_the_path_nor_the_columns_of_another_value() {
     );
     assert_eq!(entries(&stored, "bob"), ["open/ann"].map(at));
 
-    // `ann` and `cid` exchange their names: neither path leads to its entity, whoever asks.
+    // `ann` and `cid` exchange their names: neither path leads to its entity, whose key is not told, whoever asks.
     let stored = Stored::new(false);
     forge(&stored, |rows| {
         let ann = rows[0][2].clone();
@@ -480,6 +516,7 @@ fn a_forged_row_tells_neither_the_path_nor_the_columns_of_another_value() {
     let r = stored.open_as("master").read().unwrap();
     assert_eq!(r.query("by_age").run::<User>().unwrap().len(), VALUES.len());
     assert_eq!(r.query("by_age").run_entries().unwrap().len(), VALUES.len());
+    assert_eq!(r.query("by_age").run_keys().unwrap().len(), VALUES.len() + 1);
     assert_eq!(r.query("by_age").run_paths().unwrap().len(), VALUES.len() + 1);
     assert_eq!(r.query("by_age").count().unwrap(), VALUES.len() + 1);
 }

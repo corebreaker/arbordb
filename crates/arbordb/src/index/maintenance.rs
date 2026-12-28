@@ -326,17 +326,17 @@ mod tests {
             let (alice, bob) = (AKey::generate(), AKey::generate());
             data.insert(
                 u128::from(alice),
-                file_entry(&encode(&user(30), Depth::default()).unwrap()).as_slice(),
+                file_entry(None, &encode(&user(30), Depth::default()).unwrap()).as_slice(),
             )
             .unwrap();
             data.insert(
                 u128::from(bob),
-                file_entry(&encode(&user(40), Depth::default()).unwrap()).as_slice(),
+                file_entry(None, &encode(&user(40), Depth::default()).unwrap()).as_slice(),
             )
             .unwrap();
 
             let root = BTreeMap::from([(SmolStr::from("alice"), alice), (SmolStr::from("bob"), bob)]);
-            data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
+            data.insert(u128::from(AKey::ROOT), dir_entry(None, &encode_dir(&root)).as_slice())
                 .unwrap();
 
             let mut index = txn.open_table(INDEX_TABLE).unwrap();
@@ -350,7 +350,7 @@ mod tests {
             delete(&data, &mut index, &indexes, &APath::parse("alice").unwrap(), None).unwrap();
             data.insert(
                 u128::from(alice),
-                file_entry(&encode(&user(31), Depth::default()).unwrap()).as_slice(),
+                file_entry(None, &encode(&user(31), Depth::default()).unwrap()).as_slice(),
             )
             .unwrap();
             insert(&data, &mut index, &indexes, &APath::parse("alice").unwrap(), None).unwrap();
@@ -360,7 +360,7 @@ mod tests {
             delete(&data, &mut index, &indexes, &APath::parse("bob").unwrap(), None).unwrap();
             let mut root = root.clone();
             root.remove("bob");
-            data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
+            data.insert(u128::from(AKey::ROOT), dir_entry(None, &encode_dir(&root)).as_slice())
                 .unwrap();
             assert_eq!(count(&index, &indexes[0]), 1);
         }
@@ -383,17 +383,17 @@ mod tests {
             // Both users share age 30.
             data.insert(
                 u128::from(alice),
-                file_entry(&encode(&user(30), Depth::default()).unwrap()).as_slice(),
+                file_entry(None, &encode(&user(30), Depth::default()).unwrap()).as_slice(),
             )
             .unwrap();
             data.insert(
                 u128::from(bob),
-                file_entry(&encode(&user(30), Depth::default()).unwrap()).as_slice(),
+                file_entry(None, &encode(&user(30), Depth::default()).unwrap()).as_slice(),
             )
             .unwrap();
 
             let root = BTreeMap::from([(SmolStr::from("alice"), alice), (SmolStr::from("bob"), bob)]);
-            data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
+            data.insert(u128::from(AKey::ROOT), dir_entry(None, &encode_dir(&root)).as_slice())
                 .unwrap();
 
             let mut index = txn.open_table(INDEX_TABLE).unwrap();
@@ -417,12 +417,12 @@ mod tests {
             let (alice, bob) = (AKey::generate(), AKey::generate());
             data.insert(
                 u128::from(alice),
-                file_entry(&encode(&user(30), Depth::default()).unwrap()).as_slice(),
+                file_entry(None, &encode(&user(30), Depth::default()).unwrap()).as_slice(),
             )
             .unwrap();
 
             let root = BTreeMap::from([(SmolStr::from("alice"), alice)]);
-            data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
+            data.insert(u128::from(AKey::ROOT), dir_entry(None, &encode_dir(&root)).as_slice())
                 .unwrap();
 
             let mut index = txn.open_table(INDEX_TABLE).unwrap();
@@ -431,12 +431,12 @@ mod tests {
             // bob holds alice's age with no entry of his own, as a write #40 let through left him.
             data.insert(
                 u128::from(bob),
-                file_entry(&encode(&user(30), Depth::default()).unwrap()).as_slice(),
+                file_entry(None, &encode(&user(30), Depth::default()).unwrap()).as_slice(),
             )
             .unwrap();
 
             let root = BTreeMap::from([(SmolStr::from("alice"), alice), (SmolStr::from("bob"), bob)]);
-            data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
+            data.insert(u128::from(AKey::ROOT), dir_entry(None, &encode_dir(&root)).as_slice())
                 .unwrap();
 
             // Re-indexing bob leaves alice's entry, then refuses his duplicate.
@@ -480,7 +480,7 @@ mod tests {
                 let akey = AKey::generate();
                 data.insert(
                     u128::from(akey),
-                    file_entry(&encode(&value, Depth::default()).unwrap()).as_slice(),
+                    file_entry(None, &encode(&value, Depth::default()).unwrap()).as_slice(),
                 )
                 .unwrap();
                 root.insert(SmolStr::from(name), akey);
@@ -488,11 +488,14 @@ mod tests {
 
             // A directory the pattern matches has no value at all.
             let dir = AKey::generate();
-            data.insert(u128::from(dir), dir_entry(&encode_dir(&BTreeMap::new())).as_slice())
-                .unwrap();
+            data.insert(
+                u128::from(dir),
+                dir_entry(None, &encode_dir(&BTreeMap::new())).as_slice(),
+            )
+            .unwrap();
             root.insert(SmolStr::from("dir"), dir);
 
-            data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
+            data.insert(u128::from(AKey::ROOT), dir_entry(None, &encode_dir(&root)).as_slice())
                 .unwrap();
 
             let mut index = txn.open_table(INDEX_TABLE).unwrap();

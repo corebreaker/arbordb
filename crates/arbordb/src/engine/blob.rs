@@ -7,7 +7,7 @@ use super::functions::EntryBytes;
 use redb::AccessGuard;
 use std::{ops::Deref, sync::Arc};
 
-/// An a-node's entry bytes — the kind tag followed by the directory or value blob — held for the span of one read.
+/// An a-node's entry bytes — its head, then the directory or value blob — held for the span of one read.
 ///
 /// A read that misses its blob cache — as every read through a writer does, a writer having none —
 /// borrows the engine's own page in place, so navigating an entry copies nothing, however large it is.

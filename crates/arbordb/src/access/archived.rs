@@ -2,7 +2,7 @@
 //!
 //! Holds the file's whole entry — borrowed for one read, or shared by an accessor
 //! that outlives its transaction — plus the offset at which the value payload begins
-//! (just past the entry tag), and re-wraps that payload as an [`ArchivedValue`] per
+//! (just past the head of the entry), and re-wraps that payload as an [`ArchivedValue`] per
 //! call, reading a field straight out of the bytes without materializing the rest.
 
 use super::{meter::Meter, InPlace, Reader};
@@ -22,7 +22,7 @@ use std::ops::Deref;
 pub(crate) struct ArchivedReader<B> {
     /// The file's whole entry blob.
     entry:  B,
-    /// Where the value payload begins inside `entry` (just past the entry tag).
+    /// Where the value payload begins inside `entry` (just past its head).
     offset: usize,
     /// The value's root-vnode offset, captured once at construction so each field
     /// read re-views the blob without re-validating its header.
@@ -37,7 +37,7 @@ pub(crate) struct ArchivedReader<B> {
 
 impl<B: Deref<Target = [u8]>> ArchivedReader<B> {
     /// Wraps a file entry, reading its value payload starting at `offset` (past the
-    /// entry tag), whose root stands at `depth`. The value header is validated **once** here; every later field
+    /// head of the entry), whose root stands at `depth`. The value header is validated **once** here; every later field
     /// read rebuilds the view from the captured root offset without re-checking it.
     pub(crate) fn new(entry: B, offset: usize, depth: Depth) -> AdbResult<Self> {
         let payload = entry

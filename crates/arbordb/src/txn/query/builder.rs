@@ -2,6 +2,7 @@
 
 use super::{
     super::{ReadTxn, WriteTxn},
+    found_entry::FoundEntry,
     search::Search,
 };
 
@@ -10,6 +11,7 @@ use crate::{
     error::AdbResult,
     index::ScalarRange,
     path::APath,
+    AKey,
 };
 
 use std::ops::{Bound, RangeBounds};
@@ -28,11 +30,12 @@ pub(crate) enum QueryTxn<'t> {
 /// Build it up, then run it in one of these ways, which find the same entities:
 ///
 /// - [`run`](Self::run) recomposes each of them as a typed value;
+/// - [`run_keys`](Self::run_keys) returns their keys;
 /// - [`run_paths`](Self::run_paths) returns their paths;
-/// - [`run_entries`](Self::run_entries) returns their paths, each with the values of the columns of the index;
+/// - [`run_entries`](Self::run_entries) returns both, each beside the values of the columns of the index;
 /// - [`count`](Self::count) returns how many they are.
 ///
-/// The last three load no value: they answer from the index, but for what a protected database has them verify.
+/// The last four load no value: they answer from the index, but for what a protected database has them verify.
 /// The [module docs](crate::index#queries-that-load-no-value) tell when to prefer them.
 pub struct IndexQuery<'t> {
     /// The transaction the query runs against (a read or a write snapshot).
@@ -139,6 +142,7 @@ impl<'t> IndexQuery<'t> {
     ///
     /// In a query started from a [rooted view](crate::txn::RootedRead), `root` is relative to the root of the view,
     /// as every path given to it is, and no entity out of the view is found, whatever `root` is.
+    /// The `path_of` of the transaction, or of the view, tells the path of a directory known by its key.
     pub fn under(self, root: APath) -> Self {
         Self {
             scope: root,
@@ -154,6 +158,26 @@ impl<'t> IndexQuery<'t> {
     /// or may not reach by its path.
     pub fn run<T: AData>(self) -> AdbResult<Vec<T>> {
         self.search(|search| search.values())
+    }
+
+    /// Runs the query, returning the key of each matched entity, and loading none of them.
+    ///
+    /// The keys are those of the entities that [`run`](Self::run) recomposes, in the same order.
+    /// Each read takes one in place of a path, in this transaction or in a later one,
+    /// and finds the entity again wherever it is moved meanwhile.
+    ///
+    /// It takes them from the entries of the index, and so reads neither the values nor the directories.
+    /// Those of an index that ArborDb 1.0 created tell the keys as well, but no path:
+    /// where the query has a scope, it goes down the directories there, as [`run_paths`](Self::run_paths) does.
+    /// Where an index is out of step with the data, it may return the key of an entity that is gone,
+    /// by which a read finds nothing (see [`Table::check_index`](crate::Table::check_index)).
+    ///
+    /// Under `permissions`, on a protected database, it resolves the path of each entity as well,
+    /// with the checks of [`run_paths`](Self::run_paths), and skips the same ones.
+    ///
+    /// Under `entry-timestamps`, it records no access: it reads the content of no entity.
+    pub fn run_keys(self) -> AdbResult<Vec<AKey>> {
+        self.search(|search| search.keys())
     }
 
     /// Runs the query, returning the path of each matched entity, and loading none of them.
@@ -179,10 +203,10 @@ impl<'t> IndexQuery<'t> {
         self.search(|search| search.paths())
     }
 
-    /// Runs the query, returning the path of each matched entity, as [`run_paths`](Self::run_paths) does,
-    /// with the value of each column of the index there, in their order.
+    /// Runs the query, returning the key and the path of each matched entity, as [`run_keys`](Self::run_keys)
+    /// and [`run_paths`](Self::run_paths) do, with the value of each column of the index there, in their order.
     ///
-    /// Each is the scalar by which the index orders the entity: the one that its column reads in the value,
+    /// Each value is the scalar by which the index orders the entity: the one that its column reads there,
     /// at its path or at one of its aliases, or `Null` where it finds none (see the [module docs](crate::index)).
     /// It takes them from the index as well, and loads no value: collect the distinct values of a column so,
     /// or read a few fields of many large values, once they are columns of an index.
@@ -193,7 +217,7 @@ impl<'t> IndexQuery<'t> {
     ///
     /// Under `entry-timestamps`, it records an access of the file of each entity that it returns,
     /// as a `get` of these scalars does.
-    pub fn run_entries(self) -> AdbResult<Vec<(APath, Vec<Scalar>)>> {
+    pub fn run_entries(self) -> AdbResult<Vec<FoundEntry>> {
         self.search(|search| search.entries())
     }
 

@@ -6,11 +6,12 @@ use super::{
     database::EngineDb,
     entry::{get_entry_kind, entry_split, EntryKind},
     features,
+    format::{self, Format},
 };
 
 use crate::{
     codec::ArchivedDir,
-    constants::{FORMAT_VERSION, INDEX_TABLE_NAME, META_FORMAT_VERSION_KEY, METADATA_TABLE_NAME},
+    constants::{INDEX_TABLE_NAME, META_FORMAT_VERSION_KEY, METADATA_TABLE_NAME},
     error::{AdbError, AdbResult},
     AKey,
 };
@@ -52,14 +53,14 @@ where
     }
 }
 
-/// Checks the format version that the database records, and the features it requires,
-/// and records the format version on a fresh database.
+/// The format of the database, which it keeps for life: the one whose version it records,
+/// once the features that it requires are checked, or that of a new database, which a fresh one records.
 ///
 /// It reads them in a read transaction, and begins a write transaction only on a fresh database, which records none:
 /// the open of an existing database writes nothing, so that it needs no right to write the file,
 /// and a handle that the open makes a guest, which is read-only, begins no write transaction.
 /// A database opened read-only refuses the write transaction, so that a fresh one fails to open.
-pub(crate) fn bootstrap_metadata(db: &EngineDb) -> AdbResult<()> {
+pub(crate) fn bootstrap_metadata(db: &EngineDb) -> AdbResult<&'static dyn Format> {
     {
         let txn = db.begin_read()?;
         let meta = open_existing(&txn, META_TABLE)?;
@@ -68,51 +69,41 @@ pub(crate) fn bootstrap_metadata(db: &EngineDb) -> AdbResult<()> {
         // this build lacks — e.g. a protected (`permissions`) file opened by a binary compiled without it.
         // Gracefully-degrading features are never recorded, so this never rejects them.
         if let Some(meta) = &meta
-            && format_version_recorded(meta)?
+            && let Some(format) = recorded_format(meta)?
         {
-            return features::check(meta);
+            features::check(meta)?;
+
+            return Ok(format);
         }
     }
 
-    // A fresh database records the format version that this build writes.
     let txn = db.begin_write()?;
     {
         let mut meta = txn.open_table(META_TABLE)?;
-        meta.insert(META_FORMAT_VERSION_KEY, FORMAT_VERSION.to_be_bytes().as_slice())?;
+        meta.insert(META_FORMAT_VERSION_KEY, format::NEW_DATABASE.to_be_bytes().as_slice())?;
 
         features::check(&meta)?;
     }
     txn.commit()?;
 
-    Ok(())
+    format::of_version(format::NEW_DATABASE)
 }
 
-/// Checks the format version that `meta` records against the one this build writes,
-/// and returns whether it records one, which a fresh database does not.
-fn format_version_recorded<R>(meta: &R) -> AdbResult<bool>
+/// The format whose version `meta` records, or `None` where it records none, as a fresh database.
+/// It fails for a version that this build does not know.
+fn recorded_format<R>(meta: &R) -> AdbResult<Option<&'static dyn Format>>
 where
     R: ReadableTable<&'static str, EntryBytes>, {
     let Some(guard) = meta.get(META_FORMAT_VERSION_KEY)? else {
-        return Ok(false);
+        return Ok(None);
     };
 
-    let bytes: [u8; 8] = guard
+    let version: [u8; 8] = guard
         .value()
         .try_into()
-        // no-coverage:start — only a corrupted record holds a version of the wrong length
         .map_err(|_| AdbError::Corrupt("invalid on-disk format version".into()))?;
-    // no-coverage:stop
 
-    let version = u64::from_be_bytes(bytes);
-    if version > FORMAT_VERSION {
-        // no-coverage:start — only a file written by a newer build reaches this
-        return Err(AdbError::SchemaMismatch(format!(
-            "on-disk format version {version} is newer than this build's {FORMAT_VERSION}"
-        )));
-        // no-coverage:stop
-    }
-
-    Ok(true)
+    format::of_version(u64::from_be_bytes(version)).map(Some)
 }
 
 /// Reads an a-node's raw entry blob (an owned copy), or `None` if absent.
@@ -120,6 +111,21 @@ pub(crate) fn read_entry<R>(table: &R, akey: AKey) -> AdbResult<Option<Vec<u8>>>
 where
     R: ReadableTable<u128, EntryBytes>, {
     Ok(table.get(u128::from(akey))?.map(|guard| guard.value().to_vec()))
+}
+
+/// Hands `read` the entry of a-node `akey`, borrowed in place, out of the engine's page. `None` if the a-node is
+/// absent.
+pub(crate) fn with_entry<R, T>(
+    table: &R,
+    akey: AKey,
+    read: impl FnOnce(&[u8]) -> AdbResult<T>,
+) -> AdbResult<Option<T>>
+where
+    R: ReadableTable<u128, EntryBytes>, {
+    match table.get(u128::from(akey))? {
+        Some(guard) => read(guard.value()).map(Some),
+        None => Ok(None),
+    }
 }
 
 /// The filesystem kind of a-node `akey`, or `None` if absent.
@@ -201,7 +207,7 @@ mod tests {
         let db = EngineDb::ReadOnly(ReadOnlyDatabase::open(&path).unwrap());
         bootstrap_metadata(&db).unwrap();
 
-        assert_eq!(recorded_version(&db), Some(FORMAT_VERSION));
+        assert_eq!(recorded_version(&db), Some(format::NEW_DATABASE));
     }
 
     #[test]
@@ -215,6 +221,47 @@ mod tests {
         let refused = bootstrap_metadata(&db);
 
         assert_matches!(refused, Err(AdbError::PermissionDenied(_)));
+    }
+
+    /// A database whose `$metadata` records `version` as its format version, as these bytes.
+    fn recording(version: &[u8]) -> EngineDb {
+        let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
+        let txn = db.begin_write().unwrap();
+        txn.open_table(META_TABLE)
+            .unwrap()
+            .insert(META_FORMAT_VERSION_KEY, version)
+            .unwrap();
+        txn.commit().unwrap();
+
+        EngineDb::Writable {
+            db,
+            file: None,
+        }
+    }
+
+    #[test]
+    fn a_database_keeps_the_format_whose_version_it_records() {
+        let parent = AKey::generate();
+
+        for (version, recorded_parent) in [(1u64, None), (2, Some(parent))] {
+            let db = recording(&version.to_be_bytes());
+            let format = bootstrap_metadata(&db).unwrap();
+
+            assert_eq!(format.recorded_parent(parent), recorded_parent);
+            assert_eq!(recorded_version(&db), Some(version));
+        }
+    }
+
+    #[test]
+    fn a_format_version_that_this_build_does_not_know_is_refused() {
+        let newer = bootstrap_metadata(&recording(&3u64.to_be_bytes()));
+        assert_matches!(newer, Err(AdbError::SchemaMismatch(_)));
+
+        for corrupted in [&[][..], &[0; 8], &[2], &[0, 0, 0, 0, 0, 0, 0, 0, 2]] {
+            let refused = bootstrap_metadata(&recording(corrupted));
+
+            assert_matches!(refused, Err(AdbError::Corrupt(_)), "{corrupted:?}");
+        }
     }
 
     #[test]
@@ -231,6 +278,6 @@ mod tests {
         };
         bootstrap_metadata(&db).unwrap();
 
-        assert_eq!(recorded_version(&db), Some(FORMAT_VERSION));
+        assert_eq!(recorded_version(&db), Some(format::NEW_DATABASE));
     }
 }

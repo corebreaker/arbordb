@@ -16,7 +16,7 @@ use crate::{
     data::{AData, AMut, ARef, AValue, Scalar},
     db::DbInner,
     durability::Durability,
-    engine::{data_def, entry_split, Entry, EntryBlob, EntryKind, INDEX_TABLE, META_TABLE},
+    engine::{data_def, entry_split, Entry, EntryBlob, EntryKind, Format, INDEX_TABLE, META_TABLE},
     error::{AdbError, AdbResult},
     index::{
         maintenance,
@@ -24,7 +24,7 @@ use crate::{
         requirement,
         IndexJournal,
     },
-    path::{APath, IntoArborPath, IntoValuePath, VPath},
+    path::{APath, IntoArborPath, IntoLocation, IntoValuePath, VPath},
     value::Value,
     AKey,
 };
@@ -82,7 +82,7 @@ pub(crate) fn reap_owned_in(
     // and every directory it changes is sealed once, at the end.
     let dirs = WriteBuffer::new(false);
     let checks = CheckMemo::default();
-    let mut ctx = Context::new(&mut data, &mut inodes, table, principal, &dirs, &checks);
+    let mut ctx = Context::new(&mut data, &mut inodes, table, inner.format(), principal, &dirs, &checks);
 
     let owned = ctx.owned_by(uid)?;
 
@@ -208,6 +208,11 @@ impl WriteTxn {
     /// The table this transaction writes.
     pub(super) fn table(&self) -> &str {
         &self.table
+    }
+
+    /// The on-disk format of the database.
+    pub(super) fn format(&self) -> &'static dyn Format {
+        self.inner.format()
     }
 
     /// Where the root of each value of the database stands: a read or a write goes as many steps below it
@@ -429,6 +434,7 @@ impl WriteTxn {
 
     /// Opens a mutable accessor over the file at `path`, or `None` if absent.
     /// The accessor borrows the transaction, so drop it before `commit`.
+    /// It takes a path alone, as each write does: [`path_of`](Self::path_of) tells that of a file known by its key.
     ///
     /// Each read through the accessor navigates the value in place, as [`get`](Self::get) does,
     /// so that it costs the same whatever the size of the value.
@@ -680,6 +686,7 @@ impl WriteTxn {
             &mut data,
             &mut inodes,
             &self.table,
+            self.inner.format(),
             self.principal.as_ref(),
             &self.dirs,
             &self.checks,
@@ -716,6 +723,7 @@ impl WriteTxn {
             &mut data,
             &mut inodes,
             &self.table,
+            self.inner.format(),
             self.principal.as_ref(),
             &self.dirs,
             &self.checks,
@@ -743,6 +751,7 @@ impl WriteTxn {
             &mut data,
             &mut inodes,
             &self.table,
+            self.inner.format(),
             self.principal.as_ref(),
             &self.dirs,
             &self.checks,
@@ -764,6 +773,7 @@ impl WriteTxn {
             &mut data,
             &mut inodes,
             &self.table,
+            self.inner.format(),
             self.principal.as_ref(),
             &self.dirs,
             &self.checks,
@@ -787,9 +797,16 @@ impl WriteTxn {
         self.reindex_around(std::slice::from_ref(&path), None, |ctx| table::rm_into(ctx, &path))
     }
 
-    /// Moves the a-node at `src` to `dst`, keeping its identity: a relink, not a copy, so `mv` is O(1),
-    /// and the a-node keeps its `AKey`. Creates `dst`'s parent directories and replaces an existing `dst`.
+    /// Moves the a-node at `src` to `dst`, keeping its identity: a relink, not a copy, so the a-node keeps its `AKey`,
+    /// and what a directory holds goes along with it, neither read nor written, however much it is.
+    /// Creates `dst`'s parent directories and replaces an existing `dst`.
     /// Errors if `src` or `dst` is the root, or if `dst` is `src` itself, a descendant or an ancestor of it.
+    ///
+    /// The entry of an a-node records which directory holds it: a move to another one writes it again,
+    /// with the value of the file, or the names that the directory lists. A new name in the same directory does not,
+    /// nor does any move in a database that ArborDb 1.0 created, whose entries record no directory.
+    /// Under `permissions`, that entry is verified first: the move of one altered outside the library
+    /// fails with [`AdbError::Tampered`], and changes nothing.
     ///
     /// A mutable accessor from [`fetch_mut`](Self::fetch_mut) follows its path, not the a-node it was opened on:
     /// once `src` is moved, each operation of one opened on it fails with [`AdbError::ValueNotFound`],
@@ -914,6 +931,7 @@ impl WriteTxn {
             Vec::new()
         };
 
+        let format = self.inner.format();
         let mut data = self.txn.open_table(data_def(&self.table))?;
         self.mutations.fetch_add(1, Ordering::Relaxed);
 
@@ -926,12 +944,13 @@ impl WriteTxn {
                     &mut data,
                     &mut inodes,
                     &self.table,
+                    format,
                     self.principal.as_ref(),
                     &self.dirs,
                     &self.checks,
                 ),
-                feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, &self.dirs),
-                _ => Context::new(&mut data, &self.dirs),
+                feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, format, &self.dirs),
+                _ => Context::new(&mut data, format, &self.dirs),
             };
 
             return apply(&mut ctx);
@@ -949,12 +968,15 @@ impl WriteTxn {
                         &mut data,
                         &mut inodes,
                         &self.table,
+                        format,
                         self.principal.as_ref(),
                         &self.dirs,
                         &self.checks,
                     ),
-                    feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, &self.dirs),
-                    _ => Context::new(&mut data, &self.dirs),
+                    feature = "entry-timestamps" => {
+                        Context::new(&mut data, &mut inodes, &self.table, format, &self.dirs)
+                    }
+                    _ => Context::new(&mut data, format, &self.dirs),
                 };
 
                 table::flush_buffered(&mut ctx, dirs, files)?;
@@ -985,12 +1007,13 @@ impl WriteTxn {
                 &mut data,
                 &mut inodes,
                 &self.table,
+                format,
                 self.principal.as_ref(),
                 &self.dirs,
                 &self.checks,
             ),
-            feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, &self.dirs),
-            _ => Context::new(&mut data, &self.dirs),
+            feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, format, &self.dirs),
+            _ => Context::new(&mut data, format, &self.dirs),
         };
 
         let mut ctx = ctx.journaled(journal.as_mut());
@@ -1033,6 +1056,7 @@ impl WriteTxn {
     }
 
     /// A view of this transaction whose access paths are relative to `root`.
+    /// By a [key](AKey), it finds what stands at `root`, or below it, and nothing else.
     pub fn rooted(&self, root: impl IntoArborPath) -> AdbResult<RootedWrite<'_>> {
         Ok(RootedWrite::new(self, root.into_arbor_path()?))
     }
@@ -1044,87 +1068,105 @@ impl WriteTxn {
     // within one transaction. Each read runs over an [`OwnState`] opened for its
     // span alone; see the [`Grab`] surface for the shared bodies.
 
-    /// Loads a typed value from the file at `path`, or `None` if absent. Errors if
-    /// `path` names a directory.
-    pub fn load<T: AData>(&self, path: impl IntoArborPath) -> AdbResult<Option<T>> {
-        grab::load(&self.own_state()?, path)
+    /// The key of the file or the directory at `path`, or `None` if nothing is there,
+    /// as [`ReadTxn::key_of`](super::ReadTxn::key_of) tells it.
+    pub fn key_of(&self, path: impl IntoArborPath) -> AdbResult<Option<AKey>> {
+        grab::key_of(&self.own_state()?, path)
     }
 
-    /// Loads a file stored at `path` into any [`serde::de::DeserializeOwned`] value,
+    /// The path of the file or the directory that has `key`, or `None` if nothing has,
+    /// as [`ReadTxn::path_of`](super::ReadTxn::path_of) tells it.
+    ///
+    /// Each write takes a path alone: this one leads it to what is known by its key.
+    pub fn path_of(&self, key: AKey) -> AdbResult<Option<APath>> {
+        grab::path_of(&self.own_state()?, key, &APath::root())
+    }
+
+    /// Loads a typed value from the file at `location`, or `None` if absent. Errors if
+    /// `location` names a directory.
+    pub fn load<T: AData>(&self, location: impl IntoLocation) -> AdbResult<Option<T>> {
+        grab::load(&self.own_state()?, location)
+    }
+
+    /// Loads a file stored at `location` into any [`serde::de::DeserializeOwned`] value,
     /// reading the value blob directly over the zero-copy codec. `None` if absent;
-    /// errors if `path` names a directory.
+    /// errors if `location` names a directory.
     #[cfg(feature = "serde")]
-    pub fn load_serde_value<T: serde::de::DeserializeOwned>(&self, path: impl IntoArborPath) -> AdbResult<Option<T>> {
-        grab::load_serde_value(&self.own_state()?, path)
+    pub fn load_serde_value<T: serde::de::DeserializeOwned>(
+        &self,
+        location: impl IntoLocation,
+    ) -> AdbResult<Option<T>> {
+        grab::load_serde_value(&self.own_state()?, location)
     }
 
-    /// Loads the whole dynamic [`Value`] stored in the file at `path`, or `None` if
-    /// there is nothing there. Errors if `path` names a directory.
-    pub fn load_value(&self, path: impl IntoArborPath) -> AdbResult<Option<Value>> {
-        grab::load_value(&self.own_state()?, path)
+    /// Loads the whole dynamic [`Value`] stored in the file at `location`, or `None` if
+    /// there is nothing there. Errors if `location` names a directory.
+    pub fn load_value(&self, location: impl IntoLocation) -> AdbResult<Option<Value>> {
+        grab::load_value(&self.own_state()?, location)
     }
 
-    /// Opens a read accessor over the file at `path`, navigating its value blob
-    /// zero-copy. `None` if the file is absent; errors if `path` names a directory.
+    /// Opens a read accessor over the file at `location`, navigating its value blob
+    /// zero-copy. `None` if the file is absent; errors if `location` names a directory.
     /// The accessor holds its own copy of the blob, so it may outlive the transaction.
     /// For a *mutable* accessor use [`fetch_mut`](Self::fetch_mut).
-    pub fn fetch<A: ARef<'static>>(&self, path: impl IntoArborPath) -> AdbResult<Option<A>> {
-        grab::fetch(&self.own_state()?, path)
+    pub fn fetch<A: ARef<'static>>(&self, location: impl IntoLocation) -> AdbResult<Option<A>> {
+        grab::fetch(&self.own_state()?, location)
     }
 
-    /// Reads the scalar at `at` inside the file at `path`, navigating the value
+    /// Reads the scalar at `at` inside the file at `location`, navigating the value
     /// blob zero-copy. `None` if the file or the inner path is absent, or if the
     /// inner path does not land on a scalar leaf.
-    pub fn get(&self, path: impl IntoArborPath, at: impl IntoValuePath) -> AdbResult<Option<Scalar>> {
-        grab::get(&self.own_state()?, path, at)
+    pub fn get(&self, location: impl IntoLocation, at: impl IntoValuePath) -> AdbResult<Option<Scalar>> {
+        grab::get(&self.own_state()?, location, at)
     }
 
-    /// Reads a typed scalar at `at` inside the file at `path`.
-    pub fn get_as<V: AValue>(&self, path: impl IntoArborPath, at: impl IntoValuePath) -> AdbResult<Option<V>> {
-        grab::get_as(&self.own_state()?, path, at)
+    /// Reads a typed scalar at `at` inside the file at `location`.
+    pub fn get_as<V: AValue>(&self, location: impl IntoLocation, at: impl IntoValuePath) -> AdbResult<Option<V>> {
+        grab::get_as(&self.own_state()?, location, at)
     }
 
-    /// The filesystem kind (file or directory) at `path`, or `None` if absent.
-    pub fn kind(&self, path: impl IntoArborPath) -> AdbResult<Option<EntryKind>> {
-        grab::kind(&self.own_state()?, path)
+    /// The filesystem kind (file or directory) at `location`, or `None` if absent.
+    pub fn kind(&self, location: impl IntoLocation) -> AdbResult<Option<EntryKind>> {
+        grab::kind(&self.own_state()?, location)
     }
 
-    /// Whether a file or directory exists at `path`.
-    pub fn exists(&self, path: impl IntoArborPath) -> AdbResult<bool> {
-        grab::exists(&self.own_state()?, path)
+    /// Whether a file or directory exists at `location`.
+    pub fn exists(&self, location: impl IntoLocation) -> AdbResult<bool> {
+        grab::exists(&self.own_state()?, location)
     }
 
-    /// Lists the direct children of the directory at `path`, as `(name, kind)`
-    /// pairs in name order. Errors if `path` names a file.
-    pub fn ls(&self, path: impl IntoArborPath) -> AdbResult<Vec<Entry>> {
-        grab::ls(&self.own_state()?, path)
+    /// Lists the direct children of the directory at `location`, each with its name, its kind
+    /// and its key, in name order. Errors if `location` names a file, or if nothing is there.
+    pub fn ls(&self, location: impl IntoLocation) -> AdbResult<Vec<Entry>> {
+        grab::ls(&self.own_state()?, location)
     }
 
-    /// The created / modified / accessed timestamps of the a-node at `path`, or
+    /// The created / modified / accessed timestamps of the a-node at `location`, or
     /// `None` if the a-node is absent or has no recorded metadata yet.
     #[cfg(feature = "entry-timestamps")]
-    pub fn times(&self, path: impl IntoArborPath) -> AdbResult<Option<NodeTimestamps>> {
-        grab::times(&self.own_state()?, path)
+    pub fn times(&self, location: impl IntoLocation) -> AdbResult<Option<NodeTimestamps>> {
+        grab::times(&self.own_state()?, location)
     }
 
-    /// The [`Rights`] the file or directory at `path` grants `class`. Errors with
-    /// [`ValueNotFound`](AdbError::ValueNotFound) if nothing exists at `path`.
+    /// The [`Rights`] the file or directory at `location` grants `class`. Errors with
+    /// [`ValueNotFound`](AdbError::ValueNotFound) if nothing exists at the path that `location` is,
+    /// and with [`KeyNotFound`](AdbError::KeyNotFound) if nothing has the key.
     #[cfg(feature = "permissions")]
-    pub fn get_acl(&self, path: impl IntoArborPath, class: AclClass) -> AdbResult<Rights> {
-        grab::get_acl(&self.own_state()?, path, class)
+    pub fn get_acl(&self, location: impl IntoLocation, class: AclClass) -> AdbResult<Rights> {
+        grab::get_acl(&self.own_state()?, location, class)
     }
 
-    /// The name of the owner of the file or directory at `path`, or `None` if the
+    /// The name of the owner of the file or directory at `location`, or `None` if the
     /// a-node is absent or has no ACL.
     #[cfg(feature = "permissions")]
-    pub fn owner(&self, path: impl IntoArborPath) -> AdbResult<Option<String>> {
-        grab::owner(&self.own_state()?, path)
+    pub fn owner(&self, location: impl IntoLocation) -> AdbResult<Option<String>> {
+        grab::owner(&self.own_state()?, location)
     }
 
-    /// The names of the groups the file or directory at `path` belongs to, sorted.
+    /// The names of the groups the file or directory at `location` belongs to, sorted.
     #[cfg(feature = "permissions")]
-    pub fn groups(&self, path: impl IntoArborPath) -> AdbResult<Vec<String>> {
-        grab::groups(&self.own_state()?, path)
+    pub fn groups(&self, location: impl IntoLocation) -> AdbResult<Vec<String>> {
+        grab::groups(&self.own_state()?, location)
     }
 
     /// Finds the entities an index points at, recomposing each as a `T`. Sees this
@@ -1176,11 +1218,17 @@ impl WriteTxn {
                 let mut inodes = txn.open_table(INODES_TABLE)?;
 
                 let mut ctx = cfg_select! {
-                    feature = "permissions" => {
-                        Context::new(&mut data, &mut inodes, &table, principal.as_ref(), &dirs, &checks)
-                    }
-                    feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &table, &dirs),
-                    _ => Context::new(&mut data, &dirs),
+                    feature = "permissions" => Context::new(
+                        &mut data,
+                        &mut inodes,
+                        &table,
+                        inner.format(),
+                        principal.as_ref(),
+                        &dirs,
+                        &checks,
+                    ),
+                    feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &table, inner.format(), &dirs),
+                    _ => Context::new(&mut data, inner.format(), &dirs),
                 };
 
                 table::flush_buffered(&mut ctx, buffered_dirs, buffered_files)?;
@@ -1329,7 +1377,7 @@ mod tests {
 
     #[test]
     fn patch_scalar_replaces_a_same_width_leaf_in_place() {
-        let mut entry = file_entry(&encode(&user(30), Depth::default()).unwrap());
+        let mut entry = file_entry(None, &encode(&user(30), Depth::default()).unwrap());
         let len_before = entry.len();
         let age = VPath::root().child_name("age");
 
@@ -1344,7 +1392,7 @@ mod tests {
 
     #[test]
     fn patch_scalar_declines_a_width_change_or_non_leaf() {
-        let mut entry = file_entry(&encode(&user(30), Depth::default()).unwrap());
+        let mut entry = file_entry(None, &encode(&user(30), Depth::default()).unwrap());
 
         // A width change (a wider scalar than the I64 there, or a narrower one, which would leave bytes of it behind),
         // a non-leaf path (the object root), and an absent field all decline, leaving the caller to re-encode.
@@ -1366,7 +1414,7 @@ mod tests {
         assert_eq!(decode(payload, Depth::default()).unwrap(), user(30));
 
         // The entry of a directory holds no leaf to patch.
-        let dir = dir_entry(&encode_dir(&BTreeMap::new()));
+        let dir = dir_entry(None, &encode_dir(&BTreeMap::new()));
         let mut entry = dir.clone();
 
         assert!(!table::patch_scalar(&mut entry, &VPath::root(), &Scalar::Null, Depth::default()).unwrap());

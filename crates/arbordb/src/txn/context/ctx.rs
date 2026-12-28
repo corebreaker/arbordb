@@ -1,6 +1,6 @@
 use crate::{
     codec::ArchivedDir,
-    engine::{entry_split, read_entry, EntryBytes, EntryKind},
+    engine::{entry_split, read_entry, with_parent, EntryBytes, EntryKind, Format},
     error::{AdbError, AdbResult},
     path::APath,
     AKey,
@@ -29,6 +29,7 @@ use crate::{
 
 use super::{
     journal::{Held, Journal},
+    Directory,
     WriteBuffer,
 };
 
@@ -39,12 +40,20 @@ use std::{collections::BTreeMap, sync::Arc};
 /// The per-transaction data table (borrows the write transaction).
 pub(in super::super) type DataTable<'txn> = redb::Table<'txn, u128, EntryBytes>;
 
+/// The failure of a mutation on an a-node that a directory leads to, and that has no entry.
+pub(super) fn missing_entry() -> AdbError {
+    AdbError::Corrupt("a directory entry points at a missing a-node".into())
+}
+
 /// The tables a mutation writes through. Bundling the data table with the
 /// (optional) per-a-node metadata table lets every a-node write keep that a-node's
 /// `$inodes` entry — its timestamps — in step within the same transaction.
 pub(in super::super) struct Context<'txn, 'a> {
     /// The data table this mutation writes a-node entries through.
     data: &'a mut DataTable<'txn>,
+
+    /// The on-disk format of the database: what the entry of an a-node records.
+    format: &'static dyn Format,
 
     /// The per-a-node metadata table, kept in step with `data`.
     #[cfg(feature = "entry-timestamps")]
@@ -100,12 +109,14 @@ impl<'txn, 'a> Context<'txn, 'a> {
         data: &'a mut DataTable<'txn>,
         inodes: &'a mut InodeTable<'txn>,
         table: &'a str,
+        format: &'static dyn Format,
         principal: &'a Principal,
         dirs: &'a WriteBuffer,
         checks: &'a CheckMemo,
     ) -> Self {
         Self {
             data,
+            format,
             inodes,
             table,
             now: timestamp_now(),
@@ -129,10 +140,12 @@ impl<'txn, 'a> Context<'txn, 'a> {
         data: &'a mut DataTable<'txn>,
         inodes: &'a mut InodeTable<'txn>,
         table: &'a str,
+        format: &'static dyn Format,
         dirs: &'a WriteBuffer,
     ) -> Self {
         Self {
             data,
+            format,
             inodes,
             table,
             now: timestamp_now(),
@@ -145,9 +158,14 @@ impl<'txn, 'a> Context<'txn, 'a> {
     /// Bundles the data table with the directory write-back cache (the metadata table
     /// exists only under the `entry-timestamps` feature).
     #[cfg(not(feature = "entry-timestamps"))]
-    pub(in super::super) fn new(data: &'a mut DataTable<'txn>, dirs: &'a WriteBuffer) -> Self {
+    pub(in super::super) fn new(
+        data: &'a mut DataTable<'txn>,
+        format: &'static dyn Format,
+        dirs: &'a WriteBuffer,
+    ) -> Self {
         Self {
             data,
+            format,
             dirs,
             journal: None,
         }
@@ -206,6 +224,11 @@ impl<'txn, 'a> Context<'txn, 'a> {
     /// The data table this context writes, for the index maintenance to read the state a mutation leaves.
     pub(in super::super) fn data(&self) -> &DataTable<'txn> {
         self.data
+    }
+
+    /// What the entry of an a-node records of `parent`, the directory that holds it (see [`Format`]).
+    pub(super) fn recorded_parent(&self, parent: AKey) -> Option<AKey> {
+        self.format.recorded_parent(parent)
     }
 
     /// Records this mutation's read of the content of a-node `akey`, a file's value or a directory's children,
@@ -464,6 +487,40 @@ impl<'txn, 'a> Context<'txn, 'a> {
         self.put_entry(akey, entry.as_slice())
     }
 
+    /// Has the entry of a-node `akey`, which a move has just taken into directory `parent`, record it.
+    ///
+    /// The a-node holds what it did, so its times stay as they are. Its seal covers its whole entry,
+    /// and so waits for the commit, as that of an a-node written with [`put_entry`](Self::put_entry) does.
+    /// One that the write-back cache holds changes there, for the commit-time flush to write.
+    pub(super) fn put_in_parent(&mut self, akey: AKey, parent: AKey) -> AdbResult<()> {
+        let recorded = self.recorded_parent(parent);
+        if self.dirs.dirty()
+            && self
+                .dirs
+                .write(|dirs| dirs.get_mut(&akey).map(|dir| dir.parent = recorded))
+                .is_some()
+        {
+            return Ok(());
+        }
+
+        let entry = self.entry_in(akey, parent)?.ok_or_else(missing_entry)?;
+        if self.dirs.file_get(akey).is_some() {
+            self.dirs.file_put(akey, entry);
+
+            return Ok(());
+        }
+
+        self.hold(akey)?;
+        self.write_entry(akey, &entry)?;
+
+        #[cfg(feature = "permissions")]
+        if let Principal::User(_) = self.principal {
+            self.dirs.unsealed_put(akey);
+        }
+
+        Ok(())
+    }
+
     /// Removes an a-node's entry blob together with its inode.
     pub(super) fn remove_entry(&mut self, akey: AKey) -> AdbResult<()> {
         self.hold(akey)?;
@@ -559,6 +616,14 @@ impl<'txn, 'a> Context<'txn, 'a> {
         f(entry).map(Some)
     }
 
+    /// The entry that holds what that of a-node `akey` does, for an a-node in directory `parent`.
+    /// That of `akey` is read, and verified, as [`with_entry`](Self::with_entry) does: `None` if the a-node is absent.
+    pub(super) fn entry_in(&self, akey: AKey, parent: AKey) -> AdbResult<Option<Vec<u8>>> {
+        let recorded = self.recorded_parent(parent);
+
+        self.with_entry(akey, |entry| with_parent(entry, recorded))
+    }
+
     /// The child of directory `parent` named `name`, verifying `parent`'s
     /// integrity first. `None` if `parent` is absent, is a file, or has no such child.
     pub(super) fn child(&self, parent: AKey, name: &str) -> AdbResult<Option<AKey>> {
@@ -566,7 +631,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
         if self.dirs.dirty()
             && let Some(found) = self
                 .dirs
-                .read(|dirs| dirs.get(&parent).map(|children| children.get(name).copied()))
+                .read(|dirs| dirs.get(&parent).map(|dir| dir.children.get(name).copied()))
         {
             return Ok(found);
         }
@@ -594,32 +659,29 @@ impl<'txn, 'a> Context<'txn, 'a> {
         self.with_entry(akey, |entry| Ok(entry_split(entry)?.0))
     }
 
+    /// Directory `akey`, decoded for its caller to edit, verifying its integrity first.
+    /// `None` if the a-node is absent. Errors if `akey` is a file.
+    fn dir(&self, akey: AKey) -> AdbResult<Option<Directory>> {
+        // A directory buffered in this transaction is authoritative.
+        if self.dirs.dirty()
+            && let Some(dir) = self.dirs.read(|dirs| dirs.get(&akey).cloned())
+        {
+            return Ok(Some(dir));
+        }
+
+        self.with_entry(akey, Directory::read)
+    }
+
+    /// Directory `akey`, as [`dir`](Self::dir) decodes it, for a link to be added to it or removed from it:
+    /// a directory that a path goes through, so that one with no entry is a corrupted one.
+    pub(super) fn dir_to_link(&self, akey: AKey) -> AdbResult<Directory> {
+        self.dir(akey)?.ok_or_else(missing_entry)
+    }
+
     /// Directory `akey`'s children as an owned map, verifying its integrity first
     /// (empty if the a-node is absent). Errors if `akey` is a file.
     pub(super) fn dir_children(&self, akey: AKey) -> AdbResult<BTreeMap<SmolStr, AKey>> {
-        // A directory buffered in this transaction is authoritative.
-        if self.dirs.dirty()
-            && let Some(children) = self.dirs.read(|dirs| dirs.get(&akey).cloned())
-        {
-            return Ok(children);
-        }
-
-        let children = self.with_entry(akey, |entry| {
-            let (kind, payload) = entry_split(entry)?;
-            if kind != EntryKind::Dir {
-                return Err(AdbError::CannotAccess(String::from(
-                    "a path component is a file, not a directory",
-                )));
-            }
-
-            Ok(ArchivedDir::new(payload)?
-                .entries()?
-                .into_iter()
-                .map(|(name, child)| (SmolStr::from(name), child))
-                .collect())
-        })?;
-
-        Ok(children.unwrap_or_default())
+        Ok(self.dir(akey)?.map_or_default(|dir| dir.children))
     }
 
     /// The child keys that a removal of `akey` goes down to, read borrowed
@@ -629,9 +691,10 @@ impl<'txn, 'a> Context<'txn, 'a> {
     pub(super) fn cascade_children(&self, akey: AKey) -> AdbResult<Option<Vec<AKey>>> {
         // A buffered directory is authoritative: yield its cached children.
         if self.dirs.dirty()
-            && let Some(children) = self
-                .dirs
-                .read(|dirs| dirs.get(&akey).map(|m| m.values().copied().collect::<Vec<_>>()))
+            && let Some(children) = self.dirs.read(|dirs| {
+                dirs.get(&akey)
+                    .map(|dir| dir.children.values().copied().collect::<Vec<_>>())
+            })
         {
             return Ok(Some(children));
         }
@@ -670,11 +733,11 @@ impl<'txn, 'a> Context<'txn, 'a> {
         self.dirs.bump_resolution();
     }
 
-    /// Buffers `map` as directory `akey`'s whole child-map (a fresh or replaced
-    /// directory), to be encoded and written once at commit.
-    pub(super) fn buffer_dir(&self, akey: AKey, map: BTreeMap<SmolStr, AKey>) {
+    /// Buffers `dir` as directory `akey` (a fresh or replaced one),
+    /// to be encoded and written once at commit.
+    pub(super) fn buffer_dir(&self, akey: AKey, dir: Directory) {
         self.dirs.write(|dirs| {
-            dirs.insert(akey, map);
+            dirs.insert(akey, dir);
         });
     }
 
@@ -682,20 +745,20 @@ impl<'txn, 'a> Context<'txn, 'a> {
     /// seeding it from the engine on first touch. A bulk of links then mutates one
     /// in-memory map (O(1) each) instead of re-encoding the directory blob per link.
     pub(super) fn dir_link(&self, parent: AKey, name: &str, child: AKey) -> AdbResult<()> {
-        // Load the parent's current children on its first touch this transaction.
+        // Load the parent as it stands on its first touch this transaction.
         let seed = if self.dirs.dirty() && self.dirs.read(|dirs| dirs.contains_key(&parent)) {
             None
         } else {
-            Some(self.dir_children(parent)?)
+            Some(self.dir_to_link(parent)?)
         };
 
         self.dirs.write(|dirs| {
-            let children = match seed {
+            let dir = match seed {
                 Some(loaded) => dirs.entry(parent).or_insert(loaded),
                 None => dirs.get_mut(&parent).expect("the parent is buffered"),
             };
 
-            children.insert(SmolStr::from(name), child);
+            dir.children.insert(SmolStr::from(name), child);
         });
 
         Ok(())
@@ -707,16 +770,16 @@ impl<'txn, 'a> Context<'txn, 'a> {
         let seed = if self.dirs.dirty() && self.dirs.read(|dirs| dirs.contains_key(&parent)) {
             None
         } else {
-            Some(self.dir_children(parent)?)
+            Some(self.dir_to_link(parent)?)
         };
 
         self.dirs.write(|dirs| {
-            let children = match seed {
+            let dir = match seed {
                 Some(loaded) => dirs.entry(parent).or_insert(loaded),
                 None => dirs.get_mut(&parent).expect("the parent is buffered"),
             };
 
-            children.remove(name);
+            dir.children.remove(name);
         });
 
         Ok(())

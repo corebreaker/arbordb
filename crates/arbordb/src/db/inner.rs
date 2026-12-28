@@ -5,7 +5,7 @@ use crate::{
     error::{AdbError, AdbResult},
     cache::PathCache,
     codec::Depth,
-    engine::EngineDb,
+    engine::{EngineDb, Format},
 };
 
 use redb::WriteTransaction;
@@ -38,6 +38,8 @@ pub(crate) struct DbInner {
     /// Whether the database is opened read-only, where the system refuses to let this process write the file:
     /// told without the version lock, since it never changes.
     read_only:                      bool,
+    /// The on-disk format of the database, which it keeps for life: what a write puts in the entry of an a-node.
+    format:                         &'static dyn Format,
     /// The database-wide version counter, bumped on every committed write.
     generation:                     AtomicU64,
     /// Per-table caches, created lazily on first use.
@@ -79,6 +81,7 @@ impl DbInner {
     /// Bundles a fresh engine handle with its shared coordination state.
     pub(super) fn new(
         db: EngineDb,
+        format: &'static dyn Format,
         generation: AtomicU64,
         caches: Mutex<HashMap<String, Arc<PathCache>>>,
         settings: Settings,
@@ -88,6 +91,7 @@ impl DbInner {
         Self {
             read_only: db.is_read_only(),
             db: RwLock::new(Arc::new(db)),
+            format,
             generation,
             caches,
             settings,
@@ -133,6 +137,11 @@ impl DbInner {
         }
 
         Ok(())
+    }
+
+    /// The on-disk format of the database.
+    pub(crate) fn format(&self) -> &'static dyn Format {
+        self.format
     }
 
     /// Where the root of each value of the database stands: a vnode stands at most as many steps below it
@@ -398,6 +407,7 @@ fn merge_times(into: &mut HashMap<crate::AKey, i64>, times: impl IntoIterator<It
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::bootstrap_metadata;
 
     #[cfg(feature = "entry-timestamps")]
     use crate::AKey;
@@ -406,8 +416,12 @@ mod tests {
 
     /// The shared state of a fresh in-memory database.
     fn inner() -> DbInner {
+        let db = EngineDb::create_in_memory().unwrap();
+        let format = bootstrap_metadata(&db).unwrap();
+
         DbInner::new(
-            EngineDb::create_in_memory().unwrap(),
+            db,
+            format,
             AtomicU64::new(0),
             Mutex::new(HashMap::new()),
             Settings::default(),

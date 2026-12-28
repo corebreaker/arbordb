@@ -1,6 +1,7 @@
 //! The opaque key identifying an arbor-node — a file or directory.
 
 use crate::error::AdbError;
+
 use uuid::Uuid;
 use std::{
     cell::Cell,
@@ -31,11 +32,26 @@ fn seed() -> u64 {
 /// An [`AKey`] is an arbor-node's **stable identity**: it survives renames and moves (a
 /// `mv` relinks the name, the key is unchanged). It addresses a whole file or
 /// directory, never a [`Scalar`](crate::data::Scalar) or a vnode *inside* a file's
-/// value (that is a [`VPath`](crate::path::VPath)). A fresh key is 128 random bits
-/// drawn from a fast per-thread generator (see [`generate`](Self::generate)):
+/// value (that is a [`VPath`](crate::path::VPath)).
+///
+/// [`key_of`](crate::txn::ReadTxn::key_of) tells the key of what stands at a path,
+/// [`ls`](crate::txn::ReadTxn::ls) that of each child of a directory,
+/// and [`run_keys`](crate::txn::IndexQuery::run_keys) that of each value that an index query finds.
+/// Each read of a transaction takes a key in place of a path (see [`IntoLocation`](crate::path::IntoLocation)).
+/// A write takes a path alone: [`path_of`](crate::txn::ReadTxn::path_of) tells that of what has the key.
+///
+/// A key is that of one a-node, in one table, and of no other once that one is removed:
+/// [`ROOT`](Self::ROOT) alone is found in each table.
+///
+/// A fresh key is 128 random bits drawn from a fast per-thread generator (see [`generate`](Self::generate)):
 /// unique, fixed 16-byte size, and cheap to mint. Keys are only ever compared for
 /// equality and point-looked-up, so no time-ordering is needed. The internal
 /// representation is not part of the public API.
+///
+/// That generator is no cryptographic one: whoever knows a key may compute others. So a key is no secret.
+/// It gives no right either: under `permissions`, a read by a key asks for the rights that the read by the path does.
+///
+/// It prints as `key:` and its UUID, and [`from_str`](Self::from_str) reads that text, or the UUID alone.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AKey(Uuid);
 
@@ -142,8 +158,9 @@ impl From<AKey> for Vec<u8> {
 impl FromStr for AKey {
     type Err = AdbError;
 
+    /// Reads a key from the text that it prints, or from its UUID alone.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Uuid::parse_str(s)
+        Uuid::parse_str(s.strip_prefix("key:").unwrap_or(s))
             .map(Self)
             .map_err(|err| AdbError::BadKey(err.to_string()))
     }
@@ -209,12 +226,23 @@ mod tests {
     }
 
     #[test]
-    fn parses_from_a_uuid_string() {
-        let uuid = Uuid::from_u128(0xDEAD_BEEF);
-        let text = uuid.to_string();
+    fn a_key_reads_from_the_text_that_it_prints_and_from_its_uuid_alone() {
+        let key = AKey::generate();
+        let uuid = Uuid::from(key).to_string();
 
-        assert_eq!(AKey::from_str(&text).unwrap(), AKey::from(uuid));
-        assert_matches!(AKey::from_str("not-a-uuid"), Err(AdbError::BadKey(_)));
+        assert_eq!(AKey::from_str(&key.to_string()).unwrap(), key);
+        assert_eq!(AKey::from_str(&uuid).unwrap(), key);
+
+        for text in [
+            "",
+            "key:",
+            "not-a-uuid",
+            "key:not-a-uuid",
+            &format!("key:{key}"),
+            &format!("KEY:{uuid}"),
+        ] {
+            assert_matches!(AKey::from_str(text), Err(AdbError::BadKey(_)), "{text}");
+        }
     }
 
     #[test]

@@ -5,10 +5,14 @@
 
 use arbordb::{
     access::{self, Reader, Writer},
-    data::{AIdentifiable, AMut, LeafMut, MapMut, Scalar, SetMut},
+    data::{AIdentifiable, AMut, Leaf, LeafMut, MapMut, Scalar, SetMut},
+    entry::EntryKind,
+    export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef},
-    path::{APath, VPath},
-    txn::IndexQuery,
+    path::VPath,
+    txn::{FoundEntry, IndexQuery},
+    AKey,
+    AdbError,
     AdbResult,
     ArborDb,
     NodeKind,
@@ -16,6 +20,7 @@ use arbordb::{
     Value,
 };
 use std::{
+    assert_matches,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
     thread::sleep,
@@ -168,6 +173,55 @@ fn mv_preserves_the_moved_node_times() {
     // A move relinks the same a-node — its identity and its timestamps are unchanged.
     assert_eq!(after.created(), before.created());
     assert_eq!(after.modified(), before.modified());
+    assert_eq!(after.accessed(), before.accessed());
+}
+
+#[test]
+fn a_move_keeps_the_time_of_what_its_transaction_changed_before_it() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let t = db.open_table("t").unwrap();
+    let times = |path: &str| t.read().unwrap().times(path).unwrap().unwrap();
+
+    {
+        let w = t.write().unwrap();
+        w.store("src/edited", &BTreeMap::from([(String::from("n"), 1i64)]))
+            .unwrap();
+        w.store_value("src/dir/file", &leaf(1)).unwrap();
+        w.store_value("src/untouched/file", &leaf(1)).unwrap();
+        w.commit().unwrap();
+    }
+    let before = ["src/edited", "src/dir", "src/untouched"].map(times);
+
+    sleep(Duration::from_millis(5));
+
+    // The transaction holds the file that it edits and the directory that it fills until it commits:
+    // each of them was modified, and has moved since.
+    {
+        let w = t.write().unwrap();
+        let edited: MapMut<'_, i64> = w.fetch_mut("src/edited").unwrap().unwrap();
+        edited.insert("n", &2).unwrap();
+        drop(edited);
+        w.store_value("src/dir/other", &leaf(2)).unwrap();
+
+        for name in ["edited", "dir", "untouched"] {
+            w.mv(format!("src/{name}"), format!("dst/{name}")).unwrap();
+        }
+        w.commit().unwrap();
+    }
+    let after = ["dst/edited", "dst/dir", "dst/untouched"].map(times);
+
+    for (before, after) in before.iter().zip(&after) {
+        assert_eq!(after.created(), before.created());
+        assert_eq!(after.accessed(), before.accessed());
+    }
+
+    assert!(after[0].modified() > before[0].modified(), "the file was edited");
+    assert!(after[1].modified() > before[1].modified(), "the directory was filled");
+    assert_eq!(
+        after[2].modified(),
+        before[2].modified(),
+        "nothing changed in the other directory"
+    );
 }
 
 #[test]
@@ -377,6 +431,123 @@ fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_modifies_n
     }
 }
 
+/// Makes through `$txn`, a transaction or a view, the read named `$read`, by the keys `$keys`:
+/// that of a directory, and that of the file that it holds beside another one.
+macro_rules! read_by_key {
+    ($txn:expr, $read:expr, $keys:expr) => {{
+        let (txn, [dir, file]): (_, [AKey; 2]) = (&$txn, $keys);
+
+        match $read {
+            "load" => assert_eq!(txn.load(file).unwrap(), Some(1i64)),
+            "load_value" => assert_eq!(txn.load_value(file).unwrap(), Some(leaf(1))),
+            "fetch" => {
+                let fetched: Option<Leaf<'static, i64>> = txn.fetch(file).unwrap();
+                assert!(fetched.is_some());
+            }
+            "get" => assert_eq!(txn.get(file, "").unwrap(), Some(Scalar::I64(1))),
+            "export_to_json" => assert_eq!(txn.export_to_json(file, None).unwrap(), "1"),
+            "export_to_yaml" => assert_eq!(txn.export_to_yaml(file).unwrap().trim_end(), "1"),
+            "ls" => assert_eq!(txn.ls(dir).unwrap().len(), 2),
+            "kind" => assert_eq!(txn.kind(file).unwrap(), Some(EntryKind::File)),
+            "exists" => assert!(txn.exists(dir).unwrap()),
+            "times" => assert!(txn.times(file).unwrap().is_some()),
+            "key_of, path_of" => {
+                let path = txn.path_of(file).unwrap().unwrap();
+                assert_eq!(txn.key_of(path).unwrap(), Some(file));
+            }
+            "load, of a directory" => {
+                assert_matches!(txn.load::<i64>(dir), Err(AdbError::CannotAccess(_)));
+            }
+            "export_to_json, of a directory" => {
+                assert_matches!(txn.export_to_json(dir, None), Err(AdbError::CannotAccess(_)));
+            }
+            read => panic!("no read is named {read}"),
+        }
+    }};
+}
+
+#[test]
+fn a_read_by_a_key_is_an_access_of_its_a_node_alone() {
+    // What each read is an access of, among the root, the directory, the file, and the other one beside it.
+    let of_the_file = [false, false, true, false];
+    let of_the_directory = [false, true, false, false];
+    let of_none = [false; 4];
+    let reads = [
+        ("load", of_the_file),
+        ("load_value", of_the_file),
+        ("fetch", of_the_file),
+        ("get", of_the_file),
+        ("export_to_json", of_the_file),
+        ("export_to_yaml", of_the_file),
+        ("ls", of_the_directory),
+        ("kind", of_none),
+        ("exists", of_none),
+        ("times", of_none),
+        ("key_of, path_of", of_none),
+        // Each reads the entry of the directory, to find that it holds no value.
+        ("load, of a directory", of_the_directory),
+        ("export_to_json, of a directory", of_the_directory),
+    ];
+
+    let fill = |db: &ArborDb| {
+        let w = db.open_table("t").unwrap().write().unwrap();
+        w.store_value("dir/file", &leaf(1)).unwrap();
+        w.store_value("dir/other", &leaf(1)).unwrap();
+        w.commit().unwrap();
+    };
+    let databases = [
+        {
+            let db = ArborDb::create_in_memory().unwrap();
+            fill(&db);
+
+            db
+        },
+        // There, each directory on the way to the a-node is checked as well, which is no access of it.
+        #[cfg(feature = "permissions")]
+        {
+            let master = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
+            fill(&master);
+            master.add_user("alice", "a", false).unwrap();
+
+            master.with_authentication("alice", "a").unwrap()
+        },
+    ];
+
+    for db in databases {
+        let t = db.open_table("t").unwrap();
+        let times = || {
+            let r = t.read().unwrap();
+
+            ["", "dir", "dir/file", "dir/other"].map(|path| r.times(path).unwrap().unwrap())
+        };
+        let keys = ["dir", "dir/file"].map(|path| t.read().unwrap().key_of(path).unwrap().unwrap());
+
+        for (read, accessed) in reads {
+            for through in ["a snapshot", "a view of one", "a writer", "a view of one that writes"] {
+                let before = times();
+                sleep(Duration::from_millis(5));
+
+                {
+                    let r = t.read().unwrap();
+                    let w = t.write().unwrap();
+                    match through {
+                        "a snapshot" => read_by_key!(r, read, keys),
+                        "a view of one" => read_by_key!(r.rooted("dir").unwrap(), read, keys),
+                        "a writer" => read_by_key!(w, read, keys),
+                        _ => read_by_key!(w.rooted("dir").unwrap(), read, keys),
+                    }
+                    w.commit().unwrap();
+                }
+                db.flush_access_times().unwrap();
+
+                let after = times();
+                let later = [0, 1, 2, 3].map(|at| after[at].accessed() > before[at].accessed());
+                assert_eq!(later, accessed, "{read}, through {through}");
+            }
+        }
+    }
+}
+
 #[test]
 fn flushing_access_times_is_a_noop_when_nothing_was_read() {
     let db = ArborDb::create_in_memory().unwrap();
@@ -541,12 +712,12 @@ fn index_by_age(table: &Table, pattern: &str) {
 }
 
 /// The users that the entries of a query of the index `by_age` tell.
-fn users_of(entries: Vec<(APath, Vec<Scalar>)>) -> Vec<User> {
+fn users_of(entries: Vec<FoundEntry>) -> Vec<User> {
     entries
-        .into_iter()
-        .map(|(_, columns)| match columns[..] {
-            [Scalar::I64(age)] => user(age),
-            _ => panic!("no age in {columns:?}"),
+        .iter()
+        .map(|entry| match entry.columns() {
+            [Scalar::I64(age)] => user(*age),
+            columns => panic!("no age in {columns:?}"),
         })
         .collect()
 }
@@ -739,7 +910,7 @@ fn an_index_query_records_no_access_of_an_entity_out_of_its_scope_nor_of_a_direc
 }
 
 #[test]
-fn a_query_of_paths_or_of_their_number_is_an_access_of_no_a_node() {
+fn a_query_of_keys_of_paths_or_of_their_number_is_an_access_of_no_a_node() {
     let databases = [
         ArborDb::create_in_memory().unwrap(),
         // There, a query resolves each path, whose directories it reads to go down them.
@@ -768,11 +939,13 @@ fn a_query_of_paths_or_of_their_number_is_an_access_of_no_a_node() {
 
         {
             let r = t.read().unwrap();
+            assert_eq!(r.query("by_age").run_keys().unwrap().len(), 2);
             assert_eq!(r.query("by_age").run_paths().unwrap().len(), 2);
             assert_eq!(r.query("by_age").count().unwrap(), 2);
         }
 
         let w = t.write().unwrap();
+        assert_eq!(w.query("by_age").run_keys().unwrap().len(), 2);
         assert_eq!(w.query("by_age").run_paths().unwrap().len(), 2);
         assert_eq!(w.query("by_age").count().unwrap(), 2);
         w.commit().unwrap();
