@@ -64,15 +64,16 @@ use proc_macro::TokenStream;
 /// A struct may be `#[repr(packed)]`: each field that it stores is then copied first, and must be `Copy`,
 /// as the derives of the standard library have it.
 ///
-/// The type may hold values of itself, through a list, a map or an option,
+/// The type may hold values of itself, through a list, a map or a pointer (`Option<Box<Node>>`),
 /// in a field of its own or in a struct that it flattens.
-/// An untagged enum may hold one bare, in a newtype variant around a box written by hand:
+/// An untagged enum may hold one bare, in a newtype variant around a `Box`:
 /// the variant is stored as the value that it holds is, and so loads as it, where a struct variant tells the two apart.
 /// A `load` that comes back to the type, at the vnode that it was given, fails rather than never end:
-/// such an enum then tries its next variant, and a struct that flattens itself, which has no value, loads none.
+/// such an enum then tries its next variant. A struct that flattens itself has no value:
+/// through a `Box`, an `Rc` or an `Arc`, it fails to compile, and through a box written by hand, it loads none.
 /// Nor does a `load` go down without end where nothing stands: for a field that is missing,
-/// an untagged enum tries no variant around a type written by hand, around one stored as another one,
-/// or around a struct that holds either, since each may hold the enum in turn.
+/// an untagged enum tries no variant around a `Box`, an `Rc` or an `Arc`, around a type written by hand,
+/// around one stored as another one, or around a struct that holds any of them, since each may hold the enum in turn.
 /// The definition may name the type itself as `Self`, in the type of a field or in a bound:
 /// its accessors read it as the type, rather than as themselves.
 /// It may declare any parameter, a lifetime included, which its accessors take after a lifetime of their own, `'__t`,

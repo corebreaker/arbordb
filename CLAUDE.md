@@ -248,6 +248,16 @@ but their internal node locator changes from `Skey` to an **offset into the blob
 since an `AKey` does not address a scalar.
 The accessor still exposes the value's `AKey` and its `VPath` base for identity.
 
+**Types of the standard library.** Each is stored as its shape alone: a collection as a list, a map as an object,
+a pointer as what it holds, `()` as a `Null` leaf.
+So a field may take another type of the same shape, and load the values stored before.
+Two that hold the same are stored as the same bytes, whatever their hashers: a set from its least element,
+a heap from its greatest, a map in the order of the names of its keys.
+A key has one name (`AMapKey`), where alone a look-up finds its entry:
+a `load` refuses any other, as `07` for the key 7 (`UnexpectedKey`).
+A `Box`, an `Rc` and an `Arc` have the constants of a type stored as another one,
+since what they hold may hold them in turn (E0391): a column of an index goes through one of them at most.
+
 **Dates and times.** They are those of `jiff`, whose types stand in the public API
 (`Scalar`, `AValue`, `NodeTimestamps`): a new major of `jiff` makes one of ArborDb.
 `time.rs` alone turns them into the parts that storage and the index keys hold,
@@ -668,7 +678,7 @@ Deferred to the end: the benchmark-comparison tool.
   A part may be missing by its attributes: one with a `default`, one never loaded,
   and one that a function of the user's own loads;
   or by its type (`AData::MAY_BE_MISSING`, hidden, with a twin for a type stored as another one, as `STORED` has):
-  an `Option`, or a type written by hand.
+  an `Option`, a pointer to one, or a type written by hand.
   Where nothing stands, each part takes its own default: a later version may add a field of such a type to another one.
   A `None` is a leaf: a field that is no longer an `Option` refuses the one stored there.
   These are left alone:
@@ -691,7 +701,7 @@ Deferred to the end: the benchmark-comparison tool.
   and for what the derive loads at the vnode of the type itself:
   the element of a newtype variant of an untagged enum, a flattened field — of a struct,
   or of a struct variant under internal tagging or under none —, and the type that another one is stored as (`from`).
-  Each may lead back to the type there, through a box written by hand, or a type stored as another one:
+  Each may lead back to the type there, through a `Box`, or a type stored as another one:
   the `load` would overflow the stack, which ends the process, where its caller expects an error.
   So the derive notes such a `load` for as long as it runs (`data::Loading`, hidden: its type, its reader and its path),
   and the same one, asked for meanwhile, fails at once: an untagged enum then tries its next variant,
@@ -702,7 +712,7 @@ Deferred to the end: the benchmark-comparison tool.
   and a derived type takes that of each type it loads at its own vnode.
   It stays `true`, its default, for a type written by hand, and for one stored as another one, whatever the other is:
   the other may hold it in turn, and two constants that read each other fail to compile (E0391).
-  An impl for a pointer (`Box<T>`) must keep it so, rather than take that of `T`.
+  The impls for `Box`, `Rc` and `Arc` keep it so, rather than take that of `T`.
   A new place where the derive loads a type at its own vnode goes into that constant, and through `loading.rs`.
   These are left to their author: a `load` written by hand that comes back to itself through no derived type,
   that reads through a new reader at each turn, or that leaves its vnode for one above it, or beside it;
@@ -712,7 +722,7 @@ Deferred to the end: the benchmark-comparison tool.
   No read stops there a type that leads back to itself further down.
   An untagged enum around structs that hold it in turn, as the nodes of a formula, tried each of them on a leaf,
   then each again below it, until the stack overflowed.
-  The derive does not see through what holds such a struct behind a pointer: a type written by hand,
+  The derive does not see through what holds such a struct behind a pointer: a `Box`, a type written by hand,
   one stored as another one (`from`), or a function of the user's own.
   `AData::MAY_NOT_END` (hidden) is `true` for them, and for a struct that loads one of them with no `default`.
   So, where nothing stands, an untagged enum tries no variant whose element has it:
@@ -748,6 +758,7 @@ Deferred to the end: the benchmark-comparison tool.
   an `into` type less visible than the type, whose accessors are its own (E0446); an `unsafe` function (E0133);
   a name that `syn` reads as a keyword, where the edition of the crate does not (`async` in 2015), to write raw;
   a path that starts with a type (`default = "<T as Make>::make"`); an `#[arbor(...)]` inside a type;
+  a struct that flattens itself behind a `Box`, an `Rc` or an `Arc` (E0391);
   a last field with no size; and a crate where `::arbordb` or `::std` is not found:
   one that renames the dependency declares `extern crate db as arbordb`, and a `#![no_std]` one, `extern crate std`.
 - **A where-clause that the derive writes asks about the type parameters alone.**

@@ -5,6 +5,7 @@
 //! Were each path a copy of the one above it, they would take a memory that grows with the square of the depth,
 //! and the time to fill it. So would the values stored through a mutable accessor
 //! (`access::store`, `MapMut::insert`, `OptMut::set`, `SeqMut::push`),
+//! and those that `SetMut::insert` moves to make room for another one,
 //! were the whole file decoded, then encoded again, for each vnode that they write.
 //!
 //! The tests count the bytes that a thread asks the allocator for, which each run asks for alike,
@@ -14,7 +15,7 @@
 
 use arbordb::{
     access::{self, Reader, Writer},
-    data::{AIdentifiable, AMut, MapMut, OptMut, SeqMut},
+    data::{AIdentifiable, AMut, MapMut, OptMut, SeqMut, SetMut},
     path::VPath,
     txn::WriteTxn,
     AData,
@@ -27,7 +28,7 @@ use arbordb::{
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
     thread,
 };
@@ -227,6 +228,25 @@ fn chain(depth: u32) -> Chain {
             next: None,
             list: vec![value],
         },
+    })
+}
+
+/// A value that holds the next one behind a pointer, or in a collection other than a `Vec`.
+#[derive(AData, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Standard {
+    End(()),
+    Boxed(Option<Box<Standard>>),
+    Queue(VecDeque<Arc<Standard>>),
+    Set(BTreeSet<Standard>),
+    ByKey(BTreeMap<u32, Standard>),
+}
+
+fn standard(depth: u32) -> Standard {
+    (0..depth / 2).fold(Standard::End(()), |value, step| match step % 4 {
+        0 => Standard::Boxed(Some(Box::new(value))),
+        1 => Standard::Queue(VecDeque::from([Arc::new(value)])),
+        2 => Standard::Set(BTreeSet::from([value])),
+        _ => Standard::ByKey(BTreeMap::from([(step, value)])),
     })
 }
 
@@ -435,6 +455,7 @@ fn a_load_costs_as_much_more_as_the_value_is_deeper() {
         assert_loads_in_proportion("an internally tagged enum", internal);
         assert_loads_in_proportion("an adjacently tagged enum", adjacent);
         assert_loads_in_proportion("a struct", chain);
+        assert_loads_in_proportion("pointers and collections of the standard library", standard);
         assert_loads_in_proportion("a positional struct, an array and a tuple", listed);
         assert_loads_in_proportion("a flattened struct", flattened);
         assert_loads_in_proportion("a type stored as another one", converted);
@@ -450,9 +471,41 @@ fn a_store_costs_as_much_more_as_the_value_is_deeper() {
         assert_stores_in_proportion("an internally tagged enum", internal);
         assert_stores_in_proportion("an adjacently tagged enum", adjacent);
         assert_stores_in_proportion("a struct", chain);
+        assert_stores_in_proportion("pointers and collections of the standard library", standard);
         assert_stores_in_proportion("a positional struct, an array and a tuple", listed);
         assert_stores_in_proportion("a flattened struct", flattened);
 
         // Not a type stored as another one: `into` takes it by value, so that each level clones all that it holds.
+    });
+}
+
+#[test]
+fn a_change_of_a_set_costs_as_much_more_as_the_elements_that_it_moves_are_deeper() {
+    /// What a change of a set costs, which holds, after the element that the change inserts, then removes,
+    /// another one that goes `depth` steps deep.
+    fn cost(depth: u32, change: fn(&SetMut<'_, Standard>)) -> usize {
+        let (table, moved) = (table(depth + 4), standard(depth));
+        let w = table.write().unwrap();
+        w.store("v", &BTreeSet::from([moved.clone()])).unwrap();
+
+        let set: SetMut<'_, Standard> = w.fetch_mut("v").unwrap().unwrap();
+        let cost = asked(|| change(&set));
+        assert!(w.load::<BTreeSet<Standard>>("v").unwrap().unwrap().contains(&moved));
+
+        cost
+    }
+
+    on_a_large_stack(|| {
+        // The end of a value is less than any that holds another one: it takes its place, then gives it back.
+        assert_in_proportion("SetMut::insert", |depth| {
+            cost(depth, |set| assert!(set.insert(&Standard::End(())).unwrap()))
+        });
+
+        assert_in_proportion("SetMut::insert, then SetMut::remove", |depth| {
+            cost(depth, |set| {
+                assert!(set.insert(&Standard::End(())).unwrap());
+                assert!(set.remove(&Standard::End(())).unwrap());
+            })
+        });
     });
 }

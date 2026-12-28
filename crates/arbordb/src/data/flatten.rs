@@ -12,8 +12,9 @@ use super::{AData, FieldNames};
 /// and its [`load`](AData::load) must read back only the fields it owns.
 ///
 /// `#[derive(AData)]` implements it for each struct with named fields that it stores as an object,
-/// and requires it of the type of each `flatten` field, of a struct or of a struct variant,
-/// so that a field of any other type fails to compile:
+/// and requires it of the type of each `flatten` field, of a struct or of a struct variant.
+/// A pointer of the standard library is `AFlatten` where what it holds is (`Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`).
+/// A field of any other type fails to compile:
 ///
 /// - a scalar or a list would replace the object, and the parent's other fields with it, whether the list is that of a
 ///   `Vec`, of a tuple, or of a struct marked `#[arbor(positional)]`;
@@ -29,8 +30,9 @@ use super::{AData, FieldNames};
 ///
 /// The type of a `flatten` field may hold values of the type that flattens it, through a list, a map or an option:
 /// a `Doc` may flatten a `History<Doc>`, which keeps the earlier states of the document in a `Vec<Doc>`.
-/// One that holds such a value bare, as a box written by hand around a `Doc` does, leads back to the type
-/// at the very vnode that it is loading: the type has no value then, and its `load` fails there, rather than never end.
+/// One that holds such a value bare leads back to the type at the very vnode that it is loading,
+/// and the type has no value then. Through a `Box<Doc>`, an `Rc` or an `Arc`, it fails to compile.
+/// Through a box written by hand around a `Doc`, its `load` fails there, rather than never end.
 ///
 /// A generic type may flatten its own parameter, which must then be `AFlatten` wherever the type is stored or loaded.
 /// Any other type that depends on a parameter must be `AFlatten` by the bounds of the generic type alone,

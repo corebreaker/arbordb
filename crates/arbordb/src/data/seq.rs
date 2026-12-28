@@ -127,7 +127,7 @@ pub(super) fn encode_items<'a, T: AData + 'a>(
 }
 
 /// A read accessor for a list of `T`: a `Vec`, or another collection stored as one,
-/// such as a `VecDeque`, a `LinkedList` or a `BinaryHeap`.
+/// such as a `VecDeque`, a `LinkedList`, a `BinaryHeap`, or a slice behind a pointer.
 pub struct Seq<'t, T: AData> {
     /// The cursor this accessor reads through.
     reader:  Arc<dyn Reader + 't>,

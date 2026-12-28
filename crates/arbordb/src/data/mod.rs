@@ -19,12 +19,14 @@ mod map;
 mod missing;
 mod never;
 mod opt;
+mod pointers;
 mod refs;
 mod scalar;
 mod seq;
 mod set;
 mod stored;
 mod tuple;
+mod unit;
 mod value;
 
 // Big-number `AData` via a `Bytes` leaf, only when a type is as-data but not as-scalar.

@@ -150,6 +150,25 @@ impl AValue for isize {
     }
 }
 
+// A `char` is a text of one character, as it is for Serde and in an export.
+impl AValue for char {
+    fn to_scalar(&self) -> Scalar {
+        Scalar::Str(self.to_string())
+    }
+
+    fn from_scalar(scalar: &Scalar) -> AdbResult<Self> {
+        let read = match scalar {
+            Scalar::Str(text) => text.parse().ok(),
+            _ => None,
+        };
+
+        read.ok_or_else(|| AdbError::TypeMismatch {
+            expected: "char",
+            found:    scalar.type_str(),
+        })
+    }
+}
+
 impl AValue for AKey {
     fn to_scalar(&self) -> Scalar {
         Scalar::Uuid((*self).into())
@@ -221,6 +240,7 @@ macro_rules! scalar_adata {
 }
 
 scalar_adata!(bool);
+scalar_adata!(char);
 scalar_adata!(i8);
 scalar_adata!(i16);
 scalar_adata!(i32);

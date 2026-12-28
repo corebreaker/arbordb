@@ -28,12 +28,18 @@ use crate::{
 /// | `BTreeSet<T>`, `HashSet<T>`                 | the list of its elements, the least one first                     |
 /// | `BTreeMap<K, T>`, `HashMap<K, T>`           | an object, which holds each value at the name of its key          |
 /// | `Option<T>`                                 | the value that it holds, or a `Null` leaf                         |
+/// | `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`   | what it holds: a value, a slice `[T]`, or a `str`                 |
+/// | `char`                                      | a text of one character                                           |
+/// | `()`                                        | a `Null` leaf                                                     |
 /// | `!`, the never type                         | nothing, since it has no value                                    |
 ///
 /// The keys of a map are of a type that gives each of them a name, a `String` or an integer, say
 /// ([`AMapKey`](super::AMapKey)). The elements of a set and those of a heap are `Ord`, those of a `HashSet` too:
 /// two maps, two sets or two heaps that hold the same are so stored as the same bytes, whatever their hashers,
 /// each of which must have a default.
+///
+/// An option stores its `None` as a `Null` leaf.
+/// So a value that is stored as one itself loads as `None` from an option, as a `Some(())` does, or a `Some(None)`.
 ///
 /// The never type stands for what cannot be, as an argument of a generic type.
 ///
@@ -62,8 +68,8 @@ pub trait AData: Sized {
     /// and [`Stored::Container`] for any other type stored as a container, or as a `Null` leaf, whatever its value:
     /// a list, a map, and a derived enum, but for an untagged one,
     /// which stores the element of a newtype variant bare, as a scalar where the element's type may be one.
-    /// An `Option` and a type stored as another one (`into`) take that of the type they store
-    /// ([`STORED_OR_DELEGATED`](Self::STORED_OR_DELEGATED), for the latter).
+    /// An `Option`, a type stored as another one (`into`) and a pointer take that of the type they store
+    /// ([`STORED_OR_DELEGATED`](Self::STORED_OR_DELEGATED), for the last two).
     /// The derive of an index refuses a column on a field that is never stored as a scalar other than `Null`,
     /// which would read `Null` for every value, and one that goes through a field to another that it does not store
     /// (see [`AIndexed`](crate::index::AIndexed)).
@@ -82,6 +88,7 @@ pub trait AData: Sized {
     /// So a column on a type stored as an untagged enum, which holds bare another type stored as another one,
     /// compiles even where none of them is ever stored as a scalar,
     /// and none goes through a type stored as another one that such a type holds in turn.
+    /// A `Box`, an `Rc` and an `Arc` are such types here: each is stored as what it holds, which may hold it in turn.
     /// Public only so that the code the derive generates can declare and read it from the user's crate;
     /// it is **not** part of the stable API.
     #[doc(hidden)]
@@ -96,8 +103,8 @@ pub trait AData: Sized {
     /// An `Option` takes that of the type it holds.
     /// A type stored as another one (`from`) keeps the default, `true`, whatever that other type is:
     /// the other may hold it in turn, and two constants that read each other fail to compile (E0391).
-    /// So does an impl written by hand, whose `load` the derive does not see:
-    /// one that holds a value behind a pointer must keep it for the same reason.
+    /// So does an impl written by hand, whose `load` the derive does not see, and that of a `Box`, an `Rc` or an `Arc`:
+    /// a type that holds a value behind a pointer must keep it for the same reason.
     /// Public only so that the code the derive generates can declare and read it from the user's crate;
     /// it is **not** part of the stable API.
     #[doc(hidden)]
@@ -115,7 +122,7 @@ pub trait AData: Sized {
     /// and one that a function of the user's own loads (`load_with`), which may need none.
     /// An untagged enum has it `true` where the element of one newtype variant does, by the same rule:
     /// it loads that element from its own vnode, unless it does not try it there ([`MAY_NOT_END`](Self::MAY_NOT_END)).
-    /// A type stored as another one takes that of the type it is loaded from
+    /// A type stored as another one takes that of the type it is loaded from, and so does a pointer
     /// ([`MAY_BE_MISSING_OR_DELEGATED`](Self::MAY_BE_MISSING_OR_DELEGATED)).
     /// An impl written by hand keeps the default, `true`, since the derive does not see its `load`:
     /// where it needs its vnode all the same, a type that holds nothing else looks at its own vnode for nothing.
@@ -125,7 +132,7 @@ pub trait AData: Sized {
     const MAY_BE_MISSING: bool = true;
 
     /// [`MAY_BE_MISSING`](Self::MAY_BE_MISSING), told without a look into the type that another one is loaded from
-    /// (`from`): `true` for a type stored as another one.
+    /// (`from`): `true` for a type stored as another one, and for a pointer.
     /// A type stored as this one takes it for its own `MAY_BE_MISSING`: this one may hold it in turn,
     /// and two constants that read each other fail to compile
     /// ([`STORED_OR_DELEGATED`](Self::STORED_OR_DELEGATED)).
@@ -138,7 +145,8 @@ pub trait AData: Sized {
     /// it goes on there to a type whose `load` the derive does not see, and which may lead back to this one,
     /// further down each time.
     /// It is `true` for each type that the derive does not see through, whatever it holds:
-    /// one written by hand, as a box is, which keeps the default, and one stored as another one (`from`).
+    /// a `Box`, an `Rc`, an `Arc`, or a type written by hand, which keep the default,
+    /// and one stored as another one (`from`).
     /// A derived struct has it `true` where it is for one of the fields that it loads there: not one with a `default`,
     /// and one that a function of the user's own loads (`load_with`) counts as a type written by hand.
     /// Its `load` then fails below the depth that a value reaches ([`within_reach`](super::within_reach)).

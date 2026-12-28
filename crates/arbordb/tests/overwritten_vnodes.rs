@@ -517,6 +517,7 @@ fn a_collection_of_any_type_takes_the_place_of_what_stands_there_whole() {
     // Whatever stands there: a longer list, one that is no longer, or a vnode of another kind.
     assert_list_replaces(&w, &VecDeque::from([8_i64, 9]));
     assert_list_replaces(&w, &LinkedList::from([8_i64, 9]));
+    assert_list_replaces::<Box<[i64]>>(&w, &Box::from([8, 9]));
     assert_list_replaces(&w, &BinaryHeap::from([8_i64, 9]));
     assert_list_replaces(&w, &BTreeSet::from([8_i64, 9]));
     assert_list_replaces(&w, &HashSet::from([8_i64, 9]));

@@ -1,15 +1,15 @@
 //! Index columns on fields whose types are never stored as a scalar other than `Null`:
 //! a struct, a list, a map, an option of a struct, and an enum, of unit variants alone included,
 //! which a tag stores as an object (`{"Gold": Null}` under external tagging), and no tag as a `Null` leaf.
-//! Nor is a type stored as one of them, or an untagged enum that holds such a type bare.
+//! Nor is a type stored as one of them, a pointer to one, or an untagged enum that holds such a type bare.
 //! An index would read `Null` there for every entity: each such column is refused where it is written,
 //! all of them at once, one whose type names its struct as `Self` included.
-//! A column on a field that may hold a scalar compiles: an option of a scalar,
+//! A column on a field that may hold a scalar compiles: an option of a scalar, a pointer to one,
 //! an untagged enum whose newtype variant stores a scalar bare, a type stored as a string,
 //! a type whose `AData` impl is written by hand, and a field that a function of its own stores,
 //! which may store anything.
-//! So does one on a type stored as an untagged enum that holds bare, in its turn, a type stored as another one:
-//! the derive looks no further.
+//! So does one on a type stored as an untagged enum that holds bare, in its turn, a type stored as another one,
+//! and one on a pointer to a pointer: the derive looks no further.
 
 use arbordb::{
     access::{Reader, Writer},
@@ -20,8 +20,11 @@ use arbordb::{
 };
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque},
     marker::PhantomData,
+    rc::Rc,
+    sync::Arc,
 };
 
 /// A struct, stored as an object.
@@ -151,16 +154,30 @@ struct Holder {
     never:  Option<!>,
 }
 
-/// The other types of the standard library never stored as a scalar: a collection, or a map.
+/// The other types of the standard library never stored as a scalar: a collection, a map, a slice behind a pointer,
+/// `()`, which is a `Null` leaf, and a pointer to a value that is none.
 #[derive(AData)]
 #[arbor(index(name = "by_collection", columns(queue, linked, heap, sorted, hashed, by_number)))]
+#[arbor(index(name = "by_slice", columns(boxed_slice, counted_slice, shared_slice, lines)))]
+#[arbor(index(name = "by_pointer", columns(boxed, counted, shared, borrowed, optional)))]
+#[arbor(index(name = "by_unit", columns(unit)))]
 struct Standard {
-    queue:     VecDeque<i64>,
-    linked:    LinkedList<i64>,
-    heap:      BinaryHeap<i64>,
-    sorted:    BTreeSet<i64>,
-    hashed:    HashSet<i64>,
-    by_number: HashMap<u32, i64>,
+    queue:         VecDeque<i64>,
+    linked:        LinkedList<i64>,
+    heap:          BinaryHeap<i64>,
+    sorted:        BTreeSet<i64>,
+    hashed:        HashSet<i64>,
+    by_number:     HashMap<u32, i64>,
+    boxed_slice:   Box<[i64]>,
+    counted_slice: Rc<[i64]>,
+    shared_slice:  Arc<[i64]>,
+    lines:         Cow<'static, [i64]>,
+    boxed:         Box<Address>,
+    counted:       Rc<Tier>,
+    shared:        Arc<Vec<i64>>,
+    borrowed:      Cow<'static, Place>,
+    optional:      Option<Box<Address>>,
+    unit:          (),
 }
 
 /// A typed key, written by hand: an `i64` that names a value of `T`, stored as a scalar, whatever `T`.
@@ -293,13 +310,20 @@ impl From<Trip> for Spot {
 /// though the type of `rank` is never stored as one, since a function of its own stores it, as a string.
 #[derive(AData)]
 #[arbor(index(name = "by_scalars", columns(nick, handle, level, rank, trip)))]
+#[arbor(index(name = "by_pointers", columns(boxed, counted, shared, borrowed, optional, twice)))]
 struct Accepted {
-    nick:   Option<String>,
-    handle: Handle,
-    level:  Level,
+    nick:     Option<String>,
+    handle:   Handle,
+    level:    Level,
     #[arbor(with = "tier_name")]
-    rank:   Tier,
-    trip:   Trip,
+    rank:     Tier,
+    trip:     Trip,
+    boxed:    Box<Handle>,
+    counted:  Rc<char>,
+    shared:   Arc<str>,
+    borrowed: Cow<'static, str>,
+    optional: Option<Box<i64>>,
+    twice:    Box<Rc<Address>>,
 }
 
 fn main() {}

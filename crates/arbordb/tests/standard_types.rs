@@ -1,21 +1,34 @@
-//! The collections of the standard library as `AData`: what each of them is stored as, and what it loads from.
+//! The types of the standard library as `AData`: what each of them is stored as, and what it loads from.
 //!
-//! Each is stored as the list of its elements, and leaves no trace of itself:
-//! a `VecDeque`, a `LinkedList`, a `BinaryHeap`, as a `Vec` is, and a set (`sets.rs`).
-//! So a field may change from one of these types to another, and load the values that were stored before.
+//! Each is stored as the vnode that any other type of its shape is stored as, and leaves no trace of itself:
+//!
+//! - a collection as the list of its elements: a `VecDeque`, a `LinkedList`, a `BinaryHeap`, as a `Vec` is, and a set
+//!   (`sets.rs`);
+//! - a map as an object, which holds each value at the name of its key (`typed_keys.rs`);
+//! - a pointer as what it holds: a `Box`, an `Rc`, an `Arc` or a `Cow`, of a value, of a slice or of a `str`;
+//! - a `char` as a text, and `()` as a `Null` leaf.
+//!
+//! So a field may change from one of these types to another of the same shape,
+//! and load the values that were stored before.
 
 use arbordb::{
-    data::{encodes_as_stored, Scalar, Seq, SeqMut},
+    data::{encodes_as_stored, AIdentifiable, Leaf, LeafMut, Opt, Scalar, Seq, SeqMut},
+    path::VPath,
     txn::WriteTxn,
     AData,
+    AdbError,
     ArborDb,
     Table,
     Value,
 };
 
 use std::{
+    assert_matches,
+    borrow::Cow,
     collections::{BTreeMap, BinaryHeap, LinkedList, VecDeque},
     fmt::Debug,
+    rc::Rc,
+    sync::Arc,
 };
 
 /// An empty table of a new database.
@@ -128,10 +141,18 @@ fn a_collection_loads_from_the_list_that_another_one_stored() {
     assert_loads(&w, &list, vec![3_i64, 1, 3]);
     assert_loads(&w, &list, VecDeque::from([3_i64, 1, 3]));
     assert_loads(&w, &list, LinkedList::from([3_i64, 1, 3]));
+    assert_loads::<Box<[i64]>>(&w, &list, Box::from([3, 1, 3]));
+    assert_loads::<Rc<[i64]>>(&w, &list, Rc::from([3, 1, 3]));
+    assert_loads::<Arc<[i64]>>(&w, &list, Arc::from([3, 1, 3]));
+    assert_loads::<Cow<'_, [i64]>>(&w, &list, Cow::Borrowed(&[3, 1, 3]));
 
     // None of them loads from an object, nor from a list of elements of another type.
     let object = Value::Node(BTreeMap::from([(String::from("a"), int(1))]));
-    let refusals = [refusal::<VecDeque<i64>>, refusal::<LinkedList<i64>>];
+    let refusals = [
+        refusal::<VecDeque<i64>>,
+        refusal::<LinkedList<i64>>,
+        refusal::<Box<[i64]>>,
+    ];
     for refusal in refusals {
         assert_eq!(
             refusal(&w, &object),
@@ -169,4 +190,529 @@ fn the_accessors_of_a_collection_stored_as_a_list_are_those_of_a_vec() {
 
     let list: <LinkedList<i64> as AData>::Ref<'_> = r.fetch("queue").unwrap().unwrap();
     assert_eq!(list.get(2).unwrap().unwrap().get().unwrap(), 3);
+
+    let slice: <Arc<[i64]> as AData>::Ref<'_> = r.fetch("queue").unwrap().unwrap();
+    assert!(slice.get(3).unwrap().is_none());
+}
+
+#[test]
+fn a_char_is_stored_as_a_text_of_one_character() {
+    let table = table();
+    let w = table.write().unwrap();
+
+    for (character, stored) in [('a', "a"), ('é', "é"), ('\u{1F333}', "🌳"), ('\0', "\0"), ('/', "/")] {
+        assert_round_trips(&w, character, &text(stored));
+    }
+
+    // A text of any other length is none, nor is a scalar of another type.
+    for (found, scalar) in [
+        ("str", text("")),
+        ("str", text("ab")),
+        ("str", text("e\u{301}")),
+        ("u32", Value::Leaf(Scalar::U32(97))),
+        ("null", Value::Leaf(Scalar::Null)),
+    ] {
+        assert_eq!(
+            refusal::<char>(&w, &scalar),
+            format!("type mismatch: expected char, found {found}"),
+            "{scalar:?}"
+        );
+    }
+
+    w.store("v", &'a').unwrap();
+    {
+        let leaf: LeafMut<'_, char> = w.fetch_mut("v").unwrap().unwrap();
+        assert_eq!(leaf.get().unwrap(), 'a');
+        leaf.set(&'b').unwrap();
+    }
+
+    assert_eq!(w.load("v").unwrap(), Some('b'));
+    assert_eq!(w.get_as::<char>("v", "").unwrap(), Some('b'));
+}
+
+#[test]
+fn the_unit_type_is_stored_as_a_null_leaf() {
+    let table = table();
+    let w = table.write().unwrap();
+    let null = Value::Leaf(Scalar::Null);
+
+    assert_round_trips(&w, (), &null);
+    assert_round_trips(&w, vec![(), ()], &Value::List(vec![null.clone(), null.clone()]));
+
+    // It needs its leaf, and no other scalar is one.
+    assert_eq!(refusal::<()>(&w, &int(0)), "type mismatch: expected unit, found i64");
+    assert_eq!(
+        refusal::<()>(&w, &Value::new_empty_list()),
+        "unexpected vnode at '': expected leaf, found list"
+    );
+
+    // Its accessor puts its leaf in place of any other, and reads it alone.
+    w.store("unit", &1_i64).unwrap();
+    {
+        let unit: LeafMut<'_, ()> = w.fetch_mut("unit").unwrap().unwrap();
+        assert_matches!(unit.get(), Err(AdbError::TypeMismatch { .. }));
+        unit.set(&()).unwrap();
+    }
+
+    let unit: Leaf<'_, ()> = w.fetch("unit").unwrap().unwrap();
+    unit.get().unwrap();
+    assert_eq!(w.load_value("unit").unwrap().as_ref(), Some(&null));
+
+    // An option stores its `None` as such a leaf: a `Some` that holds nothing more loads as one.
+    assert_stored(&w, &Some(()), &null);
+    assert_eq!(w.load::<Option<()>>("v").unwrap(), Some(None));
+}
+
+#[test]
+fn a_pointer_is_stored_as_what_it_holds() {
+    let table = table();
+    let w = table.write().unwrap();
+    let entries = BTreeMap::from([(String::from("a"), 1_i64)]);
+    let object = Value::Node(BTreeMap::from([(String::from("a"), int(1))]));
+
+    // A value of any type.
+    assert_round_trips(&w, Box::new(5_i64), &int(5));
+    assert_round_trips(&w, Rc::new(entries.clone()), &object);
+    assert_round_trips(&w, Arc::new(vec![Box::new(1_i64), Box::new(2)]), &integers([1, 2]));
+    assert_round_trips(&w, Cow::<'_, i64>::Owned(5), &int(5));
+    assert_round_trips(&w, Cow::Borrowed(&entries), &object);
+    assert_round_trips(&w, Some(Box::new(Some(Rc::new(5_i64)))), &int(5));
+
+    // A text, as a `String` is.
+    assert_round_trips::<Box<str>>(&w, Box::from("text"), &text("text"));
+    assert_round_trips::<Rc<str>>(&w, Rc::from("text"), &text("text"));
+    assert_round_trips::<Arc<str>>(&w, Arc::from("text"), &text("text"));
+    assert_round_trips::<Cow<'_, str>>(&w, Cow::Borrowed("text"), &text("text"));
+    assert_loads(&w, &text("text"), String::from("text"));
+
+    // A slice, as a `Vec` is.
+    assert_round_trips::<Box<[i64]>>(&w, Box::from([1, 2]), &integers([1, 2]));
+    assert_round_trips::<Rc<[i64]>>(&w, Rc::from([1, 2]), &integers([1, 2]));
+    assert_round_trips::<Arc<[i64]>>(&w, Arc::from([]), &integers([]));
+    assert_round_trips::<Cow<'_, [i64]>>(&w, Cow::Borrowed(&[1, 2]), &integers([1, 2]));
+
+    assert_eq!(
+        refusal::<Arc<str>>(&w, &int(5)),
+        "type mismatch: expected str, found i64"
+    );
+}
+
+#[test]
+fn a_cow_borrows_what_it_stores_and_owns_what_it_loads() {
+    let table = table();
+    let w = table.write().unwrap();
+
+    let (title, lines) = (String::from("notes"), vec![1_i64, 2]);
+    w.store("title", &Cow::Borrowed(title.as_str())).unwrap();
+    w.store("lines", &Cow::Borrowed(lines.as_slice())).unwrap();
+    w.store("whole", &Cow::Borrowed(&lines)).unwrap();
+    drop((title, lines));
+
+    assert_matches!(w.load::<Cow<'static, str>>("title").unwrap(), Some(Cow::Owned(title)) if title == "notes");
+    assert_matches!(w.load::<Cow<'static, [i64]>>("lines").unwrap(), Some(Cow::Owned(lines)) if lines == [1, 2]);
+    assert_matches!(w.load::<Cow<'static, Vec<i64>>>("whole").unwrap(), Some(Cow::Owned(lines)) if lines == [1, 2]);
+}
+
+#[test]
+fn a_shared_value_is_stored_wherever_it_stands_and_loads_as_one_pointer_for_each_place() {
+    let table = table();
+    let w = table.write().unwrap();
+    let shared = Rc::new(String::from("twice"));
+
+    w.store("v", &[Rc::clone(&shared), shared]).unwrap();
+    assert_eq!(
+        w.load_value("v").unwrap(),
+        Some(Value::List(vec![text("twice"), text("twice")]))
+    );
+
+    let [first, second] = w.load::<[Rc<String>; 2]>("v").unwrap().unwrap();
+    assert_eq!(first, second);
+    assert!(!Rc::ptr_eq(&first, &second));
+}
+
+#[test]
+fn the_accessors_of_a_pointer_are_those_of_what_it_holds() {
+    let table = table();
+
+    {
+        let w = table.write().unwrap();
+        w.store("name", &Arc::<str>::from("alice")).unwrap();
+        w.store("scores", &Box::new(vec![1_i64, 2])).unwrap();
+        w.store("note", &Some(Cow::Borrowed("draft"))).unwrap();
+
+        {
+            let name: <Arc<str> as AData>::Mut<'_> = w.fetch_mut("name").unwrap().unwrap();
+            assert_eq!(name.get().unwrap(), "alice");
+            name.set(&String::from("bob")).unwrap();
+
+            let scores: <Box<Vec<i64>> as AData>::Mut<'_> = w.fetch_mut("scores").unwrap().unwrap();
+            scores.push(&3).unwrap();
+        }
+
+        w.commit().unwrap();
+    }
+
+    let r = table.read().unwrap();
+    let name: Leaf<'_, String> = r.fetch::<<Rc<str> as AData>::Ref<'_>>("name").unwrap().unwrap();
+    assert_eq!(name.get().unwrap(), "bob");
+
+    let scores: Seq<'_, i64> = r.fetch::<<Rc<Vec<i64>> as AData>::Ref<'_>>("scores").unwrap().unwrap();
+    assert_eq!(scores.len().unwrap(), 3);
+
+    let note: Opt<'_, Cow<'_, str>> = r.fetch("note").unwrap().unwrap();
+    let note = note.get().unwrap().unwrap();
+    assert_eq!(note.get().unwrap(), "draft");
+    assert_eq!(note.path(), &VPath::root());
+}
+
+/// The types that the derive reads, whose fields are of the types of the standard library.
+#[cfg(feature = "derive")]
+mod derived {
+    use super::*;
+    use std::collections::{BTreeSet, HashMap, HashSet};
+
+    /// An order, as another struct holds it.
+    #[derive(AData, Clone, Debug, PartialEq)]
+    struct Order {
+        id:  String,
+        qty: i64,
+    }
+
+    /// A trade, whose fields hold each a value in place.
+    #[derive(AData, Debug, PartialEq)]
+    struct Trade {
+        order:  Order,
+        symbol: String,
+        prices: Vec<i64>,
+        fees:   Vec<i64>,
+        tags:   Vec<String>,
+        notes:  BTreeMap<String, String>,
+        side:   String,
+    }
+
+    /// The same trade, once each of its fields has taken another type of the same shape.
+    #[derive(AData, Debug, PartialEq)]
+    struct Rewritten {
+        order:  Box<Order>,
+        symbol: Arc<str>,
+        prices: VecDeque<i64>,
+        fees:   Rc<[i64]>,
+        tags:   HashSet<String>,
+        notes:  HashMap<Box<str>, Cow<'static, str>>,
+        side:   char,
+    }
+
+    #[test]
+    fn a_field_takes_another_type_of_the_same_shape_and_loads_the_values_stored_before() {
+        let table = table();
+        let w = table.write().unwrap();
+        let order = Order {
+            id:  String::from("o1"),
+            qty: 2,
+        };
+
+        let trade = Trade {
+            order:  order.clone(),
+            symbol: String::from("ABC"),
+            prices: vec![3, 1],
+            fees:   vec![5],
+            tags:   vec![String::from("a"), String::from("b")],
+            notes:  BTreeMap::from([(String::from("k"), String::from("v"))]),
+            side:   String::from("b"),
+        };
+
+        let rewritten = Rewritten {
+            order:  Box::new(order),
+            symbol: Arc::from("ABC"),
+            prices: VecDeque::from([3, 1]),
+            fees:   Rc::from([5]),
+            tags:   HashSet::from([String::from("a"), String::from("b")]),
+            notes:  HashMap::from([(Box::from("k"), Cow::Borrowed("v"))]),
+            side:   'b',
+        };
+
+        // Each loads what the other stored, down to the same bytes.
+        w.store("before", &trade).unwrap();
+        w.store("after", &rewritten).unwrap();
+        assert_eq!(w.load_value("before").unwrap(), w.load_value("after").unwrap());
+        assert_eq!(w.load("before").unwrap(), Some(rewritten));
+        assert_eq!(w.load("after").unwrap(), Some(trade));
+
+        // The accessor of the struct opens those of what its pointers hold.
+        let accessor: ArborRewritten<'_> = w.fetch("before").unwrap().unwrap();
+        assert_eq!(accessor.order().qty().get().unwrap(), 2);
+        assert_eq!(accessor.symbol().get().unwrap(), "ABC");
+        assert_eq!(accessor.fees().get(0).unwrap().unwrap().get().unwrap(), 5);
+        assert!(accessor.tags().contains(&String::from("b")).unwrap());
+        assert_eq!(accessor.notes().get("k").unwrap().unwrap().get().unwrap(), "v");
+        assert_eq!(accessor.side().get().unwrap(), 'b');
+    }
+
+    /// A type that holds itself behind each pointer, and in each collection.
+    #[derive(AData, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    enum Shape {
+        Unit(()),
+        Boxed(Box<Shape>),
+        Shared(Rc<Shape>),
+        Synced(Arc<Shape>),
+        Slice(Box<[Shape]>),
+        Queue(VecDeque<Shape>),
+        Linked(LinkedList<Shape>),
+        Sorted(BTreeSet<Shape>),
+        Keyed(BTreeMap<u32, Shape>),
+        Next { next: Option<Box<Shape>> },
+    }
+
+    // The shape holds itself behind each pointer, an `Rc` among them, so its `Arc` serves this thread alone.
+    #[allow(clippy::arc_with_non_send_sync)]
+    #[test]
+    fn a_type_holds_values_of_itself_behind_a_pointer_or_in_a_collection() {
+        let table = table();
+        let w = table.write().unwrap();
+        let unit = || Shape::Unit(());
+
+        let shape = Shape::Next {
+            next: Some(Box::new(Shape::Sorted(BTreeSet::from([
+                Shape::Boxed(Box::new(unit())),
+                Shape::Shared(Rc::new(unit())),
+                Shape::Synced(Arc::new(unit())),
+                Shape::Slice(Box::from([unit(), unit()])),
+                Shape::Queue(VecDeque::from([unit()])),
+                Shape::Linked(LinkedList::from([unit()])),
+                Shape::Keyed(BTreeMap::from([(7, unit())])),
+                Shape::Next {
+                    next: None,
+                },
+            ])))),
+        };
+
+        w.store("v", &shape).unwrap();
+        assert!(encodes_as_stored(&shape).unwrap());
+        assert_eq!(w.load("v").unwrap(), Some(shape));
+    }
+
+    /// An expression that holds others: one bare, in a variant which is then stored as the expression that it holds.
+    #[derive(AData, Clone, Debug, PartialEq)]
+    #[arbor(untagged)]
+    enum Expr {
+        Number(i64),
+        Neg(Box<Expr>),
+        Sum { left: Box<Expr>, right: Arc<Expr> },
+        Text(String),
+    }
+
+    #[test]
+    fn an_untagged_enum_holds_itself_bare_in_a_box() {
+        let table = table();
+        let w = table.write().unwrap();
+
+        // A negation is stored as what it holds, and so loads as it.
+        let negation = Expr::Neg(Box::new(Expr::Number(3)));
+        w.store("v", &negation).unwrap();
+        assert_eq!(w.load("v").unwrap(), Some(Expr::Number(3)));
+
+        // The `load` of the box comes back to that of the enum, at the same vnode: the next variants are tried.
+        for expr in [
+            Expr::Text(String::from("x")),
+            Expr::Sum {
+                left:  Box::new(Expr::Text(String::from("x"))),
+                right: Arc::new(Expr::Number(1)),
+            },
+        ] {
+            w.store("v", &expr).unwrap();
+            assert_eq!(w.load("v").unwrap(), Some(expr));
+        }
+
+        // No variant takes a list, and nothing loads from where nothing stands.
+        w.store_value("v", &Value::new_empty_list()).unwrap();
+        assert_matches!(w.load::<Expr>("v"), Err(AdbError::VariantNotFound { .. }));
+
+        w.store_value("v", &Value::Node(BTreeMap::from([(String::from("left"), int(1))])))
+            .unwrap();
+        assert_matches!(w.load::<Expr>("v"), Err(AdbError::VariantNotFound { .. }));
+    }
+
+    /// What several documents share.
+    #[derive(AData, Clone, Debug, PartialEq)]
+    struct Meta {
+        author: String,
+        year:   i64,
+    }
+
+    /// A document that merges a pointer to it into its own object, one of each kind.
+    #[derive(AData, Debug, PartialEq)]
+    struct Doc<P> {
+        title: String,
+        #[arbor(flatten)]
+        meta:  P,
+    }
+
+    #[test]
+    fn a_pointer_merges_into_the_object_of_its_parent_where_what_it_holds_does() {
+        let table = table();
+        let w = table.write().unwrap();
+        let meta = Meta {
+            author: String::from("me"),
+            year:   2026,
+        };
+
+        let expected = Value::Node(BTreeMap::from([
+            (String::from("author"), text("me")),
+            (String::from("title"), text("t")),
+            (String::from("year"), int(2026)),
+        ]));
+
+        macro_rules! assert_merges {
+            ($($pointer:expr),+) => {$({
+                let doc = Doc {
+                    title: String::from("t"),
+                    meta:  $pointer,
+                };
+
+                assert_round_trips(&w, doc, &expected);
+            })+};
+        }
+
+        assert_merges!(
+            Box::new(meta.clone()),
+            Rc::new(meta.clone()),
+            Arc::new(meta.clone()),
+            Cow::Borrowed(&meta),
+            Box::new(Rc::new(meta.clone()))
+        );
+    }
+
+    /// A trade, each field of which a type of the standard library stores as a scalar.
+    #[derive(AData, Debug, PartialEq)]
+    #[arbor(index(name = "by_symbol", columns(symbol, side)))]
+    #[arbor(index(name = "by_limit", columns(limit)))]
+    struct Indexed {
+        id:     Rc<i64>,
+        symbol: Arc<str>,
+        side:   char,
+        limit:  Option<Box<i64>>,
+    }
+
+    #[test]
+    fn a_column_reads_the_scalar_that_a_pointer_holds_or_that_a_char_is_stored_as() {
+        let table = table();
+        table.create_indexes::<Indexed>("*").unwrap();
+
+        let w = table.write().unwrap();
+        for (path, id, symbol, side, limit) in [
+            ("a", 1, "x", 's', None),
+            ("b", 2, "x", 'b', Some(5)),
+            ("c", 3, "w", 'b', Some(4)),
+        ] {
+            let trade = Indexed {
+                id: Rc::new(id),
+                symbol: Arc::from(symbol),
+                side,
+                limit: limit.map(Box::new),
+            };
+
+            w.store(path, &trade).unwrap();
+        }
+
+        let ids = |index: &str| {
+            let found: Vec<Indexed> = w.find(index, &[]).unwrap();
+
+            found.iter().map(|trade| *trade.id).collect::<Vec<_>>()
+        };
+
+        assert_eq!(ids("by_symbol"), [3, 2, 1]);
+        assert_eq!(ids("by_limit"), [1, 3, 2]);
+    }
+
+    /// A struct whose field of each type of the standard library is a later addition.
+    #[derive(AData, Debug, PartialEq)]
+    struct Extended {
+        n:     i64,
+        #[arbor(default)]
+        queue: VecDeque<i64>,
+        #[arbor(default)]
+        set:   HashSet<i64>,
+        #[arbor(default)]
+        map:   HashMap<i64, i64>,
+        #[arbor(default)]
+        unit:  (),
+        next:  Option<Box<Extended>>,
+    }
+
+    #[test]
+    fn a_field_missing_from_a_value_loads_by_its_default_alone() {
+        let table = table();
+        let w = table.write().unwrap();
+        w.store_value("v", &Value::Node(BTreeMap::from([(String::from("n"), int(1))])))
+            .unwrap();
+
+        assert_eq!(
+            w.load("v").unwrap(),
+            Some(Extended {
+                n:     1,
+                queue: VecDeque::new(),
+                set:   HashSet::new(),
+                map:   HashMap::new(),
+                unit:  (),
+                next:  None,
+            })
+        );
+
+        // Without a default, each of these types needs its vnode, as any other does.
+        let refusals = [
+            w.load::<Held<VecDeque<i64>>>("v").map(drop),
+            w.load::<Held<LinkedList<i64>>>("v").map(drop),
+            w.load::<Held<BinaryHeap<i64>>>("v").map(drop),
+            w.load::<Held<HashSet<i64>>>("v").map(drop),
+            w.load::<Held<HashMap<i64, i64>>>("v").map(drop),
+            w.load::<Held<Box<i64>>>("v").map(drop),
+            w.load::<Held<Rc<[i64]>>>("v").map(drop),
+            w.load::<Held<Arc<str>>>("v").map(drop),
+            w.load::<Held<Cow<'_, str>>>("v").map(drop),
+            w.load::<Held<char>>("v").map(drop),
+            w.load::<Held<()>>("v").map(drop),
+        ];
+
+        for refused in refusals {
+            assert_matches!(refused, Err(AdbError::PathNotFound(at)) if at.to_string() == "at");
+        }
+
+        // An option behind a pointer may be missing, as an option may.
+        assert_eq!(
+            w.load("v").unwrap(),
+            Some(Held {
+                at: Box::new(None::<i64>),
+            })
+        );
+    }
+
+    #[test]
+    fn a_struct_that_holds_nothing_but_an_option_behind_a_pointer_needs_an_object() {
+        let table = table();
+        let w = table.write().unwrap();
+
+        // Its field is merely missing below a leaf or a list, which would load as the struct with no error.
+        for vnode in [int(1), integers([1])] {
+            w.store_value("v", &vnode).unwrap();
+
+            let refusals = [
+                w.load::<Held<Option<i64>>>("v").map(drop),
+                w.load::<Held<Box<Option<i64>>>>("v").map(drop),
+                w.load::<Held<Rc<Option<i64>>>>("v").map(drop),
+                w.load::<Held<Arc<Option<i64>>>>("v").map(drop),
+                w.load::<Held<Cow<'_, Option<i64>>>>("v").map(drop),
+                w.load::<Held<Box<Cow<'_, Option<i64>>>>>("v").map(drop),
+            ];
+
+            for refused in refusals {
+                assert_matches!(refused, Err(AdbError::UnexpectedNode { .. }), "{vnode:?}");
+            }
+        }
+    }
+
+    /// A `T` in the field `at` of a value.
+    #[derive(AData, Debug, PartialEq)]
+    struct Held<T> {
+        at: T,
+    }
 }
