@@ -26,12 +26,13 @@ use crate::{
 /// | `[T; N]`, a tuple of one to twelve elements | the list of its elements, and loads from one of its length alone  |
 /// | `BinaryHeap<T>`                             | the list of its elements, the greatest one first                  |
 /// | `BTreeSet<T>`, `HashSet<T>`                 | the list of its elements, the least one first                     |
-/// | `BTreeMap<String, T>`                       | an object, which holds each value at its key                      |
+/// | `BTreeMap<K, T>`, `HashMap<K, T>`           | an object, which holds each value at the name of its key          |
 /// | `Option<T>`                                 | the value that it holds, or a `Null` leaf                         |
 /// | `!`, the never type                         | nothing, since it has no value                                    |
 ///
-/// The elements of a set and those of a heap are `Ord`, those of a `HashSet` too:
-/// two sets or two heaps that hold the same are so stored as the same bytes, whatever their hashers,
+/// The keys of a map are of a type that gives each of them a name, a `String` or an integer, say
+/// ([`AMapKey`](super::AMapKey)). The elements of a set and those of a heap are `Ord`, those of a `HashSet` too:
+/// two maps, two sets or two heaps that hold the same are so stored as the same bytes, whatever their hashers,
 /// each of which must have a default.
 ///
 /// The never type stands for what cannot be, as an argument of a generic type.
@@ -172,7 +173,8 @@ pub trait AData: Sized {
     /// a vnode of another kind ([`UnexpectedNode`](crate::AdbError::UnexpectedNode)),
     /// a scalar of another type ([`TypeMismatch`](crate::AdbError::TypeMismatch)),
     /// nothing ([`PathNotFound`](crate::AdbError::PathNotFound)),
-    /// or a value that no variant of an enum takes ([`VariantNotFound`](crate::AdbError::VariantNotFound)).
+    /// a value that no variant of an enum takes ([`VariantNotFound`](crate::AdbError::VariantNotFound)),
+    /// or an entry whose name is that of no key of a map ([`UnexpectedKey`](crate::AdbError::UnexpectedKey)).
     /// A type that tells how many elements its list holds, as a tuple does, takes no longer one:
     /// it would lose the elements past its own, and nothing tells what they are.
     /// An impl written by hand passes on what the methods of [`Reader`] that need a vnode of a given kind answer:

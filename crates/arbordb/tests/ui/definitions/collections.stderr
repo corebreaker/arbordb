@@ -1,35 +1,87 @@
-error[E0277]: the trait bound `Point: Ord` is not satisfied
-  --> tests/ui/definitions/collections.rs:18:14
+error[E0277]: `Point` cannot be the key of a map: no name stands for it in the object that the map is stored as
+  --> tests/ui/definitions/collections.rs:19:15
    |
-16 | #[derive(AData)]
+17 | #[derive(AData)]
    |          ----- in this derive macro expansion
-17 | struct Board {
-18 |     visited: HashSet<Point>,
-   |              ^^^^^^^^^^^^^^ the trait `Ord` is not implemented for `Point`
+18 | struct Board {
+19 |     by_point: HashMap<Point, i64>,
+   |               ^^^^^^^^^^^^^^^^^^^ the key `Point` has no name
    |
-help: the trait `AData` is conditionally implemented for `HashSet<T, S>`
-  --> src/data/set.rs
+help: the trait `AMapKey` is not implemented for `Point`
+  --> tests/ui/definitions/collections.rs:11:1
    |
-   | impl<T: AData + Ord + Hash, S: BuildHasher + Default> AData for HashSet<T, S> {
-   | ^^^^^^^^^^^^^^^^---^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |                 |
-   |                 unsatisfied requirement introduced here: `Point: Ord`
-   = note: required for `HashSet<Point>` to implement `AData`
-   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
-help: consider annotating `Point` with `#[derive(Ord)]`
-   |
-10 + #[derive(Ord)]
 11 | struct Point {
-   |
+   | ^^^^^^^^^^^^
+   = note: a string, an integer, a `bool`, a `char`, a `Uuid`, an `AKey`, a date or a time may be one, and so may a type of your own that implements `AMapKey`
+   = help: the following other types implement trait `AMapKey`:
+             AKey
+             Arc<str>
+             Box<str>
+             Cow<'_, str>
+             Rc<str>
+             String
+             bool
+             char
+           and $N others
+   = note: required for `HashMap<Point, i64>` to implement `AData`
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0277]: the trait bound `Point: Ord` is not satisfied
-  --> tests/ui/definitions/collections.rs:19:14
+error[E0277]: `f64` cannot be the key of a map: no name stands for it in the object that the map is stored as
+  --> tests/ui/definitions/collections.rs:20:15
    |
-16 | #[derive(AData)]
+17 | #[derive(AData)]
    |          ----- in this derive macro expansion
 ...
-19 |     waiting: BinaryHeap<Point>,
-   |              ^^^^^^^^^^^^^^^^^ the trait `Ord` is not implemented for `Point`
+20 |     by_level: BTreeMap<f64, i64>,
+   |               ^^^^^^^^^^^^^^^^^^ the key `f64` has no name
+   |
+   = help: the trait `AMapKey` is not implemented for `f64`
+   = note: a string, an integer, a `bool`, a `char`, a `Uuid`, an `AKey`, a date or a time may be one, and so may a type of your own that implements `AMapKey`
+   = help: the following other types implement trait `AMapKey`:
+             i128
+             i16
+             i32
+             i64
+             i8
+             isize
+             u128
+             u16
+           and $N others
+   = note: required for `BTreeMap<f64, i64>` to implement `AData`
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Point: Ord` is not satisfied
+  --> tests/ui/definitions/collections.rs:21:15
+   |
+17 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+...
+21 |     visited:  HashSet<Point>,
+   |               ^^^^^^^^^^^^^^ the trait `Ord` is not implemented for `Point`
+   |
+help: the trait `AData` is conditionally implemented for `HashSet<T, S>`
+  --> src/data/set.rs
+   |
+   | impl<T: AData + Ord + Hash, S: BuildHasher + Default> AData for HashSet<T, S> {
+   | ^^^^^^^^^^^^^^^^---^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |                 |
+   |                 unsatisfied requirement introduced here: `Point: Ord`
+   = note: required for `HashSet<Point>` to implement `AData`
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: consider annotating `Point` with `#[derive(Ord)]`
+   |
+11 + #[derive(Ord)]
+12 | struct Point {
+   |
+
+error[E0277]: the trait bound `Point: Ord` is not satisfied
+  --> tests/ui/definitions/collections.rs:22:15
+   |
+17 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+...
+22 |     waiting:  BinaryHeap<Point>,
+   |               ^^^^^^^^^^^^^^^^^ the trait `Ord` is not implemented for `Point`
    |
 help: the trait `AData` is conditionally implemented for `BinaryHeap<T>`
   --> src/data/lists.rs
@@ -42,15 +94,59 @@ help: the trait `AData` is conditionally implemented for `BinaryHeap<T>`
    = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
 help: consider annotating `Point` with `#[derive(Ord)]`
    |
-10 + #[derive(Ord)]
-11 | struct Point {
+11 + #[derive(Ord)]
+12 | struct Point {
    |
 
-error[E0277]: the trait bound `Point: Ord` is not satisfied
-  --> tests/ui/definitions/collections.rs:18:14
+error[E0277]: `Point` cannot be the key of a map: no name stands for it in the object that the map is stored as
+  --> tests/ui/definitions/collections.rs:19:15
    |
-18 |     visited: HashSet<Point>,
-   |              ^^^^^^^^^^^^^^ the trait `Ord` is not implemented for `Point`
+19 |     by_point: HashMap<Point, i64>,
+   |               ^^^^^^^^^^^^^^^^^^^ the key `Point` has no name
+   |
+help: the trait `AMapKey` is not implemented for `Point`
+  --> tests/ui/definitions/collections.rs:11:1
+   |
+11 | struct Point {
+   | ^^^^^^^^^^^^
+   = note: a string, an integer, a `bool`, a `char`, a `Uuid`, an `AKey`, a date or a time may be one, and so may a type of your own that implements `AMapKey`
+   = help: the following other types implement trait `AMapKey`:
+             AKey
+             Arc<str>
+             Box<str>
+             Cow<'_, str>
+             Rc<str>
+             String
+             bool
+             char
+           and $N others
+   = note: required for `HashMap<Point, i64>` to implement `AData`
+
+error[E0277]: `f64` cannot be the key of a map: no name stands for it in the object that the map is stored as
+  --> tests/ui/definitions/collections.rs:20:15
+   |
+20 |     by_level: BTreeMap<f64, i64>,
+   |               ^^^^^^^^^^^^^^^^^^ the key `f64` has no name
+   |
+   = help: the trait `AMapKey` is not implemented for `f64`
+   = note: a string, an integer, a `bool`, a `char`, a `Uuid`, an `AKey`, a date or a time may be one, and so may a type of your own that implements `AMapKey`
+   = help: the following other types implement trait `AMapKey`:
+             i128
+             i16
+             i32
+             i64
+             i8
+             isize
+             u128
+             u16
+           and $N others
+   = note: required for `BTreeMap<f64, i64>` to implement `AData`
+
+error[E0277]: the trait bound `Point: Ord` is not satisfied
+  --> tests/ui/definitions/collections.rs:21:15
+   |
+21 |     visited:  HashSet<Point>,
+   |               ^^^^^^^^^^^^^^ the trait `Ord` is not implemented for `Point`
    |
 help: the trait `AData` is conditionally implemented for `HashSet<T, S>`
   --> src/data/set.rs
@@ -62,15 +158,15 @@ help: the trait `AData` is conditionally implemented for `HashSet<T, S>`
    = note: required for `HashSet<Point>` to implement `AData`
 help: consider annotating `Point` with `#[derive(Ord)]`
    |
-10 + #[derive(Ord)]
-11 | struct Point {
+11 + #[derive(Ord)]
+12 | struct Point {
    |
 
 error[E0277]: the trait bound `Point: Ord` is not satisfied
-  --> tests/ui/definitions/collections.rs:19:14
+  --> tests/ui/definitions/collections.rs:22:15
    |
-19 |     waiting: BinaryHeap<Point>,
-   |              ^^^^^^^^^^^^^^^^^ the trait `Ord` is not implemented for `Point`
+22 |     waiting:  BinaryHeap<Point>,
+   |               ^^^^^^^^^^^^^^^^^ the trait `Ord` is not implemented for `Point`
    |
 help: the trait `AData` is conditionally implemented for `BinaryHeap<T>`
   --> src/data/lists.rs
@@ -82,6 +178,6 @@ help: the trait `AData` is conditionally implemented for `BinaryHeap<T>`
    = note: required for `BinaryHeap<Point>` to implement `AData`
 help: consider annotating `Point` with `#[derive(Ord)]`
    |
-10 + #[derive(Ord)]
-11 | struct Point {
+11 + #[derive(Ord)]
+12 | struct Point {
    |

@@ -20,7 +20,7 @@ use arbordb::{
 };
 
 use std::{
-    collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet, LinkedList, VecDeque},
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque},
     marker::PhantomData,
 };
 
@@ -151,15 +151,16 @@ struct Holder {
     never:  Option<!>,
 }
 
-/// The other collections of the standard library, each stored as a list.
+/// The other types of the standard library never stored as a scalar: a collection, or a map.
 #[derive(AData)]
-#[arbor(index(name = "by_collection", columns(queue, linked, heap, sorted, hashed)))]
+#[arbor(index(name = "by_collection", columns(queue, linked, heap, sorted, hashed, by_number)))]
 struct Standard {
-    queue:  VecDeque<i64>,
-    linked: LinkedList<i64>,
-    heap:   BinaryHeap<i64>,
-    sorted: BTreeSet<i64>,
-    hashed: HashSet<i64>,
+    queue:     VecDeque<i64>,
+    linked:    LinkedList<i64>,
+    heap:      BinaryHeap<i64>,
+    sorted:    BTreeSet<i64>,
+    hashed:    HashSet<i64>,
+    by_number: HashMap<u32, i64>,
 }
 
 /// A typed key, written by hand: an `i64` that names a value of `T`, stored as a scalar, whatever `T`.

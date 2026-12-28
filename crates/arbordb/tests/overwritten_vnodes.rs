@@ -33,7 +33,7 @@ use arbordb::{
 };
 
 use std::{
-    collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet, LinkedList, VecDeque},
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque},
     sync::{Arc, Mutex},
 };
 
@@ -522,6 +522,13 @@ fn a_collection_of_any_type_takes_the_place_of_what_stands_there_whole() {
     assert_list_replaces(&w, &HashSet::from([8_i64, 9]));
     assert_list_replaces(&w, &HashSet::<i64>::new());
 
+    // Whatever its keys, a map keeps none of the fields that it does not hold.
+    let held = map([("1", 1), ("10", 2), ("2", 3)]);
+
+    assert_replaced(&w, &held, &HashMap::from([(String::from("10"), 5_i64)]));
+    assert_replaced(&w, &held, &BTreeMap::from([(2_u8, 5_i64), (10, 6)]));
+    assert_replaced(&w, &held, &HashMap::from([(2_u8, 5_i64), (10, 6), (1, 7), (3, 8)]));
+
     // Over a container that holds no more than it stores, each part takes the place of the one there.
     let patched = [
         "ensure_container('', list)",
@@ -531,6 +538,10 @@ fn a_collection_of_any_type_takes_the_place_of_what_stands_there_whole() {
 
     assert_eq!(writes_over(&vec![1_i64, 2], &VecDeque::from([8_i64, 9])), patched);
     assert_eq!(writes_over(&vec![1_i64, 2], &LinkedList::from([8_i64, 9])), patched);
+    assert_eq!(
+        writes_over(&map([("1", 1)]), &HashMap::from([(1_u8, 5_i64)])),
+        ["ensure_container('', object)", "put_scalar('1', I64(5))"]
+    );
 }
 
 #[test]

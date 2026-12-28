@@ -62,7 +62,8 @@ pub enum AdbError {
 
     /// A store wrote twice at one vnode of the value it builds, so that it would keep only one of the two writes:
     /// two fields stored at the same name, say, one of them by a type written by hand flattened beside the other,
-    /// whose names the derive does not know, as it knows those of a derived struct.
+    /// whose names the derive does not know, as it knows those of a derived struct,
+    /// or two keys of a map to which an [`AMapKey`](crate::data::AMapKey) written by hand gives one name.
     #[error("vnode '{0}' is written twice: a value stores one vnode at each path")]
     NodeWrittenTwice(VPath),
 
@@ -79,6 +80,15 @@ pub enum AdbError {
         /// The scalar variant actually stored, or that of the upper bound of the range.
         found:    &'static str,
     },
+
+    /// A map holds an entry whose name is that of none of its keys: `abc`, where they are integers, say,
+    /// or `07`, since the entry of the key 7 stands at `7` ([`AMapKey`](crate::data::AMapKey)).
+    /// The path is that of the entry.
+    ///
+    /// The value is sound, and of another type than the one asked for,
+    /// as where the type of the keys changed from one version of an application to the next.
+    #[error("unexpected key of a map at '{0}'")]
+    UnexpectedKey(VPath),
 
     /// No variant of an enum takes the value that a `load` found.
     ///
@@ -127,7 +137,8 @@ pub enum AdbError {
     ///
     /// A sound value fails by another error: one of another type than the one that it is loaded as,
     /// by [`UnexpectedNode`](Self::UnexpectedNode), [`PathNotFound`](Self::PathNotFound),
-    /// [`TypeMismatch`](Self::TypeMismatch) or [`VariantNotFound`](Self::VariantNotFound),
+    /// [`TypeMismatch`](Self::TypeMismatch), [`UnexpectedKey`](Self::UnexpectedKey)
+    /// or [`VariantNotFound`](Self::VariantNotFound),
     /// and one nested deeper than the database takes, by [`TooDeep`](Self::TooDeep).
     #[error("corrupted data: {0}")]
     Corrupt(String),
