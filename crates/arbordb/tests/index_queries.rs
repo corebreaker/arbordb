@@ -1,12 +1,12 @@
-//! The four ways to run an index query: [`run`](IndexQuery::run), which loads each entity that it finds,
-//! and [`run_paths`](IndexQuery::run_paths), [`run_entries`](IndexQuery::run_entries) and
-//! [`count`](IndexQuery::count), which load none.
+//! The five ways to run an index query: [`run`](IndexQuery::run), which loads each entity that it finds,
+//! and [`run_keys`](IndexQuery::run_keys), [`run_paths`](IndexQuery::run_paths),
+//! [`run_entries`](IndexQuery::run_entries) and [`count`](IndexQuery::count), which load none.
 //!
 //! They find the same entities, in the same order: those that hold a value, at or under the scope of the query,
 //! whose columns it matches, by their first ones and by the range of the next one, up to its limit.
-//! The last three answer from the rows of the index, which hold the names that lead to its entities.
+//! The last four answer from the rows of the index, which hold the names that lead to its entities.
 //! Those of an index that ArborDb 1.0 created hold none, until a repair gives them some:
-//! a query then finds them down the directories. Each test runs over both.
+//! a query that needs them then finds them down the directories. Each test runs over both.
 //!
 //! What a corrupted row, or a corrupted value, has them answer is told in `corrupted_entries.rs`,
 //! which accesses they record in `timestamps.rs`, and what each user finds in `query_rights.rs`.
@@ -18,7 +18,8 @@ use arbordb::{
     entry::{Entry, EntryKind},
     index::{Direction, IndexColumn, IndexDef, Nulls},
     path::{APath, VPath},
-    txn::{IndexQuery, RootedRead, RootedWrite, WriteTxn},
+    txn::{FoundEntry, IndexQuery, RootedRead, RootedWrite, WriteTxn},
+    AKey,
     AdbError,
     AdbResult,
     ArborDb,
@@ -106,6 +107,7 @@ trait View {
     fn root(&self) -> &APath;
     fn kind(&self, path: &APath) -> Option<EntryKind>;
     fn ls(&self, path: &APath) -> Vec<Entry>;
+    fn key_of(&self, path: &APath) -> AKey;
     fn load(&self, path: &APath) -> Fields;
 }
 
@@ -127,6 +129,10 @@ macro_rules! view {
 
             fn ls(&self, path: &APath) -> Vec<Entry> {
                 self.ls(path).unwrap()
+            }
+
+            fn key_of(&self, path: &APath) -> AKey {
+                self.key_of(path).unwrap().unwrap()
             }
 
             fn load(&self, path: &APath) -> Fields {
@@ -208,6 +214,14 @@ fn in_order(def: &IndexDef, a: &[Scalar], b: &[Scalar]) -> bool {
     order.unwrap_or(Ordering::Equal).is_le()
 }
 
+/// The path of each of `entries`, with the values of its columns.
+fn told(entries: &[FoundEntry]) -> Vec<(APath, Vec<Scalar>)> {
+    entries
+        .iter()
+        .map(|entry| (entry.path().clone(), entry.columns().to_vec()))
+        .collect()
+}
+
 /// What a query asks for.
 struct Asked {
     /// The first columns of its entities.
@@ -256,7 +270,7 @@ fn assert_found(view: &impl View, def: &IndexDef, scope: &APath, asked: &Asked) 
     let mut expected = expected.collect::<Vec<_>>();
     by_path(&mut expected);
 
-    let mut entries = query().run_entries().unwrap();
+    let mut entries = told(&query().run_entries().unwrap());
     assert!(entries.is_sorted_by(|(_, a), (_, b)| in_order(def, a, b)), "{what}");
 
     let mut found = entries.clone();
@@ -295,9 +309,13 @@ fn assert_each_way<'v>(
     what: &str,
 ) {
     let paths = entries.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>();
+    let keys = paths.iter().map(|path| view.key_of(path)).collect::<Vec<_>>();
     let values = paths.iter().map(|path| view.load(path)).collect::<Vec<_>>();
 
-    assert_eq!(query().run_entries().unwrap(), entries, "{what}");
+    let found = query().run_entries().unwrap();
+    assert_eq!(told(&found), entries, "{what}");
+    assert_eq!(found.iter().map(FoundEntry::key).collect::<Vec<_>>(), keys, "{what}");
+    assert_eq!(query().run_keys().unwrap(), keys, "{what}");
     assert_eq!(query().run_paths().unwrap(), paths, "{what}");
     assert_eq!(query().run::<Fields>().unwrap(), values, "{what}");
     assert_eq!(query().count().unwrap(), entries.len(), "{what}");
@@ -563,7 +581,7 @@ fn a_query_tells_where_each_value_stands_and_what_its_columns_hold() {
         );
         assert_eq!(by_age().count().unwrap(), 3);
         assert_eq!(
-            by_age().prefixed(&numbers(&[40])).reversed().run_entries().unwrap(),
+            told(&by_age().prefixed(&numbers(&[40])).reversed().run_entries().unwrap()),
             [
                 (path("users/ann"), numbers(&[40, 1])),
                 (path("users/cid"), numbers(&[40, 3])),
@@ -595,11 +613,59 @@ fn a_query_tells_where_each_value_stands_and_what_its_columns_hold() {
     }
 }
 
+#[test]
+fn a_query_tells_the_key_of_each_value_which_leads_to_it_wherever_it_is_moved() {
+    for older in [false, true] {
+        let (_dir, table) = users(older);
+
+        // Those of `bob`, `cid` and `ann`, in the order of the index, whether they come alone or with the rest.
+        let r = table.read().unwrap();
+        let keys = r.query("by_age").run_keys().unwrap();
+        let paths = ["users/bob", "users/cid", "users/ann"];
+        assert_eq!(keys, paths.map(|path| r.key_of(path).unwrap().unwrap()));
+
+        let entries = r.query("by_age").run_entries().unwrap();
+        assert_eq!(
+            entries.into_iter().map(FoundEntry::into_parts).collect::<Vec<_>>(),
+            [
+                (keys[0], path("users/bob"), numbers(&[30, 2])),
+                (keys[1], path("users/cid"), numbers(&[40, 3])),
+                (keys[2], path("users/ann"), numbers(&[40, 1])),
+            ]
+        );
+
+        // A view finds the same ones by the same keys, which are relative to nothing.
+        let view = r.rooted("users").unwrap();
+        assert_eq!(view.query("by_age").run_keys().unwrap(), keys);
+        assert_eq!(view.query("by_age").under(path("cid")).run_keys().unwrap(), keys[1..2]);
+        drop(r);
+
+        let w = table.write().unwrap();
+        w.mv("users/bob", "staff/bob").unwrap();
+        w.mv("users", "people").unwrap();
+        w.rm("people/ann").unwrap();
+        assert!(w.query("by_age").run_keys().unwrap().is_empty());
+
+        let ages = keys.iter().map(|&key| w.get(key, "age").unwrap());
+        assert_eq!(
+            ages.collect::<Vec<_>>(),
+            [Some(Scalar::I64(30)), Some(Scalar::I64(40)), None]
+        );
+        w.commit().unwrap();
+
+        // The index finds a value that comes back by the key that it had.
+        let w = table.write().unwrap();
+        w.mv("staff/bob", "users/rob").unwrap();
+        assert_eq!(w.query("by_age").run_keys().unwrap(), keys[..1]);
+    }
+}
+
 /// The paths that `query` finds, once told by each way to run it that they are as many.
 #[track_caller]
 fn found<'v>(query: impl Fn() -> IndexQuery<'v>) -> Vec<String> {
     let paths = query().run_paths().unwrap();
     assert_eq!(query().run::<Fields>().unwrap().len(), paths.len());
+    assert_eq!(query().run_keys().unwrap().len(), paths.len());
     assert_eq!(query().run_entries().unwrap().len(), paths.len());
     assert_eq!(query().count().unwrap(), paths.len());
 
@@ -893,6 +959,12 @@ fn a_limit_counts_no_entity_that_is_gone_where_the_query_loads_what_it_finds() {
 
         // The other ways to run a query take the word of the index, where its rows tell the paths.
         assert_eq!(first().count().unwrap(), 2);
+        let ages = first()
+            .run_keys()
+            .unwrap()
+            .into_iter()
+            .map(|key| r.get(key, "age").unwrap());
+        assert_eq!(ages.collect::<Vec<_>>(), [None, Some(Scalar::I64(20))]);
         assert_eq!(
             texts(first().run_paths().unwrap()),
             if older { ["bob", "cid"] } else { ["ann", "bob"] }
@@ -926,7 +998,11 @@ fn a_directory_is_no_result_though_its_entry_orders_it_as_that_of_a_value_with_n
 
             let query = || w.query("by_age").prefixed(&nulls);
             assert_eq!(texts(query().run_paths().unwrap()), ["users/ann"]);
-            assert_eq!(query().run_entries().unwrap(), [(path("users/ann"), nulls.to_vec())]);
+            assert_eq!(query().run_keys().unwrap(), [w.key_of("users/ann").unwrap().unwrap()]);
+            assert_eq!(
+                told(&query().run_entries().unwrap()),
+                [(path("users/ann"), nulls.to_vec())]
+            );
             assert_eq!(query().count().unwrap(), 1);
             assert_eq!(query().run::<Fields>().unwrap(), [Fields::new()]);
             assert_eq!(w.query("by_age").count().unwrap(), 2);
@@ -1011,8 +1087,12 @@ fn a_query_finds_the_null_entries_that_an_earlier_release_keyed_by_their_columns
     let assert_found = |table: &Table| {
         let r = table.read().unwrap();
         let query = || r.query("users");
-        assert_eq!(query().run_entries().unwrap(), entries);
+        assert_eq!(told(&query().run_entries().unwrap()), entries);
         assert_eq!(query().run_paths().unwrap(), paths);
+        assert_eq!(
+            query().run_keys().unwrap(),
+            paths.each_ref().map(|path| r.key_of(path).unwrap().unwrap())
+        );
         assert_eq!(query().run::<Fields>().unwrap().len(), 3);
         assert_eq!(query().count().unwrap(), 3);
         assert_eq!(query().prefixed(&[Scalar::Null]).run_paths().unwrap(), paths[..1]);
@@ -1021,6 +1101,7 @@ fn a_query_finds_the_null_entries_that_an_earlier_release_keyed_by_their_columns
 
         // The one entity of the other index is a directory.
         assert_eq!(r.query("teams").count().unwrap(), 0);
+        assert!(r.query("teams").run_keys().unwrap().is_empty());
         assert!(r.query("teams").run_paths().unwrap().is_empty());
         assert!(r.query("teams").run_entries().unwrap().is_empty());
     };
@@ -1083,10 +1164,21 @@ fn a_view_tells_paths_below_its_root_and_keeps_every_scope_there() {
                     };
 
                     let paths = query().run_paths().unwrap();
+                    let keys = query().run_keys().unwrap();
                     let entries = query().run_entries().unwrap();
                     assert_eq!(texts(paths.clone()), expected, "{what}");
                     assert_eq!(query().count().unwrap(), expected.len(), "{what}");
-                    assert!(entries.iter().map(|(path, _)| path).eq(&paths), "{what}");
+                    assert!(entries.iter().map(FoundEntry::path).eq(&paths), "{what}");
+                    assert!(entries.iter().map(FoundEntry::key).eq(keys.clone()), "{what}");
+
+                    // The transaction reads the same value by each key as the view does by its path.
+                    for (key, path) in zip(keys, &paths) {
+                        assert_eq!(
+                            $txn.load::<Fields>(key).unwrap(),
+                            view.load(path).unwrap(),
+                            "{what}"
+                        );
+                    }
 
                     // The view reads each value at the path that it tells, and finds the same ones as `run`.
                     let read = paths
@@ -1158,8 +1250,9 @@ fn each_way_refuses_an_index_that_is_not_there_and_what_its_columns_cannot_answe
     type Way = fn(IndexQuery<'_>) -> AdbResult<()>;
 
     /// Each of them, beside its name.
-    const WAYS: [(&str, Way); 4] = [
+    const WAYS: [(&str, Way); 5] = [
         ("run", |query| query.run::<Fields>().map(drop)),
+        ("run_keys", |query| query.run_keys().map(drop)),
         ("run_paths", |query| query.run_paths().map(drop)),
         ("run_entries", |query| query.run_entries().map(drop)),
         ("count", |query| query.count().map(|_| ())),
@@ -1209,6 +1302,7 @@ fn an_index_over_a_table_never_written_finds_nothing() {
         let (_dir, table) = indexed(&[index("by_age", "users/*", vec![asc("age")])], older);
 
         let r = table.read().unwrap();
+        assert!(r.query("by_age").run_keys().unwrap().is_empty());
         assert!(r.query("by_age").run_paths().unwrap().is_empty());
         assert!(r.query("by_age").run_entries().unwrap().is_empty());
         assert_eq!(r.query("by_age").count().unwrap(), 0);
@@ -1240,8 +1334,10 @@ fn an_entry_holds_what_its_columns_read_whatever_the_type_of_a_scalar() {
             let entries = r.query(def.name()).run_entries().unwrap();
             assert_eq!(entries.len(), scalars.len());
 
-            for (path, columns) in entries {
-                assert_eq!(columns, [r.get(&path, "x").unwrap().unwrap()], "{}", def.name());
+            for entry in entries {
+                let x = r.get(entry.path(), "x").unwrap().unwrap();
+
+                assert_eq!(entry.columns(), [x], "{}", def.name());
             }
 
             // Its scalar finds it again, alone.
@@ -1249,7 +1345,7 @@ fn an_entry_holds_what_its_columns_read_whatever_the_type_of_a_scalar() {
                 let found = r.query(def.name()).prefixed(std::slice::from_ref(scalar)).run_entries();
                 let expected = (path(&format!("v{at}")), vec![scalar.clone()]);
 
-                assert_eq!(found.unwrap(), [expected], "{}", def.name());
+                assert_eq!(told(&found.unwrap()), [expected], "{}", def.name());
             }
         }
     }

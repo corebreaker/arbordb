@@ -1,6 +1,6 @@
 //! [`Search`] — the run of an index query: what each way to run it makes of the rows that it matches.
 
-use super::{super::grab::Grab, IndexQuery};
+use super::{super::grab::Grab, FoundEntry, IndexQuery};
 
 use crate::{
     access::ArchivedReader,
@@ -120,6 +120,24 @@ impl<'q> Search<'q> {
         Ok(values)
     }
 
+    /// The key of each entity that the query matches.
+    pub(super) fn keys(&self) -> AdbResult<Vec<AKey>> {
+        // A row tells the key of its entity with no need of a name. But none carries a seal:
+        // a protected database tells the key only once the path of the entity leads there.
+        let is_checked = self.is_of_protected();
+        let mut keys = Vec::new();
+
+        self.each_match(is_checked, &mut |row, names| {
+            if self.holds_value(row)? && (!is_checked || self.path_of(row.entity(), names)?.is_some()) {
+                keys.push(row.entity());
+            }
+
+            Ok(keys.len())
+        })?;
+
+        Ok(keys)
+    }
+
     /// The path of each entity that the query matches, relative to its view.
     pub(super) fn paths(&self) -> AdbResult<Vec<APath>> {
         let mut paths = Vec::new();
@@ -137,8 +155,8 @@ impl<'q> Search<'q> {
         Ok(paths)
     }
 
-    /// The path of each entity that the query matches, relative to its view, with the values of its columns.
-    pub(super) fn entries(&self) -> AdbResult<Vec<(APath, Vec<Scalar>)>> {
+    /// Each entity that the query matches: its key, its path, relative to the view, and the values of its columns.
+    pub(super) fn entries(&self) -> AdbResult<Vec<FoundEntry>> {
         let mut entries = Vec::new();
 
         // Under `entry-timestamps`, the read of the columns of a file is an access of it, as a `get` is.
@@ -153,7 +171,7 @@ impl<'q> Search<'q> {
                 #[cfg(feature = "entry-timestamps")]
                 read.push(row.entity());
 
-                entries.push((self.in_view(path), columns));
+                entries.push(FoundEntry::new(row.entity(), self.in_view(path), columns));
             }
 
             Ok(entries.len())
@@ -236,12 +254,21 @@ impl<'q> Search<'q> {
         self.src.names_of(&self.pattern, &self.scope, wanted)
     }
 
+    /// Whether the database is protected: each of its a-nodes carries a seal, and no row of an index does.
+    fn is_of_protected(&self) -> bool {
+        cfg_select! {
+            feature = "permissions" => self.src.principal().is_of_protected(),
+            _ => false,
+        }
+    }
+
     /// The path of `entity`, to which `names` lead, from the root of the table,
     /// or `None` where its principal may not read the entity, or may not go down that path.
     ///
     /// On a protected database, it resolves the path, which checks the rights to go down each directory on the way,
     /// and their integrity, and leaves out an entity to which the path does not lead:
     /// neither the names that a row holds nor those that a walk finds were checked.
+    #[inline]
     fn path_of(&self, entity: AKey, names: &[u8]) -> AdbResult<Option<APath>> {
         // The right to read the entity comes first: where it is missing, the way there matters no more.
         if !self.may_read(entity)? {
@@ -320,6 +347,7 @@ impl<'q> Search<'q> {
     }
 
     /// Whether the rights of its principal on `entity` let it read it.
+    #[inline]
     fn may_read(&self, entity: AKey) -> AdbResult<bool> {
         if !self.src.is_bound_by_rights() {
             return Ok(true);

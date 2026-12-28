@@ -876,17 +876,22 @@ fn main() -> arbordb::AdbResult<()> {
         println!("{path}: {:?}", r.get_as::<String>(&path, "title")?);
     }
 
-    // Where each stands, with the values of the columns: here, an author and a year.
-    for (path, columns) in r.query("by_author").run_entries()? {
-        println!("{path}: {columns:?}");
+    // Which ones they are: a read takes the key of a book in place of its path, wherever the book is moved meanwhile.
+    for key in r.query("by_author").prefixed(&verne).run_keys()? {
+        println!("{key}: {:?}", r.get_as::<String>(key, "title")?);
+    }
+
+    // The key and the path of each, with the values of the columns: here, an author and a year.
+    for entry in r.query("by_author").run_entries()? {
+        println!("{} at {}: {:?}", entry.key(), entry.path(), entry.columns());
     }
 
     Ok(())
 }
 ```
 
-`count`, `run_paths` and `run_entries` find the same values as `run`, in the same order, and answer from the index:
-what they cost depends on how many values they find, never on how large these are.
+`count`, `run_paths`, `run_keys` and `run_entries` find the same values as `run`, in the same order,
+and answer from the index: what they cost depends on how many values they find, never on how large these are.
 Where an index is out of step with the data (see [Check and repair](#check-and-repair)),
 they may find a value that is gone, which `run` leaves out.
 
@@ -895,15 +900,16 @@ one that returns paths, or that has a scope (`under`, or a [rooted view](#rooted
 looks for its values down the directories that the pattern of the index matches,
 which takes longer as these hold more of them.
 On a protected database, so does every query of a user other than the master, `find` included,
-since it checks whether the user may reach each value.
+since it checks whether the user may reach each value. There, `run_keys` does so for the master too.
 `repair_index` writes the paths into such an index, and so does creating it again, once it is deleted.
 Each index that this release creates, or repairs, holds them. 1.0.0 would not keep them right:
 a database that holds such an index records that it requires the `index-entry-names` feature,
 so 1.0.0 refuses to open it (`AdbError::FeatureRequired`).
 
 On a protected database (`permissions`), each value and each directory carries a seal, and no entry of an index does.
-So a query that returns paths checks each directory that leads to them, and `run_entries` reads the columns
-in the values, whose integrity it checks: there, it takes longer as these are larger.
+So a query that returns keys or paths checks each directory that leads to the values,
+and `run_entries` reads the columns in the values, whose integrity it checks:
+there, it takes longer as these are larger.
 
 ### Check and repair
 
@@ -993,7 +999,9 @@ fn main() -> arbordb::AdbResult<()> {
 ```
 
 - **Where a key comes from.** `key_of` tells that of the file or of the directory at a path,
-  and `ls` that of each child that it lists (`Entry::key`). The other way round, `path_of` tells the path of a key.
+  `ls` that of each child that it lists (`Entry::key`),
+  and [an index query](#queries-that-load-no-value) that of each value that it finds (`run_keys`).
+  The other way round, `path_of` tells the path of a key.
 - **Each read takes either** a path or a key — `load`, `fetch`, `get`, `kind`, `exists`, `ls`, the exports, `times`,
   `get_acl`, `owner` and `groups` —, through a snapshot, a write transaction or a [view](#rooted-views).
 - **A key lasts as long as what has it.** A `mv` keeps it, as do a `store` over a file and each write of an accessor.
@@ -1100,8 +1108,8 @@ A read of a file's value or of a directory's listing is an access, by its path o
 even through `cp`, which reads its source:
 the copy records one of each file and directory it reads, those it read before a failure included.
 An index query records one of each value that it loads, or whose columns it returns (`run_entries`).
-A write records none, nor does a read of a kind, of the times or of an ACL, nor a query of paths, or of their number,
-nor `key_of` or `path_of`.
+A write records none, nor does a read of a kind, of the times or of an ACL,
+nor a query of keys, of paths, or of their number, nor `key_of` or `path_of`.
 A read-only handle — on a database opened read-only, or, under `permissions`, the guest of a protected database —
 records no access time on a read, and `flush_access_times` refuses it (`AdbError::PermissionDenied`),
 as `Table::write` does: it leaves no trace of its reads in the file.

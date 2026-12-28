@@ -13,7 +13,7 @@ pub(crate) mod grab;
 
 pub(crate) use self::draft::Draft;
 pub use self::{
-    query::IndexQuery,
+    query::{FoundEntry, IndexQuery},
     read::ReadTxn,
     rooted::{RootedRead, RootedWrite},
     write::WriteTxn,

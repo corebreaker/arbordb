@@ -410,11 +410,17 @@ fn a_query_that_an_index_leads_to_a_corrupted_value_is_corrupt() {
     assert_corrupt("query", query());
 
     // The queries that load no value answer from the index, and find where it is.
-    let v = APath::parse("v").unwrap();
     let r = table.read().unwrap();
-    assert_eq!(r.query("by_x").run_paths().unwrap(), std::slice::from_ref(&v));
-    assert_eq!(r.query("by_x").run_entries().unwrap(), [(v, vec![Scalar::Null])]);
+    let key = AKey::from(v);
+    let path = APath::parse("v").unwrap();
+    assert_eq!(r.query("by_x").run_keys().unwrap(), [key]);
+    assert_eq!(r.query("by_x").run_paths().unwrap(), std::slice::from_ref(&path));
     assert_eq!(r.query("by_x").count().unwrap(), 1);
+
+    let [entry] = &r.query("by_x").run_entries().unwrap()[..] else {
+        panic!("one entry");
+    };
+    assert_eq!(entry.clone().into_parts(), (key, path, vec![Scalar::Null]));
 
     // A list has no field `x`: it goes, and its entry in the index with it.
     within(&table, |w| w.rm("v").map(drop)).unwrap();
@@ -451,6 +457,7 @@ fn assert_names_needed<'t>(what: &str, query: impl Fn() -> IndexQuery<'t>) {
     assert_corrupt(what, query().run_entries());
 
     assert_eq!(query().run::<Ann>().unwrap().len(), 1, "{what}");
+    assert_eq!(query().run_keys().unwrap().len(), 1, "{what}");
     assert_eq!(query().count().unwrap(), 1, "{what}");
 }
 
@@ -508,6 +515,7 @@ fn a_query_that_needs_the_columns_of_a_corrupted_row_is_corrupt() {
 
         // It leads to its entity all the same.
         assert_eq!(r.query("by_x").run::<Ann>().unwrap().len(), 1);
+        assert_eq!(r.query("by_x").run_keys().unwrap().len(), 1);
         assert_eq!(r.query("by_x").run_paths().unwrap().len(), 1);
         assert_eq!(r.query("by_x").count().unwrap(), 1);
     }
@@ -524,6 +532,7 @@ fn a_query_of_a_row_that_leads_to_no_entity_fails() {
         let query = || r.query("by_x");
         for (way, answer) in [
             ("run", query().run::<Ann>().map(drop)),
+            ("run_keys", query().run_keys().map(drop)),
             ("run_paths", query().run_paths().map(drop)),
             ("run_entries", query().run_entries().map(drop)),
             ("count", query().count().map(|_| ())),
@@ -1120,10 +1129,12 @@ fn the_search_of_an_entity_down_directories_that_make_no_tree_is_corrupt() {
         let query = || r.query("by_x");
         assert_corrupt(what, query().run_paths());
         assert_corrupt(what, query().run_entries());
+        assert_corrupt(what, query().under(APath::parse("a").unwrap()).run_keys());
         assert_corrupt(what, query().under(APath::parse("a").unwrap()).count());
 
         // The one that needs no path goes straight to the entity.
         assert_eq!(query().run::<Ann>().unwrap(), [Ann::new()], "{what}");
+        assert_eq!(query().run_keys().unwrap().len(), 1, "{what}");
         assert_eq!(query().count().unwrap(), 1, "{what}");
     }
 }

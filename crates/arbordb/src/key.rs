@@ -34,7 +34,8 @@ fn seed() -> u64 {
 /// value (that is a [`VPath`](crate::path::VPath)).
 ///
 /// [`key_of`](crate::txn::ReadTxn::key_of) tells the key of what stands at a path,
-/// and [`ls`](crate::txn::ReadTxn::ls) that of each child of a directory.
+/// [`ls`](crate::txn::ReadTxn::ls) that of each child of a directory,
+/// and [`run_keys`](crate::txn::IndexQuery::run_keys) that of each value that an index query finds.
 /// Each read of a transaction takes a key in place of a path (see [`IntoLocation`](crate::path::IntoLocation)).
 /// A write takes a path alone: [`path_of`](crate::txn::ReadTxn::path_of) tells that of what has the key.
 ///

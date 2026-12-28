@@ -369,14 +369,14 @@ The tests make each kind of damage through redb, since no operation is meant to 
 **Rows of an index.** The key of a row orders an entity by its columns, and is read back (`index/ordered`):
 a new scalar needs a decoder beside its encoder.
 Its value tells the names that the wildcards of the pattern take on the way to the entity,
-and whether that one holds a value (`index/row.rs`): a query so tells the paths, the columns or the number
+and whether that one holds a value (`index/row.rs`): a query so tells the keys, the paths, the columns or the number
 of what it finds, and loads none of it (`txn/query/search.rs`).
 Each new index does so, and makes the database require `index-entry-names`, a feature ArborDb 1.0.0 lacks.
 One that 1.0.0 registered holds no names (`IndexEntry::holds_names`):
 a query walks down its pattern for them, until a repair writes its rows anew.
 However it runs, a query finds what its principal may `load` at its path, and no other value.
-No row carries a seal: on a protected database, a query resolves each path that it tells,
-and reads the columns in the value, once verified.
+No row carries a seal: on a protected database, a query resolves the path of each entity that it tells,
+even where it tells the key alone, and reads the columns in the value, once verified.
 
 **Ranges and limits.** A query reads one block of the rows of its index (`index/span.rs`),
 in the order of its results, and stops at its limit.
@@ -497,7 +497,7 @@ Deferred to the end: the benchmark-comparison tool.
   or, inside a mutation, through `Context::record_access`, whose accesses `WriteTxn::cp` records once the copy is over,
   those it read before a failure included; a read of a kind alone records none:
   `kind`, `exists`, each child of an `ls`, a directory that an index query skips,
-  a query of paths or of their number, `key_of` and `path_of`.
+  a query of keys, of paths or of their number, `key_of` and `path_of`.
   A new read path that skips the record leaves `accessed` stale.
 - **A read-only handle begins no write transaction, and its reads record no access time.**
   A handle is read-only (`is_readonly`) as the guest of a protected database,

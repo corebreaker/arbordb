@@ -16,8 +16,8 @@ use arbordb::{
     entry::{Entry, EntryKind},
     export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef},
-    path::VPath,
-    txn::{ReadTxn, RootedRead},
+    path::{APath, VPath},
+    txn::{FoundEntry, ReadTxn, RootedRead},
     AKey,
     AdbResult,
     ArborDb,
@@ -122,6 +122,13 @@ fn reads() -> Vec<(&'static str, Read)> {
             .collect()
     }
 
+    fn told(entries: Vec<FoundEntry>) -> Vec<(APath, Vec<Scalar>)> {
+        entries
+            .iter()
+            .map(|entry| (entry.path().clone(), entry.columns().to_vec()))
+            .collect()
+    }
+
     fn notes(r: &ReadTxn) -> AdbResult<RootedRead<'_>> {
         r.rooted("notes")
     }
@@ -147,8 +154,11 @@ fn reads() -> Vec<(&'static str, Read)> {
         ("load by a key", |r| text(r.load::<Note>(key(r)?))),
         ("find", |r| text(r.find::<Note>("by_count", ONE))),
         ("query", |r| text(r.query("by_count").reversed().run::<Note>())),
+        ("query keys", |r| {
+            text(r.query("by_count").run_keys().map(|keys| keys.len()))
+        }),
         ("query paths", |r| text(r.query("by_count").run_paths())),
-        ("query entries", |r| text(r.query("by_count").run_entries())),
+        ("query entries", |r| text(r.query("by_count").run_entries().map(told))),
         ("query count", |r| text(r.query("by_count").count())),
         ("export_to_json", |r| text(r.export_to_json("notes/a", None))),
         ("export_to_yaml", |r| text(r.export_to_yaml("notes/a"))),
@@ -167,6 +177,9 @@ fn reads() -> Vec<(&'static str, Read)> {
         ("rooted load by a key", |r| text(notes(r)?.load::<Note>(key(r)?))),
         ("rooted find", |r| text(notes(r)?.find::<Note>("by_count", ONE))),
         ("rooted query", |r| text(notes(r)?.query("by_count").run::<Note>())),
+        ("rooted keys", |r| {
+            text(notes(r)?.query("by_count").run_keys().map(|keys| keys.len()))
+        }),
         ("rooted paths", |r| text(notes(r)?.query("by_count").run_paths())),
         ("rooted export_to_json", |r| text(notes(r)?.export_to_json("a", None))),
         ("rooted export_to_yaml", |r| text(notes(r)?.export_to_yaml("a"))),

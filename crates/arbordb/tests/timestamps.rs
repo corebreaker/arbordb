@@ -9,8 +9,8 @@ use arbordb::{
     entry::EntryKind,
     export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef},
-    path::{APath, VPath},
-    txn::IndexQuery,
+    path::VPath,
+    txn::{FoundEntry, IndexQuery},
     AKey,
     AdbResult,
     ArborDb,
@@ -701,12 +701,12 @@ fn index_by_age(table: &Table, pattern: &str) {
 }
 
 /// The users that the entries of a query of the index `by_age` tell.
-fn users_of(entries: Vec<(APath, Vec<Scalar>)>) -> Vec<User> {
+fn users_of(entries: Vec<FoundEntry>) -> Vec<User> {
     entries
-        .into_iter()
-        .map(|(_, columns)| match columns[..] {
-            [Scalar::I64(age)] => user(age),
-            _ => panic!("no age in {columns:?}"),
+        .iter()
+        .map(|entry| match entry.columns() {
+            [Scalar::I64(age)] => user(*age),
+            columns => panic!("no age in {columns:?}"),
         })
         .collect()
 }
@@ -899,7 +899,7 @@ fn an_index_query_records_no_access_of_an_entity_out_of_its_scope_nor_of_a_direc
 }
 
 #[test]
-fn a_query_of_paths_or_of_their_number_is_an_access_of_no_a_node() {
+fn a_query_of_keys_of_paths_or_of_their_number_is_an_access_of_no_a_node() {
     let databases = [
         ArborDb::create_in_memory().unwrap(),
         // There, a query resolves each path, whose directories it reads to go down them.
@@ -928,11 +928,13 @@ fn a_query_of_paths_or_of_their_number_is_an_access_of_no_a_node() {
 
         {
             let r = t.read().unwrap();
+            assert_eq!(r.query("by_age").run_keys().unwrap().len(), 2);
             assert_eq!(r.query("by_age").run_paths().unwrap().len(), 2);
             assert_eq!(r.query("by_age").count().unwrap(), 2);
         }
 
         let w = t.write().unwrap();
+        assert_eq!(w.query("by_age").run_keys().unwrap().len(), 2);
         assert_eq!(w.query("by_age").run_paths().unwrap().len(), 2);
         assert_eq!(w.query("by_age").count().unwrap(), 2);
         w.commit().unwrap();

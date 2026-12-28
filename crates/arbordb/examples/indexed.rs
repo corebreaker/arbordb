@@ -2,7 +2,7 @@
 //! query it — empty-prefix (all, in index order), a prefix on the leading column,
 //! an exact match on the full column tuple, a range of the next column, and the last one
 //! of its order — then count what a query finds, and tell where each value stands,
-//! with none of them loaded.
+//! or which one it is, with none of them loaded.
 //!
 //! Run with: `cargo run --example indexed --features derive`
 
@@ -82,7 +82,14 @@ fn main() -> AdbResult<()> {
     }
 
     // Each of them with the values of its columns, from the index alone.
-    println!("columns: {:?}", in_paris().run_entries()?);
+    for entry in in_paris().run_entries()? {
+        println!("{} is {}: {:?}", entry.key(), entry.path(), entry.columns());
+    }
+
+    // The key of each, by which a read finds it again, wherever it is moved meanwhile.
+    for key in in_paris().run_keys()? {
+        println!("{key}: {:?}", r.get_as::<String>(key, "name")?);
+    }
 
     Ok(())
 }

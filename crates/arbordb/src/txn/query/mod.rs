@@ -8,15 +8,17 @@
 //! honoring each column's ASC/DESC, or reversed), an optional **limit** on what it finds,
 //! and an optional subtree **scope**.
 //!
-//! It then runs in one of four ways ([`Search`](search::Search)), which find the same entities:
+//! It then runs in one of five ways ([`Search`](search::Search)), which find the same entities:
 //! it recomposes each as a `T: AData` ([`run`](IndexQuery::run)), or loads none of them,
-//! and returns their paths ([`run_paths`](IndexQuery::run_paths)), their paths and the values of their columns
-//! ([`run_entries`](IndexQuery::run_entries)), or how many they are ([`count`](IndexQuery::count)).
+//! and returns their keys ([`run_keys`](IndexQuery::run_keys)), their paths ([`run_paths`](IndexQuery::run_paths)),
+//! both beside the values of their columns ([`run_entries`](IndexQuery::run_entries), as [`FoundEntry`]s),
+//! or how many they are ([`count`](IndexQuery::count)).
 //!
 //! [`IndexArity`]: crate::AdbError::IndexArity
 
 mod builder;
+mod found_entry;
 mod search;
 
 pub(crate) use self::builder::QueryTxn;
-pub use self::builder::IndexQuery;
+pub use self::{builder::IndexQuery, found_entry::FoundEntry};

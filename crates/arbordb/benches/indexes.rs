@@ -1,7 +1,7 @@
 //! Index-query benchmarks. The `by_age` index buckets ages into 100 values, so an
 //! exact-age lookup returns roughly `DATASET / 100` hits, while an empty prefix
 //! scans the whole index — each entity's full value recomposed from its blob,
-//! or its path, its columns, or their number alone, told from the index.
+//! or its key, its path, its columns, or their number alone, told from the index.
 //!
 //! Run with: `cargo bench -p arbordb --features derive --bench indexes`.
 
@@ -69,6 +69,10 @@ fn indexes(c: &mut Criterion) {
         let query = || r.query(black_box("by_age")).prefixed(black_box(&key));
 
         group.throughput(Throughput::Elements(hits as u64));
+        group.bench_function(format!("keys_{name}"), |b| {
+            b.iter(|| query().run_keys().expect("run keys"))
+        });
+
         group.bench_function(format!("paths_{name}"), |b| {
             b.iter(|| query().run_paths().expect("run paths"))
         });
