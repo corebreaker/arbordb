@@ -12,6 +12,7 @@ mod encode;
 mod field_names;
 mod flatten;
 mod leaf;
+mod lists;
 mod loading;
 mod map;
 mod missing;
@@ -20,6 +21,7 @@ mod opt;
 mod refs;
 mod scalar;
 mod seq;
+mod set;
 mod stored;
 mod tuple;
 mod value;
@@ -56,6 +58,7 @@ pub use self::{
     refs::{AIdentifiable, AMut, ARef},
     scalar::Scalar,
     seq::{Seq, SeqMut},
+    set::{Set, SetMut},
     stored::{Stored, StoredField},
     tuple::{Tuple, TupleMut},
     value::AValue,

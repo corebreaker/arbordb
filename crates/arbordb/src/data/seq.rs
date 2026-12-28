@@ -29,25 +29,11 @@ impl<T: AData> AData for Vec<T> {
     const STORED: Stored = Stored::Container;
 
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
-        list_for(writer, at, self.len())?;
-
-        for (index, item) in self.iter().enumerate() {
-            item.store(writer, &at.child_index(index as u64))?;
-        }
-
-        Ok(())
+        store_items(self.iter(), writer, at)
     }
 
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
-        enc.begin()?;
-
-        // Children first: emit each element, collecting its offset, then the list vnode.
-        let mut offsets = Vec::with_capacity(self.len());
-        for item in self {
-            offsets.push(item.encode_node(enc)?);
-        }
-
-        Ok(enc.list(&offsets))
+        encode_items(self.iter(), enc)
     }
 
     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
@@ -62,7 +48,86 @@ impl<T: AData> AData for Vec<T> {
     }
 }
 
-/// A read accessor for a list of `T`.
+/// Stores `items` as the elements of a list at `at`, in order, through `writer`:
+/// a list already there that holds more is cleared first ([`list_for`]).
+#[inline]
+pub(super) fn store_items<'a, T: AData + 'a, W: Writer>(
+    items: impl ExactSizeIterator<Item = &'a T>,
+    writer: &W,
+    at: &VPath,
+) -> AdbResult<()> {
+    list_for(writer, at, items.len())?;
+
+    store_each(items, writer, at)
+}
+
+/// Stores `items` as the elements of a list at `at`, as [`store_items`] does,
+/// but clears the list already there, if any, whatever it holds.
+///
+/// The elements of a set or of a heap have no place of their own: the one at an index is another one each time.
+/// A struct writes its fields into the object that it finds, and leaves the others:
+/// stored over another element, it would take the fields of that one that it does not store.
+pub(super) fn store_anew<'a, T: AData + 'a, W: Writer>(
+    items: impl ExactSizeIterator<Item = &'a T>,
+    writer: &W,
+    at: &VPath,
+) -> AdbResult<()> {
+    list_for(writer, at, 0)?;
+
+    store_each(items, writer, at)
+}
+
+/// Stores each of `items` at its index in the list at `at`, in order, through `writer`.
+#[inline]
+fn store_each<'a, T: AData + 'a, W: Writer>(
+    items: impl Iterator<Item = &'a T>,
+    writer: &W,
+    at: &VPath,
+) -> AdbResult<()> {
+    for (index, item) in items.enumerate() {
+        item.store(writer, &at.child_index(index as u64))?;
+    }
+
+    Ok(())
+}
+
+/// Loads the elements of the list at `at`, through `reader`, and has `gather` make another collection of them.
+pub(super) fn load_items<T: AData, C, R: Reader>(
+    reader: &R,
+    at: &VPath,
+    gather: impl FnOnce(Vec<T>) -> C,
+) -> AdbResult<C> {
+    /// Calls `gather`, once the elements are loaded, in a frame of its own.
+    ///
+    /// Inlined, it would have the frame of the `load` hold the room that it takes, to sort the elements of a set, say:
+    /// each step down would take as much more of the stack, where the elements are such collections in turn.
+    #[inline(never)]
+    fn gathered<T, C>(items: Vec<T>, gather: impl FnOnce(Vec<T>) -> C) -> C {
+        gather(items)
+    }
+
+    Vec::load(reader, at).map(|items| gathered(items, gather))
+}
+
+/// Writes `items` into `enc` as the elements of a list, in order, and returns the offset of that list.
+#[inline]
+pub(super) fn encode_items<'a, T: AData + 'a>(
+    items: impl ExactSizeIterator<Item = &'a T>,
+    enc: &mut NodeEncoder,
+) -> AdbResult<u32> {
+    enc.begin()?;
+
+    // Children first: emit each element, collecting its offset, then the list vnode.
+    let mut offsets = Vec::with_capacity(items.len());
+    for item in items {
+        offsets.push(item.encode_node(enc)?);
+    }
+
+    Ok(enc.list(&offsets))
+}
+
+/// A read accessor for a list of `T`: a `Vec`, or another collection stored as one,
+/// such as a `VecDeque`, a `LinkedList` or a `BinaryHeap`.
 pub struct Seq<'t, T: AData> {
     /// The cursor this accessor reads through.
     reader:  Arc<dyn Reader + 't>,
@@ -111,7 +176,7 @@ impl<'t, T: AData> ARef<'t> for Seq<'t, T> {
     }
 }
 
-/// A read/write accessor for a list of `T`.
+/// A read/write accessor for a list of `T`, as [`Seq`] reads one.
 pub struct SeqMut<'t, T: AData> {
     /// The cursor this accessor reads and writes through.
     writer:  Arc<dyn Writer + 't>,
@@ -143,7 +208,7 @@ impl<'t, T: AData> SeqMut<'t, T> {
         Ok(Some(element))
     }
 
-    /// Appends `value` to the end of the list.
+    /// Appends `value` to the end of the list, that of a `BinaryHeap` too, which loads from a list in any order.
     ///
     /// Through an accessor from `fetch_mut`, it is one write of the transaction, whatever the shape of `value`:
     /// the list ends with `value`, or the write is refused — by a unique index, say — and the list is as it was.

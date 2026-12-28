@@ -195,8 +195,8 @@ fn set_scalar_in(entry: &mut Vec<u8>, path: &APath, at: &VPath, scalar: &Scalar,
 /// in place of `original`, the entry they were made on: so they make one write of the file
 /// (see [`Draft`](crate::txn::Draft)).
 ///
-/// Only `access::store` writes this way, through the cursor of a mutable accessor, and it never creates its file:
-/// once none is at `path`, the write fails with [`AdbError::ValueNotFound`].
+/// Only the cursor of a mutable accessor writes this way, for `access::store`, or for an operation of several writes,
+/// and it never creates its file: once none is at `path`, the write fails with [`AdbError::ValueNotFound`].
 /// Nor does it write over a change that the transaction made to the file while the value was stored into it,
 /// which it would drop: the write is refused with [`AdbError::CannotAccess`] when the file holds `original` no more.
 /// Either way, nothing is written.

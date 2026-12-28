@@ -419,8 +419,8 @@ mod tests {
                 }
                 // Where nothing stands, there is nothing to remove: the removal fails where a read there does.
                 Edit::Removal(at) => (tree.remove(at), limited(max).exists_at(at).is_err()),
-                // Not a write of its own: it takes several.
-                Edit::Vnode(..) => continue,
+                // No write of its own: each takes several.
+                Edit::Vnode(..) | Edit::Room(..) => continue,
             };
 
             let mut expected = value.clone();

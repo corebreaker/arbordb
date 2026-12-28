@@ -18,9 +18,23 @@ use crate::{
 /// Implemented automatically by `#[derive(AData)]`. Scalars implement it too (as a
 /// single leaf), so decomposition is uniform: every field is stored and loaded
 /// through this same trait, at a [`VPath`] relative to the value's root.
-/// So do the types that hold others: a `Vec<T>`, an array `[T; N]` and a tuple of one to twelve elements, as lists,
-/// a `BTreeMap<String, T>`, as an object, and an `Option<T>`, as the value that it holds, or as a `Null` leaf.
-/// So does the never type, `!`, which has no value: it stands for what cannot be, as an argument of a generic type.
+/// So do these types of the standard library, which hold values of any type of this trait:
+///
+/// | Type                                        | Stored as                                                         |
+/// |---------------------------------------------|-------------------------------------------------------------------|
+/// | `Vec<T>`, `VecDeque<T>`, `LinkedList<T>`    | the list of its elements                                          |
+/// | `[T; N]`, a tuple of one to twelve elements | the list of its elements, and loads from one of its length alone  |
+/// | `BinaryHeap<T>`                             | the list of its elements, the greatest one first                  |
+/// | `BTreeSet<T>`, `HashSet<T>`                 | the list of its elements, the least one first                     |
+/// | `BTreeMap<String, T>`                       | an object, which holds each value at its key                      |
+/// | `Option<T>`                                 | the value that it holds, or a `Null` leaf                         |
+/// | `!`, the never type                         | nothing, since it has no value                                    |
+///
+/// The elements of a set and those of a heap are `Ord`, those of a `HashSet` too:
+/// two sets or two heaps that hold the same are so stored as the same bytes, whatever their hashers,
+/// each of which must have a default.
+///
+/// The never type stands for what cannot be, as an argument of a generic type.
 ///
 /// An impl written by hand needs the accessors of the type, a [`store`](Self::store) and a [`load`](Self::load).
 /// [`MemTree`] tests them with no database: its docs show such an impl.
@@ -139,7 +153,8 @@ pub trait AData: Sized {
     /// A scalar, `None` and a derived enum take the place of that vnode whole, and so do a list and a map:
     /// one that finds a container of its kind there, holding more than it stores, clears it first,
     /// so that none of the elements past its length, nor of the fields it does not hold, survives.
-    /// The list is that of a `Vec`, of an array, of a tuple, or of a positional struct.
+    /// The list is that of a `Vec`, of an array, of a tuple, or of a positional struct, say.
+    /// That of a set or of a heap is cleared whatever it holds, since none of its elements has a place of its own.
     /// Any other derived struct writes its fields into the object there, and leaves the others,
     /// as the fields of a flattened struct merge into the object of its parent ([`AFlatten`](super::AFlatten)):
     /// a field of another name keeps its vnode, and so does a field that the struct skips (`skip_store_if`).

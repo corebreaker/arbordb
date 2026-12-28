@@ -17,6 +17,7 @@ mod meter;
 mod mut_cursor;
 mod reader;
 mod replacement;
+mod room;
 mod store;
 mod tree;
 mod unexpected;
@@ -28,6 +29,8 @@ pub(crate) use self::{
     meter::Meter,
     mut_cursor::MutCursor,
     replacement::{append, replace},
+    room::make_room,
+    store::{in_one_write, read_many},
     tree::{Tree, Vnode},
     unexpected::unexpected,
 };

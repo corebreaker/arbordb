@@ -19,7 +19,10 @@ use arbordb::{
     AdbResult,
 };
 
-use std::{collections::BTreeMap, marker::PhantomData};
+use std::{
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet, LinkedList, VecDeque},
+    marker::PhantomData,
+};
 
 /// A struct, stored as an object.
 #[derive(AData)]
@@ -146,6 +149,17 @@ struct Holder {
     place:  Place,
     spot:   Spot,
     never:  Option<!>,
+}
+
+/// The other collections of the standard library, each stored as a list.
+#[derive(AData)]
+#[arbor(index(name = "by_collection", columns(queue, linked, heap, sorted, hashed)))]
+struct Standard {
+    queue:  VecDeque<i64>,
+    linked: LinkedList<i64>,
+    heap:   BinaryHeap<i64>,
+    sorted: BTreeSet<i64>,
+    hashed: HashSet<i64>,
 }
 
 /// A typed key, written by hand: an `i64` that names a value of `T`, stored as a scalar, whatever `T`.

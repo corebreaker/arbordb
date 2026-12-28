@@ -38,6 +38,8 @@ pub(super) enum Edit {
     Vnode(VPath, Value),
     /// Removes the vnode at a path.
     Removal(VPath),
+    /// Makes room for an element in the list at a path, before the one at an index, if any (see [`room`](super::room)).
+    Room(VPath, usize),
 }
 
 impl Edit {
@@ -49,6 +51,17 @@ impl Edit {
             Self::Container(at, false) => (at, Value::new_empty_node()),
             Self::Vnode(at, vnode) => (at, vnode.clone()),
             Self::Removal(at) => return Ok(value.remove_value(at)),
+            Self::Room(at, index) => {
+                let Some(elements) = value.get_value_mut(at).and_then(Value::list_mut) else {
+                    return Err(refusal(value, at, NodeKind::List));
+                };
+
+                if *index < elements.len() {
+                    elements.insert(*index, Value::Leaf(Scalar::Null));
+                }
+
+                return Ok(false);
+            }
         };
 
         let kept = matches!(self, Self::Container(..))
@@ -139,10 +152,11 @@ impl Edits {
 
         let at = self.path();
 
-        match self.less_than(8) {
+        match self.less_than(9) {
             0..3 => Edit::Scalar(at, self.scalar()),
             3 | 4 => Edit::Container(at, self.less_than(2) == 0),
             5 => Edit::Vnode(at, self.container(LEVELS)),
+            6 => Edit::Room(at, self.less_than(3)),
             _ => Edit::Removal(at),
         }
     }
@@ -219,7 +233,7 @@ pub(super) fn assert_remembers(reader: &(impl Reader + ?Sized)) {
 
 /// A value whose lists and objects hold one another below an object that stands `steps` steps below its root,
 /// the paths of its vnodes, and of others that it lacks, and each edit of it at one of these paths:
-/// a removal, or a vnode of each kind that takes the place of the one there.
+/// a removal, a vnode of each kind that takes the place of the one there, or room made in the list there.
 /// Those on the way down to that object are the root, and the two vnodes just above the edits.
 pub(super) fn each_edit(steps: usize) -> (Value, Vec<VPath>, Vec<Edit>) {
     let leaf = |n| Value::Leaf(Scalar::I64(n));
@@ -258,6 +272,9 @@ pub(super) fn each_edit(steps: usize) -> (Value, Vec<VPath>, Vec<Edit>) {
             Edit::Container(at.clone(), false),
             Edit::Vnode(at.clone(), leaf(8)),
             Edit::Vnode(at.clone(), list(&[leaf(8), list(&[list(&[leaf(9)])])])),
+            Edit::Room(at.clone(), 0),
+            Edit::Room(at.clone(), 1),
+            Edit::Room(at.clone(), 3),
         ]
     });
     let edits = edits.collect();

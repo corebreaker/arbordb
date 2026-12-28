@@ -506,8 +506,13 @@ Deferred to the end: the benchmark-comparison tool.
   with the write it asks for to vacate its place: a removal, or a `Null` leaf in place of an element of a list.
   A `MutCursor` takes it there and grafts it into the value of its file (`Tree::graft`), in one write,
   refused or failed whole; any other writer leaves it, makes that write, and has the value stored through it.
-  A new accessor operation that makes several writes must go through `replace`, or a refusal keeps the earlier ones;
+  A new accessor operation that makes several writes must go through `replace`,
+  or through `in_one_write` where it has no single vnode to put in place, as `SetMut::insert`:
+  a refusal would keep the earlier ones otherwise;
   `Writer` stays as it is: a crate-only channel is no change of the public API.
+  It looks there for what to write, too, and one that makes many reads alone goes through `read_many`,
+  as `SetMut::contains`: with no draft open, each read of a cursor opens the data table again,
+  which takes thirty times as long as the read.
   The public `access::store` does as much for a caller's own accessor, but writes into what is there,
   as `AData::store` does: it sends the writer errands on a read (`exists_at` at the root),
   for a `MutCursor` to open a `Draft` of its file's entry (`txn/draft.rs`), then to write it, or to drop it.
@@ -618,7 +623,8 @@ Deferred to the end: the benchmark-comparison tool.
     (`WriteTxn::mutations`), which `reindex_around` counts: every write of an entry must go through it;
   - a `Tree` (`access/tree.rs`) numbers its containers, and never gives a number twice: one that is replaced,
     or removed, stands no more (`Vnodes::stands`), nor does what it held.
-    Its state changes (`shifts`) where a removal shifts the elements of a list, or has the numbers begin again.
+    Its state changes (`shifts`) where a removal or an insertion shifts the elements of a list,
+    and where a removal has the numbers begin again.
 
   A place that holds no more raises no error: the read answers for another vnode, and the write lands on it.
   So a new edit of a `Tree`, or a new way to change the bytes that a cursor reads, goes into `access/edits.rs`:
@@ -833,6 +839,8 @@ Deferred to the end: the benchmark-comparison tool.
   Any other derived struct writes its fields into the object there, and leaves the others,
   since the fields of a flattened struct merge into its parent's object.
   A new container type's `store` must clear what it would not write over; only an `AFlatten` type may merge.
+  A set and a heap clear any list that they find (`store_anew`),
+  since none of their elements has a place of its own.
 - **A test on a `MemTree` proves what a database does.**
   It is public for the tests of an `AData` written by hand,
   and `WriteTxn::store` builds each value that it cannot encode straight away in one, with no wrapper.
@@ -843,7 +851,7 @@ Deferred to the end: the benchmark-comparison tool.
   a new one, or a new form of the derive, takes a test that asks it.
 - **The zero-copy win is on reads; a same-width scalar overwrite skips re-encoding.**
   A one-shot read, through a `ReadTxn`, a `WriteTxn` or a mutable accessor alike, borrows the redb page in place;
-  only `fetch` (whose accessor outlives the transaction)
+  only `fetch` (whose accessor outlives the transaction), `read_many` (where the copy takes less time than its reads)
   and the blob cache (entries within its size limit only) copy an entry.
   A borrowed page must never outlive its read transaction — redb recycles it once no snapshot can see it —
   so the cross-transaction cache holds copies, never page guards.

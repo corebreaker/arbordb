@@ -17,8 +17,8 @@
 //! - a container keeps its number for as long as it stands, and no other one takes it after that: for the paths that
 //!   remember it, it stands no more. The root alone leaves its number to the vnode that takes its place: each path
 //!   starts from there, and none remembers it;
-//! - the elements of a list after one that is removed each take the index of the one before: the paths then forget all
-//!   that they remember of the tree, whose id changes ([`TreeId`]).
+//! - the elements of a list each take another index once one before them is removed, or once they make room for one:
+//!   the paths then forget all that they remember of the tree, whose id changes ([`TreeId`]).
 
 use super::{unexpected::stopped, Reader};
 use crate::{
@@ -43,9 +43,9 @@ pub(crate) struct Tree {
     root:   u32,
     /// Where the root stands, and so how deep a write may go.
     depth:  Depth,
-    /// How many times a removal had a path lead to another vnode than the one that it may remember.
+    /// How many times an edit had a path lead to another vnode than the one that it may remember.
     shifts: u64,
-    /// What the paths remember the numbers of the containers by, after each of these removals.
+    /// What the paths remember the numbers of the containers by, after each of these edits.
     ids:    TreeIds,
 }
 
@@ -574,6 +574,22 @@ impl Tree {
         removed.is_some()
     }
 
+    /// Has the element of a list at `at` and those after it take one place further, with all that they hold,
+    /// and leaves a `Null` leaf at `at`. Where no element stands there, it does nothing.
+    pub(crate) fn make_room(&mut self, at: &VPath) {
+        let above = self.above(at);
+
+        if above.steps + 1 == at.len()
+            && let (Vnode::List(elements), Some(Segment::Index(index))) = (self.vnode_mut(above.vnode), at.last())
+            && *index < elements.len() as u64
+        {
+            elements.insert(*index as usize, Child::Leaf(Scalar::Null));
+
+            // Each of them now stands one index after the one by which a path remembers it.
+            self.shifts += 1;
+        }
+    }
+
     /// Takes the container at `number`, which no other one names any more, out of the tree, with all that it holds.
     fn take_out(&mut self, number: u32) {
         let container = self.taken(number);
@@ -958,6 +974,12 @@ mod tests {
             Edit::Container(at, list) => (at, Vnode::container(*list)),
             Edit::Vnode(at, vnode) => return tree.graft(at, built(vnode)).map(|()| false),
             Edit::Removal(at) => return Ok(tree.remove(at)),
+            // Where no list stands, it changes nothing: the refusal is that of the read.
+            Edit::Room(at, index) => {
+                tree.make_room(&at.child_index(*index as u64));
+
+                return tree.len_at(at).map(|_| false);
+            }
         };
 
         let reached = tree.reach(at);
