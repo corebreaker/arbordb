@@ -1,5 +1,6 @@
 //! A database that ArborDb 1.0.0 created opens as it is, and keeps its format whatever is written there:
 //! no entry of it records the directory that holds its a-node, as each one of a new database does.
+//! A key leads to its a-node there all the same.
 //!
 //! ArborDb 1.0.0 itself wrote the two files of the folder `databases`. Each holds, in the table `t`:
 //!
@@ -16,8 +17,9 @@ mod raw_entries;
 
 use arbordb::{
     data::{LeafMut, Scalar},
+    entry::EntryKind,
     path::APath,
-    txn::ReadTxn,
+    txn::{ReadTxn, WriteTxn},
     ArborDb,
     Value,
 };
@@ -80,6 +82,36 @@ fn by_age(r: &ReadTxn) -> Vec<String> {
     paths.iter().map(APath::to_string).collect()
 }
 
+/// Writes the function `$assert_found`, which checks that a `$txn` finds by its key
+/// each a-node of the directory `dir`, and below it, at its path.
+macro_rules! assert_found_by_keys {
+    ($assert_found:ident, $txn:ty) => {
+        #[track_caller]
+        fn $assert_found(txn: &$txn, dir: &str) {
+            for entry in txn.ls(dir).unwrap() {
+                let path = APath::parse(&format!("{dir}/{}", entry.name())).unwrap();
+                assert_eq!(txn.key_of(&path).unwrap(), Some(entry.key()), "{path}");
+                assert_eq!(txn.path_of(entry.key()).unwrap().as_ref(), Some(&path));
+
+                // Through a view, a read looks for the directories that lead there.
+                let view = txn.rooted(dir).unwrap();
+                assert_eq!(view.kind(entry.key()).unwrap(), Some(entry.kind()), "{path}");
+
+                match entry.kind() {
+                    EntryKind::Dir => $assert_found(txn, &path.to_string()),
+                    EntryKind::File => {
+                        let value = txn.load_value(&path).unwrap();
+                        assert_eq!(view.load_value(entry.key()).unwrap(), value, "{path}");
+                    }
+                }
+            }
+        }
+    };
+}
+
+assert_found_by_keys!(assert_found_by_keys, ReadTxn);
+assert_found_by_keys!(assert_found_by_keys_in_a_write, WriteTxn);
+
 /// Checks that `db` holds what ArborDb 1.0.0 wrote in either file.
 #[track_caller]
 fn assert_as_written(db: &ArborDb) {
@@ -89,6 +121,7 @@ fn assert_as_written(db: &ArborDb) {
     assert_eq!(other.load::<bool>("notes/first").unwrap(), Some(true));
 
     let r = db.open_table("t").unwrap().read().unwrap();
+    assert_found_by_keys(&r, "");
     assert_eq!(names(&r, ""), ["a", "empty", "top", "users"]);
     assert_eq!(names(&r, "users"), ["ann", "bob"]);
     assert!(names(&r, "empty").is_empty());
@@ -105,6 +138,7 @@ fn assert_as_written(db: &ArborDb) {
 }
 
 /// Writes in `db`, in every way that writes the entry of an a-node, then checks what a snapshot reads there.
+/// Each transaction finds each a-node by its key before it commits.
 fn write_everywhere(db: &ArborDb) {
     let table = db.open_table("t").unwrap();
     let is_indexed = table.has_index("by_age").unwrap();
@@ -126,6 +160,7 @@ fn write_everywhere(db: &ArborDb) {
         top.set(&String::from("still at the root")).unwrap();
         drop((deep, top));
 
+        assert_found_by_keys_in_a_write(&w, "");
         w.commit().unwrap();
     }
 
@@ -135,10 +170,13 @@ fn write_everywhere(db: &ArborDb) {
         w.mv("notes/first", "archive/first").unwrap();
         w.mv("archive", "notes/archive").unwrap();
         w.cp("notes", "copy").unwrap();
+
+        assert_found_by_keys_in_a_write(&w, "");
         w.commit().unwrap();
     }
 
     let r = table.read().unwrap();
+    assert_found_by_keys(&r, "");
     assert_eq!(names(&r, "a"), ["b", "new", "users"]);
     assert_eq!(names(&r, "a/users"), ["ann", "cid"]);
     assert_eq!(names(&r, "empty"), ["c", "no more"]);
@@ -157,6 +195,7 @@ fn write_everywhere(db: &ArborDb) {
     }
 
     let r = db.open_table("other").unwrap().read().unwrap();
+    assert_found_by_keys(&r, "");
     for dir in ["notes", "copy"] {
         assert_eq!(names(&r, dir), ["archive", "second"]);
         assert_eq!(r.load::<bool>(format!("{dir}/archive/first")).unwrap(), Some(true));
@@ -222,18 +261,26 @@ fn a_protected_database_of_1_0_0_does_so_under_its_seals() {
     assert_of_the_first_format(&path);
 
     // What reads a value verifies its seal, and that of each directory on the way to it.
-    assert_as_written(&open(&path));
+    let master = open(&path);
+    assert_as_written(&master);
 
     {
-        let alice = ArborDb::open_with_authentication(&path, "alice", "alice-pw").unwrap();
+        let r = master.open_table("t").unwrap().read().unwrap();
+        let [ann, bob, deep] = ["users/ann", "users/bob", "a/b/c/deep"].map(|path| r.key_of(path).unwrap().unwrap());
+
+        let alice = master.with_authentication("alice", "alice-pw").unwrap();
         let r = alice.open_table("t").unwrap().read().unwrap();
 
-        assert_eq!(
-            r.load_value("users/ann").unwrap(),
-            Some(user("Ann", 41, &["admin", "staff"]))
-        );
-        assert_matches!(r.load_value("users/bob"), Err(AdbError::PermissionDenied(_)));
-        assert_matches!(r.load_value("a/b/c/deep"), Err(AdbError::PermissionDenied(_)));
+        let value = Some(user("Ann", 41, &["admin", "staff"]));
+        assert_eq!(r.load_value("users/ann").unwrap(), value);
+        assert_eq!(r.load_value(ann).unwrap(), value);
+        assert_eq!(r.path_of(ann).unwrap(), Some(APath::parse("users/ann").unwrap()));
+
+        for (path, key) in [("users/bob", bob), ("a/b/c/deep", deep)] {
+            assert_matches!(r.load_value(path), Err(AdbError::PermissionDenied(_)));
+            assert_matches!(r.load_value(key), Err(AdbError::PermissionDenied(_)));
+            assert_matches!(r.path_of(key), Err(AdbError::PermissionDenied(_)));
+        }
     }
 
     assert_of_the_first_format(&path);

@@ -37,24 +37,26 @@ pub enum EntryKind {
     File,
 }
 
-/// One child in a directory listing: a name paired with its a-node kind.
+/// One child in a directory listing: its name, its kind and its key.
 ///
-/// Yielded by `ls` for each direct child of a directory, in name order. It
-/// carries no [`AKey`] — a listing exposes names and kinds, not a-node identities.
+/// Yielded by `ls` for each direct child of a directory, in name order.
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
 pub struct Entry {
     /// The child's name within its parent directory.
     name: String,
     /// Whether the child is a directory or a file.
     kind: EntryKind,
+    /// The key of the child.
+    key:  AKey,
 }
 
 impl Entry {
-    /// Pairs a child `name` with its `kind`.
-    pub fn new(name: String, kind: EntryKind) -> Self {
+    /// The child `name` of a directory, with its `kind` and its `key`.
+    pub fn new(name: String, kind: EntryKind, key: AKey) -> Self {
         Self {
-            kind,
             name,
+            kind,
+            key,
         }
     }
 
@@ -67,6 +69,20 @@ impl Entry {
     pub fn kind(&self) -> EntryKind {
         self.kind
     }
+
+    /// The key of the child, by which every read takes it, wherever it is moved meanwhile.
+    pub fn key(&self) -> AKey {
+        self.key
+    }
+}
+
+/// What the head of an entry tells of its a-node, whose payload is left unread.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Head {
+    /// Whether the a-node is a directory or a file.
+    pub(crate) kind:   EntryKind,
+    /// The directory that holds the a-node, or `None` where the entry records none.
+    pub(crate) parent: Option<AKey>,
 }
 
 /// Builds a directory entry from an encoded directory blob.
@@ -146,11 +162,14 @@ pub(crate) fn entry_split(entry: &[u8]) -> AdbResult<(EntryKind, &[u8])> {
     Ok((kind, &entry[start..]))
 }
 
-/// The parent that the head of an entry records, the directory that holds the a-node, or `None` where it records none.
-pub(crate) fn entry_parent(entry: &[u8]) -> AdbResult<Option<AKey>> {
-    let (_, start) = entry_head(entry)?;
+/// All that the head of an entry tells: the kind of the a-node, and its parent, where it records it.
+pub(crate) fn read_head(entry: &[u8]) -> AdbResult<Head> {
+    let (kind, start) = entry_head(entry)?;
 
-    Ok(entry[TAG_LEN..start].first_chunk().copied().map(AKey::from_bytes))
+    Ok(Head {
+        kind,
+        parent: entry[TAG_LEN..start].first_chunk().copied().map(AKey::from_bytes),
+    })
 }
 
 #[cfg(test)]
@@ -160,11 +179,13 @@ mod tests {
     use std::assert_matches;
 
     #[test]
-    fn entry_exposes_its_name_and_kind() {
-        let entry = Entry::new(String::from("x"), EntryKind::File);
+    fn entry_exposes_its_name_its_kind_and_its_key() {
+        let key = AKey::generate();
+        let entry = Entry::new(String::from("x"), EntryKind::File, key);
 
         assert_eq!(entry.name(), "x");
         assert_eq!(entry.kind(), EntryKind::File);
+        assert_eq!(entry.key(), key);
     }
 
     /// Asserts that every reader of an entry refuses `entry` as corrupted.
@@ -172,7 +193,7 @@ mod tests {
         assert_matches!(entry_head(entry), Err(AdbError::Corrupt(_)));
         assert_matches!(get_entry_kind(entry), Err(AdbError::Corrupt(_)));
         assert_matches!(entry_split(entry), Err(AdbError::Corrupt(_)));
-        assert_matches!(entry_parent(entry), Err(AdbError::Corrupt(_)));
+        assert_matches!(read_head(entry), Err(AdbError::Corrupt(_)));
         assert_matches!(with_payload(entry, &[]), Err(AdbError::Corrupt(_)));
         assert_matches!(with_parent(entry, None), Err(AdbError::Corrupt(_)));
     }
@@ -212,7 +233,13 @@ mod tests {
 
                     assert_eq!(get_entry_kind(&entry).unwrap(), kind);
                     assert_eq!(entry_split(&entry).unwrap(), (kind, payload));
-                    assert_eq!(entry_parent(&entry).unwrap(), parent);
+                    assert_eq!(
+                        read_head(&entry).unwrap(),
+                        Head {
+                            kind,
+                            parent,
+                        }
+                    );
 
                     // Another payload under the same head, or the same one in another directory,
                     // makes the entry that is built from both.

@@ -22,6 +22,7 @@ use arbordb::{
     index::{IndexColumn, IndexDef, Nulls},
     path::{APath, VPath},
     txn::{IndexQuery, WriteTxn},
+    AKey,
     AdbError,
     AdbResult,
     ArborDb,
@@ -29,7 +30,7 @@ use arbordb::{
     Value,
 };
 
-use raw_entries::{directory, file, is_file, payload_at, ROOT};
+use raw_entries::{directory, file, is_file, payload_at, RECORDS_PARENTS, ROOT};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use tempfile::TempDir;
 
@@ -915,6 +916,82 @@ fn every_read_ends_whichever_bit_of_an_indexed_entry_flips() {
     assert_every_read_ends(Some(index("*/*", false)));
 }
 
+#[test]
+fn every_read_by_a_key_ends_whichever_bit_of_an_entry_flips() {
+    const D: u128 = 1;
+    const V: u128 = 2;
+
+    // The value `null` at `d/v`: the entries of the file, of the directory that holds it, then of the root.
+    let mut blob = Blob::new();
+    let null = blob.bytes(&[0, 0]);
+    let entries = [
+        (V, file(D, &blob.rooted_at(null))),
+        (D, directory(ROOT, &[("v", V)])),
+        (ROOT, directory(ROOT, &[("d", D)])),
+    ];
+
+    // One table for each bit, where that bit is flipped, and one where none is.
+    let stored = Stored::new(|_| {});
+    let mut tables = vec![String::from("sound")];
+    {
+        let db = Database::open(&stored.path).unwrap();
+        let txn = db.begin_write().unwrap();
+        let put = |table: &str, entries: &[(u128, Vec<u8>)]| {
+            let mut table = txn.open_table(TableDefinition::<u128, &[u8]>::new(table)).unwrap();
+            for (akey, entry) in entries {
+                table.insert(akey, entry.as_slice()).unwrap();
+            }
+        };
+
+        put("sound", &entries);
+        for (at, (_, entry)) in entries.iter().enumerate() {
+            for bit in 0..entry.len() * 8 {
+                let mut altered = entries.clone();
+                altered[at].1[bit / 8] ^= 1 << (bit % 8);
+
+                tables.push(format!("{at}_{bit}"));
+                put(tables.last().unwrap(), &altered);
+            }
+        }
+
+        txn.commit().unwrap();
+    }
+
+    // The file has its entry, whatever its bits: a read that does not find its way there never tells that it is gone.
+    let v = AKey::from(V);
+    let mut told = [0; 2];
+    let mut check = |what: String, path: AdbResult<Option<APath>>| {
+        assert_matches!(path, Ok(Some(_)) | Err(AdbError::Corrupt(_)), "{what}");
+        told[usize::from(path.is_ok())] += 1;
+    };
+
+    let db = ArborDb::open(&stored.path).unwrap();
+    for name in &tables {
+        let table = db.open_table(name).unwrap();
+
+        let r = table.read().unwrap();
+        check(format!("{name}, in a read"), r.path_of(v));
+        let _ = r.load_value(v);
+        let _ = r.ls(AKey::from(D));
+        if let Ok(view) = r.rooted("d") {
+            let _ = view.load_value(v);
+            let _ = view.path_of(v);
+        }
+
+        let w = table.write().unwrap();
+        check(format!("{name}, in a write"), w.path_of(v));
+        let _ = w.load_value(v);
+        if let Ok(view) = w.rooted("d") {
+            let _ = view.load_value(v);
+            let _ = view.path_of(v);
+        }
+    }
+
+    // A bit of the value, or of a name, leaves the way as it was, and one of a key, or of a count, does not.
+    let [lost, found] = told;
+    assert!(lost > 500 && found > 100, "{lost} lost, {found} found");
+}
+
 /// Runs `edit` in a transaction of `table`, and commits it, whether `edit` failed or not.
 fn within(table: &Table, edit: impl FnOnce(&WriteTxn) -> AdbResult<()>) -> AdbResult<()> {
     let w = table.write()?;
@@ -1052,6 +1129,54 @@ fn the_search_of_an_entity_down_directories_that_make_no_tree_is_corrupt() {
 }
 
 #[test]
+fn the_path_of_a_key_through_directories_that_make_no_tree_is_corrupt() {
+    for (what, tangle) in TANGLES {
+        let stored = Stored::holding(&["a/b/f"]);
+
+        let table = stored.table();
+        let f = table.read().unwrap().key_of("a/b/f").unwrap().unwrap();
+        drop(table);
+        stored.tangle(tangle);
+
+        let table = stored.table();
+        let r = table.read().unwrap();
+        assert_corrupt(what, r.path_of(f));
+        assert_corrupt(what, r.rooted("a").unwrap().path_of(f));
+
+        let w = table.write().unwrap();
+        assert_corrupt(what, w.path_of(f));
+
+        // The key itself leads straight to the entry of the file.
+        assert_eq!(r.load_value(f).unwrap(), Some(Value::Leaf(Scalar::Null)), "{what}");
+    }
+}
+
+#[test]
+fn the_parents_that_lead_up_without_end_are_corrupt() {
+    if !RECORDS_PARENTS {
+        return;
+    }
+
+    // The directory `a` records as its parent the one that it holds, `b`, or itself.
+    for in_itself in [false, true] {
+        let stored = Stored::holding(&["a/b/f"]);
+        let entries = stored.entries();
+        let a = first_child(&entries[&ROOT]);
+        let b = first_child(&entries[&a]);
+        let f = AKey::from(first_child(&entries[&b]));
+        stored.put([(a, directory(if in_itself { a } else { b }, &[("b", b)]))]);
+
+        let table = stored.table();
+        let r = table.read().unwrap();
+        assert_corrupt("path_of", r.path_of(f));
+        assert_corrupt("kind, through a view", r.rooted("a").unwrap().kind(f));
+
+        // The paths lead there as before.
+        assert!(r.exists("a/b/f").unwrap());
+    }
+}
+
+#[test]
 fn a_directory_that_leads_to_nothing_is_not_copied_but_goes() {
     let stored = Stored::holding(&["a/f"]);
     let a = first_child(&stored.entries()[&ROOT]);
@@ -1089,8 +1214,13 @@ fn no_depth_of_directories_ends_a_walk() {
         let pattern = ["*"; 3_001].join("/");
         table.create_index(&index(&pattern, false)).unwrap();
 
-        let paths = table.read().unwrap().query("by_x").run_paths().unwrap();
-        assert_eq!(paths, [APath::parse(&format!("{deep}/v")).unwrap()]);
+        let r = table.read().unwrap();
+        let path = APath::parse(&format!("{deep}/v")).unwrap();
+        assert_eq!(r.query("by_x").run_paths().unwrap(), std::slice::from_ref(&path));
+
+        let key = r.key_of(&path).unwrap().unwrap();
+        assert_eq!(r.path_of(key).unwrap(), Some(path));
+        assert!(r.rooted("d/d").unwrap().exists(key).unwrap());
 
         within(&table, |w| w.cp("d", "copy")).unwrap();
         within(&table, |w| w.rm("copy").map(drop)).unwrap();

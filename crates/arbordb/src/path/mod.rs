@@ -3,7 +3,7 @@
 //! Two path types split along the storage boundary:
 //!
 //! - An [`APath`] addresses a whole stored [`Value`](crate::Value) — a filesystem-like slash-separated address of
-//!   **names only** (`users/alice`), with no list index. It is encoded straight into the storage key.
+//!   **names only** (`users/alice`), with no list index. It is resolved down the directories, name by name.
 //! - A [`VPath`] navigates **inside** a value, to a vnode or a scalar leaf. Object fields are named (`a/b`); list
 //!   elements are indexed (`a/t[5]`), the index binding to the preceding name without a separator.
 //!
@@ -21,12 +21,17 @@
 //! filesystem methods take [`IntoArborPath`] (an [`APath`] or a string), value-side
 //! methods take [`IntoValuePath`] (a [`VPath`] or a string). So a pre-built path —
 //! including one assembled with `/` — and a string literal are interchangeable.
+//!
+//! Where a method reads, it takes [`IntoLocation`]: an access path as above, or an [`AKey`](crate::AKey),
+//! the identity of what stands there, which leads to it wherever it is moved. A [`Location`] holds either.
 
 mod a_path;
 mod follow;
 mod functions;
 mod into_arbor_path;
+mod into_location;
 mod into_value_path;
+mod location;
 mod place;
 mod segment;
 mod step;
@@ -38,7 +43,9 @@ mod v_path;
 pub use self::{
     a_path::APath,
     into_arbor_path::IntoArborPath,
+    into_location::IntoLocation,
     into_value_path::IntoValuePath,
+    location::Location,
     segment::Segment,
     tail::PathTail,
     v_path::VPath,
@@ -46,6 +53,7 @@ pub use self::{
 
 pub(crate) use self::{
     follow::{Arrival, Vnodes},
-    functions::strip_root_slash,
+    functions::{is_step, strip_root_slash},
+    location::At,
     tree_id::{TreeId, TreeIds, TreeState},
 };

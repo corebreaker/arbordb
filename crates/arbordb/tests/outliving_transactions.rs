@@ -13,10 +13,12 @@ use common::assert_already_open;
 
 use arbordb::{
     data::{Leaf, Scalar},
+    entry::{Entry, EntryKind},
     export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef},
     path::VPath,
     txn::{ReadTxn, RootedRead},
+    AKey,
     AdbResult,
     ArborDb,
     Durability,
@@ -102,6 +104,8 @@ fn databases(dir: &Path) -> Vec<(&'static str, Open)> {
 }
 
 /// Every read of a snapshot, and every one of a rooted view of it, each beside its name.
+///
+/// The keys of the a-nodes differ from one database in memory to the next: no answer tells one.
 fn reads() -> Vec<(&'static str, Read)> {
     fn text(answer: AdbResult<impl Debug>) -> AdbResult<String> {
         Ok(format!("{:?}", answer?))
@@ -111,8 +115,19 @@ fn reads() -> Vec<(&'static str, Read)> {
         leaf.unwrap().get()
     }
 
+    fn listed(entries: Vec<Entry>) -> Vec<(String, EntryKind)> {
+        entries
+            .iter()
+            .map(|entry| (String::from(entry.name()), entry.kind()))
+            .collect()
+    }
+
     fn notes(r: &ReadTxn) -> AdbResult<RootedRead<'_>> {
         r.rooted("notes")
+    }
+
+    fn key(r: &ReadTxn) -> AdbResult<AKey> {
+        Ok(r.key_of("notes/a")?.unwrap())
     }
 
     const ONE: &[Scalar] = &[Scalar::I64(1)];
@@ -126,7 +141,10 @@ fn reads() -> Vec<(&'static str, Read)> {
         ("get_as", |r| text(r.get_as::<i64>("notes/a", "count"))),
         ("kind", |r| text(r.kind("notes/a"))),
         ("exists", |r| text(r.exists("notes/a"))),
-        ("ls", |r| text(r.ls("notes"))),
+        ("ls", |r| text(r.ls("notes").map(listed))),
+        ("key_of", |r| text(r.key_of("notes/a").map(|key| key.is_some()))),
+        ("path_of", |r| text(r.path_of(key(r)?))),
+        ("load by a key", |r| text(r.load::<Note>(key(r)?))),
         ("find", |r| text(r.find::<Note>("by_count", ONE))),
         ("query", |r| text(r.query("by_count").reversed().run::<Note>())),
         ("query paths", |r| text(r.query("by_count").run_paths())),
@@ -141,7 +159,12 @@ fn reads() -> Vec<(&'static str, Read)> {
         ("rooted get_as", |r| text(notes(r)?.get_as::<i64>("a", "count"))),
         ("rooted kind", |r| text(notes(r)?.kind("a"))),
         ("rooted exists", |r| text(notes(r)?.exists("a"))),
-        ("rooted ls", |r| text(notes(r)?.ls(""))),
+        ("rooted ls", |r| text(notes(r)?.ls("").map(listed))),
+        ("rooted key_of", |r| {
+            text(notes(r)?.key_of("a").map(|key| key.is_some()))
+        }),
+        ("rooted path_of", |r| text(notes(r)?.path_of(key(r)?))),
+        ("rooted load by a key", |r| text(notes(r)?.load::<Note>(key(r)?))),
         ("rooted find", |r| text(notes(r)?.find::<Note>("by_count", ONE))),
         ("rooted query", |r| text(notes(r)?.query("by_count").run::<Note>())),
         ("rooted paths", |r| text(notes(r)?.query("by_count").run_paths())),

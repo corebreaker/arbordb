@@ -11,7 +11,7 @@
 //! and moves.
 //!
 //! An a-node is addressed by an [`APath`](path::APath), a filesystem-like path of
-//! names (`users/alice`); navigation *inside* a file's value, down to a scalar
+//! names (`users/alice`), and read by its key too; navigation *inside* a file's value, down to a scalar
 //! leaf, uses a [`VPath`](path::VPath) (names plus list indices). The underlying
 //! storage engine is an implementation detail, never exposed in the public API.
 //!
@@ -19,6 +19,7 @@
 //!
 //! - A filesystem API on a [`Table`]'s transactions: `ls` / `mv` (a relink, which preserves identities) / `cp` (deep
 //!   copy) / `mkdir` / `rm`, plus `store` / `load` / `get` / `kind`.
+//! - Reads by the [key](AKey) of a file or of a directory, in place of its path: they find it wherever it was moved.
 //! - Concurrent [reads](txn::ReadTxn) and a single serialized [writer](txn::WriteTxn); snapshot-consistent reads,
 //!   durable-on-commit writes.
 //! - A [compaction](ArborDb::compact) of the database file, which gives its free space back to the system.
@@ -108,7 +109,7 @@ pub mod perm;
 pub mod inode;
 
 pub mod entry {
-    //! Directory-listing types: the [`Entry`] rows (name + [`EntryKind`]) yielded by `ls`.
+    //! Directory-listing types: the [`Entry`] rows (name, [`EntryKind`] and [`AKey`](crate::AKey)) yielded by `ls`.
 
     pub use crate::engine::{Entry, EntryKind};
 }

@@ -3,6 +3,7 @@
 use crate::{
     index::{IndexReport, SharedKey},
     path::{APath, VPath},
+    AKey,
 };
 
 use std::error::Error;
@@ -33,6 +34,13 @@ pub enum AdbError {
     /// No value is stored at the requested access path.
     #[error("value not found: {0}")]
     ValueNotFound(APath),
+
+    /// No file nor directory has the requested key: it was removed, or the key is one of another table.
+    /// A [rooted view](crate::txn::RootedRead) finds none either for the key of what stands out of it.
+    ///
+    /// A read that may answer that it finds nothing, as a `load` does, never fails so.
+    #[error("not found: {0}")]
+    KeyNotFound(AKey),
 
     /// No vnode exists at the requested path inside a value: an object lacks that field, say, or a list is too short.
     ///
@@ -67,7 +75,7 @@ pub enum AdbError {
     #[error("vnode '{0}' is written twice: a value stores one vnode at each path")]
     NodeWrittenTwice(VPath),
 
-    /// A byte slice or string could not be converted into a valid [`AKey`](crate::AKey).
+    /// A byte slice or string could not be converted into a valid [`AKey`].
     #[error("invalid key: {0}")]
     BadKey(String),
 

@@ -37,6 +37,7 @@ rather than shredding every scalar into its own keyed node.
   Filesystem operations — `ls` / `mv` / `cp` / `mkdir` / `rm` — sit alongside `store` / `load` / `get`.
 - **Stable identity.** Every **arbor-node** carries an opaque 16-byte `AKey` that survives renames and moves:
   `mv` relinks a name, and the key is unchanged, as is everything that a directory holds.
+  Each read takes a path or a key, which finds a value wherever it was moved. See [Keys](#keys).
   Access paths are resolved by walking the directory tree, amortized by a per-table cache.
 - **Two path kinds.** An `APath` (names only) addresses a whole value in the filesystem;
   a `VPath` (names plus list indices) navigates *inside* a value down to a scalar leaf.
@@ -88,7 +89,7 @@ A table is a tree of two kinds of **arbor-node** (an *a-node* for short):
 
 The fixed root is `AKey::ROOT`. An **access path** (`APath`) is a slash-separated address of names, e.g. `users/alice`.
 Access paths are never persisted; they resolve by walking directories from the root (amortized by a per-table cache),
-which is why a value's identity follows its key, not its location.
+which is why a value's identity follows its [key](#keys), not its location.
 The text of one may start with a `/`, as in a file system: `/users/alice` is `users/alice`, and `/` is the root.
 
 A file's value is **never shredded** — it is one blob. Navigation *inside* a value, down to a scalar,
@@ -963,11 +964,63 @@ since a report names entities of every owner, whatever their rights.
 
 ---
 
+## Keys
+
+A path tells where a value stands, and its key which one it is: a move changes the path, and leaves the key.
+So an application that keeps track of a value keeps its key, and finds the value wherever it was moved.
+
+```rust
+use arbordb::ArborDb;
+
+fn main() -> arbordb::AdbResult<()> {
+    let articles = ArborDb::create_in_memory()?.open_table("articles")?;
+
+    let w = articles.write()?;
+    w.store("drafts/hello", &String::from("Hello!"))?;
+    let hello = w.key_of("drafts/hello")?.expect("the article was just stored");
+    w.mv("drafts/hello", "2026/12/hello")?;
+
+    // Each read takes a key in place of a path.
+    assert_eq!(w.load::<String>(hello)?.as_deref(), Some("Hello!"));
+
+    // A write takes a path alone: ask for that of the key.
+    let path = w.path_of(hello)?.expect("the article was moved, not removed");
+    assert_eq!(path.to_string(), "2026/12/hello");
+    w.store(&path, &String::from("Hello, world!"))?;
+
+    w.commit()
+}
+```
+
+- **Where a key comes from.** `key_of` tells that of the file or of the directory at a path,
+  and `ls` that of each child that it lists (`Entry::key`). The other way round, `path_of` tells the path of a key.
+- **Each read takes either** a path or a key — `load`, `fetch`, `get`, `kind`, `exists`, `ls`, the exports, `times`,
+  `get_acl`, `owner` and `groups` —, through a snapshot, a write transaction or a [view](#rooted-views).
+- **A key lasts as long as what has it.** A `mv` keeps it, as do a `store` over a file and each write of an accessor.
+  A copy has a key of its own, and so has a value stored where another one was removed, or in place of a directory.
+- **A key that nothing has** is as a path where nothing stands: the read answers `None`,
+  or fails (`AdbError::KeyNotFound`) where it needs something there, as an `ls` or an export does.
+- **It means something in its table alone.** Where your application has several, keep the name of the table beside it.
+- **A value may hold one** as a `Uuid`, which an `AKey` turns into (`Uuid::from(key)`), and comes from (`AKey::from`).
+- **It is no secret, and gives no right:** whoever knows a key may compute others.
+  On a [protected database](#permissions--integrity), a read by a key asks for the rights that the path asks for,
+  on what it reads and on each directory that leads there, and fails without them (`AdbError::PermissionDenied`).
+
+A read by a key goes straight to what it reads, and spares the walk of the path.
+Three others find the directories that lead there: `path_of`, a read through a view,
+and one by a user of a protected database, the master excepted.
+They go up from one directory to the next, in some microseconds.
+In a [database of ArborDb 1.0](#databases-of-arbordb-10), nothing tells which directory holds a value:
+they go over the whole table to find it, which takes some 90 ms for a million values.
+
+---
+
 ## Rooted views
 
 `txn.rooted(root)` returns a view that interprets every path relative to a fixed root,
 and scopes index queries to that subtree: the scope given to one (`under`), and the paths that it returns,
 are relative to the root too. So is a path that starts with a `/`: none leads out of the view. Views nest.
+By a [key](#keys), a view finds what stands at its root, or below it, and nothing else.
 
 ```rust
 # use arbordb::ArborDb;
@@ -990,8 +1043,9 @@ ArborDb renders a stored value — or an in-memory `Value` subtree — to **JSON
 dependency-free writer (no `serde_json` / `serde_yaml`, mirroring the bespoke value codec).
 It is **read-only and one-directional**: there is no import path, and no cargo feature is required.
 
-The `JsonExporter` / `YamlExporter` traits are implemented for `ReadTxn` and `RootedRead`,
-which render the `Value` stored at an `APath` (a directory has no value of its own, so it is refused),
+The `JsonExporter` / `YamlExporter` traits are implemented for the transactions and their rooted views,
+which render the `Value` stored at an `APath`, or that of an `AKey`
+(a directory has no value of its own, so it is refused),
 and for `Value`, which renders the in-memory subtree at a `VPath`. Object fields come out in sorted order;
 JSON takes an optional indent (`None` compact, `Some(n)` pretty). Scalars with no native JSON/YAML form take a
 textual one — Base64 for raw bytes, ISO 8601 / RFC 3339 for dates and times, decimal seconds for a duration,
@@ -1042,10 +1096,12 @@ so the data-table format is unchanged — a binary built *without* the feature o
 and simply ignores them. Access times are **deferred**: a read buffers the time in memory,
 and it becomes durable on the next committed write or an explicit `flush_access_times()`,
 so a read burst never turns into a write burst.
-A read of a file's value or of a directory's listing is an access, even through `cp`, which reads its source:
+A read of a file's value or of a directory's listing is an access, by its path or by its key,
+even through `cp`, which reads its source:
 the copy records one of each file and directory it reads, those it read before a failure included.
 An index query records one of each value that it loads, or whose columns it returns (`run_entries`).
-A write records none, nor does a read of a kind, of the times or of an ACL, nor a query of paths, or of their number.
+A write records none, nor does a read of a kind, of the times or of an ACL, nor a query of paths, or of their number,
+nor `key_of` or `path_of`.
 A read-only handle — on a database opened read-only, or, under `permissions`, the guest of a protected database —
 records no access time on a read, and `flush_access_times` refuses it (`AdbError::PermissionDenied`),
 as `Table::write` does: it leaves no trace of its reads in the file.
@@ -1080,7 +1136,8 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   so that guests read a database published on a read-only mount or medium.
 - **Access control.** Every a-node has an owner, any number of groups, and a single *graded* right —
   `None` ⊂ `Access` ⊂ `Modify` ⊂ `Delete` — for its owner, for each of its groups, and for everyone else.
-  `Access` reads a file / lists a directory / traverses a directory (there is no separate `walk` right);
+  `Access` reads a file / lists a directory / traverses a directory (there is no separate `walk` right),
+  whether the read takes a path or a [key](#keys);
   `Modify` adds overwriting a value or an ACL and adding/removing/renaming directory children;
   `Delete` adds removing the a-node (a cascade needs `Delete` on every descendant). A caller in several of an a-node's
   groups gets the strongest grade any of them is granted. Read a class's grade with `get_acl(path, class)`
@@ -1204,6 +1261,7 @@ a disk may have changed them, and an application may open a file that anyone mad
 - **Directories that make no tree** — one that holds itself, or two that hold the same one —
   are listed and read a step at a time, but nothing goes down the whole of them:
   an `rm`, a `cp`, or the creation, the check or the repair of an index whose pattern does fails, and changes nothing.
+  So does `path_of` where they do not lead to what has the key.
 - **As deep as your application allows.** A read goes no deeper into a value, sound or not,
   than [the limit](#the-data-model) that your application sets: the stack of its thread must hold it.
 - **What still decodes goes unnoticed:** another letter in a text, or another number.
@@ -1252,8 +1310,9 @@ and a value that it nested past the limit of your database reads [down to that l
 The database keeps its format, so that 1.0 may open it again, unless it comes to hold what 1.0 would not keep right,
 such as a new index: it then records what it requires, and 1.0 refuses it (`AdbError::FeatureRequired`).
 
-A new database is of a later format, where the entry of each file, and of each directory, records which one holds it.
-ArborDb 1.0 refuses to open one (`AdbError::SchemaMismatch`).
+A new database is of a later format, where the entry of each file, and of each directory, records which one holds it,
+so that a [key](#keys) leads to its path at once: in a database of 1.0, a pass over the whole table finds that path.
+ArborDb 1.0 refuses to open a new one (`AdbError::SchemaMismatch`).
 
 Once you have upgraded, [check the indexes](#check-and-repair) that 1.0 maintained.
 

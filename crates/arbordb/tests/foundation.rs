@@ -55,13 +55,19 @@ fn reports_kinds_and_lists_a_directory() {
     assert_eq!(r.kind("users/teams").unwrap(), Some(EntryKind::Dir));
     assert_eq!(r.kind("missing").unwrap(), None);
 
-    // `ls` comes back in name order.
+    // `ls` comes back in name order, each child with the key that its path leads to.
+    let child = |name: &str, kind| {
+        let key = r.key_of(format!("users/{name}")).unwrap().unwrap();
+
+        Entry::new(name.to_string(), kind, key)
+    };
+
     assert_eq!(
         r.ls("users").unwrap(),
-        vec![
-            Entry::new(String::from("alice"), EntryKind::File),
-            Entry::new(String::from("bob"), EntryKind::File),
-            Entry::new(String::from("teams"), EntryKind::Dir),
+        [
+            child("alice", EntryKind::File),
+            child("bob", EntryKind::File),
+            child("teams", EntryKind::Dir),
         ]
     );
 }
@@ -135,7 +141,11 @@ fn an_access_path_may_start_with_a_slash_which_changes_nothing() {
     w.commit().unwrap();
 
     let r = table.read().unwrap();
-    assert_eq!(r.ls("/").unwrap(), [Entry::new(String::from("users"), EntryKind::Dir)]);
+    let users = r.key_of("/users").unwrap().unwrap();
+    assert_eq!(
+        r.ls("/").unwrap(),
+        [Entry::new(String::from("users"), EntryKind::Dir, users)]
+    );
 
     for name in ["alice", "carol"] {
         for path in [format!("users/{name}"), format!("/users/{name}")] {
@@ -171,6 +181,11 @@ fn a_text_that_is_no_path_is_refused_where_one_that_leads_nowhere_answers_nothin
     assert_matches!(r.get("users//alice", "age"), Err(AdbError::InvalidPath(_)));
     assert_matches!(r.get("users/alice", "age[x]"), Err(AdbError::InvalidPath(_)));
     assert_matches!(r.get_as::<u32>("users/bob", "age[x]"), Err(AdbError::InvalidPath(_)));
+
+    // A view takes either as its transaction does.
+    let users = r.rooted("users").unwrap();
+    assert_eq!(users.get("bob", "age").unwrap(), None);
+    assert_matches!(users.get("no//one", "age"), Err(AdbError::InvalidPath(_)));
 }
 
 #[test]

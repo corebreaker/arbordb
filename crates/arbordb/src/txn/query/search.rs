@@ -68,7 +68,7 @@ impl<'q> Search<'q> {
     /// Each entity that the query matches, recomposed as a `T`.
     pub(super) fn values<T: AData>(&self) -> AdbResult<Vec<T>> {
         // Where a right may be missing, to read an entity or to go down to it, its path tells.
-        let is_bound = self.is_bound_by_rights();
+        let is_bound = self.src.is_bound_by_rights();
         let mut values = Vec::new();
 
         // Under `entry-timestamps`, the read of each file is an access of it, as a `load` is:
@@ -169,7 +169,7 @@ impl<'q> Search<'q> {
 
     /// How many entities the query matches.
     pub(super) fn count(&self) -> AdbResult<usize> {
-        let is_bound = self.is_bound_by_rights();
+        let is_bound = self.src.is_bound_by_rights();
         let mut count = 0;
 
         self.each_match(is_bound, &mut |row, names| {
@@ -300,7 +300,7 @@ impl<'q> Search<'q> {
         // and `path_of` authorized other ones since that of this entity:
         // authorize it again, which the transaction answers from memory.
         #[cfg(feature = "permissions")]
-        if self.is_bound_by_rights() {
+        if self.src.is_bound_by_rights() {
             self.src.authorize(entity, Rights::Access)?;
         }
 
@@ -321,7 +321,7 @@ impl<'q> Search<'q> {
 
     /// Whether the rights of its principal on `entity` let it read it.
     fn may_read(&self, entity: AKey) -> AdbResult<bool> {
-        if !self.is_bound_by_rights() {
+        if !self.src.is_bound_by_rights() {
             return Ok(true);
         }
 
@@ -338,14 +338,6 @@ impl<'q> Search<'q> {
 
                 Ok(true)
             }
-        }
-    }
-
-    /// Whether its principal reads what its rights let it read alone (see `Principal::is_bound_by_rights`).
-    fn is_bound_by_rights(&self) -> bool {
-        cfg_select! {
-            feature = "permissions" => self.src.principal().is_bound_by_rights(),
-            _ => false,
         }
     }
 

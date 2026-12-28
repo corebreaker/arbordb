@@ -5,10 +5,13 @@
 
 use arbordb::{
     access::{self, Reader, Writer},
-    data::{AIdentifiable, AMut, LeafMut, MapMut, Scalar, SetMut},
+    data::{AIdentifiable, AMut, Leaf, LeafMut, MapMut, Scalar, SetMut},
+    entry::EntryKind,
+    export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef},
     path::{APath, VPath},
     txn::IndexQuery,
+    AKey,
     AdbResult,
     ArborDb,
     NodeKind,
@@ -423,6 +426,114 @@ fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_modifies_n
             "a write that changes nothing modifies nothing"
         );
         assert_eq!(after.accessed(), before.accessed(), "nor is it an access");
+    }
+}
+
+/// Makes through `$txn`, a transaction or a view, the read named `$read`, by the keys `$keys`:
+/// that of a directory, and that of the file that it holds beside another one.
+macro_rules! read_by_key {
+    ($txn:expr, $read:expr, $keys:expr) => {{
+        let (txn, [dir, file]): (_, [AKey; 2]) = (&$txn, $keys);
+
+        match $read {
+            "load" => assert_eq!(txn.load(file).unwrap(), Some(1i64)),
+            "load_value" => assert_eq!(txn.load_value(file).unwrap(), Some(leaf(1))),
+            "fetch" => {
+                let fetched: Option<Leaf<'static, i64>> = txn.fetch(file).unwrap();
+                assert!(fetched.is_some());
+            }
+            "get" => assert_eq!(txn.get(file, "").unwrap(), Some(Scalar::I64(1))),
+            "export_to_json" => assert_eq!(txn.export_to_json(file, None).unwrap(), "1"),
+            "export_to_yaml" => assert_eq!(txn.export_to_yaml(file).unwrap().trim_end(), "1"),
+            "ls" => assert_eq!(txn.ls(dir).unwrap().len(), 2),
+            "kind" => assert_eq!(txn.kind(file).unwrap(), Some(EntryKind::File)),
+            "exists" => assert!(txn.exists(dir).unwrap()),
+            "times" => assert!(txn.times(file).unwrap().is_some()),
+            "key_of, path_of" => {
+                let path = txn.path_of(file).unwrap().unwrap();
+                assert_eq!(txn.key_of(path).unwrap(), Some(file));
+            }
+            read => panic!("no read is named {read}"),
+        }
+    }};
+}
+
+#[test]
+fn a_read_by_a_key_is_an_access_of_its_a_node_alone() {
+    // What each read is an access of, among the root, the directory, the file, and the other one beside it.
+    let of_the_file = [false, false, true, false];
+    let of_the_directory = [false, true, false, false];
+    let of_none = [false; 4];
+    let reads = [
+        ("load", of_the_file),
+        ("load_value", of_the_file),
+        ("fetch", of_the_file),
+        ("get", of_the_file),
+        ("export_to_json", of_the_file),
+        ("export_to_yaml", of_the_file),
+        ("ls", of_the_directory),
+        ("kind", of_none),
+        ("exists", of_none),
+        ("times", of_none),
+        ("key_of, path_of", of_none),
+    ];
+
+    let fill = |db: &ArborDb| {
+        let w = db.open_table("t").unwrap().write().unwrap();
+        w.store_value("dir/file", &leaf(1)).unwrap();
+        w.store_value("dir/other", &leaf(1)).unwrap();
+        w.commit().unwrap();
+    };
+    let databases = [
+        {
+            let db = ArborDb::create_in_memory().unwrap();
+            fill(&db);
+
+            db
+        },
+        // There, each directory on the way to the a-node is checked as well, which is no access of it.
+        #[cfg(feature = "permissions")]
+        {
+            let master = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
+            fill(&master);
+            master.add_user("alice", "a", false).unwrap();
+
+            master.with_authentication("alice", "a").unwrap()
+        },
+    ];
+
+    for db in databases {
+        let t = db.open_table("t").unwrap();
+        let times = || {
+            let r = t.read().unwrap();
+
+            ["", "dir", "dir/file", "dir/other"].map(|path| r.times(path).unwrap().unwrap())
+        };
+        let keys = ["dir", "dir/file"].map(|path| t.read().unwrap().key_of(path).unwrap().unwrap());
+
+        for (read, accessed) in reads {
+            for through in ["a snapshot", "a view of one", "a writer", "a view of one that writes"] {
+                let before = times();
+                sleep(Duration::from_millis(5));
+
+                {
+                    let r = t.read().unwrap();
+                    let w = t.write().unwrap();
+                    match through {
+                        "a snapshot" => read_by_key!(r, read, keys),
+                        "a view of one" => read_by_key!(r.rooted("dir").unwrap(), read, keys),
+                        "a writer" => read_by_key!(w, read, keys),
+                        _ => read_by_key!(w.rooted("dir").unwrap(), read, keys),
+                    }
+                    w.commit().unwrap();
+                }
+                db.flush_access_times().unwrap();
+
+                let after = times();
+                let later = [0, 1, 2, 3].map(|at| after[at].accessed() > before[at].accessed());
+                assert_eq!(later, accessed, "{read}, through {through}");
+            }
+        }
     }
 }
 

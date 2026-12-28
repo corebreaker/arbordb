@@ -2,7 +2,7 @@
 //!
 //! The [`JsonExporter`] / [`YamlExporter`] traits (in `exporter`) are the public
 //! surface; a [`ReadTxn`](crate::txn::ReadTxn) renders the value stored at an
-//! access path, and a [`Value`](crate::Value) renders the in-memory subtree at an
+//! access path, or that of a key, and a [`Value`](crate::Value) renders the in-memory subtree at an
 //! intra-value path. Leaf scalars are projected to text in `scalar` (the only
 //! lossy step); everything but the traits is internal.
 //!

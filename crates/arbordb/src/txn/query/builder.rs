@@ -139,6 +139,7 @@ impl<'t> IndexQuery<'t> {
     ///
     /// In a query started from a [rooted view](crate::txn::RootedRead), `root` is relative to the root of the view,
     /// as every path given to it is, and no entity out of the view is found, whatever `root` is.
+    /// The `path_of` of the transaction, or of the view, tells the path of a directory known by its key.
     pub fn under(self, root: APath) -> Self {
         Self {
             scope: root,

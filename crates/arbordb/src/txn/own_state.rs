@@ -12,11 +12,19 @@ use crate::{
     engine::{
         child_of,
         data_def,
+        directories_of,
         fetch_entry_kind,
         get_entry_kind,
+        held_by_entry,
+        name_in_entry,
+        read_head,
+        with_entry,
+        Directories,
         EntryBlob,
         EntryBytes,
         EntryKind,
+        Format,
+        Head,
         INDEX_TABLE,
         META_TABLE,
     },
@@ -33,6 +41,7 @@ use crate::{
 };
 
 use redb::{ReadableTable, Table};
+use smol_str::SmolStr;
 use std::collections::{HashMap, HashSet};
 
 #[cfg(feature = "entry-timestamps")]
@@ -217,9 +226,29 @@ impl<'w> OwnState<'w> {
 
     /// Whether `akey` is a directory this transaction buffered.
     fn buffers_dir(&self, akey: AKey) -> bool {
-        let dirs = self.writer.dirs();
+        self.of_buffered_dir(akey, |_| ()).is_some()
+    }
 
-        dirs.dirty() && dirs.read(|buffered| buffered.contains_key(&akey))
+    /// What `read` makes of directory `akey` as this transaction buffered it, or `None` where it did not.
+    fn of_buffered_dir<R>(&self, akey: AKey, read: impl FnOnce(&Directory) -> R) -> Option<R> {
+        let dirs = self.writer.dirs();
+        if !dirs.dirty() {
+            return None;
+        }
+
+        dirs.read(|buffered| buffered.get(&akey).map(read))
+    }
+
+    /// Hands `read` the entry of `akey` where it stands: in the write-back cache, for a file that it buffered,
+    /// or else in the engine's page. `None` if the a-node is absent.
+    /// The caller first looks for a directory that the transaction buffered, which has no entry before the commit
+    /// (see [`of_buffered_dir`](Self::of_buffered_dir)).
+    fn read_in_place<R>(&self, akey: AKey, read: impl FnOnce(&[u8]) -> AdbResult<R>) -> AdbResult<Option<R>> {
+        if let Some(entry) = self.writer.dirs().file_get(akey) {
+            return read(&entry).map(Some);
+        }
+
+        with_entry(&self.data, akey, read)
     }
 
     /// Whether ACL enforcement applies — a protected database written as an
@@ -292,6 +321,59 @@ impl<'w> OwnState<'w> {
     }
 }
 
+impl Directories for OwnState<'_> {
+    fn head(&self, akey: AKey) -> AdbResult<Option<Head>> {
+        if let Some(parent) = self.of_buffered_dir(akey, |dir| dir.parent) {
+            return Ok(Some(Head {
+                kind: EntryKind::Dir,
+                parent,
+            }));
+        }
+
+        self.read_in_place(akey, read_head)
+    }
+
+    fn directories(&self) -> AdbResult<HashSet<AKey>> {
+        let mut directories = directories_of(&self.data)?;
+
+        // The engine does not hold yet the directories that this transaction created and buffered.
+        self.writer.dirs().read(|buffered| directories.extend(buffered.keys()));
+
+        Ok(directories)
+    }
+
+    fn name_in(&self, dir: AKey, akey: AKey) -> AdbResult<Option<SmolStr>> {
+        let named = |dir: &Directory| {
+            dir.children
+                .iter()
+                .find(|&(_, child)| *child == akey)
+                .map(|(name, _)| name.clone())
+        };
+
+        match self.of_buffered_dir(dir, named) {
+            Some(name) => Ok(name),
+            None => Ok(self.read_in_place(dir, |entry| name_in_entry(entry, akey))?.flatten()),
+        }
+    }
+
+    fn held_by(&self, dir: AKey, among: &HashSet<AKey>) -> AdbResult<Vec<AKey>> {
+        let held = |dir: &Directory| {
+            dir.children
+                .values()
+                .copied()
+                .filter(|child| among.contains(child))
+                .collect()
+        };
+
+        match self.of_buffered_dir(dir, held) {
+            Some(held) => Ok(held),
+            None => Ok(self
+                .read_in_place(dir, |entry| held_by_entry(entry, among))?
+                .unwrap_or_default()),
+        }
+    }
+}
+
 impl Grab for OwnState<'_> {
     fn resolve(&self, path: &APath) -> AdbResult<Option<AKey>> {
         // Under `permissions`, an enforced handle walks with a per-directory ACL check.
@@ -339,6 +421,10 @@ impl Grab for OwnState<'_> {
 
         // Any other entry's tag is read in place, out of the engine's page.
         fetch_entry_kind(&self.data, akey)
+    }
+
+    fn format(&self) -> &'static dyn Format {
+        self.writer.format()
     }
 
     fn root_depth(&self) -> Depth {

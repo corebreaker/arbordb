@@ -1,13 +1,17 @@
 //! [`RootedWrite`] — a write view that prefixes every access path with a fixed root
 //! before forwarding to the underlying [`WriteTxn`].
 
-use super::super::{query::QueryTxn, IndexQuery, WriteTxn};
+use super::{
+    super::{grab, query::QueryTxn, IndexQuery, WriteTxn},
+    InView,
+};
 use crate::{
     data::{AData, AMut, ARef, AValue, Scalar},
     entry::{Entry, EntryKind},
     error::{AdbError, AdbResult},
     export::{JsonExporter, YamlExporter},
-    path::{APath, IntoArborPath, IntoValuePath},
+    path::{APath, IntoArborPath, IntoLocation, IntoValuePath},
+    AKey,
     Value,
 };
 
@@ -21,6 +25,7 @@ use crate::inode::NodeTimestamps;
 const STORE_AT_ROOT: &str = "cannot store a file at the root";
 
 /// A [`WriteTxn`] whose access paths are relative to a fixed root, those that start with a `/` included.
+/// It reads by a [key](AKey) as a [`RootedRead`](super::RootedRead) does.
 ///
 /// The view's root is to it what the table's root is to its transaction:
 /// the empty path addresses it, and a write that would replace, remove or relink it is refused,
@@ -110,52 +115,66 @@ impl<'a> RootedWrite<'a> {
         self.txn.fetch_mut(self.absolute(path)?)
     }
 
-    /// Loads a typed value from the file at `path` (relative to the root), reading
+    /// The key of the file or the directory at `path` (relative to the root), or `None` if nothing is there.
+    pub fn key_of(&self, path: impl IntoArborPath) -> AdbResult<Option<AKey>> {
+        self.txn.key_of(self.absolute(path)?)
+    }
+
+    /// The path, relative to the root, of the file or the directory that has `key`,
+    /// or `None` if nothing at or under the root has: each write takes it as it comes.
+    pub fn path_of(&self, key: AKey) -> AdbResult<Option<APath>> {
+        grab::path_of(&self.txn.own_state()?, key, &self.root)
+    }
+
+    /// Loads a typed value from the file at `location` (relative to the root), reading
     /// this transaction's own uncommitted state.
-    pub fn load<T: AData>(&self, path: impl IntoArborPath) -> AdbResult<Option<T>> {
-        self.txn.load(self.absolute(path)?)
+    pub fn load<T: AData>(&self, location: impl IntoLocation) -> AdbResult<Option<T>> {
+        self.txn.load(self.located(location))
     }
 
-    /// Loads the dynamic [`Value`] at `path` (relative to the root).
-    pub fn load_value(&self, path: impl IntoArborPath) -> AdbResult<Option<Value>> {
-        self.txn.load_value(self.absolute(path)?)
+    /// Loads the dynamic [`Value`] at `location` (relative to the root).
+    pub fn load_value(&self, location: impl IntoLocation) -> AdbResult<Option<Value>> {
+        self.txn.load_value(self.located(location))
     }
 
-    /// Loads a [`serde::de::DeserializeOwned`] value at `path` (relative to the root).
+    /// Loads a [`serde::de::DeserializeOwned`] value at `location` (relative to the root).
     #[cfg(feature = "serde")]
-    pub fn load_serde_value<T: serde::de::DeserializeOwned>(&self, path: impl IntoArborPath) -> AdbResult<Option<T>> {
-        self.txn.load_serde_value(self.absolute(path)?)
+    pub fn load_serde_value<T: serde::de::DeserializeOwned>(
+        &self,
+        location: impl IntoLocation,
+    ) -> AdbResult<Option<T>> {
+        self.txn.load_serde_value(self.located(location))
     }
 
-    /// Opens a read accessor over the file at `path` (relative to the root). For a
+    /// Opens a read accessor over the file at `location` (relative to the root). For a
     /// *mutable* accessor use [`fetch_mut`](Self::fetch_mut).
-    pub fn fetch<A: ARef<'static>>(&self, path: impl IntoArborPath) -> AdbResult<Option<A>> {
-        self.txn.fetch(self.absolute(path)?)
+    pub fn fetch<A: ARef<'static>>(&self, location: impl IntoLocation) -> AdbResult<Option<A>> {
+        self.txn.fetch(self.located(location))
     }
 
-    /// Reads the scalar at `at` inside the file at `path` (relative to the root).
-    pub fn get(&self, path: impl IntoArborPath, at: impl IntoValuePath) -> AdbResult<Option<Scalar>> {
-        self.txn.get(self.absolute(path)?, at)
+    /// Reads the scalar at `at` inside the file at `location` (relative to the root).
+    pub fn get(&self, location: impl IntoLocation, at: impl IntoValuePath) -> AdbResult<Option<Scalar>> {
+        self.txn.get(self.located(location), at)
     }
 
-    /// Reads a typed scalar at `at` inside the file at `path` (relative to the root).
-    pub fn get_as<V: AValue>(&self, path: impl IntoArborPath, at: impl IntoValuePath) -> AdbResult<Option<V>> {
-        self.txn.get_as(self.absolute(path)?, at)
+    /// Reads a typed scalar at `at` inside the file at `location` (relative to the root).
+    pub fn get_as<V: AValue>(&self, location: impl IntoLocation, at: impl IntoValuePath) -> AdbResult<Option<V>> {
+        self.txn.get_as(self.located(location), at)
     }
 
-    /// The kind of a-node at `path` (relative to the root), if any.
-    pub fn kind(&self, path: impl IntoArborPath) -> AdbResult<Option<EntryKind>> {
-        self.txn.kind(self.absolute(path)?)
+    /// The kind of a-node at `location` (relative to the root), if any.
+    pub fn kind(&self, location: impl IntoLocation) -> AdbResult<Option<EntryKind>> {
+        self.txn.kind(self.located(location))
     }
 
-    /// Whether an a-node exists at `path` (relative to the root).
-    pub fn exists(&self, path: impl IntoArborPath) -> AdbResult<bool> {
-        self.txn.exists(self.absolute(path)?)
+    /// Whether an a-node exists at `location` (relative to the root).
+    pub fn exists(&self, location: impl IntoLocation) -> AdbResult<bool> {
+        self.txn.exists(self.located(location))
     }
 
-    /// Lists the direct children of the directory at `path` (relative to the root).
-    pub fn ls(&self, path: impl IntoArborPath) -> AdbResult<Vec<Entry>> {
-        self.txn.ls(self.absolute(path)?)
+    /// Lists the direct children of the directory at `location` (relative to the root).
+    pub fn ls(&self, location: impl IntoLocation) -> AdbResult<Vec<Entry>> {
+        self.txn.ls(self.located(location))
     }
 
     /// Starts an [`IndexQuery`] scoped to this view's root: only entities at or
@@ -176,36 +195,42 @@ impl<'a> RootedWrite<'a> {
         self.query(index).prefixed(values).run()
     }
 
-    /// The created / modified / accessed timestamps of the a-node at `path`
+    /// The created / modified / accessed timestamps of the a-node at `location`
     /// (relative to the root), or `None` if it is absent or has no recorded metadata.
     #[cfg(feature = "entry-timestamps")]
-    pub fn times(&self, path: impl IntoArborPath) -> AdbResult<Option<NodeTimestamps>> {
-        self.txn.times(self.absolute(path)?)
+    pub fn times(&self, location: impl IntoLocation) -> AdbResult<Option<NodeTimestamps>> {
+        self.txn.times(self.located(location))
     }
 
-    /// The [`Rights`] the a-node at `path` (relative to the root) grants `class`.
+    /// The [`Rights`] the a-node at `location` (relative to the root) grants `class`.
     #[cfg(feature = "permissions")]
-    pub fn get_acl(&self, path: impl IntoArborPath, class: AclClass) -> AdbResult<Rights> {
-        self.txn.get_acl(self.absolute(path)?, class)
+    pub fn get_acl(&self, location: impl IntoLocation, class: AclClass) -> AdbResult<Rights> {
+        self.txn.get_acl(self.located(location), class)
     }
 
-    /// The name of the owner of the a-node at `path` (relative to the root), or
+    /// The name of the owner of the a-node at `location` (relative to the root), or
     /// `None` if it is absent or has no ACL.
     #[cfg(feature = "permissions")]
-    pub fn owner(&self, path: impl IntoArborPath) -> AdbResult<Option<String>> {
-        self.txn.owner(self.absolute(path)?)
+    pub fn owner(&self, location: impl IntoLocation) -> AdbResult<Option<String>> {
+        self.txn.owner(self.located(location))
     }
 
-    /// The names of the groups the a-node at `path` (relative to the root) belongs
+    /// The names of the groups the a-node at `location` (relative to the root) belongs
     /// to, sorted.
     #[cfg(feature = "permissions")]
-    pub fn groups(&self, path: impl IntoArborPath) -> AdbResult<Vec<String>> {
-        self.txn.groups(self.absolute(path)?)
+    pub fn groups(&self, location: impl IntoLocation) -> AdbResult<Vec<String>> {
+        self.txn.groups(self.located(location))
     }
 
     /// Resolves `path` against this view's root into an absolute access path.
     fn absolute(&self, path: impl IntoArborPath) -> AdbResult<APath> {
         Ok(self.root.join(&path.into_arbor_path()?))
+    }
+
+    /// Where the transaction finds what this view finds at `location`: at a path relative to its root,
+    /// or where the a-node of a key stands, unless that is out of the view.
+    fn located<L: IntoLocation>(&self, location: L) -> InView<'_, L> {
+        InView::new(location, &self.root)
     }
 
     /// Resolves `path` as [`absolute`](Self::absolute) does,
@@ -220,16 +245,16 @@ impl<'a> RootedWrite<'a> {
     }
 }
 
-impl<P: IntoArborPath> JsonExporter<P> for RootedWrite<'_> {
+impl<P: IntoLocation> JsonExporter<P> for RootedWrite<'_> {
     /// Exports the value stored at `path` (relative to the root) as JSON.
     fn export_to_json(&self, path: P, indent: Option<usize>) -> AdbResult<String> {
-        self.txn.export_to_json(self.absolute(path)?, indent)
+        self.txn.export_to_json(self.located(path), indent)
     }
 }
 
-impl<P: IntoArborPath> YamlExporter<P> for RootedWrite<'_> {
+impl<P: IntoLocation> YamlExporter<P> for RootedWrite<'_> {
     /// Exports the value stored at `path` (relative to the root) as YAML.
     fn export_to_yaml(&self, path: P) -> AdbResult<String> {
-        self.txn.export_to_yaml(self.absolute(path)?)
+        self.txn.export_to_yaml(self.located(path))
     }
 }

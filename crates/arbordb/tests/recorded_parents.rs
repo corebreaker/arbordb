@@ -1,12 +1,16 @@
 //! The entry of each a-node records its parent, the directory that holds it, whatever put the a-node there.
 //!
-//! The parents lead from an a-node to its path. A write that recorded another one, or a move that kept the former one,
-//! would have them lead where the a-node is not, with every read by a path as right as before.
-//! So each test reads the entries through redb alone,
-//! and compares what they record with the directories that lead to their a-nodes.
+//! The parents lead from an a-node, known by its key, to its path. A write that recorded another one,
+//! or a move that kept the former one, would have them lead where the a-node is not,
+//! with every read by a path as right as before.
+//! So the tests read the entries through redb alone,
+//! and compare what they record with the directories that lead to their a-nodes.
+//! They compare as well the path that the key of each a-node tells with the one where it stands,
+//! before the change is committed, then after.
 //!
 //! No entry of a database of the format of ArborDb 1.0 records anything, whatever is written there
-//! (see `older_databases.rs`): under `--cfg arbordb_format_1`, the tests check that none does.
+//! (see `older_databases.rs`): under `--cfg arbordb_format_1`, the tests check that none does,
+//! and that each key leads to its path all the same.
 
 mod raw_entries;
 
@@ -183,17 +187,35 @@ const CHANGES: [Change; 39] = [
     }),
 ];
 
-/// Reads everything that `r` finds in directory `dir`, and below it.
-fn read_all(r: &ReadTxn, dir: &str) {
-    for entry in r.ls(dir).unwrap() {
-        let path = format!("{dir}/{}", entry.name());
+/// Writes the function `$read_all`, which reads everything that a `$txn` finds in directory `dir`, and below it:
+/// each a-node at its path, then by its key, which leads to that path.
+macro_rules! read_all {
+    ($read_all:ident, $txn:ty) => {
+        fn $read_all(txn: &$txn, dir: &str, case: &str) {
+            for entry in txn.ls(dir).unwrap() {
+                let (path, key) = (format!("{dir}/{}", entry.name()), entry.key());
+                let told = txn.path_of(key).unwrap().map(|path| format!("/{path}"));
+                assert_eq!(told.as_deref(), Some(path.as_str()), "{case}");
+                assert_eq!(txn.key_of(&path).unwrap(), Some(key), "'{path}', {case}");
 
-        match entry.kind() {
-            EntryKind::Dir => read_all(r, &path),
-            EntryKind::File => assert!(r.load_value(&path).unwrap().is_some()),
+                match entry.kind() {
+                    EntryKind::Dir => {
+                        assert_eq!(txn.ls(key).unwrap(), txn.ls(&path).unwrap(), "'{path}', {case}");
+                        $read_all(txn, &path, case);
+                    }
+                    EntryKind::File => {
+                        let value = txn.load_value(&path).unwrap();
+                        assert!(value.is_some(), "'{path}', {case}");
+                        assert_eq!(txn.load_value(key).unwrap(), value, "'{path}', {case}");
+                    }
+                }
+            }
         }
-    }
+    };
 }
+
+read_all!(read_all, ReadTxn);
+read_all!(read_all_written, WriteTxn);
 
 /// A path for a database file, in a folder of its own, removed with it.
 fn tmp_db() -> (TempDir, PathBuf) {
@@ -227,8 +249,10 @@ fn check_each_change(indexing: Indexing, create: fn(&PathBuf) -> ArborDb, read: 
 
     {
         let db = read(&path);
-        for at in 0..CHANGES.len() {
-            read_all(&db.open_table(&table(at)).unwrap().read().unwrap(), "");
+        for (at, (change, _)) in CHANGES.iter().enumerate() {
+            let r = db.open_table(&table(at)).unwrap().read().unwrap();
+
+            read_all(&r, "", &format!("{change}, {indexing:?}"));
         }
     }
 
@@ -261,6 +285,33 @@ fn each_entry_of_a_protected_database_does_so_under_its_seal() {
             |path| ArborDb::create(path).unwrap().change_password("pw").unwrap(),
             |path| ArborDb::open_with_authentication(path, "master", "pw").unwrap(),
         );
+    }
+}
+
+/// The transaction that makes a change finds by its key each a-node where the change put it,
+/// from what it holds until it commits, or from the engine.
+#[test]
+fn each_key_leads_the_transaction_of_a_change_where_its_a_node_stands() {
+    let databases: [fn() -> ArborDb; _] = [
+        || ArborDb::create_in_memory().unwrap(),
+        #[cfg(feature = "permissions")]
+        || ArborDb::create_in_memory().unwrap().change_password("pw").unwrap(),
+    ];
+
+    for create in databases {
+        for indexing in INDEXINGS {
+            let db = create();
+
+            for (at, (change, make)) in CHANGES.iter().enumerate() {
+                let table = db.open_table(&format!("t{at}")).unwrap();
+                index(&table, "b/*", indexing);
+                fill(&table);
+
+                let w = table.write().unwrap();
+                make(&w).unwrap();
+                read_all_written(&w, "", &format!("{change}, {indexing:?}"));
+            }
+        }
     }
 }
 
@@ -301,6 +352,8 @@ fn a_long_run_of_changes_keeps_each_entry_so() {
         let (mut made, mut refused) = (0, 0);
 
         for round in 0..60 {
+            let case = format!("round {round}, {indexing:?}");
+
             {
                 let table = ArborDb::open(&path).unwrap().open_table("t").unwrap();
                 let w = table.write().unwrap().with_durability(Durability::None);
@@ -328,13 +381,22 @@ fn a_long_run_of_changes_keeps_each_entry_so() {
                     }
                 }
 
+                // One transaction out of two reads nothing before it ends.
+                if draw.below(2) > 0 {
+                    read_all_written(&w, "", &case);
+                }
+
                 // A transaction that is dropped leaves everything as it was.
                 if draw.below(4) > 0 {
                     w.commit().unwrap();
                 }
             }
 
-            let case = format!("round {round}, {indexing:?}");
+            read_all(
+                &ArborDb::open(&path).unwrap().open_table("t").unwrap().read().unwrap(),
+                "",
+                &case,
+            );
             assert_tree(&entries(&path, "t"), RECORDS_PARENTS, &case);
         }
 

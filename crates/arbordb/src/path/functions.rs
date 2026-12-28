@@ -1,5 +1,5 @@
-//! Shared path-parsing helpers: the `/` that the text of an access path may start with, the validation of a name,
-//! and the reading of the text of a value path.
+//! Shared path helpers: the `/` that the text of an access path may start with, the validation of a name,
+//! the names that a path takes for steps, and the reading of the text of a value path.
 
 use super::{segment::Segment, steps::Steps};
 use crate::error::{AdbError, AdbResult};
@@ -13,6 +13,18 @@ pub(crate) fn strip_root_slash(text: &str) -> &str {
         Some(rest) if !rest.starts_with('/') => rest,
         _ => text,
     }
+}
+
+/// Whether an access path takes `name` for a step, to the a-node itself or to its parent, and so holds it as no name.
+#[inline]
+pub(crate) fn is_step(name: &str) -> bool {
+    matches!(name, "." | "..")
+}
+
+/// The error of a directory that holds an a-node under `name`, which a path takes for a step.
+#[cold]
+pub(super) fn held_step(name: &str) -> AdbError {
+    AdbError::Corrupt(format!("'{name}' is no name of an a-node"))
 }
 
 /// Refuses `name`, one of the text `full` of an access path, where it holds a character that no name holds there.

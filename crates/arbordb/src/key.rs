@@ -31,11 +31,23 @@ fn seed() -> u64 {
 /// An [`AKey`] is an arbor-node's **stable identity**: it survives renames and moves (a
 /// `mv` relinks the name, the key is unchanged). It addresses a whole file or
 /// directory, never a [`Scalar`](crate::data::Scalar) or a vnode *inside* a file's
-/// value (that is a [`VPath`](crate::path::VPath)). A fresh key is 128 random bits
-/// drawn from a fast per-thread generator (see [`generate`](Self::generate)):
+/// value (that is a [`VPath`](crate::path::VPath)).
+///
+/// [`key_of`](crate::txn::ReadTxn::key_of) tells the key of what stands at a path,
+/// and [`ls`](crate::txn::ReadTxn::ls) that of each child of a directory.
+/// Each read of a transaction takes a key in place of a path (see [`IntoLocation`](crate::path::IntoLocation)).
+/// A write takes a path alone: [`path_of`](crate::txn::ReadTxn::path_of) tells that of what has the key.
+///
+/// A key is that of one a-node, in one table, and of no other once that one is removed:
+/// [`ROOT`](Self::ROOT) alone is found in each table.
+///
+/// A fresh key is 128 random bits drawn from a fast per-thread generator (see [`generate`](Self::generate)):
 /// unique, fixed 16-byte size, and cheap to mint. Keys are only ever compared for
 /// equality and point-looked-up, so no time-ordering is needed. The internal
 /// representation is not part of the public API.
+///
+/// That generator is no cryptographic one: whoever knows a key may compute others. So a key is no secret.
+/// It gives no right either: under `permissions`, a read by a key asks for the rights that the read by the path does.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AKey(Uuid);
 

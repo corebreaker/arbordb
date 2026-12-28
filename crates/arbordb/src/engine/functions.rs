@@ -113,6 +113,21 @@ where
     Ok(table.get(u128::from(akey))?.map(|guard| guard.value().to_vec()))
 }
 
+/// Hands `read` the entry of a-node `akey`, borrowed in place, out of the engine's page. `None` if the a-node is
+/// absent.
+pub(crate) fn with_entry<R, T>(
+    table: &R,
+    akey: AKey,
+    read: impl FnOnce(&[u8]) -> AdbResult<T>,
+) -> AdbResult<Option<T>>
+where
+    R: ReadableTable<u128, EntryBytes>, {
+    match table.get(u128::from(akey))? {
+        Some(guard) => read(guard.value()).map(Some),
+        None => Ok(None),
+    }
+}
+
 /// The filesystem kind of a-node `akey`, or `None` if absent.
 pub(crate) fn fetch_entry_kind<R>(table: &R, akey: AKey) -> AdbResult<Option<EntryKind>>
 where

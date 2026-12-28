@@ -143,14 +143,18 @@ The root is `AKey::ROOT`. A file's value is never shredded — it is one blob. r
 
 **On-disk formats.** A database keeps the format that it was created with.
 `engine::Format` has one implementation for each, which the open picks, and no other code asks which one it is.
-In format 2, that of the new databases, each entry records its parent, the directory that holds its a-node.
-In format 1, that of ArborDb 1.0, none does. `--cfg arbordb_format_1` has the tests create databases of format 1,
+In format 2, that of the new databases, each entry records its parent, the directory that holds its a-node:
+a read goes so from a key up to the root. In format 1, that of ArborDb 1.0, none does,
+and a pass over the table finds the way. `--cfg arbordb_format_1` has the tests create databases of format 1,
 and `tests/databases` holds two that ArborDb 1.0.0 wrote.
 
 **Keys & paths — three distinct notions:**
 - `AKey` — opaque 16-byte identity of a file or directory node,
   **stable across renames and moves** (a `mv` relinks a name; the key is unchanged).
   Never a `Scalar` or a node inside a file's value.
+  Each read takes one in place of a path (`IntoLocation`), and a write takes a path alone.
+  A read by a key asks for the rights on the whole path of the a-node, and fails where one is missing,
+  rather than find nothing, which would pass for a dead key.
 - `APath` — a filesystem-like access path (names only, no list index).
   It resolves by walking the directory tree from `AKey::ROOT`
   (load parent dir blob → binary-search the name → child `AKey` → repeat), amortized by the caches.
@@ -256,7 +260,7 @@ the containers (`Leaf`/`Seq`/`Map`/`Opt`/`Bytes`), the accessors (`ArborXxx`/`Ar
 `ARef`/`AMut`/`AIdentifiable`/`AIndexed`, `NodeKind`. The `Reader`/`Writer` traits are reused,
 but their internal node locator changes from `Skey` to an **offset into the blob** (`NodeRef`) —
 since an `AKey` does not address a scalar.
-The accessor still exposes the value's `AKey` and its `VPath` base for identity.
+The accessor exposes the `VPath` of its vnode (`AIdentifiable`), and no `AKey`: `key_of` tells that of its file.
 
 **Types of the standard library.** Each is stored as its shape alone: a collection as a list, a map as an object,
 a pointer as what it holds, `()` as a `Null` leaf.
@@ -493,7 +497,7 @@ Deferred to the end: the benchmark-comparison tool.
   or, inside a mutation, through `Context::record_access`, whose accesses `WriteTxn::cp` records once the copy is over,
   those it read before a failure included; a read of a kind alone records none:
   `kind`, `exists`, each child of an `ls`, a directory that an index query skips,
-  a query of paths or of their number.
+  a query of paths or of their number, `key_of` and `path_of`.
   A new read path that skips the record leaves `accessed` stale.
 - **A read-only handle begins no write transaction, and its reads record no access time.**
   A handle is read-only (`is_readonly`) as the guest of a protected database,

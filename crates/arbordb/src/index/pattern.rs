@@ -28,7 +28,7 @@ use crate::{
     codec::ArchivedDir,
     engine::{child_of, entry_split, EntryBytes, EntryKind, Reached},
     error::{AdbError, AdbResult},
-    path::APath,
+    path::{is_step, APath},
     AKey,
 };
 
@@ -138,11 +138,7 @@ impl Pattern {
                 PatternSeg::Star => next_name(&mut names)?,
             };
 
-            if is_step(name) {
-                return Err(AdbError::Corrupt(format!("'{name}' is no name of an a-node")));
-            }
-
-            path.push_name(name);
+            path.push_held_name(name)?;
         }
 
         if !names.is_empty() {
@@ -272,11 +268,6 @@ impl Pattern {
             .map(|entry| entry.map(|(name, child)| (names.then(name), child)))
             .collect()
     }
-}
-
-/// Whether an access path takes `name` for a step, to the a-node itself or to its parent, and so holds it as no name.
-fn is_step(name: &str) -> bool {
-    matches!(name, "." | "..")
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use crate::{
     codec::{encode_dir, ArchivedDir},
-    engine::{dir_entry, entry_parent, entry_split, EntryKind},
+    engine::{dir_entry, entry_split, read_head, EntryKind},
     error::{AdbError, AdbResult},
     AKey,
 };
@@ -47,7 +47,7 @@ impl Directory {
             .collect();
 
         Ok(Self {
-            parent: entry_parent(entry)?,
+            parent: read_head(entry)?.parent,
             children,
         })
     }

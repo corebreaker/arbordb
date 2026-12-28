@@ -1,6 +1,6 @@
 //! [`APath`]: a slash-separated, name-only address of a whole stored value.
 
-use super::functions::{strip_root_slash, validate_name};
+use super::functions::{held_step, is_step, strip_root_slash, validate_name};
 use crate::error::{AdbError, AdbResult};
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -21,10 +21,9 @@ type Names = SmallVec<SmolStr, INLINE_NAMES>;
 ///
 /// An [`APath`] is a slash-separated sequence of **names only** — unlike a
 /// [`VPath`](super::VPath), it carries no list index `[i]`, since it addresses a
-/// whole value ("a file"), never a scalar inside one. It is encoded
-/// order-preservingly straight into the storage key, so a common prefix groups
-/// related values (listing a "directory" is a prefix scan). Parsing normalizes
-/// `.`/`..` the same way `VPath` does.
+/// whole value ("a file"), never a scalar inside one. It is resolved from the root of the table,
+/// down the directories that its names lead through, to the [`AKey`](crate::AKey) of what stands there.
+/// Parsing normalizes `.`/`..` the same way `VPath` does.
 ///
 /// Its text may start with a `/`, as in a file system, which changes nothing: `/users/alice` is `users/alice`,
 /// and `/` is the root, as the empty text is. The path keeps no trace of it, and prints without it.
@@ -98,6 +97,20 @@ impl APath {
             }
             name => self.names.push(name.into()),
         }
+    }
+
+    /// Appends `name`, under which a directory holds an a-node, for this path to be the one of that a-node.
+    /// It fails with [`Corrupt`](AdbError::Corrupt) where a path takes the name for a step, which leads elsewhere:
+    /// no a-node of a sound table has such a name.
+    #[inline]
+    pub(crate) fn push_held_name(&mut self, name: &str) -> AdbResult<()> {
+        if is_step(name) {
+            return Err(held_step(name));
+        }
+
+        self.names.push(name.into());
+
+        Ok(())
     }
 
     /// Returns a copy of this path with a name appended.
@@ -314,5 +327,22 @@ mod tests {
         assert_eq!(base.child_name(".."), APath::parse("a").unwrap());
         assert_eq!(base.child_name("."), base);
         assert_eq!(base.len(), 2);
+    }
+
+    #[test]
+    fn a_name_that_a_directory_holds_is_kept_whole_and_is_never_a_step() {
+        let mut path = APath::parse("a/b").unwrap();
+
+        for name in ["c", "d/e", "t[0]", ""] {
+            path.push_held_name(name).unwrap();
+
+            assert_eq!(path.last(), Some(name));
+        }
+        assert_eq!(path.len(), 6);
+
+        for step in [".", ".."] {
+            assert_matches!(path.push_held_name(step), Err(AdbError::Corrupt(_)), "{step}");
+        }
+        assert_eq!(path.len(), 6);
     }
 }
