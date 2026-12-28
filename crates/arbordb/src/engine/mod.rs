@@ -6,13 +6,15 @@ mod database;
 mod entry;
 mod errors;
 mod features;
+mod format;
 mod functions;
 mod reached;
 
 pub(crate) use self::{
     blob::EntryBlob,
     database::EngineDb,
-    entry::{dir_entry, file_entry, get_entry_kind, entry_split},
+    entry::{dir_entry, entry_head, entry_parent, entry_split, file_entry, get_entry_kind, with_parent, with_payload},
+    format::Format,
     functions::{bootstrap_metadata, child_of, data_def, fetch_entry_kind, open_existing, read_entry, EntryBytes},
     reached::Reached,
 };

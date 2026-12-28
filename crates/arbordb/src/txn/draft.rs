@@ -26,7 +26,7 @@ use crate::{
     access::{InPlace, Meter, Reader, Tree, Vnode},
     codec::{ArchivedNode, ArchivedValue, Depth},
     data::Scalar,
-    engine::{entry_split, file_entry},
+    engine::{entry_split, with_payload},
     error::AdbResult,
     path::{TreeIds, VPath},
 };
@@ -185,7 +185,7 @@ impl Draft {
         let edited = match self.edited {
             Edited::Entry(None) => return Ok(None),
             Edited::Entry(Some(patched)) => patched,
-            Edited::Value(value) => file_entry(&value.blob()?),
+            Edited::Value(value) => with_payload(&self.original, &value.blob()?)?,
         };
 
         Ok((edited != *self.original).then_some(Change {

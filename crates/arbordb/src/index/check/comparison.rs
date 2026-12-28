@@ -312,17 +312,17 @@ mod tests {
         let mut data = txn.open_table(data_def("t")).unwrap();
         for (_, akey, age) in users {
             let user = Value::Node(BTreeMap::from([(String::from("age"), Value::Leaf(Scalar::I64(*age)))]));
-            let blob = encode(&user, Depth::default()).unwrap();
+            let entry = file_entry(Some(AKey::ROOT), &encode(&user, Depth::default()).unwrap());
 
-            data.insert(u128::from(*akey), file_entry(&blob).as_slice()).unwrap();
+            data.insert(u128::from(*akey), entry.as_slice()).unwrap();
         }
 
         let root = users
             .iter()
             .map(|(name, akey, _)| (SmolStr::from(*name), *akey))
             .collect();
-        data.insert(u128::from(AKey::ROOT), dir_entry(&encode_dir(&root)).as_slice())
-            .unwrap();
+        let root = dir_entry(Some(AKey::ROOT), &encode_dir(&root));
+        data.insert(u128::from(AKey::ROOT), root.as_slice()).unwrap();
 
         test(&entry, &mut data, &mut txn.open_table(INDEX_TABLE).unwrap());
     }
@@ -428,12 +428,13 @@ mod tests {
                     }
                 }
 
-                // One byte tells the format of the value. The other failures find bytes that cannot be decoded.
+                // One byte tells the format of the value, and one bit of the tag of the entry, where the value starts.
+                // The other failures find bytes that cannot be decoded.
                 let of_another_format = failures
                     .iter()
                     .filter(|error| matches!(error, AdbError::SchemaMismatch(_)))
                     .count();
-                assert_eq!(of_another_format, 8);
+                assert_eq!(of_another_format, 9);
                 assert!(failures.len() > of_another_format);
             },
         );

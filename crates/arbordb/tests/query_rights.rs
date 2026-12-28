@@ -15,6 +15,7 @@
 #![cfg(feature = "permissions")]
 
 mod older_indexes;
+mod raw_entries;
 
 use arbordb::{
     acl::{AclClass, Rights},
@@ -28,6 +29,7 @@ use arbordb::{
     Table,
 };
 
+use raw_entries::is_file;
 use redb::{Database, ReadableTable, TableDefinition};
 use tempfile::TempDir;
 
@@ -396,12 +398,12 @@ fn a_query_checks_the_seal_of_each_a_node_that_it_reads() {
         // The value of `ann`, by its age: no user needs it to find where it is.
         let stored = Stored::new(older);
         let age = age_of("open/ann").to_be_bytes();
-        stored.tamper(|entry| entry[0] == 1 && entry.windows(age.len()).any(|bytes| bytes == age));
+        stored.tamper(|entry| is_file(entry) && entry.windows(age.len()).any(|bytes| bytes == age));
         assert_tampered(&stored, [&["run", "run_entries"]; 2]);
 
         // Its directory: the master, whom no right binds, goes down none to load a value, nor to count one.
         let stored = Stored::new(older);
-        stored.tamper(|entry| entry[0] == 0 && entry.windows(3).any(|bytes| bytes == b"ann"));
+        stored.tamper(|entry| !is_file(entry) && entry.windows(3).any(|bytes| bytes == b"ann"));
         assert_tampered(
             &stored,
             [

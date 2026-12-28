@@ -168,6 +168,55 @@ fn mv_preserves_the_moved_node_times() {
     // A move relinks the same a-node — its identity and its timestamps are unchanged.
     assert_eq!(after.created(), before.created());
     assert_eq!(after.modified(), before.modified());
+    assert_eq!(after.accessed(), before.accessed());
+}
+
+#[test]
+fn a_move_keeps_the_time_of_what_its_transaction_changed_before_it() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let t = db.open_table("t").unwrap();
+    let times = |path: &str| t.read().unwrap().times(path).unwrap().unwrap();
+
+    {
+        let w = t.write().unwrap();
+        w.store("src/edited", &BTreeMap::from([(String::from("n"), 1i64)]))
+            .unwrap();
+        w.store_value("src/dir/file", &leaf(1)).unwrap();
+        w.store_value("src/untouched/file", &leaf(1)).unwrap();
+        w.commit().unwrap();
+    }
+    let before = ["src/edited", "src/dir", "src/untouched"].map(times);
+
+    sleep(Duration::from_millis(5));
+
+    // The transaction holds the file that it edits and the directory that it fills until it commits:
+    // each of them was modified, and has moved since.
+    {
+        let w = t.write().unwrap();
+        let edited: MapMut<'_, i64> = w.fetch_mut("src/edited").unwrap().unwrap();
+        edited.insert("n", &2).unwrap();
+        drop(edited);
+        w.store_value("src/dir/other", &leaf(2)).unwrap();
+
+        for name in ["edited", "dir", "untouched"] {
+            w.mv(format!("src/{name}"), format!("dst/{name}")).unwrap();
+        }
+        w.commit().unwrap();
+    }
+    let after = ["dst/edited", "dst/dir", "dst/untouched"].map(times);
+
+    for (before, after) in before.iter().zip(&after) {
+        assert_eq!(after.created(), before.created());
+        assert_eq!(after.accessed(), before.accessed());
+    }
+
+    assert!(after[0].modified() > before[0].modified(), "the file was edited");
+    assert!(after[1].modified() > before[1].modified(), "the directory was filled");
+    assert_eq!(
+        after[2].modified(),
+        before[2].modified(),
+        "nothing changed in the other directory"
+    );
 }
 
 #[test]

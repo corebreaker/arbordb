@@ -36,7 +36,7 @@ rather than shredding every scalar into its own keyed node.
 - **A virtual filesystem.** A table is a tree of **directories** and **files**.
   Filesystem operations — `ls` / `mv` / `cp` / `mkdir` / `rm` — sit alongside `store` / `load` / `get`.
 - **Stable identity.** Every **arbor-node** carries an opaque 16-byte `AKey` that survives renames and moves:
-  `mv` relinks a name in O(1), the key is unchanged.
+  `mv` relinks a name, and the key is unchanged, as is everything that a directory holds.
   Access paths are resolved by walking the directory tree, amortized by a per-table cache.
 - **Two path kinds.** An `APath` (names only) addresses a whole value in the filesystem;
   a `VPath` (names plus list indices) navigates *inside* a value down to a scalar leaf.
@@ -1244,6 +1244,21 @@ including across byte-length and sign boundaries.
 
 ---
 
+## Databases of ArborDb 1.0
+
+This release opens a database that ArborDb 1.0 created, and reads and writes there as in a new one,
+but for two kinds of values: a few [dates](#dates-and-times) that 1.0 stored no longer read,
+and a value that it nested past the limit of your database reads [down to that limit](#the-data-model) alone.
+The database keeps its format, so that 1.0 may open it again, unless it comes to hold what 1.0 would not keep right,
+such as a new index: it then records what it requires, and 1.0 refuses it (`AdbError::FeatureRequired`).
+
+A new database is of a later format, where the entry of each file, and of each directory, records which one holds it.
+ArborDb 1.0 refuses to open one (`AdbError::SchemaMismatch`).
+
+Once you have upgraded, [check the indexes](#check-and-repair) that 1.0 maintained.
+
+---
+
 ## Cargo features
 
 | Feature              | Pulls in                                                                                 | Effect                                                                                                                                |
@@ -1537,6 +1552,7 @@ ArborDb **matches native_db** on all three (within ~6 %), and beats StratoDb by 
 
 ArborDb has reached its 1.0 milestone:
 every capability marked ✅ is implemented and tested, and the public API and on-disk format are stable.
+A release opens the [databases of those before it](#databases-of-arbordb-10).
 Release 1.0.0 is on crates.io. The next one, 2.1, is not there yet: depend on it by git until it lands.
 
 ---

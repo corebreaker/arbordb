@@ -74,9 +74,6 @@ pub(crate) const META_CONTROL_MAC_KEY: &str = "control_mac";
 #[cfg(feature = "permissions")]
 pub(crate) const META_PUBKEY_KEY: &str = "pubkey";
 
-/// The on-disk format version this build reads and writes.
-pub(crate) const FORMAT_VERSION: u64 = 1;
-
 /// Whether `name` is a reserved (engine-internal) table name. Every reserved
 /// table is `$`-prefixed, so a user table simply may not start with `$`.
 pub(crate) fn is_reserved_table_name(name: &str) -> bool {

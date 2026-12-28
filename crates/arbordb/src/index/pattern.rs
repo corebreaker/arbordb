@@ -342,7 +342,7 @@ mod tests {
         let mut data = txn.open_table(data_def("t")).unwrap();
 
         let [alice, bob, carol, users, staff] = [(); 5].map(|()| AKey::generate());
-        let file = file_entry(&encode(&Value::Leaf(Scalar::Null), Depth::default()).unwrap());
+        let file = file_entry(None, &encode(&Value::Leaf(Scalar::Null), Depth::default()).unwrap());
         for akey in [alice, bob, carol] {
             data.insert(u128::from(akey), file.as_slice()).unwrap();
         }
@@ -359,7 +359,7 @@ mod tests {
                 .map(|(name, child)| (SmolStr::from(name), child))
                 .collect();
 
-            data.insert(u128::from(akey), dir_entry(&encode_dir(&children)).as_slice())
+            data.insert(u128::from(akey), dir_entry(None, &encode_dir(&children)).as_slice())
                 .unwrap();
         }
 
@@ -468,7 +468,7 @@ mod tests {
             (SmolStr::from("z"), zoe),
         ]);
 
-        let mut entry = dir_entry(&encode_dir(&root));
+        let mut entry = dir_entry(None, &encode_dir(&root));
         *entry.last_mut().unwrap() = 0xFF;
         data.insert(u128::from(AKey::ROOT), entry.as_slice()).unwrap();
 
@@ -499,11 +499,11 @@ mod tests {
                 .map(|(name, child)| (SmolStr::from(name), child))
                 .collect();
 
-            data.insert(u128::from(akey), dir_entry(&encode_dir(&children)).as_slice())
+            data.insert(u128::from(akey), dir_entry(None, &encode_dir(&children)).as_slice())
                 .unwrap();
         }
 
-        data.insert(u128::from(b), dir_entry(&[]).as_slice()).unwrap();
+        data.insert(u128::from(b), dir_entry(None, &[]).as_slice()).unwrap();
 
         let pattern = Pattern::parse("*/*").unwrap();
         let names_of = |entities: &[AKey]| {
@@ -596,7 +596,7 @@ mod tests {
 
         // The root in itself, at two names: each of them leads down it again.
         let root = BTreeMap::from([(SmolStr::from("a"), AKey::ROOT), (SmolStr::from("b"), AKey::ROOT)]);
-        let mut entry = dir_entry(&encode_dir(&root));
+        let mut entry = dir_entry(None, &encode_dir(&root));
         data.insert(u128::from(AKey::ROOT), entry.as_slice()).unwrap();
         assert_matches!(entities(&data), Err(AdbError::Corrupt(_)));
 

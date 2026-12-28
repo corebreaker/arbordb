@@ -5,7 +5,7 @@ use super::{super::grab::Grab, IndexQuery};
 use crate::{
     access::ArchivedReader,
     data::{AData, Scalar},
-    engine::{get_entry_kind, EntryBlob, EntryKind},
+    engine::{entry_head, EntryBlob, EntryKind},
     error::{AdbError, AdbResult},
     index::{registry::IndexEntry, Names, Pattern, Row, Span},
     path::{APath, VPath},
@@ -18,7 +18,7 @@ use std::{
 };
 
 #[cfg(feature = "permissions")]
-use crate::{acl::Rights, engine::entry_split, index::maintenance};
+use crate::{acl::Rights, index::maintenance};
 
 /// An index query under way over the read primitives of its transaction.
 ///
@@ -80,14 +80,14 @@ impl<'q> Search<'q> {
         let mut recompose = |entities: &mut Vec<AKey>| -> AdbResult<usize> {
             values.reserve(entities.len());
             for entity in entities.drain(..) {
-                let Some(blob) = self.file(entity)? else {
+                let Some((blob, start)) = self.file(entity)? else {
                     continue;
                 };
 
                 #[cfg(feature = "entry-timestamps")]
                 read.push(entity);
 
-                let reader = ArchivedReader::new(blob, 1, self.src.root_depth())?;
+                let reader = ArchivedReader::new(blob, start, self.src.root_depth())?;
                 values.push(T::load(&reader, &VPath::root())?);
             }
 
@@ -270,13 +270,11 @@ impl<'q> Search<'q> {
     fn columns(&self, row: &Row<'_>) -> AdbResult<Option<Vec<Scalar>>> {
         #[cfg(feature = "permissions")]
         if self.src.principal().is_of_protected() {
-            let Some(blob) = self.file(row.entity())? else {
+            let Some((blob, start)) = self.file(row.entity())? else {
                 return Ok(None);
             };
 
-            let (_, payload) = entry_split(&blob)?;
-
-            return maintenance::column_scalars(self.entry.def(), payload).map(Some);
+            return maintenance::column_scalars(self.entry.def(), &blob[start..]).map(Some);
         }
 
         row.columns(self.entry.def()).map(Some)
@@ -290,14 +288,14 @@ impl<'q> Search<'q> {
         }
     }
 
-    /// The verified entry of the file stored under `entity`, borrowed for the read,
+    /// The verified entry of the file stored under `entity`, borrowed for the read, with where its value starts there,
     /// or `None` when the entity is absent, or is a directory (not a decodable value).
     ///
     /// Its principal may read it: wherever a right may be missing, [`path_of`](Self::path_of) told so first.
     ///
     /// The query reads the value of a file alone: a directory that the pattern of the index matches
     /// is skipped once its kind is read, as `kind` reads it, which is no access of it.
-    fn file(&self, entity: AKey) -> AdbResult<Option<EntryBlob<'q>>> {
+    fn file(&self, entity: AKey) -> AdbResult<Option<(EntryBlob<'q>, usize)>> {
         // A writer expects the verification of an a-node right after its authorization,
         // and `path_of` authorized other ones since that of this entity:
         // authorize it again, which the transaction answers from memory.
@@ -315,9 +313,9 @@ impl<'q> Search<'q> {
         #[cfg(feature = "permissions")]
         self.src.verify(entity, &blob)?;
 
-        match get_entry_kind(&blob)? {
-            EntryKind::File => Ok(Some(blob)),
-            EntryKind::Dir => Ok(None),
+        match entry_head(&blob)? {
+            (EntryKind::File, start) => Ok(Some((blob, start))),
+            (EntryKind::Dir, _) => Ok(None),
         }
     }
 

@@ -220,11 +220,10 @@ mod tests {
     use super::*;
     use crate::{
         access::{MemTree, Reader},
-        codec::{encode, Depth},
         data::{AIdentifiable, AMut, Map, MapMut, Scalar},
-        engine::file_entry,
         error::AdbError,
-        txn::WriteTxn,
+        path::APath,
+        txn::{grab::Grab, WriteTxn},
         value::Value,
         ArborDb,
     };
@@ -522,9 +521,18 @@ mod tests {
         let table = db.open_table("t").unwrap();
         let w = table.write().unwrap();
 
+        // The length of the entry of the file at `v`, once it holds `value`.
+        let entry_len = |value: &Value| {
+            w.store_value("v", value).unwrap();
+
+            let state = w.own_state().unwrap();
+            let akey = state.resolve(&APath::parse("v").unwrap()).unwrap().unwrap();
+
+            state.entry_blob(akey).unwrap().unwrap().len()
+        };
+
         // The value of a file whose entry holds that many bytes.
         let text = |len| Value::Leaf(Scalar::Str("x".repeat(len)));
-        let entry_len = |value: &Value| file_entry(&encode(value, Depth::default()).unwrap()).len();
         let filling = |bytes| {
             let value = text(bytes - entry_len(&text(0)));
             assert_eq!(entry_len(&value), bytes);

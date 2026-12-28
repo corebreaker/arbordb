@@ -13,6 +13,7 @@
 //! which a repair has hold them: each damage is made in both forms.
 
 mod older_indexes;
+mod raw_entries;
 
 use arbordb::{
     data::{MapMut, Scalar},
@@ -124,16 +125,14 @@ fn forms() -> Vec<Form> {
         .collect()
 }
 
-/// The key of the child `name` of a directory, from its entry: a byte that tells a directory, then a count,
-/// then the offset and the length of the name of each child, and its key.
+/// The key of the child `name` of a directory, from its entry.
 fn child(entry: &[u8], name: &str) -> u128 {
-    let children = &entry[1..];
-    let u32_at = |at: usize| u32::from_be_bytes(children[at..at + 4].try_into().unwrap()) as usize;
+    let children = raw_entries::children(entry);
 
-    (0..u32_at(0))
-        .map(|n| 4 + 24 * n)
-        .find(|&at| &children[u32_at(at)..][..u32_at(at + 4)] == name.as_bytes())
-        .map(|at| u128::from_be_bytes(children[at + 8..at + 24].try_into().unwrap()))
+    children
+        .into_iter()
+        .find(|(child, _)| child == name)
+        .map(|(_, akey)| akey)
         .expect("the directory has a child of that name")
 }
 

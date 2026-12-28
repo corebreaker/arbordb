@@ -3,8 +3,9 @@ version: 2.1
 # The full ArborDb gate, split across jobs so a failure names the offending check.
 # `format` needs nightly (the .rustfmt.toml uses nightly-only keys), so it runs on
 # the corebreaker devtools image; `lint` and `test` run on cimg/rust (ships clippy
-# and rustfmt); `coverage` reuses the devtools image for its coverage.sh/coveralls
-# tooling.
+# and rustfmt), as `test-format-1` does, which runs the tests on databases of the
+# format that ArborDb 1.0.0 created; `coverage` reuses the devtools image for its
+# coverage.sh/coveralls tooling.
 
 jobs:
   format:
@@ -90,6 +91,21 @@ jobs:
           name: Check against crates.io that the release before keeps its derive
           command: "cargo test --all-features --test releases -- --ignored"
 
+  test-format-1:
+    docker:
+      - image: cimg/rust:1.100.1
+        auth:
+          username: corebreaker
+          password: $DOCKERHUB_ACCESS_TOKEN
+    environment:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      RUSTFLAGS: "--cfg arbordb_format_1"
+    steps:
+      - checkout
+      - run:
+          name: Run tests on databases of the format of ArborDb 1.0.0
+          command: "cargo test -p arbordb --all-features --lib --tests"
+
   coverage:
     docker:
       - image: corebreaker/rust-devtools-circleci:rust-1.100.1-v0.4.8
@@ -117,3 +133,4 @@ workflows:
       - format
       - lint
       - test
+      - test-format-1

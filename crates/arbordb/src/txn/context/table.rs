@@ -1,12 +1,13 @@
 use super::{
-    ctx::Context,
+    ctx::{missing_entry, Context},
     subtree::{deep_copy, deletable, remove_all},
+    Directory,
 };
 
 use crate::{
-    codec::{decode, encode, encode_dir, ArchivedValue, Depth},
+    codec::{decode, encode, ArchivedValue, Depth},
     data::Scalar,
-    engine::{dir_entry, file_entry, entry_split, EntryKind},
+    engine::{entry_split, file_entry, with_payload, EntryKind},
     error::{AdbError, AdbResult},
     path::{APath, TreeState, VPath},
     value::Value,
@@ -14,10 +15,7 @@ use crate::{
 };
 
 use smol_str::SmolStr;
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 #[cfg(feature = "permissions")]
 use crate::{acl::Rights, inode::Acl, perm};
@@ -64,7 +62,7 @@ pub(in crate::txn) fn store_blob_into(ctx: &mut Context, path: &APath, value_blo
         }
     };
 
-    let entry = file_entry(value_blob);
+    let entry = file_entry(ctx.recorded_parent(parent), value_blob);
     ctx.put_entry(akey, entry.as_slice())?;
 
     Ok(())
@@ -186,7 +184,7 @@ fn set_scalar_in(entry: &mut Vec<u8>, path: &APath, at: &VPath, scalar: &Scalar,
     };
 
     value.try_set_value(at, Value::Leaf(scalar.clone()), depth)?;
-    *entry = file_entry(&encode(&value, depth)?);
+    *entry = with_payload(entry, &encode(&value, depth)?)?;
 
     Ok(())
 }
@@ -274,7 +272,7 @@ pub(in crate::txn) fn patchable(
 
     let span = ArchivedValue::new(payload, depth)?.leaf_scalar_span(at, tree)?;
 
-    // The span is relative to the payload; the entry prefixes it with a one-byte kind tag, so shift past that header.
+    // The span is relative to the payload; the entry prefixes it with its head, so shift past that one.
     Ok(span
         .filter(|(_, len)| *len == width)
         .map(|(start, _)| (entry.len() - payload.len()) + start))
@@ -310,6 +308,9 @@ pub(in crate::txn) fn rm_into(ctx: &mut Context, path: &APath) -> AdbResult<bool
 }
 
 /// Relinks the a-node at `src` to `dst`, keeping its identity.
+///
+/// Where the format of the database has the entry of an a-node record the directory that holds it,
+/// a move to another directory writes that of the a-node again.
 pub(in crate::txn) fn mv_into(ctx: &mut Context, src: &APath, dst: &APath) -> AdbResult<()> {
     let (src_parent_path, src_name) = src.split_last().expect("a non-root path has a parent and a name");
     let (dst_parent_path, dst_name) = dst.split_last().expect("a non-root path has a parent and a name");
@@ -331,6 +332,13 @@ pub(in crate::txn) fn mv_into(ctx: &mut Context, src: &APath, dst: &APath) -> Ad
     #[cfg(feature = "permissions")]
     ctx.check(akey, Rights::Delete)?;
 
+    // The entry to write again is read, and so verified, before anything changes:
+    // the move of one that was altered outside the library is refused, and leaves every a-node where it was.
+    let is_rewritten = src_parent_path != dst_parent_path && ctx.recorded_parent(src_parent).is_some();
+    if is_rewritten {
+        ctx.kind(akey)?.ok_or_else(missing_entry)?;
+    }
+
     let dst_parent = ensure_dir(ctx, &dst_parent_path)?;
 
     #[cfg(feature = "permissions")]
@@ -344,6 +352,10 @@ pub(in crate::txn) fn mv_into(ctx: &mut Context, src: &APath, dst: &APath) -> Ad
 
     link_child(ctx, dst_parent, dst_name, akey)?;
     unlink_child(ctx, src_parent, src_name)?;
+
+    if is_rewritten {
+        ctx.put_in_parent(akey, dst_parent)?;
+    }
 
     Ok(())
 }
@@ -373,7 +385,7 @@ pub(in crate::txn) fn cp_into(ctx: &mut Context, src: &APath, dst: &APath) -> Ad
     // it runs before the destination is deleted, which a failed copy then leaves as it was,
     // and takes back the a-nodes it wrote, which nothing links yet.
     let mut written = Vec::new();
-    let copy = match deep_copy(ctx, src_akey, &mut written) {
+    let copy = match deep_copy(ctx, src_akey, dst_parent, &mut written) {
         Ok(copy) => copy,
         Err(error) => {
             // The copy's error says why the call failed: a removal that fails in turn (an engine failure)
@@ -392,9 +404,9 @@ pub(in crate::txn) fn cp_into(ctx: &mut Context, src: &APath, dst: &APath) -> Ad
     Ok(())
 }
 
-/// Writes `map` as directory `akey`'s children — buffered into the write-back cache
+/// Writes `dir` as directory `akey` — buffered into the write-back cache
 /// when buffering is on, otherwise encoded and written to the engine at once.
-pub(in crate::txn) fn put_dir(ctx: &mut Context, akey: AKey, map: &BTreeMap<SmolStr, AKey>) -> AdbResult<()> {
+pub(super) fn put_dir(ctx: &mut Context, akey: AKey, dir: Directory) -> AdbResult<()> {
     if ctx.buffering() {
         // A buffered directory's blob — and, under `permissions`, its integrity seal —
         // is written once at the commit-time flush. Stamp a fresh directory's ACL
@@ -402,31 +414,32 @@ pub(in crate::txn) fn put_dir(ctx: &mut Context, akey: AKey, map: &BTreeMap<Smol
         #[cfg(feature = "permissions")]
         ctx.stamp_new_dir_acl(akey)?;
 
-        ctx.buffer_dir(akey, map.clone());
+        ctx.buffer_dir(akey, dir);
 
         return Ok(());
     }
 
-    let entry = dir_entry(&encode_dir(map));
-    ctx.put_entry(akey, entry.as_slice())?;
-
-    Ok(())
+    ctx.put_entry(akey, &dir.entry())
 }
 
-/// Flushes the write-back cache: encodes each buffered directory's child-map and writes
+/// Creates directory `akey`, which holds nothing yet, in directory `parent`: the link to it is left to the caller.
+fn create_dir(ctx: &mut Context, akey: AKey, parent: AKey) -> AdbResult<()> {
+    let dir = Directory::empty(ctx.recorded_parent(parent));
+
+    put_dir(ctx, akey, dir)
+}
+
+/// Flushes the write-back cache: encodes each buffered directory and writes
 /// both the directories and the edited files as one batch through [`Context::put_entries`] —
 /// which, under `permissions`, seals the whole batch at once, across threads with `parallel`.
 /// This is the O(N) tail of a bulk load and the once-per-value tail of a burst of edits,
 /// run at commit (or when index maintenance forces the engine current mid-transaction).
 pub(in crate::txn) fn flush_buffered(
     ctx: &mut Context,
-    dirs: HashMap<AKey, BTreeMap<SmolStr, AKey>>,
+    dirs: HashMap<AKey, Directory>,
     files: HashMap<AKey, Arc<Vec<u8>>>,
 ) -> AdbResult<()> {
-    let dirs: Vec<(AKey, Vec<u8>)> = dirs
-        .into_iter()
-        .map(|(akey, map)| (akey, dir_entry(&encode_dir(&map))))
-        .collect();
+    let dirs: Vec<(AKey, Vec<u8>)> = dirs.into_iter().map(|(akey, dir)| (akey, dir.entry())).collect();
 
     // A buffered file entry is already the full tagged blob; write (and seal) it as is.
     let entries: Vec<(AKey, &[u8])> = dirs
@@ -439,7 +452,7 @@ pub(in crate::txn) fn flush_buffered(
 }
 
 /// Adds (or replaces) a `name → child` link in directory `parent`. When buffering,
-/// the parent's cached child-map is mutated in place (O(1)); otherwise the whole
+/// the parent as the cache holds it is mutated in place (O(1)); otherwise the whole
 /// directory is read, edited, and rewritten.
 pub(in crate::txn) fn link_child(ctx: &mut Context, parent: AKey, name: &str, child: AKey) -> AdbResult<()> {
     // A relink repoints which a-node a path resolves to, so bump the resolution epoch
@@ -450,10 +463,10 @@ pub(in crate::txn) fn link_child(ctx: &mut Context, parent: AKey, name: &str, ch
         return ctx.dir_link(parent, name, child);
     }
 
-    let mut map = ctx.dir_children(parent)?;
-    map.insert(SmolStr::from(name), child);
+    let mut dir = ctx.dir_to_link(parent)?;
+    dir.children.insert(SmolStr::from(name), child);
 
-    put_dir(ctx, parent, &map)
+    put_dir(ctx, parent, dir)
 }
 
 /// Removes the `name` link from directory `parent` (in place when buffering).
@@ -466,18 +479,18 @@ pub(in crate::txn) fn unlink_child(ctx: &mut Context, parent: AKey, name: &str) 
         return ctx.dir_unlink(parent, name);
     }
 
-    let mut map = ctx.dir_children(parent)?;
-    map.remove(name);
+    let mut dir = ctx.dir_to_link(parent)?;
+    dir.children.remove(name);
 
-    put_dir(ctx, parent, &map)
+    put_dir(ctx, parent, dir)
 }
 
-/// Ensures the root directory exists.
+/// Ensures the root directory exists. It is its own parent, since no other directory holds it.
 pub(in crate::txn) fn ensure_root(ctx: &mut Context) -> AdbResult<()> {
     // A bare presence probe — the root's contents are read (and verified) by the
     // directory walk that follows, so materializing its blob here would be wasted.
     if !ctx.has_entry(AKey::ROOT)? {
-        put_dir(ctx, AKey::ROOT, &BTreeMap::new())?;
+        create_dir(ctx, AKey::ROOT, AKey::ROOT)?;
     }
 
     Ok(())
@@ -505,7 +518,7 @@ pub(in crate::txn) fn ensure_dir(ctx: &mut Context, path: &APath) -> AdbResult<A
                 ctx.check(akey, Rights::Modify)?;
 
                 let child = AKey::generate();
-                put_dir(ctx, child, &BTreeMap::new())?;
+                create_dir(ctx, child, akey)?;
                 link_child(ctx, akey, name.as_str(), child)?;
                 akey = child;
             }

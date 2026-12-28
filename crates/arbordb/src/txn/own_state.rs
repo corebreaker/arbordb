@@ -5,14 +5,13 @@
 //! and, under `permissions`, the writer's access and integrity checks,
 //! each remembered for the rest of the transaction in its `CheckMemo`.
 
-use super::{grab::Grab, WriteTxn};
+use super::{context::Directory, grab::Grab, WriteTxn};
 
 use crate::{
-    codec::{encode_dir, Depth},
+    codec::Depth,
     engine::{
         child_of,
         data_def,
-        dir_entry,
         fetch_entry_kind,
         get_entry_kind,
         EntryBlob,
@@ -125,7 +124,7 @@ impl<'w> OwnState<'w> {
             // A buffered parent is authoritative; otherwise walk the engine.
             let next = if dirs.dirty()
                 && let Some(found) =
-                    dirs.read(|buffered| buffered.get(&akey).map(|children| children.get(name.as_str()).copied()))
+                    dirs.read(|buffered| buffered.get(&akey).map(|dir| dir.children.get(name.as_str()).copied()))
             {
                 found
             } else {
@@ -171,7 +170,7 @@ impl<'w> OwnState<'w> {
             if writer.dirs().dirty()
                 && let Some(found) = writer
                     .dirs()
-                    .read(|dirs| dirs.get(&akey).map(|children| children.get(name.as_str()).copied()))
+                    .read(|dirs| dirs.get(&akey).map(|dir| dir.children.get(name.as_str()).copied()))
             {
                 match found {
                     Some(child) => akey = child,
@@ -310,10 +309,9 @@ impl Grab for OwnState<'_> {
         let dirs = self.writer.dirs();
 
         // A directory buffered in this transaction has no engine blob yet;
-        // encode its cached child-map so a read (an `ls`) sees the current state.
+        // encode it as the cache holds it so a read (an `ls`) sees the current state.
         if dirs.dirty()
-            && let Some(blob) =
-                dirs.read(|buffered| buffered.get(&akey).map(|children| dir_entry(&encode_dir(children))))
+            && let Some(blob) = dirs.read(|buffered| buffered.get(&akey).map(Directory::entry))
         {
             return Ok(Some(EntryBlob::owned(blob)));
         }

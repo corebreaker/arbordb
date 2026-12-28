@@ -3,6 +3,8 @@
 
 #![cfg(feature = "permissions")]
 
+mod raw_entries;
+
 use arbordb::{
     acl::{AclClass, Rights},
     data::{AValue, LeafMut, Scalar},
@@ -662,7 +664,7 @@ fn kind_verifies_the_target_a_nodes_integrity() {
             for row in table.iter().unwrap() {
                 let (key, value) = row.unwrap();
                 let bytes = value.value().to_vec();
-                if bytes.first() == Some(&1u8) {
+                if raw_entries::is_file(&bytes) {
                     victim = Some((key.value(), bytes));
                 }
             }
@@ -852,7 +854,7 @@ fn tampering_with_a_value_is_detected() {
             for row in table.iter().unwrap() {
                 let (key, value) = row.unwrap();
                 let bytes = value.value().to_vec();
-                if bytes.first() == Some(&1u8) {
+                if raw_entries::is_file(&bytes) {
                     victim = Some((key.value(), bytes));
                 }
             }
@@ -899,7 +901,7 @@ fn a_writer_cannot_launder_a_tampered_value() {
             for row in table.iter().unwrap() {
                 let (key, value) = row.unwrap();
                 let bytes = value.value().to_vec();
-                if bytes.first() == Some(&1u8) {
+                if raw_entries::is_file(&bytes) {
                     victim = Some((key.value(), bytes));
                 }
             }

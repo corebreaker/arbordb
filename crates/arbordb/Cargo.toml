@@ -52,6 +52,11 @@ serde_json = "~1.0"                # exercises the `serde` impls (e.g. `PublicKe
 tempfile = "~3.27"
 trybuild = "~1.0"                  # checks that the derive refuses what must not compile, such as a misused `flatten`
 
+# `--cfg arbordb_format_1` has each new database take the on-disk format of those that ArborDb 1.0.0 created,
+# which this release still opens: the tests run on that format too. It is for them alone.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(arbordb_format_1)"] }
+
 # `basic` uses only the default API; the rest need a feature.
 [[example]]
 name = "typed"

@@ -82,7 +82,7 @@ pub(crate) fn reap_owned_in(
     // and every directory it changes is sealed once, at the end.
     let dirs = WriteBuffer::new(false);
     let checks = CheckMemo::default();
-    let mut ctx = Context::new(&mut data, &mut inodes, table, principal, &dirs, &checks);
+    let mut ctx = Context::new(&mut data, &mut inodes, table, inner.format(), principal, &dirs, &checks);
 
     let owned = ctx.owned_by(uid)?;
 
@@ -680,6 +680,7 @@ impl WriteTxn {
             &mut data,
             &mut inodes,
             &self.table,
+            self.inner.format(),
             self.principal.as_ref(),
             &self.dirs,
             &self.checks,
@@ -716,6 +717,7 @@ impl WriteTxn {
             &mut data,
             &mut inodes,
             &self.table,
+            self.inner.format(),
             self.principal.as_ref(),
             &self.dirs,
             &self.checks,
@@ -743,6 +745,7 @@ impl WriteTxn {
             &mut data,
             &mut inodes,
             &self.table,
+            self.inner.format(),
             self.principal.as_ref(),
             &self.dirs,
             &self.checks,
@@ -764,6 +767,7 @@ impl WriteTxn {
             &mut data,
             &mut inodes,
             &self.table,
+            self.inner.format(),
             self.principal.as_ref(),
             &self.dirs,
             &self.checks,
@@ -787,9 +791,16 @@ impl WriteTxn {
         self.reindex_around(std::slice::from_ref(&path), None, |ctx| table::rm_into(ctx, &path))
     }
 
-    /// Moves the a-node at `src` to `dst`, keeping its identity: a relink, not a copy, so `mv` is O(1),
-    /// and the a-node keeps its `AKey`. Creates `dst`'s parent directories and replaces an existing `dst`.
+    /// Moves the a-node at `src` to `dst`, keeping its identity: a relink, not a copy, so the a-node keeps its `AKey`,
+    /// and what a directory holds goes along with it, neither read nor written, however much it is.
+    /// Creates `dst`'s parent directories and replaces an existing `dst`.
     /// Errors if `src` or `dst` is the root, or if `dst` is `src` itself, a descendant or an ancestor of it.
+    ///
+    /// The entry of an a-node records which directory holds it: a move to another one writes it again,
+    /// with the value of the file, or the names that the directory lists. A new name in the same directory does not,
+    /// nor does any move in a database that ArborDb 1.0 created, whose entries record no directory.
+    /// Under `permissions`, that entry is verified first: the move of one altered outside the library
+    /// fails with [`AdbError::Tampered`], and changes nothing.
     ///
     /// A mutable accessor from [`fetch_mut`](Self::fetch_mut) follows its path, not the a-node it was opened on:
     /// once `src` is moved, each operation of one opened on it fails with [`AdbError::ValueNotFound`],
@@ -914,6 +925,7 @@ impl WriteTxn {
             Vec::new()
         };
 
+        let format = self.inner.format();
         let mut data = self.txn.open_table(data_def(&self.table))?;
         self.mutations.fetch_add(1, Ordering::Relaxed);
 
@@ -926,12 +938,13 @@ impl WriteTxn {
                     &mut data,
                     &mut inodes,
                     &self.table,
+                    format,
                     self.principal.as_ref(),
                     &self.dirs,
                     &self.checks,
                 ),
-                feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, &self.dirs),
-                _ => Context::new(&mut data, &self.dirs),
+                feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, format, &self.dirs),
+                _ => Context::new(&mut data, format, &self.dirs),
             };
 
             return apply(&mut ctx);
@@ -949,12 +962,15 @@ impl WriteTxn {
                         &mut data,
                         &mut inodes,
                         &self.table,
+                        format,
                         self.principal.as_ref(),
                         &self.dirs,
                         &self.checks,
                     ),
-                    feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, &self.dirs),
-                    _ => Context::new(&mut data, &self.dirs),
+                    feature = "entry-timestamps" => {
+                        Context::new(&mut data, &mut inodes, &self.table, format, &self.dirs)
+                    }
+                    _ => Context::new(&mut data, format, &self.dirs),
                 };
 
                 table::flush_buffered(&mut ctx, dirs, files)?;
@@ -985,12 +1001,13 @@ impl WriteTxn {
                 &mut data,
                 &mut inodes,
                 &self.table,
+                format,
                 self.principal.as_ref(),
                 &self.dirs,
                 &self.checks,
             ),
-            feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, &self.dirs),
-            _ => Context::new(&mut data, &self.dirs),
+            feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, format, &self.dirs),
+            _ => Context::new(&mut data, format, &self.dirs),
         };
 
         let mut ctx = ctx.journaled(journal.as_mut());
@@ -1176,11 +1193,17 @@ impl WriteTxn {
                 let mut inodes = txn.open_table(INODES_TABLE)?;
 
                 let mut ctx = cfg_select! {
-                    feature = "permissions" => {
-                        Context::new(&mut data, &mut inodes, &table, principal.as_ref(), &dirs, &checks)
-                    }
-                    feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &table, &dirs),
-                    _ => Context::new(&mut data, &dirs),
+                    feature = "permissions" => Context::new(
+                        &mut data,
+                        &mut inodes,
+                        &table,
+                        inner.format(),
+                        principal.as_ref(),
+                        &dirs,
+                        &checks,
+                    ),
+                    feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &table, inner.format(), &dirs),
+                    _ => Context::new(&mut data, inner.format(), &dirs),
                 };
 
                 table::flush_buffered(&mut ctx, buffered_dirs, buffered_files)?;
@@ -1329,7 +1352,7 @@ mod tests {
 
     #[test]
     fn patch_scalar_replaces_a_same_width_leaf_in_place() {
-        let mut entry = file_entry(&encode(&user(30), Depth::default()).unwrap());
+        let mut entry = file_entry(None, &encode(&user(30), Depth::default()).unwrap());
         let len_before = entry.len();
         let age = VPath::root().child_name("age");
 
@@ -1344,7 +1367,7 @@ mod tests {
 
     #[test]
     fn patch_scalar_declines_a_width_change_or_non_leaf() {
-        let mut entry = file_entry(&encode(&user(30), Depth::default()).unwrap());
+        let mut entry = file_entry(None, &encode(&user(30), Depth::default()).unwrap());
 
         // A width change (a wider scalar than the I64 there, or a narrower one, which would leave bytes of it behind),
         // a non-leaf path (the object root), and an absent field all decline, leaving the caller to re-encode.
@@ -1366,7 +1389,7 @@ mod tests {
         assert_eq!(decode(payload, Depth::default()).unwrap(), user(30));
 
         // The entry of a directory holds no leaf to patch.
-        let dir = dir_entry(&encode_dir(&BTreeMap::new()));
+        let dir = dir_entry(None, &encode_dir(&BTreeMap::new()));
         let mut entry = dir.clone();
 
         assert!(!table::patch_scalar(&mut entry, &VPath::root(), &Scalar::Null, Depth::default()).unwrap());

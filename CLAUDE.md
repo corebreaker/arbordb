@@ -52,6 +52,7 @@ Run these before every commit. All must be green:
 ```sh
 cargo test --all-features --all-targets          # tests (lib + integration + benches in test mode)
 cargo test --all-features --doc                  # doctests (--all-targets skips them)
+RUSTFLAGS="--cfg arbordb_format_1" cargo test -p arbordb --all-features --lib --tests   # tests — databases of format 1
 cargo clippy --all-targets -- -D warnings        # lint — default features
 cargo clippy --all-targets --features derive -- -D warnings   # lint — with derive (once it exists)
 RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps   # docs — public items
@@ -140,6 +141,12 @@ each a redb entry keyed by an opaque `AKey`. A *file* is one `Value` serialized 
 a *directory* is a blob holding a name-sorted `Name→AKey` map of its children (read zero-copy).
 The root is `AKey::ROOT`. A file's value is never shredded — it is one blob. redb stays fully opaque.
 
+**On-disk formats.** A database keeps the format that it was created with.
+`engine::Format` has one implementation for each, which the open picks, and no other code asks which one it is.
+In format 2, that of the new databases, each entry records its parent, the directory that holds its a-node.
+In format 1, that of ArborDb 1.0, none does. `--cfg arbordb_format_1` has the tests create databases of format 1,
+and `tests/databases` holds two that ArborDb 1.0.0 wrote.
+
 **Keys & paths — three distinct notions:**
 - `AKey` — opaque 16-byte identity of a file or directory node,
   **stable across renames and moves** (a `mv` relinks a name; the key is unchanged).
@@ -156,7 +163,8 @@ The root is `AKey::ROOT`. A file's value is never shredded — it is one blob. r
   Past 16 segments, it shares those of the path that it goes on from, rather than copy them (`path/steps.rs`),
   and remembers where its vnode stands (see the invariant on what depth costs below).
 
-**Filesystem API + caching.** Public ops `ls` / `mv` (relink, O(1), identity preserved) /
+**Filesystem API + caching.** Public ops `ls` /
+`mv` (relink, identity preserved; to another directory, it writes the entry again for its parent) /
 `cp` (deep copy under fresh AKeys) / `mkdir` / `rm` (cascade), plus value ops `store` / `load` / `get` / `kind`.
 A per-table `PathCache` — a path LRU (`APath → AKey`),
 a blob LRU (`AKey →` a private `Arc<[u8]>` copy of an entry within a size limit:
@@ -409,6 +417,12 @@ Deferred to the end: the benchmark-comparison tool.
 - **`cargo +nightly fmt` only.** The `.rustfmt.toml` uses nightly-only keys that stable fmt silently ignores.
 - **`AKey` addresses a node (file or directory), not a scalar.**
   Navigation inside a file's value is always by `VPath` over the `ArchivedValue`, never by key.
+- **An entry records the directory that holds its a-node, wherever it goes** (format 2).
+  Each entry is built with the parent that `Context::recorded_parent` tells,
+  and a move to another directory has it record that one (`Context::put_in_parent`).
+  A new operation that links an a-node must do so too: its key would lead nowhere otherwise,
+  with every path as right as before. It goes into `tests/recorded_parents.rs`,
+  which compares each entry with the directories after each kind of change.
 - **Directory child maps are indexed by name, never by position.**
   A create/delete/rename rewrites only the one parent dir blob — never a cascade.
   StratoDb's dropped flat `SPath→Skey` index blew up on list-index shifts;
@@ -509,8 +523,8 @@ Deferred to the end: the benchmark-comparison tool.
   redb takes back no part of a transaction: a savepoint can be taken only before the transaction opens a table,
   so restoring one would take back every write the transaction made.
   Each mutation is taken back alone, so an accessor operation must be one mutation (see the next invariant).
-  Under a journal, every a-node write must go through `Context::put_entry` or `Context::remove_entry`,
-  which record it: one that bypasses them escapes the undo.
+  Under a journal, every a-node write must go through `Context::put_entry`, `Context::put_in_parent`
+  or `Context::remove_entry`, which record it: one that bypasses them escapes the undo.
 - **An accessor operation that stores a value is one write.** `MapMut::insert`, `OptMut::set` and `SeqMut::push`
   replace a vnode, which takes several calls of the public `Writer` trait: a removal, the container, each value in it.
   Through `access::replace` (`access::append` for a push), the operation builds the vnode in a `MemTree`,

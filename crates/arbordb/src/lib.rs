@@ -17,8 +17,8 @@
 //!
 //! # What's here
 //!
-//! - A filesystem API on a [`Table`]'s transactions: `ls` / `mv` (relink, O(1), identity-preserving) / `cp` (deep copy)
-//!   / `mkdir` / `rm`, plus `store` / `load` / `get` / `kind`.
+//! - A filesystem API on a [`Table`]'s transactions: `ls` / `mv` (a relink, which preserves identities) / `cp` (deep
+//!   copy) / `mkdir` / `rm`, plus `store` / `load` / `get` / `kind`.
 //! - Concurrent [reads](txn::ReadTxn) and a single serialized [writer](txn::WriteTxn); snapshot-consistent reads,
 //!   durable-on-commit writes.
 //! - A [compaction](ArborDb::compact) of the database file, which gives its free space back to the system.

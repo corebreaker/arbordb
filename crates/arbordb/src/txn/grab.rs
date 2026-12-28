@@ -20,7 +20,7 @@ use crate::{
     access::{ArchivedReader, Reader},
     codec::{decode, ArchivedDir, ArchivedValue, Depth},
     data::{AData, ARef, AValue, Scalar},
-    engine::{entry_split, get_entry_kind, EntryBlob},
+    engine::{entry_head, entry_split, EntryBlob},
     entry::{Entry, EntryKind},
     error::{AdbError, AdbResult},
     index::{registry::IndexEntry, scan::RowVisitor, Names, Pattern, Span},
@@ -37,6 +37,7 @@ use std::{
 #[cfg(feature = "permissions")]
 use crate::{
     acl::{AclClass, Rights},
+    engine::get_entry_kind,
     inode::Acl,
     perm::Principal,
 };
@@ -160,14 +161,13 @@ pub(crate) fn load<T: AData>(src: &dyn Grab, path: impl IntoArborPath) -> AdbRes
     #[cfg(feature = "permissions")]
     src.verify(akey, &blob)?;
 
-    match get_entry_kind(&blob)? {
-        EntryKind::File => {
-            // Skip the one-byte entry tag; the value payload starts at offset 1.
-            let reader = ArchivedReader::new(blob, 1, src.root_depth())?;
+    match entry_head(&blob)? {
+        (EntryKind::File, start) => {
+            let reader = ArchivedReader::new(blob, start, src.root_depth())?;
 
             Ok(Some(T::load(&reader, &VPath::root())?))
         }
-        EntryKind::Dir => Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file"))),
+        (EntryKind::Dir, _) => Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file"))),
     }
 }
 
@@ -258,13 +258,13 @@ pub(crate) fn fetch<A: ARef<'static>>(src: &dyn Grab, path: impl IntoArborPath) 
     #[cfg(feature = "permissions")]
     src.verify(akey, &blob)?;
 
-    match get_entry_kind(&blob)? {
-        EntryKind::File => {
-            let reader: Arc<dyn Reader> = Arc::new(ArchivedReader::new(blob.into_shared(), 1, src.root_depth())?);
+    match entry_head(&blob)? {
+        (EntryKind::File, start) => {
+            let reader: Arc<dyn Reader> = Arc::new(ArchivedReader::new(blob.into_shared(), start, src.root_depth())?);
 
             Ok(Some(A::open(reader, VPath::root())))
         }
-        EntryKind::Dir => Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file"))),
+        (EntryKind::Dir, _) => Err(AdbError::CannotAccess(format!("'{path}' is a directory, not a file"))),
     }
 }
 
