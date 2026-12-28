@@ -18,9 +18,30 @@ use crate::{
 /// Implemented automatically by `#[derive(AData)]`. Scalars implement it too (as a
 /// single leaf), so decomposition is uniform: every field is stored and loaded
 /// through this same trait, at a [`VPath`] relative to the value's root.
-/// So do the types that hold others: a `Vec<T>`, an array `[T; N]` and a tuple of one to twelve elements, as lists,
-/// a `BTreeMap<String, T>`, as an object, and an `Option<T>`, as the value that it holds, or as a `Null` leaf.
-/// So does the never type, `!`, which has no value: it stands for what cannot be, as an argument of a generic type.
+/// So do these types of the standard library, which hold values of any type of this trait:
+///
+/// | Type                                        | Stored as                                                         |
+/// |---------------------------------------------|-------------------------------------------------------------------|
+/// | `Vec<T>`, `VecDeque<T>`, `LinkedList<T>`    | the list of its elements                                          |
+/// | `[T; N]`, a tuple of one to twelve elements | the list of its elements, and loads from one of its length alone  |
+/// | `BinaryHeap<T>`                             | the list of its elements, the greatest one first                  |
+/// | `BTreeSet<T>`, `HashSet<T>`                 | the list of its elements, the least one first                     |
+/// | `BTreeMap<K, T>`, `HashMap<K, T>`           | an object, which holds each value at the name of its key          |
+/// | `Option<T>`                                 | the value that it holds, or a `Null` leaf                         |
+/// | `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`   | what it holds: a value, a slice `[T]`, or a `str`                 |
+/// | `char`                                      | a text of one character                                           |
+/// | `()`                                        | a `Null` leaf                                                     |
+/// | `!`, the never type                         | nothing, since it has no value                                    |
+///
+/// The keys of a map are of a type that gives each of them a name, a `String` or an integer, say
+/// ([`AMapKey`](super::AMapKey)). The elements of a set and those of a heap are `Ord`, those of a `HashSet` too:
+/// two maps, two sets or two heaps that hold the same are so stored as the same bytes, whatever their hashers,
+/// each of which must have a default.
+///
+/// An option stores its `None` as a `Null` leaf.
+/// So a value that is stored as one itself loads as `None` from an option, as a `Some(())` does, or a `Some(None)`.
+///
+/// The never type stands for what cannot be, as an argument of a generic type.
 ///
 /// An impl written by hand needs the accessors of the type, a [`store`](Self::store) and a [`load`](Self::load).
 /// [`MemTree`] tests them with no database: its docs show such an impl.
@@ -47,8 +68,8 @@ pub trait AData: Sized {
     /// and [`Stored::Container`] for any other type stored as a container, or as a `Null` leaf, whatever its value:
     /// a list, a map, and a derived enum, but for an untagged one,
     /// which stores the element of a newtype variant bare, as a scalar where the element's type may be one.
-    /// An `Option` and a type stored as another one (`into`) take that of the type they store
-    /// ([`STORED_OR_DELEGATED`](Self::STORED_OR_DELEGATED), for the latter).
+    /// An `Option`, a type stored as another one (`into`) and a pointer take that of the type they store
+    /// ([`STORED_OR_DELEGATED`](Self::STORED_OR_DELEGATED), for the last two).
     /// The derive of an index refuses a column on a field that is never stored as a scalar other than `Null`,
     /// which would read `Null` for every value, and one that goes through a field to another that it does not store
     /// (see [`AIndexed`](crate::index::AIndexed)).
@@ -67,6 +88,7 @@ pub trait AData: Sized {
     /// So a column on a type stored as an untagged enum, which holds bare another type stored as another one,
     /// compiles even where none of them is ever stored as a scalar,
     /// and none goes through a type stored as another one that such a type holds in turn.
+    /// A `Box`, an `Rc` and an `Arc` are such types here: each is stored as what it holds, which may hold it in turn.
     /// Public only so that the code the derive generates can declare and read it from the user's crate;
     /// it is **not** part of the stable API.
     #[doc(hidden)]
@@ -81,8 +103,8 @@ pub trait AData: Sized {
     /// An `Option` takes that of the type it holds.
     /// A type stored as another one (`from`) keeps the default, `true`, whatever that other type is:
     /// the other may hold it in turn, and two constants that read each other fail to compile (E0391).
-    /// So does an impl written by hand, whose `load` the derive does not see:
-    /// one that holds a value behind a pointer must keep it for the same reason.
+    /// So does an impl written by hand, whose `load` the derive does not see, and that of a `Box`, an `Rc` or an `Arc`:
+    /// a type that holds a value behind a pointer must keep it for the same reason.
     /// Public only so that the code the derive generates can declare and read it from the user's crate;
     /// it is **not** part of the stable API.
     #[doc(hidden)]
@@ -100,7 +122,7 @@ pub trait AData: Sized {
     /// and one that a function of the user's own loads (`load_with`), which may need none.
     /// An untagged enum has it `true` where the element of one newtype variant does, by the same rule:
     /// it loads that element from its own vnode, unless it does not try it there ([`MAY_NOT_END`](Self::MAY_NOT_END)).
-    /// A type stored as another one takes that of the type it is loaded from
+    /// A type stored as another one takes that of the type it is loaded from, and so does a pointer
     /// ([`MAY_BE_MISSING_OR_DELEGATED`](Self::MAY_BE_MISSING_OR_DELEGATED)).
     /// An impl written by hand keeps the default, `true`, since the derive does not see its `load`:
     /// where it needs its vnode all the same, a type that holds nothing else looks at its own vnode for nothing.
@@ -110,7 +132,7 @@ pub trait AData: Sized {
     const MAY_BE_MISSING: bool = true;
 
     /// [`MAY_BE_MISSING`](Self::MAY_BE_MISSING), told without a look into the type that another one is loaded from
-    /// (`from`): `true` for a type stored as another one.
+    /// (`from`): `true` for a type stored as another one, and for a pointer.
     /// A type stored as this one takes it for its own `MAY_BE_MISSING`: this one may hold it in turn,
     /// and two constants that read each other fail to compile
     /// ([`STORED_OR_DELEGATED`](Self::STORED_OR_DELEGATED)).
@@ -123,7 +145,8 @@ pub trait AData: Sized {
     /// it goes on there to a type whose `load` the derive does not see, and which may lead back to this one,
     /// further down each time.
     /// It is `true` for each type that the derive does not see through, whatever it holds:
-    /// one written by hand, as a box is, which keeps the default, and one stored as another one (`from`).
+    /// a `Box`, an `Rc`, an `Arc`, or a type written by hand, which keep the default,
+    /// and one stored as another one (`from`).
     /// A derived struct has it `true` where it is for one of the fields that it loads there: not one with a `default`,
     /// and one that a function of the user's own loads (`load_with`) counts as a type written by hand.
     /// Its `load` then fails below the depth that a value reaches ([`within_reach`](super::within_reach)).
@@ -139,7 +162,8 @@ pub trait AData: Sized {
     /// A scalar, `None` and a derived enum take the place of that vnode whole, and so do a list and a map:
     /// one that finds a container of its kind there, holding more than it stores, clears it first,
     /// so that none of the elements past its length, nor of the fields it does not hold, survives.
-    /// The list is that of a `Vec`, of an array, of a tuple, or of a positional struct.
+    /// The list is that of a `Vec`, of an array, of a tuple, or of a positional struct, say.
+    /// That of a set or of a heap is cleared whatever it holds, since none of its elements has a place of its own.
     /// Any other derived struct writes its fields into the object there, and leaves the others,
     /// as the fields of a flattened struct merge into the object of its parent ([`AFlatten`](super::AFlatten)):
     /// a field of another name keeps its vnode, and so does a field that the struct skips (`skip_store_if`).
@@ -157,7 +181,8 @@ pub trait AData: Sized {
     /// a vnode of another kind ([`UnexpectedNode`](crate::AdbError::UnexpectedNode)),
     /// a scalar of another type ([`TypeMismatch`](crate::AdbError::TypeMismatch)),
     /// nothing ([`PathNotFound`](crate::AdbError::PathNotFound)),
-    /// or a value that no variant of an enum takes ([`VariantNotFound`](crate::AdbError::VariantNotFound)).
+    /// a value that no variant of an enum takes ([`VariantNotFound`](crate::AdbError::VariantNotFound)),
+    /// or an entry whose name is that of no key of a map ([`UnexpectedKey`](crate::AdbError::UnexpectedKey)).
     /// A type that tells how many elements its list holds, as a tuple does, takes no longer one:
     /// it would lose the elements past its own, and nothing tells what they are.
     /// An impl written by hand passes on what the methods of [`Reader`] that need a vnode of a given kind answer:
@@ -230,8 +255,10 @@ pub trait AData: Sized {
     /// ```
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
         let writer = MemTree::rooted_at(enc.depth());
-        self.store(&writer, &VPath::root())?;
 
-        writer.encode(enc)
+        match self.store(&writer, &VPath::root()) {
+            Ok(()) => writer.encode(enc),
+            Err(error) => Ok(enc.refuse(error)),
+        }
     }
 }

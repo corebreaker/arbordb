@@ -14,7 +14,7 @@
 use arbordb::{
     access::{self, Reader, Writer},
     acl::{AclClass, Rights},
-    data::{AData, AIdentifiable, AMut, LeafMut, Map, MapMut, SeqMut},
+    data::{AData, AIdentifiable, AMut, LeafMut, Map, MapMut, SeqMut, SetMut},
     path::VPath,
     AdbError,
     AdbResult,
@@ -24,7 +24,7 @@ use arbordb::{
 use redb::{Database, ReadableTable, TableDefinition};
 use std::{
     assert_matches,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -298,9 +298,10 @@ fn a_read_through_a_mutable_accessor_is_refused_on_a_value_whose_own_acl_denies_
         w.store("shared/seq", &vec![1i64, 2, 3]).unwrap();
         w.store("shared/map", &BTreeMap::from([(String::from("key"), 1i64)]))
             .unwrap();
+        w.store("shared/set", &BTreeSet::from([1i64, 2])).unwrap();
         w.store("shared/open", &9i64).unwrap();
 
-        for hidden in ["shared/leaf", "shared/seq", "shared/map"] {
+        for hidden in ["shared/leaf", "shared/seq", "shared/map", "shared/set"] {
             w.set_acl(hidden, AclClass::Other, Rights::None).unwrap();
         }
 
@@ -323,6 +324,12 @@ fn a_read_through_a_mutable_accessor_is_refused_on_a_value_whose_own_acl_denies_
     let map: MapMut<'_, i64> = w.fetch_mut("shared/map").unwrap().unwrap();
     assert_denied(map.keys());
     assert_denied(map.get("key"));
+
+    // Nor does a set tell him what it holds by a change that would change nothing.
+    let set: SetMut<'_, i64> = w.fetch_mut("shared/set").unwrap().unwrap();
+    assert_denied(set.contains(&1));
+    assert_denied(set.insert(&1));
+    assert_denied(set.remove(&3));
 
     // A value he may read, he reads through an accessor too, though he may not write it.
     let open: LeafMut<'_, i64> = w.fetch_mut("shared/open").unwrap().unwrap();
@@ -412,6 +419,7 @@ fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_needs_no_r
         let w = alice.open_table("t").unwrap().write().unwrap();
         w.store("shared/map", &BTreeMap::from([(String::from("key"), vec![1i64])]))
             .unwrap();
+        w.store("shared/set", &BTreeSet::from([1i64, 3])).unwrap();
         w.commit().unwrap();
     }
 
@@ -429,6 +437,18 @@ fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_needs_no_r
     assert_denied(map.remove("key"));
     assert_denied(map.insert("key", &vec![2]));
     assert_eq!(map.keys().unwrap(), ["key"]);
+
+    // So it goes for the elements of a set, which looks for one before it changes anything.
+    let set: SetMut<'_, i64> = w.fetch_mut("shared/set").unwrap().unwrap();
+    assert!(!set.remove(&2).unwrap());
+    assert!(!set.insert(&1).unwrap());
+
+    assert_denied(set.remove(&1));
+    assert_denied(set.insert(&2));
+    assert_eq!(
+        [1, 2, 3].map(|value| set.contains(&value).unwrap()),
+        [true, false, true]
+    );
 }
 
 #[test]

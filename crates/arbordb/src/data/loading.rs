@@ -4,7 +4,7 @@
 //! its `load` goes down into the value, and ends with it.
 //! The derive has it load three things from that very vnode: the element of a newtype variant of an untagged enum,
 //! a flattened field, and the type that another one is stored as (`from`, `try_from`).
-//! One of them may lead back to the type, through a box written by hand, say:
+//! One of them may lead back to the type, through a `Box`, say:
 //! the `load` is then asked for the very value that it is loading, and would go on so until it overflows the stack,
 //! which ends the process, where its caller expects an error.
 //!

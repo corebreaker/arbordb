@@ -370,6 +370,27 @@ impl WriteTxn {
         })
     }
 
+    /// Takes a [`Draft`] as [`open_draft_at`](Self::open_draft_at) does, for an operation of a mutable accessor
+    /// that looks in the value for what to write, and may find nothing, or that only reads:
+    /// it takes none, and answers `None`, where the entry holds more than `most` bytes.
+    /// Under `permissions`, the principal must be allowed to read the file,
+    /// and [`put_draft_at`](Self::put_draft_at) refuses the write, if there is one, where it may not change it.
+    pub(crate) fn open_draft_to_read_at(
+        &self,
+        path: &APath,
+        hint: Option<(AKey, u64)>,
+        most: usize,
+    ) -> AdbResult<Option<Draft>> {
+        let state = self.own_state()?;
+        let akey = self.accessor_target(&state, path, hint)?;
+
+        Self::accessor_entry(&state, path, akey, |entry| {
+            let taken = entry.len() <= most;
+
+            Ok(taken.then(|| Draft::new(entry.into_edit(), state.root_depth())))
+        })
+    }
+
     /// Writes `draft` in place of the entry of the file at `path`, which [`open_draft_at`](Self::open_draft_at)
     /// took it from: the writes of the value stored into it make one mutation, which keeps the indexes in sync,
     /// which a unique index judges whole, and which a refusal or any failure takes back whole.
@@ -426,9 +447,9 @@ impl WriteTxn {
     /// with [`AdbError::TooDeep`].
     /// A write that a unique index refuses fails with [`AdbError::UniqueViolation`], and writes nothing either.
     /// Each operation of the accessor is one mutation of the transaction, whatever the shape of the value it stores:
-    /// [`MapMut::insert`](crate::data::MapMut::insert), [`OptMut::set`](crate::data::OptMut::set)
-    /// and [`SeqMut::push`](crate::data::SeqMut::push) put the whole value in place in one write,
-    /// so that a refusal, or any failure, leaves the file as it was.
+    /// [`MapMut::insert`](crate::data::MapMut::insert), [`SetMut::insert`](crate::data::SetMut::insert),
+    /// [`OptMut::set`](crate::data::OptMut::set) and [`SeqMut::push`](crate::data::SeqMut::push)
+    /// put the whole value in place in one write, so that a refusal, or any failure, leaves the file as it was.
     /// So does [`access::store`](crate::access::store()) through the writer that [`AMut::open`] hands an accessor
     /// of the caller's own, whereas [`AData::store`] through it makes one mutation per write — a container,
     /// then each value it holds —: a unique index judges each state the value goes through,

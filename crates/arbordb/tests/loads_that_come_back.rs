@@ -18,6 +18,9 @@
 //! A struct that holds itself, whatever its value, has no such choice, and has no value either:
 //! its `load` fails there, once it is further down than any value goes.
 //!
+//! A type leads back to itself behind a pointer: one written by hand in most of these tests,
+//! and those of the standard library, a `Box`, an `Rc`, an `Arc`, and a `Box` in a `Cow`, each in a test of its own.
+//!
 //! The recursion that goes down into the value, through a list, a map or a field, is told in `recursive_types.rs`.
 
 #![cfg(feature = "derive")]
@@ -34,7 +37,7 @@ use arbordb::{
     Value,
 };
 
-use std::{assert_matches, collections::BTreeMap, fmt::Debug};
+use std::{assert_matches, borrow::Cow, collections::BTreeMap, fmt::Debug, rc::Rc, sync::Arc};
 
 /// A box around a `T`, written by hand, stored as the `T` is.
 #[derive(Clone, Debug, PartialEq)]
@@ -910,6 +913,94 @@ fn a_struct_that_leads_back_to_itself_where_nothing_stands_fails_to_load() {
 
     assert_loads_back(Choice::Number(1));
     assert_loads_back((0..128).fold(Choice::Number(1), |choice, _| chosen(choice)));
+}
+
+/// A box in a `Cow`, which tells of its `load` what the box does.
+type InCow<T> = Cow<'static, Box<T>>;
+
+fn in_cow<T: Clone>(value: T) -> InCow<T> {
+    Cow::Owned(Box::new(value))
+}
+
+/// Declares, for each `$pointer` of the standard library, which `$new` makes,
+/// the types above that lead back to themselves behind one, in a test which asserts that the `load` of each ends.
+macro_rules! behind_pointers {
+    ($($pointer:ident, $new:path => $test:ident,)*) => {$(
+        #[test]
+        fn $test() {
+            /// An expression that holds another one bare.
+            #[derive(AData, Clone, Debug, PartialEq)]
+            #[arbor(untagged)]
+            enum Expr {
+                Number(i64),
+                Neg($pointer<Expr>),
+                Maybe($pointer<Option<$pointer<Expr>>>),
+                Text(String),
+            }
+
+            assert_no_variant::<_, Expr>(&true);
+            assert_loads_back(Expr::Text(String::from("x")));
+            assert_eq!(
+                load_from::<_, Expr>(&Expr::Neg($new(Expr::Text(String::from("x"))))).unwrap(),
+                Expr::Text(String::from("x"))
+            );
+
+            // Where nothing stands, a pointer to an option holds `None`: it leads back to nothing there.
+            assert_loads_back(Expr::Maybe($new(None)));
+
+            /// A formula, whose nodes come before the variant that ends.
+            #[derive(AData, Clone, Debug, PartialEq)]
+            #[arbor(untagged)]
+            enum Formula {
+                Sum($pointer<Sum>),
+                Power { exponent: Option<i64>, base: $pointer<Formula> },
+                Number(i64),
+            }
+
+            /// Two formulas, one of which stands behind a pointer of its own.
+            #[derive(AData, Clone, Debug, PartialEq)]
+            struct Sum {
+                left:  Formula,
+                right: $pointer<Formula>,
+            }
+
+            let sum = |left, right| {
+                Formula::Sum($new(Sum {
+                    left,
+                    right: $new(right),
+                }))
+            };
+            let power = |base| Formula::Power {
+                exponent: Some(2),
+                base:     $new(base),
+            };
+
+            assert_loads_back(sum(power(Formula::Number(1)), sum(Formula::Number(2), Formula::Number(3))));
+            assert_loads_back((0..128).fold(Formula::Number(0), |formula, _| power(formula)));
+            assert_no_variant::<_, Formula>(&numbers([]));
+            assert_no_variant::<_, Formula>(&numbers([("left", 1)]));
+            assert_no_variant::<_, Formula>(&numbers([("exponent", 1)]));
+            assert_no_variant::<_, Formula>(&true);
+
+            /// A struct that holds itself, whatever its value, and so has none.
+            #[derive(AData, Clone, Debug)]
+            struct Ring {
+                next: $pointer<Ring>,
+            }
+
+            assert_matches!(
+                load_from::<_, Ring>(&numbers([])),
+                Err(AdbError::CannotAccess(error)) if error.contains("Ring` leads back to it")
+            );
+        }
+    )*};
+}
+
+behind_pointers! {
+    Box, Box::new => a_type_that_leads_back_to_itself_behind_a_box_ends,
+    Rc, Rc::new => a_type_that_leads_back_to_itself_behind_an_rc_ends,
+    Arc, Arc::new => a_type_that_leads_back_to_itself_behind_an_arc_ends,
+    InCow, in_cow => a_type_that_leads_back_to_itself_behind_a_box_in_a_cow_ends,
 }
 
 /// A task ordered by its level, which a type stored as the level may hold: the column reads the scalar there.

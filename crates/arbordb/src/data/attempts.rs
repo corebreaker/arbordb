@@ -119,7 +119,7 @@ mod tests {
     }
 
     /// Each error by which a variant tells that a sound value is not of its type.
-    fn of_another_type() -> [AdbError; 6] {
+    fn of_another_type() -> [AdbError; 7] {
         [
             AdbError::PathNotFound(VPath::root()),
             AdbError::UnexpectedNode {
@@ -131,6 +131,7 @@ mod tests {
                 expected: "i64",
                 found:    "str",
             },
+            AdbError::UnexpectedKey(VPath::root().child_name("five")),
             AdbError::Conversion(String::from("5 is odd")),
             AdbError::CannotAccess(String::from("it comes back")),
             AdbError::VariantNotFound {

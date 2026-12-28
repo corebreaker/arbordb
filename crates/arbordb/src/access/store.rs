@@ -20,6 +20,13 @@
 //! the value is then stored through it, one write at a time.
 //! A cursor that a writer passes that read on to, while the errand names the writer, answers it reading nothing,
 //! so that it checks and records nothing a write by write store would not: the read carries the errand, no more.
+//!
+//! An operation of an accessor that takes several writes, and no single vnode to put in place
+//! (see [`replacement`](super::replacement)), makes them one as well, through [`in_one_write`].
+//! What it reads to know what to write, it reads there too: in the draft, which is in memory,
+//! where a read through a cursor with none open finds the file in the transaction again each time.
+//! So does one that reads many vnodes, and writes none, through [`read_many`],
+//! unless its file is so large that a copy of it would take longer than the reads.
 
 use super::Writer;
 use crate::{data::AData, error::AdbResult, path::VPath};
@@ -31,11 +38,21 @@ thread_local! {
     static ERRAND: RefCell<Option<Request>> = const { RefCell::new(None) };
 }
 
+/// How many bytes of an entry are copied in the time that a cursor takes for one read of its file.
+const BYTES_PER_READ: usize = 4 << 10;
+
 /// What [`store`] asks of a cursor of this crate, about the draft of its file's entry.
 pub(crate) enum Errand {
     /// Open a draft, for the writes of the value to edit and the reads to read, unless one is open already:
     /// a value stored inside another one, through the same cursor, is part of it.
+    /// It needs the right to change the file.
     Open,
+    /// Open one for an operation that may find nothing to write, unless the entry holds more bytes than this:
+    /// it needs the right to read the file, and that to change it only once the draft is written with a change.
+    OpenToRead(usize),
+    /// Have the element of a list at this path, if any, and those after it take one place further in the draft
+    /// (see [`room`](super::room)).
+    MakeRoom(VPath),
     /// Write the draft in place of the file's entry, in one mutation, and close it.
     Close,
     /// Close the draft, written nowhere.
@@ -102,28 +119,64 @@ fn ran() -> bool {
 /// [`AdbError::CannotAccess`](crate::AdbError::CannotAccess) when the transaction changed the file
 /// while the value was stored into it, from inside the value's `store`: the change stays, and the value is not stored.
 pub fn store<D: AData>(writer: &Arc<dyn Writer + '_>, at: &VPath, data: &D) -> AdbResult<()> {
+    in_a_draft(writer, Errand::Open, || data.store(writer, at))
+}
+
+/// Has `operation`, one of a mutable accessor, make its writes through `writer`, that of the accessor,
+/// as one write of the transaction where that is the cursor of `fetch_mut`:
+/// they all land, or none does, as those of a value do through [`store`].
+/// Any other writer makes them one at a time. It returns what `operation` answers.
+///
+/// The reads of `operation`, by which it finds what to write, are no access of the file, as for any other write.
+/// Where it finds nothing to write, it needs the right to read the file alone.
+pub(crate) fn in_one_write<R>(writer: &Arc<dyn Writer + '_>, operation: impl FnOnce() -> AdbResult<R>) -> AdbResult<R> {
+    in_a_draft(writer, Errand::OpenToRead(usize::MAX), operation)
+}
+
+/// Has `operation`, one of a mutable accessor that makes `count` reads or more, and no write,
+/// make them through `writer`, that of the accessor:
+/// in a draft where that is the cursor of `fetch_mut`, unless they take less time than a copy of its file.
+/// It returns what `operation` answers.
+///
+/// Those of a draft are no access of the file: the accessor makes one of its own first, by which it knows `count`.
+pub(crate) fn read_many<R>(
+    writer: &Arc<dyn Writer + '_>,
+    count: usize,
+    operation: impl FnOnce() -> AdbResult<R>,
+) -> AdbResult<R> {
+    in_a_draft(
+        writer,
+        Errand::OpenToRead(count.saturating_mul(BYTES_PER_READ)),
+        operation,
+    )
+}
+
+/// Has `writes` go through `writer` while the draft that `open`, an errand, asks it for is open,
+/// then has the draft written, and returns the answer of `writes`.
+fn in_a_draft<R>(writer: &Arc<dyn Writer + '_>, open: Errand, writes: impl FnOnce() -> AdbResult<R>) -> AdbResult<R> {
     // Any other writer opens no draft, nor a cursor that has one open already, for a value stored inside another:
-    // the value is then stored through it, one write at a time, into that draft for the cursor.
-    if !send(writer, Errand::Open)? {
-        return data.store(writer, at);
+    // the writes are then made through it, one at a time, into that draft for the cursor.
+    // Nor does a cursor open one for reads that take less time in place, one at a time as well.
+    if !send(writer, open)? {
+        return writes();
     }
 
-    // A store that fails, or panics, has the cursor drop the draft, written nowhere, which leaves the file as it was:
-    // its error, if any, is the one returned.
+    // Writes that fail, or panic, have the cursor drop the draft, written nowhere, which leaves the file as it was:
+    // their error, if any, is the one returned.
     let draft = DropGuard::new(writer, |writer| {
         let _ = send(writer, Errand::Abort);
     });
 
-    data.store(writer, at)?;
+    let answer = writes()?;
 
     let written = send(DropGuard::dismiss(draft), Errand::Close)?;
     debug_assert!(written, "the cursor that opened a draft writes it");
 
-    Ok(())
+    Ok(answer)
 }
 
 /// Sends `errand` to `writer`, riding on a read at the root, and returns whether the writer ran it.
-fn send(writer: &Arc<dyn Writer + '_>, errand: Errand) -> AdbResult<bool> {
+pub(super) fn send(writer: &Arc<dyn Writer + '_>, errand: Errand) -> AdbResult<bool> {
     let _sent = send_to(Arc::as_ptr(writer).cast(), errand);
     writer.exists_at(&VPath::root())?;
 
@@ -167,7 +220,9 @@ mod tests {
     use super::*;
     use crate::{
         access::{MemTree, Reader},
+        codec::{encode, Depth},
         data::{AIdentifiable, AMut, Map, MapMut, Scalar},
+        engine::file_entry,
         error::AdbError,
         txn::WriteTxn,
         value::Value,
@@ -459,6 +514,78 @@ mod tests {
         let missing = stored(|txn| txn.rm("v").map(drop));
         assert_matches!(missing, Err(AdbError::ValueNotFound(path)) if path.to_string() == "v");
         assert!(!w.exists("v").unwrap());
+    }
+
+    #[test]
+    fn many_reads_go_to_a_copy_of_the_file_unless_it_holds_more_bytes_than_they_are_worth() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let w = table.write().unwrap();
+
+        // The value of a file whose entry holds that many bytes.
+        let text = |len| Value::Leaf(Scalar::Str("x".repeat(len)));
+        let entry_len = |value: &Value| file_entry(&encode(value, Depth::default()).unwrap()).len();
+        let filling = |bytes| {
+            let value = text(bytes - entry_len(&text(0)));
+            assert_eq!(entry_len(&value), bytes);
+
+            value
+        };
+
+        // A change made to the file meanwhile tells whether the reads after it go to a copy, taken before.
+        let goes_to_a_copy = |bytes, count| {
+            let value = filling(bytes);
+            w.store_value("v", &value).unwrap();
+
+            let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
+            let read = read_many(&raw.cursor, count, || {
+                w.store_value("v", &object(1))?;
+
+                raw.cursor.scalar_at(&VPath::root())
+            });
+
+            // They write nothing, over that change neither.
+            assert_eq!(w.load_value("v").unwrap(), Some(object(1)));
+
+            read.unwrap().as_ref() == value.leaf()
+        };
+
+        for count in [1, 3] {
+            assert!(goes_to_a_copy(count * BYTES_PER_READ, count));
+            assert!(!goes_to_a_copy(count * BYTES_PER_READ + 1, count));
+        }
+
+        assert!(!goes_to_a_copy(100, 0));
+        assert!(goes_to_a_copy(100, usize::MAX));
+    }
+
+    #[test]
+    fn a_cursor_tells_whether_it_ran_an_errand() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let w = table.write().unwrap();
+        let list = |scalars: &[Scalar]| Value::List(scalars.iter().cloned().map(Value::Leaf).collect());
+        w.store_value("v", &list(&[Scalar::I64(1), Scalar::I64(2)])).unwrap();
+
+        let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
+        let runs = |errand| send(&raw.cursor, errand).unwrap();
+        let room = || Errand::MakeRoom(VPath::root().child_index(1));
+
+        // It opens no draft of an entry that holds more bytes than it may copy, and makes room in a draft alone.
+        assert!(!runs(Errand::OpenToRead(0)));
+        assert!(!runs(room()));
+
+        // It opens none over another, for a write neither.
+        assert!(runs(Errand::OpenToRead(usize::MAX)));
+        assert!(!runs(Errand::OpenToRead(usize::MAX)));
+        assert!(!runs(Errand::Open));
+
+        assert!(runs(room()));
+        assert!(runs(Errand::Close));
+        assert_eq!(
+            w.load_value("v").unwrap(),
+            Some(list(&[Scalar::I64(1), Scalar::Null, Scalar::I64(2)]))
+        );
     }
 
     // A test writer, single-threaded, behind the `Arc<dyn Writer>` an accessor holds.

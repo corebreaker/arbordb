@@ -1,6 +1,7 @@
 //! The typed data model: [`Scalar`] leaves, the [`AValue`] scalar-mapping trait,
 //! the composite [`AData`] trait and its [`AFlatten`] marker for flattened fields,
-//! the container adapters, the accessor types, and the [`NodeEncoder`] that an `AData` may write its bytes into.
+//! the [`AMapKey`] trait of the keys of a map, the container adapters, the accessor types,
+//! and the [`NodeEncoder`] that an `AData` may write its bytes into.
 
 mod array;
 mod attempts;
@@ -12,16 +13,20 @@ mod encode;
 mod field_names;
 mod flatten;
 mod leaf;
+mod lists;
 mod loading;
 mod map;
 mod missing;
 mod never;
 mod opt;
+mod pointers;
 mod refs;
 mod scalar;
 mod seq;
+mod set;
 mod stored;
 mod tuple;
+mod unit;
 mod value;
 
 // Big-number `AData` via a `Bytes` leaf, only when a type is as-data but not as-scalar.
@@ -50,12 +55,13 @@ pub use self::{
     flatten::AFlatten,
     leaf::{Leaf, LeafMut},
     loading::Loading,
-    map::{Map, MapMut},
+    map::{AMapKey, Map, MapMut},
     missing::{object_or_nothing, within_reach},
     opt::{Opt, OptMut},
     refs::{AIdentifiable, AMut, ARef},
     scalar::Scalar,
     seq::{Seq, SeqMut},
+    set::{Set, SetMut},
     stored::{Stored, StoredField},
     tuple::{Tuple, TupleMut},
     value::AValue,

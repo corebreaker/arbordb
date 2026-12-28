@@ -18,7 +18,7 @@ note: the above error was encountered while instantiating `fn <Letter<Address> a
   |     let defs = T::index_defs(pattern);
   |                ^^^^^^^^^^^^^^^^^^^^^^
 
-error[E0080]: evaluation panicked: index column `body.id` goes through `body`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`)
+error[E0080]: evaluation panicked: index column `body.id` goes through `body`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`) or of a pointer to one (`Box`)
   --> tests/ui/index/generic/nested_fields.rs:10:41
    |
 10 | #[arbor(index(name = "by_body", columns(body.id)))]

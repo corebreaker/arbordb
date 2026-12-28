@@ -12,6 +12,9 @@
 //! and a refusal, or any failure, takes it back whole. A store that fails drops the copy, written nowhere,
 //! and one whose writes left the copy as it was writes nothing.
 //!
+//! So goes an operation of an accessor that takes several writes, which looks in the copy for what to write
+//! (`access::in_one_write`), and one that reads many vnodes there, and writes none (`access::read_many`).
+//!
 //! A scalar that keeps the byte width of the leaf there is patched in place, in the bytes of the entry.
 //! The first write that changes the value in any other way decodes it: that write and those after it edit it so,
 //! and it is encoded again once they are all made, rather than after each of them.
@@ -144,6 +147,16 @@ impl Draft {
         }
 
         self.edit(|value| Ok(value.remove(at)))
+    }
+
+    /// Has the element of a list at `at`, if any, and those after it take one place further,
+    /// and leave a `Null` leaf at `at`.
+    pub(crate) fn make_room(&mut self, at: &VPath) -> AdbResult<()> {
+        self.edit(|value| {
+            value.make_room(at);
+
+            Ok(())
+        })
     }
 
     /// Puts `vnode`, which holds nothing, at `at`, in place of the vnode there, if any.

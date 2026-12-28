@@ -248,6 +248,16 @@ but their internal node locator changes from `Skey` to an **offset into the blob
 since an `AKey` does not address a scalar.
 The accessor still exposes the value's `AKey` and its `VPath` base for identity.
 
+**Types of the standard library.** Each is stored as its shape alone: a collection as a list, a map as an object,
+a pointer as what it holds, `()` as a `Null` leaf.
+So a field may take another type of the same shape, and load the values stored before.
+Two that hold the same are stored as the same bytes, whatever their hashers: a set from its least element,
+a heap from its greatest, a map in the order of the names of its keys.
+A key has one name (`AMapKey`), where alone a look-up finds its entry:
+a `load` refuses any other, as `07` for the key 7 (`UnexpectedKey`).
+A `Box`, an `Rc` and an `Arc` have the constants of a type stored as another one,
+since what they hold may hold them in turn (E0391): a column of an index goes through one of them at most.
+
 **Dates and times.** They are those of `jiff`, whose types stand in the public API
 (`Scalar`, `AValue`, `NodeTimestamps`): a new major of `jiff` makes one of ArborDb.
 `time.rs` alone turns them into the parts that storage and the index keys hold,
@@ -506,8 +516,13 @@ Deferred to the end: the benchmark-comparison tool.
   with the write it asks for to vacate its place: a removal, or a `Null` leaf in place of an element of a list.
   A `MutCursor` takes it there and grafts it into the value of its file (`Tree::graft`), in one write,
   refused or failed whole; any other writer leaves it, makes that write, and has the value stored through it.
-  A new accessor operation that makes several writes must go through `replace`, or a refusal keeps the earlier ones;
+  A new accessor operation that makes several writes must go through `replace`,
+  or through `in_one_write` where it has no single vnode to put in place, as `SetMut::insert`:
+  a refusal would keep the earlier ones otherwise;
   `Writer` stays as it is: a crate-only channel is no change of the public API.
+  It looks there for what to write, too, and one that makes many reads alone goes through `read_many`,
+  as `SetMut::contains`: with no draft open, each read of a cursor opens the data table again,
+  which takes thirty times as long as the read.
   The public `access::store` does as much for a caller's own accessor, but writes into what is there,
   as `AData::store` does: it sends the writer errands on a read (`exists_at` at the root),
   for a `MutCursor` to open a `Draft` of its file's entry (`txn/draft.rs`), then to write it, or to drop it.
@@ -618,7 +633,8 @@ Deferred to the end: the benchmark-comparison tool.
     (`WriteTxn::mutations`), which `reindex_around` counts: every write of an entry must go through it;
   - a `Tree` (`access/tree.rs`) numbers its containers, and never gives a number twice: one that is replaced,
     or removed, stands no more (`Vnodes::stands`), nor does what it held.
-    Its state changes (`shifts`) where a removal shifts the elements of a list, or has the numbers begin again.
+    Its state changes (`shifts`) where a removal or an insertion shifts the elements of a list,
+    and where a removal has the numbers begin again.
 
   A place that holds no more raises no error: the read answers for another vnode, and the write lands on it.
   So a new edit of a `Tree`, or a new way to change the bytes that a cursor reads, goes into `access/edits.rs`:
@@ -662,7 +678,7 @@ Deferred to the end: the benchmark-comparison tool.
   A part may be missing by its attributes: one with a `default`, one never loaded,
   and one that a function of the user's own loads;
   or by its type (`AData::MAY_BE_MISSING`, hidden, with a twin for a type stored as another one, as `STORED` has):
-  an `Option`, or a type written by hand.
+  an `Option`, a pointer to one, or a type written by hand.
   Where nothing stands, each part takes its own default: a later version may add a field of such a type to another one.
   A `None` is a leaf: a field that is no longer an `Option` refuses the one stored there.
   These are left alone:
@@ -685,7 +701,7 @@ Deferred to the end: the benchmark-comparison tool.
   and for what the derive loads at the vnode of the type itself:
   the element of a newtype variant of an untagged enum, a flattened field — of a struct,
   or of a struct variant under internal tagging or under none —, and the type that another one is stored as (`from`).
-  Each may lead back to the type there, through a box written by hand, or a type stored as another one:
+  Each may lead back to the type there, through a `Box`, or a type stored as another one:
   the `load` would overflow the stack, which ends the process, where its caller expects an error.
   So the derive notes such a `load` for as long as it runs (`data::Loading`, hidden: its type, its reader and its path),
   and the same one, asked for meanwhile, fails at once: an untagged enum then tries its next variant,
@@ -696,7 +712,7 @@ Deferred to the end: the benchmark-comparison tool.
   and a derived type takes that of each type it loads at its own vnode.
   It stays `true`, its default, for a type written by hand, and for one stored as another one, whatever the other is:
   the other may hold it in turn, and two constants that read each other fail to compile (E0391).
-  An impl for a pointer (`Box<T>`) must keep it so, rather than take that of `T`.
+  The impls for `Box`, `Rc` and `Arc` keep it so, rather than take that of `T`.
   A new place where the derive loads a type at its own vnode goes into that constant, and through `loading.rs`.
   These are left to their author: a `load` written by hand that comes back to itself through no derived type,
   that reads through a new reader at each turn, or that leaves its vnode for one above it, or beside it;
@@ -706,7 +722,7 @@ Deferred to the end: the benchmark-comparison tool.
   No read stops there a type that leads back to itself further down.
   An untagged enum around structs that hold it in turn, as the nodes of a formula, tried each of them on a leaf,
   then each again below it, until the stack overflowed.
-  The derive does not see through what holds such a struct behind a pointer: a type written by hand,
+  The derive does not see through what holds such a struct behind a pointer: a `Box`, a type written by hand,
   one stored as another one (`from`), or a function of the user's own.
   `AData::MAY_NOT_END` (hidden) is `true` for them, and for a struct that loads one of them with no `default`.
   So, where nothing stands, an untagged enum tries no variant whose element has it:
@@ -742,6 +758,7 @@ Deferred to the end: the benchmark-comparison tool.
   an `into` type less visible than the type, whose accessors are its own (E0446); an `unsafe` function (E0133);
   a name that `syn` reads as a keyword, where the edition of the crate does not (`async` in 2015), to write raw;
   a path that starts with a type (`default = "<T as Make>::make"`); an `#[arbor(...)]` inside a type;
+  a struct that flattens itself behind a `Box`, an `Rc` or an `Arc` (E0391);
   a last field with no size; and a crate where `::arbordb` or `::std` is not found:
   one that renames the dependency declares `extern crate db as arbordb`, and a `#![no_std]` one, `extern crate std`.
 - **A where-clause that the derive writes asks about the type parameters alone.**
@@ -833,6 +850,14 @@ Deferred to the end: the benchmark-comparison tool.
   Any other derived struct writes its fields into the object there, and leaves the others,
   since the fields of a flattened struct merge into its parent's object.
   A new container type's `store` must clear what it would not write over; only an `AFlatten` type may merge.
+  A set and a heap clear any list that they find (`store_anew`),
+  since none of their elements has a place of its own.
+- **The error of a refused store tells the path from the root of the value.**
+  A vnode may be built apart from what holds it, and its error then tells a path that starts at that vnode.
+  So an `encode_node`, which is given no path, refuses its vnode (`NodeEncoder::refuse`) rather than fail:
+  the containers that hold it add their steps (`codec/refused.rs`).
+  An accessor knows the path of the vnode that it stores, and puts it before that of the error (`AdbError::below`).
+  Left alone: an `encode_node` written by hand that fails, whose error is passed on as it is.
 - **A test on a `MemTree` proves what a database does.**
   It is public for the tests of an `AData` written by hand,
   and `WriteTxn::store` builds each value that it cannot encode straight away in one, with no wrapper.
@@ -843,7 +868,7 @@ Deferred to the end: the benchmark-comparison tool.
   a new one, or a new form of the derive, takes a test that asks it.
 - **The zero-copy win is on reads; a same-width scalar overwrite skips re-encoding.**
   A one-shot read, through a `ReadTxn`, a `WriteTxn` or a mutable accessor alike, borrows the redb page in place;
-  only `fetch` (whose accessor outlives the transaction)
+  only `fetch` (whose accessor outlives the transaction), `read_many` (where the copy takes less time than its reads)
   and the blob cache (entries within its size limit only) copy an entry.
   A borrowed page must never outlive its read transaction — redb recycles it once no snapshot can see it —
   so the cross-transaction cache holds copies, never page guards.

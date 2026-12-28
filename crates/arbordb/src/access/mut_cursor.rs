@@ -34,6 +34,9 @@
 //! the cursor opens a [`Draft`] of its file's entry first, then each of its writes edits the draft
 //! as it would edit the file, and each of its reads reads the draft, recording no access of the file;
 //! once the value is stored, it writes the draft in place of its file's entry, in one write (see [`store`](mod@store)).
+//! So is an operation that takes several writes, as `SetMut::insert`, which looks in the draft for what to write.
+//! One that reads many vnodes, as `SetMut::contains`, reads them in a draft too,
+//! where that takes less time than to read each in place.
 //! [`AData::store`](crate::data::AData::store) through it, on its own, makes one write per vnode:
 //! a unique index judges each, and a refusal takes back that one alone.
 //!
@@ -172,20 +175,38 @@ impl<'t> MutCursor<'t> {
         self.txn.put_scalar_at(&self.apath, self.hint(), at, scalar)
     }
 
+    /// Opens the draft of the file's entry that `take` takes, if any, and answers whether it did.
+    /// Where one is open already, `take` is not asked: the value stored then is part of the one that opened it.
+    fn open_draft(&self, take: impl FnOnce() -> AdbResult<Option<Draft>>) -> AdbResult<bool> {
+        if self.draft().is_some() {
+            return Ok(false);
+        }
+
+        let taken = take()?;
+        let opened = taken.is_some();
+        *self.draft() = taken;
+
+        Ok(opened)
+    }
+
     /// Runs `errand`, which `access::store` sent this cursor, and answers whether it ran it.
-    /// It opens a draft of the file's entry, checked as for a write but recorded as no access of the file,
-    /// unless one is open already: the value stored then is part of the one that opened it, and the errand declined.
+    /// It opens a draft of the file's entry, checked as for a write, or as for a read,
+    /// but recorded as no access of the file, and declines to where one is open already,
+    /// or where the entry is larger than the reads are worth.
+    /// It makes room for an element in that draft, and declines to where none is open.
     /// It writes the draft in place of the file's entry, in one write, or drops it, and closes it.
     fn run(&self, errand: Errand) -> AdbResult<bool> {
         match errand {
             Errand::Open => {
-                if self.draft().is_some() {
-                    return Ok(false);
-                }
-
-                let opened = self.txn.open_draft_at(&self.apath, self.hint())?;
-                *self.draft() = Some(opened);
+                return self.open_draft(|| self.txn.open_draft_at(&self.apath, self.hint()).map(Some));
             }
+            Errand::OpenToRead(most) => {
+                return self.open_draft(|| self.txn.open_draft_to_read_at(&self.apath, self.hint(), most));
+            }
+            Errand::MakeRoom(at) => match self.draft().as_mut() {
+                Some(draft) => draft.make_room(&at)?,
+                None => return Ok(false),
+            },
             Errand::Close => {
                 let closed = self.draft().take();
                 closed.map_or(Ok(()), |draft| self.txn.put_draft_at(&self.apath, self.hint(), draft))?;
@@ -345,6 +366,7 @@ mod tests {
                 Edit,
                 Edits,
             },
+            make_room,
             replace,
             store,
             MemTree,
@@ -747,6 +769,7 @@ mod tests {
             Edit::Container(at, list) => writer.ensure_container(at, *list)?,
             Edit::Vnode(at, vnode) => replace(writer, at, &Stored(|writer, at| store_whole(vnode, writer, at)))?,
             Edit::Removal(at) => return writer.remove(at),
+            Edit::Room(at, index) => drop(make_room(writer, at, *index)?),
         }
 
         Ok(false)

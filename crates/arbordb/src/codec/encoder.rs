@@ -11,10 +11,16 @@
 use super::{
     layout::{FORMAT_VERSION, HEADER_LEN, LEAF, LIST, NODE},
     put_u32,
+    refused::Refused,
     Depth,
 };
 
-use crate::{data::Scalar, error::AdbResult, value::Value};
+use crate::{
+    data::Scalar,
+    error::{AdbError, AdbResult},
+    path::Segment,
+    value::Value,
+};
 
 /// Serialises `value`, whose root stands at `depth`, into a self-contained value blob.
 pub(crate) fn encode(value: &Value, depth: Depth) -> AdbResult<Vec<u8>> {
@@ -41,9 +47,11 @@ pub(crate) fn encode(value: &Value, depth: Depth) -> AdbResult<Vec<u8>> {
 /// otherwise the store panics, once the whole value is written at the latest.
 pub struct NodeEncoder {
     /// The blob being built.
-    buf:   Vec<u8>,
+    buf:     Vec<u8>,
     /// Where the next vnode stands: one step further down for each container that has begun and not ended yet.
-    depth: Depth,
+    depth:   Depth,
+    /// The first vnode that could not be written, if any, for which the value is refused.
+    refused: Option<Box<Refused>>,
 }
 
 impl NodeEncoder {
@@ -58,19 +66,33 @@ impl NodeEncoder {
         let mut enc = Self {
             buf,
             depth,
+            refused: None,
         };
 
-        let root = emit(&mut enc)?;
+        let root = emit(&mut enc);
+
+        enc.end(root, depth)
+    }
+
+    /// Ends the blob of a value whose root stands at the offset `root`, unless it failed, and at `depth`.
+    ///
+    /// It is no part of [`blob`](Self::blob), which is compiled anew for each type that a crate stores.
+    fn end(mut self, root: AdbResult<u32>, depth: Depth) -> AdbResult<Vec<u8>> {
+        let root = root?;
 
         // A container left open has each vnode after it stand one step too deep: past the limit, in a long list.
         assert!(
-            enc.depth == depth,
+            self.depth == depth,
             "a list or an object began that neither `NodeEncoder::list` nor `NodeEncoder::object` ended"
         );
 
-        enc.buf[1..HEADER_LEN].copy_from_slice(&root.to_be_bytes());
+        if let Some(refused) = self.refused {
+            return Err(refused.into_error());
+        }
 
-        Ok(enc.buf)
+        self.buf[1..HEADER_LEN].copy_from_slice(&root.to_be_bytes());
+
+        Ok(self.buf)
     }
 
     /// Where the next vnode stands.
@@ -89,6 +111,25 @@ impl NodeEncoder {
         scalar.encode(&mut self.buf);
 
         Ok(off)
+    }
+
+    /// Refuses the vnode that was to be written here, with `error`, whose path starts at that vnode,
+    /// and returns the offset of a `Null` leaf, which stands in its place.
+    ///
+    /// The value goes on, so that the containers which hold the vnode tell the path to it
+    /// (see [`refused`](super::refused)). Then [`blob`](Self::blob) fails, with the path from the root:
+    /// that of the first vnode refused, if there are several.
+    #[cold]
+    pub(crate) fn refuse(&mut self, error: AdbError) -> u32 {
+        let leaf = self.offset();
+        self.buf.push(LEAF);
+        Scalar::Null.encode(&mut self.buf);
+
+        if self.refused.is_none() {
+            self.refused = Some(Box::new(Refused::new(error, leaf)));
+        }
+
+        leaf
     }
 
     /// Begins a list or an object, before anything that it holds is written:
@@ -116,6 +157,14 @@ impl NodeEncoder {
         put_u32(&mut self.buf, children.len() as u32);
         for child in children {
             put_u32(&mut self.buf, *child);
+        }
+
+        if let Some(refused) = &mut self.refused {
+            refused.held_by(off, |held| {
+                let index = children.iter().position(|child| *child == held)?;
+
+                Some(Segment::Index(index as u64))
+            });
         }
 
         off
@@ -154,6 +203,14 @@ impl NodeEncoder {
             put_u32(&mut self.buf, name_off);
             put_u32(&mut self.buf, name_len);
             put_u32(&mut self.buf, child_off);
+        }
+
+        if let Some(refused) = &mut self.refused {
+            refused.held_by(off, |held| {
+                let (name, _) = entries.iter().find(|(_, child)| *child == held)?;
+
+                Some(Segment::Name((*name).into()))
+            });
         }
 
         off
@@ -215,7 +272,7 @@ impl NodeEncoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{codec::decode, error::AdbError};
+    use crate::{codec::decode, path::VPath};
 
     use std::assert_matches;
 
@@ -260,6 +317,57 @@ mod tests {
             let refused = NodeEncoder::blob(depth.below(1), |enc| below(max, enc, vnode));
             assert_matches!(refused, Err(AdbError::TooDeep { max_depth }) if max_depth == max);
         }
+    }
+
+    #[test]
+    fn a_value_is_refused_for_the_path_from_its_root_to_the_first_vnode_that_is() {
+        let twice = |at: &str| AdbError::NodeWrittenTwice(VPath::parse(at).unwrap());
+
+        // { a: [null], b: [null, { "..": refused }, null], c: refused }
+        let refused = NodeEncoder::blob(Depth::default(), |enc| {
+            enc.begin()?;
+            let before = below(1, enc, |enc| enc.leaf(&Scalar::Null))?;
+
+            enc.begin()?;
+            let first = enc.leaf(&Scalar::Null)?;
+            enc.begin()?;
+            let vnode = enc.refuse(twice("x[1]"));
+            let holder = enc.object(&[("..", vnode)]);
+            let last = enc.leaf(&Scalar::Null)?;
+            let list = enc.list(&[first, holder, last]);
+
+            let after = enc.refuse(twice("y"));
+
+            Ok(enc.object(&[("a", before), ("b", list), ("c", after)]))
+        });
+
+        let path = VPath::parse("b[1]")
+            .unwrap()
+            .child_key("..")
+            .child_name("x")
+            .child_index(1);
+        assert_matches!(refused, Err(AdbError::NodeWrittenTwice(at)) if at == path);
+
+        // The root itself.
+        let refused = NodeEncoder::blob(Depth::default(), |enc| Ok(enc.refuse(twice("x"))));
+        assert_matches!(refused, Err(AdbError::NodeWrittenTwice(at)) if at.to_string() == "x");
+    }
+
+    #[test]
+    fn a_call_that_fails_ends_a_value_that_is_refused_already() {
+        let refused = NodeEncoder::blob(Depth::root(1), |enc| {
+            enc.begin()?;
+            enc.refuse(AdbError::NodeWrittenTwice(VPath::root()));
+
+            below(1, enc, |enc| enc.leaf(&Scalar::Null))
+        });
+
+        assert_matches!(
+            refused,
+            Err(AdbError::TooDeep {
+                max_depth: 1,
+            })
+        );
     }
 
     #[cfg(feature = "serde")]

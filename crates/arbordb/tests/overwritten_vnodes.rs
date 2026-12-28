@@ -5,8 +5,11 @@
 //! or a writer of the caller's own. Over a vnode already there, a scalar, `None` and a derived enum replace it,
 //! and so do a list and a map: one that finds a container of its kind holding more than it stores —
 //! elements past its length, fields it does not hold — clears it first, so that none of what it held survives.
-//! The list is that of a `Vec`, or of a type that tells how many elements it has: a tuple, an array,
-//! or a positional struct, which would not load from a longer one.
+//! The list is that of a `Vec`, or of another collection that keeps its elements in an order of their own,
+//! or of a type that tells how many elements it has: a tuple, an array, or a positional struct,
+//! which would not load from a longer one.
+//! A set and a heap clear the list that they find whatever it holds, since the element at an index is another one
+//! each time: it takes nothing from the one that stood there.
 //! Any other derived struct writes its fields into the object there, and leaves the others,
 //! as the fields of a flattened struct merge into the object of its parent.
 //! The in-memory writer that builds a value for `store` refuses to clear a container that an earlier write placed,
@@ -30,12 +33,12 @@ use arbordb::{
 };
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque},
     sync::{Arc, Mutex},
 };
 
 /// A derived struct of two fields.
-#[derive(AData, Clone, Debug, PartialEq)]
+#[derive(AData, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Point {
     /// The abscissa.
     x: i64,
@@ -503,6 +506,85 @@ fn assert_list_replaces<S: AData>(w: &WriteTxn, stored: &S) {
     assert_replaced(w, &Vec::<i64>::new(), stored);
     assert_replaced(w, &map([("a", 1)]), stored);
     assert_replaced(w, &5_i64, stored);
+}
+
+#[test]
+fn a_collection_of_any_type_takes_the_place_of_what_stands_there_whole() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let w = table.write().unwrap();
+
+    // Whatever stands there: a longer list, one that is no longer, or a vnode of another kind.
+    assert_list_replaces(&w, &VecDeque::from([8_i64, 9]));
+    assert_list_replaces(&w, &LinkedList::from([8_i64, 9]));
+    assert_list_replaces::<Box<[i64]>>(&w, &Box::from([8, 9]));
+    assert_list_replaces(&w, &BinaryHeap::from([8_i64, 9]));
+    assert_list_replaces(&w, &BTreeSet::from([8_i64, 9]));
+    assert_list_replaces(&w, &HashSet::from([8_i64, 9]));
+    assert_list_replaces(&w, &HashSet::<i64>::new());
+
+    // Whatever its keys, a map keeps none of the fields that it does not hold.
+    let held = map([("1", 1), ("10", 2), ("2", 3)]);
+
+    assert_replaced(&w, &held, &HashMap::from([(String::from("10"), 5_i64)]));
+    assert_replaced(&w, &held, &BTreeMap::from([(2_u8, 5_i64), (10, 6)]));
+    assert_replaced(&w, &held, &HashMap::from([(2_u8, 5_i64), (10, 6), (1, 7), (3, 8)]));
+
+    // Over a container that holds no more than it stores, each part takes the place of the one there.
+    let patched = [
+        "ensure_container('', list)",
+        "put_scalar('[0]', I64(8))",
+        "put_scalar('[1]', I64(9))",
+    ];
+
+    assert_eq!(writes_over(&vec![1_i64, 2], &VecDeque::from([8_i64, 9])), patched);
+    assert_eq!(writes_over(&vec![1_i64, 2], &LinkedList::from([8_i64, 9])), patched);
+    assert_eq!(
+        writes_over(&map([("1", 1)]), &HashMap::from([(1_u8, 5_i64)])),
+        ["ensure_container('', object)", "put_scalar('1', I64(5))"]
+    );
+}
+
+#[test]
+fn an_element_of_a_set_or_of_a_heap_takes_nothing_from_the_one_that_stood_at_its_index() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let w = table.write().unwrap();
+
+    let point = |n| Point {
+        x: n,
+        y: n,
+    };
+    let noted = |n, note| map([("x", n), ("y", n), ("note", note)]);
+    let held = vec![noted(1, 1), noted(3, 3)];
+
+    // An element of a list writes its fields into the object at its index, and leaves the others there.
+    assert_stored_over(
+        &w,
+        &held,
+        &vec![point(2), point(4)],
+        value_of(&vec![noted(2, 1), noted(4, 3)]),
+    );
+
+    // The one that a set holds there is another element, whose note would so be that of the first one.
+    assert_replaced(&w, &held, &BTreeSet::from([point(2), point(4)]));
+    assert_replaced(&w, &held, &HashSet::from([point(2), point(4)]));
+    assert_replaced(&w, &held, &BinaryHeap::from([point(2), point(4)]));
+
+    // So the list is cleared first, though it holds fewer elements than the set.
+    let cleared = |first, second| {
+        [
+            String::from("ensure_container('', list)"),
+            String::from("put_scalar('', Null)"),
+            String::from("ensure_container('', list)"),
+            format!("put_scalar('[0]', I64({first}))"),
+            format!("put_scalar('[1]', I64({second}))"),
+        ]
+    };
+
+    assert_eq!(writes_over(&vec![1_i64], &BTreeSet::from([9_i64, 8])), cleared(8, 9));
+    assert_eq!(writes_over(&vec![1_i64], &HashSet::from([9_i64, 8])), cleared(8, 9));
+    assert_eq!(writes_over(&vec![1_i64], &BinaryHeap::from([8_i64, 9])), cleared(9, 8));
 }
 
 #[test]

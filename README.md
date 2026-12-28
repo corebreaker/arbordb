@@ -43,7 +43,8 @@ rather than shredding every scalar into its own keyed node.
 - **Typed access.** Implement `AData` [by hand](#adata-by-hand),
   or `#[derive(AData)]` with Serde-style `#[arbor(...)]` attributes
   (rename, skip, default, custom (de)serialization, `from`/`into`/`try_from`, enum representations, generics, flatten,
-  and structs stored as lists, which spare the names of their fields).
+  and structs stored as lists, which spare the names of their fields),
+  over the [collections, the maps, the sets and the pointers](#types-of-the-standard-library) of the standard library.
 - **Secondary indexes.** Named, composite, per-column ASC/DESC, optionally unique, over fields at any depth,
   scoped to a path pattern (`users/*`).
   The key encoding is order-preserving: a query matches a prefix of the columns, then a range of the next one,
@@ -91,8 +92,10 @@ which is why a value's identity follows its key, not its location.
 
 A file's value is **never shredded** — it is one blob. Navigation *inside* a value, down to a scalar,
 uses a `VPath` (`home/city`, `tags[2]`), read zero-copy over the blob.
-A map (`BTreeMap<String, T>`) takes any key: its accessors, its `store` and its `load` reach an entry at its key whole,
-`.` and `..` included, which the text of a path and `VPath::child_name` take for steps.
+A map whose keys are texts (`BTreeMap<String, T>`) takes any of them:
+its accessors, its `store` and its `load` reach an entry at its key whole, `.` and `..` included,
+which the text of a path and `VPath::child_name` take for steps.
+Keys of [another type](#types-of-the-standard-library) stand each at a name of its own.
 
 A stored value is at most 128 steps deep, unless your application sets another limit: no path in it has more segments.
 A store refuses a deeper one (`AdbError::TooDeep`), and writes nothing:
@@ -205,6 +208,79 @@ fn main() -> arbordb::AdbResult<()> {
     Ok(())
 }
 ```
+
+### Types of the standard library
+
+A field, or a whole value, may be of any of these types, where the `T` that they hold is `AData` as well:
+
+| Type                                      | Stored as                                    | Accessors              |
+|-------------------------------------------|----------------------------------------------|------------------------|
+| `Vec<T>`, `VecDeque<T>`, `LinkedList<T>`  | the list of its elements                     | `Seq`, `SeqMut`        |
+| `BinaryHeap<T>`                           | the list of its elements, the greatest first | `Seq`, `SeqMut`        |
+| `BTreeSet<T>`, `HashSet<T>`               | the list of its elements, the least first    | `Set`, `SetMut`        |
+| `BTreeMap<K, T>`, `HashMap<K, T>`         | an object, each value at the name of its key | `Map`, `MapMut`        |
+| `Option<T>`                               | the value that it holds, or a `Null` leaf    | `Opt`, `OptMut`        |
+| `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>` | what it holds: a value, a `[T]` or a `str`   | those of what it holds |
+| `char`                                    | a text of one character                      | `Leaf`, `LeafMut`      |
+| `()`                                      | a `Null` leaf                                | `Leaf`, `LeafMut`      |
+
+```rust
+use arbordb::{AData, ArborDb};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
+
+#[derive(AData, Debug, PartialEq)]
+struct Post {
+    title:   Arc<str>,
+    tags:    HashSet<String>,
+    views:   BTreeMap<u16, u64>, // those of each year
+    replies: Vec<Box<Post>>,
+}
+
+fn main() -> arbordb::AdbResult<()> {
+    let posts = ArborDb::create_in_memory()?.open_table("posts")?;
+
+    let w = posts.write()?;
+    w.store("hello", &Post {
+        title:   Arc::from("Hello"),
+        tags:    HashSet::from([String::from("rust"), String::from("db")]),
+        views:   BTreeMap::from([(2025, 120), (2026, 45)]),
+        replies: vec![],
+    })?;
+
+    if let Some(post) = w.fetch_mut::<ArborPostMut>("hello")? {
+        assert!(post.tags_mut().insert(&String::from("arbor"))?);
+        post.views_mut().insert(&2026, &46)?;
+    }
+    w.commit()?;
+
+    let r = posts.read()?;
+    assert_eq!(r.get_as::<u64>("hello", "views/2026")?, Some(46));
+    assert_eq!(r.get_as::<String>("hello", "tags[0]")?, Some(String::from("arbor")));
+
+    Ok(())
+}
+```
+
+- **A field may change types,** and still load the values stored before, as long as the shape stays the same:
+  from a `Vec` to a `VecDeque`, or to a set, which holds once the elements that are equal,
+  from a `String` to an `Arc<str>`, from a `T` to a `Box<T>`, from a `BTreeMap` to a `HashMap`.
+- **The keys of a map** are of any type that gives each key a name of its own, by the trait `AMapKey`:
+  a `String` or a pointer to a `str`, an integer (`42`), a `bool`, a `char`, a `Uuid`, an `AKey`,
+  a date or a time (`2026-06-28`), or a type of yours.
+  A map that holds an entry at any other name fails to load (`AdbError::UnexpectedKey`), rather than lose it:
+  `abc` where the keys are integers, or `07`, since the key 7 is named `7`.
+- **An order that no hasher changes.** Two maps, two sets or two heaps that hold the same are stored as the same bytes.
+  So the elements of a `HashSet` are `Ord`, as those of a `BTreeSet` are.
+  An object holds its entries in the order of their names, `10` before `2`,
+  and the accessors of a map give its keys in their own order.
+- **The accessors of a set** go through its list to find an element, since another type may have stored it unsorted.
+  To look for many, or to change many, load the set.
+- **An option** loads as `None` from a `Null` leaf, whatever it holds: so do a `Some(())` and a `Some(None)`.
+- **A pointer leaves no trace.** An `Rc` that two fields share is stored in both, and loads as two pointers.
+  A `Cow` stores what it borrows, and owns what it loads.
 
 ### Tuples and arrays
 
@@ -332,7 +408,7 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   An enum with no variant takes any of them, as Serde's does: it has no value to store, and no value loads as one.
 - **Generics:** supported, with an optional `bound = "..."`.
   A lifetime parameter is one of them: a type may borrow what it stores, and own what it loads,
-  through a field type of your own around a `Cow<'a, str>`.
+  through a field that is a `Cow<'a, str>`.
   A type that has no value may be the argument of a type parameter, for what cannot be there:
   `!`, the never type, of which `Infallible` is another name, or an enum with no variant.
   An `Outcome<i64, !>` so stores its successes, loads them and opens them, and no value loads as one of its failures.
@@ -341,17 +417,18 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 - **`Self`:** the type of a field, or a bound, one of `bound = "..."` included,
   may name the type being defined as `Self`, as Rust allows: `children: Vec<Self>`, `parent: Key<Self>`.
   It stands for that type everywhere, on the accessors too: `folder.parent().get()` reads a `Key<Folder>`.
-- **Recursive types:** a type may hold values of itself, through a list, a map, or a type of your own around a `Box`,
+- **Recursive types:** a type may hold values of itself, through a list, a map, or a pointer (`Option<Box<Node>>`),
   as deep as [a stored value](#the-data-model) goes.
   An `untagged` enum may hold one bare, in a newtype variant, which is then stored as the value it holds is:
   `Neg(Number(3))` as `3`, which loads as `Number(3)`. A struct variant, which names its field, tells the two apart.
   A `load` that comes back to its type, at the vnode that it is loading, fails rather than never end:
   the enum then tries its next variant, and a value that none matches is an error, as for any other enum.
-  So is the `load` of a struct that flattens itself, which has no value.
+  A struct that flattens itself has no value: through a `Box`, an `Rc` or an `Arc`, it fails to compile,
+  and through a type whose `AData` you wrote yourself, it fails to load.
   An `untagged` enum may also hold structs that hold it in turn, in any order, as the nodes of a formula do.
   Where a field that holds the enum is missing, nothing would end a `load` that so leads back to it:
-  the enum then tries no variant around a type whose `AData` you wrote yourself,
-  around one stored as another (`from`), or around a struct that holds either.
+  the enum then tries no variant around a `Box`, an `Rc` or an `Arc`, around a type whose `AData` you wrote yourself,
+  around one stored as another (`from`), or around a struct that holds any of them.
   Give the field a `default` if it may be missing.
 - **Names:** those of your definition are free, and so are those of what stands around it:
   a constant, a function, a trait or a type of yours may have any name, that of a standard one included.
@@ -375,7 +452,8 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   or a field — is allowed on that code too.
   An item that an attribute names (`default = "path"`, `from = "T"`) is one that the definition uses:
   a deprecated one is reported there, unless the definition allows it.
-- **Flatten:** `flatten` merges the fields of a struct that the derive stores as an object into that of its parent.
+- **Flatten:** `flatten` merges the fields of a struct that the derive stores as an object into that of its parent,
+  whether the field holds the struct or a pointer to it (`Box<Meta>`).
   A field of any other type — a scalar, a list, an option, a map, an enum — fails to compile, as it is not `AFlatten`.
   The struct may hold values of the type that flattens it, through a list, a map or an option:
   a `Doc` may flatten a `History<Doc>`, which keeps the earlier states of the document in a `Vec<Doc>`.
@@ -583,12 +661,13 @@ A field that has no vnode at its name fails to compile as a column:
 one that `skip` or `skip_store` never stores, or a flattened one, whose fields merge into the object of the type,
 since the index would hold every entity under `Null`.
 So does a field whose type is never stored as a scalar other than `Null`:
-a struct, a list, a tuple, an array, a map, an `Option` of one of them, or an enum, even one of unit variants alone,
-which its tag stores as an object (`{"Gold": Null}` under external tagging), and `untagged` as a `Null` leaf.
+a struct, a list, a tuple, an array, a map, a set, `()`, an `Option` of one of them, or an enum,
+even one of unit variants alone, which its tag stores as an object (`{"Gold": Null}` under external tagging),
+and `untagged` as a `Null` leaf.
 An untagged enum compiles as a column where a newtype variant may hold a scalar, which it stores bare,
-and so does a type stored as another one (`into`) where that one may.
-The derive looks no further than that one: where it is an untagged enum that holds bare, in its turn,
-a type stored as another one, the column compiles, whatever that type is stored as.
+a type stored as another one (`into`) where that one may be a scalar, and a pointer where what it holds may be one.
+The derive looks no further than that one: where it is stored as another one in its turn,
+or is an untagged enum that holds such a type bare, the column compiles, whatever that type is stored as.
 A generic type is checked where `create_indexes`, `ensure_indexes` or `delete_indexes` takes its indexes,
 once its type parameters are known: `cargo build` refuses such a column there, but `cargo check` does not.
 The derive checks neither a field that a function of its own stores (`with`, `store_with`), which may store anything,
@@ -624,8 +703,8 @@ Such a column reads the vnode that the accessor of the type reaches through the 
 It reads each field on the way as `load` does, at its name, else at the first of its aliases present,
 and goes through a flattened one, whose fields it finds in the object of the type.
 It reads `Null` where the value misses one of them, or holds `None` there.
-Each field on the way holds a derived struct, an `Option` of one, or a type stored as one (`into`),
-though only one such type in a column: the derive knows the fields of no other type.
+Each field on the way holds a derived struct, an `Option` or a `Cow` of one, or, once in a column,
+a type stored as one (`into`) or a pointer to one (`Box`, `Rc`, `Arc`): the derive knows the fields of no other type.
 So a column that goes through a scalar, a list, a tuple, an array, a map, an enum, a type whose `AData` impl
 is written by hand, or a field that a function of its own stores, fails to compile,
 and so does one that names no field that the struct there stores.
@@ -1080,6 +1159,7 @@ and its error tells what stands there:
 | `AdbError::UnexpectedNode`  | a vnode of another kind: a list in place of a map, say, or a scalar in place of a struct |
 | `AdbError::TypeMismatch`    | a scalar of another type                                                                 |
 | `AdbError::PathNotFound`    | nothing: an object lacks the field, or a list ends before the element                    |
+| `AdbError::UnexpectedKey`   | an entry of a map whose name is that of no key: `abc`, where the keys are integers       |
 | `AdbError::VariantNotFound` | a value that no variant of the enum takes, told with its tag, if it has one              |
 | `AdbError::Conversion`      | a value that the `try_from` of the type refuses                                          |
 
@@ -1213,8 +1293,8 @@ so each release of `arbordb` requires the derive at its own version, and at no o
   One that a unique index refuses once applied — a `store`, a `cp`, a `mv` or a write through a mutable accessor —
   is taken back whole, with the entries it took out: it writes nothing, and fails with `AdbError::UniqueViolation`.
   Each operation of a mutable accessor is one mutation, whatever the shape of the value it stores:
-  a `MapMut::insert`, an `OptMut::set` or a `SeqMut::push` puts the whole value in place in one write,
-  so that a refused one leaves the value as it was, and the index sees no state halfway through it.
+  a `MapMut::insert`, a `SetMut::insert`, an `OptMut::set` or a `SeqMut::push` puts the whole value in place,
+  in one write, so that a refused one leaves the value as it was, and the index sees no state halfway through it.
   So does `access::store`, which stores a value through the writer of an accessor of the caller's own:
   `AData::store` through that writer makes one mutation per vnode it writes, each judged alone.
 

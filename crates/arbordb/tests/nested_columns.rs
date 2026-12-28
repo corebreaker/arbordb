@@ -3,7 +3,7 @@
 //!
 //! It reads the vnode that the accessor of the type reaches through the same fields (`trade.order().id()`),
 //! whatever the names at which they are stored: a field on the way may be renamed, optional or flattened,
-//! or hold a type stored as another one, or the type parameter of a generic struct.
+//! or hold a pointer, a type stored as another one, or the type parameter of a generic struct.
 //! One of a positional struct is read at its position (`positional.rs`).
 //! Where one of them has aliases, it reads what `load` reads, whichever of its names the value holds.
 //!
@@ -24,7 +24,7 @@ use arbordb::{
     Value,
 };
 
-use std::{assert_matches, collections::BTreeMap, fmt::Debug, slice};
+use std::{assert_matches, borrow::Cow, collections::BTreeMap, fmt::Debug, rc::Rc, slice, sync::Arc};
 
 /// What a trade buys or sells, and how much of it.
 #[derive(AData, Clone, Debug, PartialEq)]
@@ -468,6 +468,116 @@ fn a_column_goes_through_a_field_that_leads_back_to_the_type_that_holds_it() {
 
     assert_finds(&w, "by_next", &[text("a"), text("b")], &route);
     assert_finds(&w, "by_next", &[text("a"), Scalar::Null], &step("a", None));
+}
+
+/// A trade that holds an order behind each kind of pointer, one of them in an option, another one around a `Cow`,
+/// and what is kept of its last change behind another one, which it flattens.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(index(name = "by_boxed", columns(boxed.qty, boxed.id)))]
+#[arbor(index(name = "by_counted", columns(counted.id)))]
+#[arbor(index(name = "by_shared", columns(shared.id)))]
+#[arbor(index(name = "by_borrowed", columns(borrowed.id)))]
+#[arbor(index(name = "by_optional", columns(optional.id)))]
+#[arbor(index(name = "by_lent", columns(lent.id)))]
+#[arbor(index(name = "by_origin", columns(audit.made_at.city_name)))]
+struct Pointed {
+    boxed:    Box<Order>,
+    counted:  Rc<Order>,
+    shared:   Arc<Order>,
+    borrowed: Cow<'static, Order>,
+    optional: Option<Box<Order>>,
+    lent:     Box<Cow<'static, Order>>,
+    #[arbor(flatten)]
+    audit:    Arc<Audit>,
+}
+
+/// A stage of a race, which holds the next one in a box, as a list linked by hand does.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(index(name = "by_next", columns(name, next.name)))]
+struct Stage {
+    name: String,
+    next: Option<Box<Stage>>,
+}
+
+#[test]
+fn a_column_goes_through_a_pointer_to_a_field_of_the_struct_that_it_holds() {
+    let table = table();
+    table.create_indexes::<Pointed>("*").unwrap();
+
+    let order = |id: &str| Order {
+        id: id.into(),
+        ..trade("").order
+    };
+
+    let pointed = Pointed {
+        boxed:    Box::new(order("a")),
+        counted:  Rc::new(order("b")),
+        shared:   Arc::new(order("c")),
+        borrowed: Cow::Owned(order("d")),
+        optional: Some(Box::new(order("e"))),
+        lent:     Box::new(Cow::Owned(order("f"))),
+        audit:    Arc::new(Audit {
+            made_by: String::from("Ada"),
+            made_at: Some(place("Paris", 75)),
+        }),
+    };
+
+    let w = table.write().unwrap();
+    w.store("1", &pointed).unwrap();
+
+    let read = w.fetch::<ArborPointed>("1").unwrap().unwrap();
+    let optional = read.optional().get().unwrap().unwrap();
+    let origin = read.audit().made_at().get().unwrap().unwrap();
+
+    for (index, position, stored_at, reached) in [
+        ("by_boxed", 0, "boxed/qty", read.boxed().qty().path()),
+        ("by_boxed", 1, "boxed/id", read.boxed().id().path()),
+        ("by_counted", 0, "counted/id", read.counted().id().path()),
+        ("by_shared", 0, "shared/id", read.shared().id().path()),
+        ("by_borrowed", 0, "borrowed/id", read.borrowed().id().path()),
+        ("by_optional", 0, "optional/id", optional.id().path()),
+        ("by_lent", 0, "lent/id", read.lent().id().path()),
+        ("by_origin", 0, "made_at/cityName", origin.city_name().path()),
+    ] {
+        assert_eq!(
+            paths(&table, index, position),
+            [stored_at],
+            "{index}, column {position}"
+        );
+        assert_eq!(reached.to_string(), stored_at, "{index}, column {position}");
+    }
+
+    for (index, values) in [
+        ("by_boxed", &[Scalar::F64(1.5), text("a")][..]),
+        ("by_counted", &[text("b")]),
+        ("by_shared", &[text("c")]),
+        ("by_borrowed", &[text("d")]),
+        ("by_optional", &[text("e")]),
+        ("by_lent", &[text("f")]),
+        ("by_origin", &[text("Paris")]),
+    ] {
+        assert_finds(&w, index, values, &pointed);
+    }
+}
+
+#[test]
+fn a_column_goes_through_a_pointer_to_a_value_of_its_own_type() {
+    let table = table();
+    table.create_indexes::<Stage>("*").unwrap();
+
+    let stage = |name: &str, next: Option<Stage>| Stage {
+        name: name.into(),
+        next: next.map(Box::new),
+    };
+
+    let race = stage("a", Some(stage("b", Some(stage("c", None)))));
+
+    let w = table.write().unwrap();
+    w.store("race", &race).unwrap();
+    w.store("end", &stage("a", None)).unwrap();
+
+    assert_finds(&w, "by_next", &[text("a"), text("b")], &race);
+    assert_finds(&w, "by_next", &[text("a"), Scalar::Null], &stage("a", None));
 }
 
 /// Where a sale takes place: its city was stored at `town` before.

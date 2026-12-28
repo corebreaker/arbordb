@@ -136,9 +136,9 @@ impl VPath {
         self.child(Segment::Index(index))
     }
 
-    /// Returns a copy of this path with `segment` appended.
+    /// Returns a copy of this path with `segment` appended, a name whole, as [`child_key`](Self::child_key) has it.
     #[inline]
-    fn child(&self, segment: Segment) -> Self {
+    pub(crate) fn child(&self, segment: Segment) -> Self {
         Self {
             steps: self.steps.child(segment),
         }

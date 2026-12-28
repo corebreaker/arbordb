@@ -1,8 +1,8 @@
 //! Index columns on a field of a field (`order.id`) that the types of the fields refuse.
-//! A column goes through a derived struct, an option of one, or a type stored as one,
+//! A column goes through a derived struct, an option of one, a type stored as one, or a pointer to one,
 //! since the derive knows the fields of no other type: not through a scalar, a list, a map, an enum,
 //! a type whose `AData` impl is written by hand, nor a field that a function of its own stores,
-//! nor through a second type stored as another one.
+//! nor through a second type stored as another one, or a second pointer.
 //! It names a field that the struct there stores, by its identifier, rather than by the name at which it is stored,
 //! and, like any other column, one whose type may be stored as a scalar other than `Null`.
 //! Each column is refused at the field that stops it, all of them at once.
@@ -15,7 +15,7 @@ use arbordb::{
     AdbResult,
 };
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 /// A struct, stored as an object.
 #[derive(AData)]
@@ -210,17 +210,31 @@ impl From<Next> for Step {
     }
 }
 
+/// A stage of a race, which holds the next one in a box: a column goes through one pointer,
+/// but through no second one, whether what the first one holds leads to it, or is one itself.
+#[derive(AData)]
+#[arbor(index(name = "by_next", columns(next.name)))]
+#[arbor(index(name = "by_next_next", columns(next.next.name)))]
+#[arbor(index(name = "by_twice", columns(twice.city)))]
+struct Stage {
+    name:  String,
+    next:  Option<Box<Stage>>,
+    twice: Box<Rc<Place>>,
+}
+
 /// Columns that compile: a field of a field, of an option, of a flattened struct at two depths,
-/// and one that a function of its own stores, which may be a scalar.
+/// one that a function of its own stores, which may be a scalar, and one of what a pointer holds.
 #[derive(AData)]
 #[arbor(index(name = "by_id", columns(order.id, maybe.id)))]
 #[arbor(index(name = "by_author", columns(order.audit.author, audit.author)))]
 #[arbor(index(name = "by_shop", columns(order.shop, order.place.city)))]
+#[arbor(index(name = "by_shared", columns(shared.place.city)))]
 struct Accepted {
-    order: Order,
-    maybe: Option<Order>,
+    order:  Order,
+    maybe:  Option<Order>,
     #[arbor(flatten)]
-    audit: Audit,
+    audit:  Audit,
+    shared: Rc<Order>,
 }
 
 fn main() {}

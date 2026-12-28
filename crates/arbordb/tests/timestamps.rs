@@ -5,7 +5,7 @@
 
 use arbordb::{
     access::{self, Reader, Writer},
-    data::{AIdentifiable, AMut, LeafMut, MapMut, Scalar},
+    data::{AIdentifiable, AMut, LeafMut, MapMut, Scalar, SetMut},
     index::{IndexColumn, IndexDef},
     path::{APath, VPath},
     txn::IndexQuery,
@@ -15,7 +15,12 @@ use arbordb::{
     Table,
     Value,
 };
-use std::{collections::BTreeMap, sync::Arc, thread::sleep, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    thread::sleep,
+    time::Duration,
+};
 
 fn leaf(n: i64) -> Value {
     Value::Leaf(Scalar::I64(n))
@@ -252,26 +257,29 @@ fn a_read_through_a_mutable_accessor_advances_the_access_time() {
         let w = t.write().unwrap();
         w.store("leaf", &1i64).unwrap();
         w.store("map", &map).unwrap();
+        w.store("set", &BTreeSet::from([1i64, 2])).unwrap();
         w.commit().unwrap();
     }
-    let before = [times("leaf"), times("map")];
+    let before = [times("leaf"), times("map"), times("set")];
 
     sleep(Duration::from_millis(5));
 
     // A read through an accessor is an access of its value, as a `load` is; the commit persists it.
+    // So is a look-up in a set, which reads its elements in a copy of the file.
     {
         let w = t.write().unwrap();
         let leaf: LeafMut<'_, i64> = w.fetch_mut("leaf").unwrap().unwrap();
         let map: MapMut<'_, i64> = w.fetch_mut("map").unwrap().unwrap();
+        let set: SetMut<'_, i64> = w.fetch_mut("set").unwrap().unwrap();
         assert_eq!(leaf.get().unwrap(), 1);
         assert_eq!(map.keys().unwrap(), ["key"]);
+        assert!(set.contains(&2).unwrap());
 
-        drop(leaf);
-        drop(map);
+        drop((leaf, map, set));
         w.commit().unwrap();
     }
 
-    for (before, after) in before.into_iter().zip([times("leaf"), times("map")]) {
+    for (before, after) in before.into_iter().zip([times("leaf"), times("map"), times("set")]) {
         assert_eq!(after.modified(), before.modified(), "a read modifies nothing");
         assert!(
             after.accessed() > before.accessed(),
@@ -335,31 +343,38 @@ fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_modifies_n
         let map = BTreeMap::from([(String::from("old"), vec![1i64])]);
         let w = t.write().unwrap();
         w.store("map", &map).unwrap();
+        w.store("set", &BTreeSet::from([1i64, 2])).unwrap();
         w.commit().unwrap();
     }
-    let before = times("map");
+    let before = [times("map"), times("set")];
 
     sleep(Duration::from_millis(5));
 
     // Removing an entry the map does not hold, or putting an equal value in place of one it holds, writes nothing,
-    // so the value keeps both its times.
+    // so the value keeps the time of its last change. What it reads to find so is no access either.
     {
         let w = t.write().unwrap();
         let map: MapMut<'_, Vec<i64>> = w.fetch_mut("map").unwrap().unwrap();
         assert!(!map.remove("absent").unwrap());
         map.insert("old", &vec![1]).unwrap();
 
-        drop(map);
+        // Nor does removing an element that the set does not hold, or inserting one that it holds.
+        let set: SetMut<'_, i64> = w.fetch_mut("set").unwrap().unwrap();
+        assert!(!set.remove(&3).unwrap());
+        assert!(!set.insert(&2).unwrap());
+
+        drop((map, set));
         w.commit().unwrap();
     }
 
-    let after = times("map");
-    assert_eq!(
-        after.modified(),
-        before.modified(),
-        "a write that changes nothing modifies nothing"
-    );
-    assert_eq!(after.accessed(), before.accessed(), "nor is it an access");
+    for (before, after) in before.into_iter().zip([times("map"), times("set")]) {
+        assert_eq!(
+            after.modified(),
+            before.modified(),
+            "a write that changes nothing modifies nothing"
+        );
+        assert_eq!(after.accessed(), before.accessed(), "nor is it an access");
+    }
 }
 
 #[test]

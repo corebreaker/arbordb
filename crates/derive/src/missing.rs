@@ -8,7 +8,7 @@
 //!
 //! Where nothing stands, a type may lead back to itself, one step further down each time, and never end:
 //! nothing is read there that would stop it. It does so through a type that holds it behind a pointer,
-//! whose `load` the derive does not see: one written by hand, or one stored as another one.
+//! whose `load` the derive does not see: a `Box`, one written by hand, or one stored as another one.
 //! An untagged enum chooses among its variants, so it does not try there one that holds such a type.
 //! A struct has no such choice: its `load` fails below the depth that a value reaches (`arbordb::data::within_reach`).
 //!

@@ -3,7 +3,7 @@
 //!
 //! The derive names such a type in three places: the element that a newtype variant of an untagged enum stores bare,
 //! a flattened field, and the type that another one is stored as (`from`, `try_from`).
-//! It never sees whether that type leads back to the one that it expands, as a box written by hand does,
+//! It never sees whether that type leads back to the one that it expands, as a `Box` of it does,
 //! but its `AData::COMES_BACK` tells whether it may: that of the expanded type takes it.
 //! Where it holds, the `load` notes itself for as long as it runs (`arbordb::data::Loading`),
 //! and fails where it is asked for meanwhile.

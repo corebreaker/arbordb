@@ -62,7 +62,8 @@ pub enum AdbError {
 
     /// A store wrote twice at one vnode of the value it builds, so that it would keep only one of the two writes:
     /// two fields stored at the same name, say, one of them by a type written by hand flattened beside the other,
-    /// whose names the derive does not know, as it knows those of a derived struct.
+    /// whose names the derive does not know, as it knows those of a derived struct,
+    /// or two keys of a map to which an [`AMapKey`](crate::data::AMapKey) written by hand gives one name.
     #[error("vnode '{0}' is written twice: a value stores one vnode at each path")]
     NodeWrittenTwice(VPath),
 
@@ -79,6 +80,15 @@ pub enum AdbError {
         /// The scalar variant actually stored, or that of the upper bound of the range.
         found:    &'static str,
     },
+
+    /// A map holds an entry whose name is that of none of its keys: `abc`, where they are integers, say,
+    /// or `07`, since the entry of the key 7 stands at `7` ([`AMapKey`](crate::data::AMapKey)).
+    /// The path is that of the entry.
+    ///
+    /// The value is sound, and of another type than the one asked for,
+    /// as where the type of the keys changed from one version of an application to the next.
+    #[error("unexpected key of a map at '{0}'")]
+    UnexpectedKey(VPath),
 
     /// No variant of an enum takes the value that a `load` found.
     ///
@@ -127,7 +137,8 @@ pub enum AdbError {
     ///
     /// A sound value fails by another error: one of another type than the one that it is loaded as,
     /// by [`UnexpectedNode`](Self::UnexpectedNode), [`PathNotFound`](Self::PathNotFound),
-    /// [`TypeMismatch`](Self::TypeMismatch) or [`VariantNotFound`](Self::VariantNotFound),
+    /// [`TypeMismatch`](Self::TypeMismatch), [`UnexpectedKey`](Self::UnexpectedKey)
+    /// or [`VariantNotFound`](Self::VariantNotFound),
     /// and one nested deeper than the database takes, by [`TooDeep`](Self::TooDeep).
     #[error("corrupted data: {0}")]
     Corrupt(String),
@@ -246,6 +257,32 @@ impl AdbError {
         E: Error + Send + Sync + 'static, {
         AdbError::Engine(Box::new(error))
     }
+
+    /// This error, told by a store that took the vnode at `base` for the root of its value:
+    /// the path that it tells, if any, goes on from `base`.
+    #[cold]
+    pub(crate) fn below(mut self, base: &VPath) -> Self {
+        if let Self::PathNotFound(path)
+        | Self::NodeWrittenTwice(path)
+        | Self::UnexpectedKey(path)
+        | Self::UnexpectedNode {
+            path,
+            ..
+        }
+        | Self::VariantNotFound {
+            path,
+            ..
+        }
+        | Self::IndexOutOfRange {
+            path,
+            ..
+        } = &mut self
+        {
+            *path = base.join(path);
+        }
+
+        self
+    }
 }
 
 /// What the message of [`AdbError::VariantNotFound`] ends with: the tag that the value holds, if any,
@@ -299,6 +336,44 @@ mod tests {
 
         assert_matches!(err, AdbError::Engine(_));
         assert!(err.to_string().contains("storage engine error"));
+    }
+
+    #[test]
+    fn an_error_put_below_a_path_goes_on_from_there_where_it_tells_a_path() {
+        let at = || VPath::root().child_name("x").child_index(2);
+        let base = VPath::root().child_name("held").child_key("..");
+
+        let errors = [
+            AdbError::PathNotFound(at()),
+            AdbError::NodeWrittenTwice(at()),
+            AdbError::UnexpectedKey(at()),
+            AdbError::UnexpectedNode {
+                path:     at(),
+                expected: "list",
+                found:    "leaf",
+            },
+            AdbError::VariantNotFound {
+                path:      at(),
+                tag:       None,
+                expecting: None,
+            },
+            AdbError::IndexOutOfRange {
+                path:  at(),
+                index: 2,
+                len:   0,
+            },
+        ];
+
+        for error in errors {
+            let told = error.to_string();
+            assert!(told.contains("x[2]"), "{told}");
+
+            assert_eq!(error.below(&base).to_string(), told.replace("x[2]", "held/../x[2]"));
+        }
+
+        // Any other is as it was.
+        let conversion = || AdbError::Conversion(String::from("x[2]"));
+        assert_eq!(conversion().below(&base).to_string(), conversion().to_string());
     }
 
     #[test]

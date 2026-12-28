@@ -38,8 +38,9 @@ use std::{any::type_name, collections::BTreeSet};
 /// by its identifier, and reads the vnode that the accessor of the type reaches so (`trade.order().id()`).
 /// It reads each field on the way as `load` does too, at its name, else at the first of its aliases present,
 /// and goes through a flattened one, whose fields it finds in the object of the struct.
-/// Each field on the way holds a derived struct, an `Option` of one, or a type stored as one (`into`),
-/// though only one such type in a column: the derive knows the fields of no other type.
+/// Each field on the way holds a derived struct, an `Option` or a `Cow` of one, or, once in a column,
+/// a type stored as one (`into`) or a pointer to one (`Box`, `Rc`, `Arc`):
+/// the derive knows the fields of no other type.
 /// So a column that goes through a scalar, a list, a map, an enum, a type whose [`AData`](crate::data::AData) impl
 /// is written by hand, or a field that a function of its own stores (`with`, `store_with`), fails to compile,
 /// and so does one that names no field that the struct there stores.
@@ -50,9 +51,9 @@ use std::{any::type_name, collections::BTreeSet};
 /// fails to compile, since the index would hold every entity under `Null` there too:
 /// a tag stores an enum as an object, and `untagged` a unit variant as a `Null` leaf.
 /// An untagged enum compiles where a newtype variant may hold a scalar, which it stores bare,
-/// and so does a type stored as another one (`into`) where that one may.
-/// The derive looks no further than that one: where it is an untagged enum that holds bare, in its turn,
-/// a type stored as another one, the column compiles, whatever that type is stored as.
+/// a type stored as another one (`into`) where that one may be a scalar, and a pointer where what it holds may be one.
+/// The derive looks no further than that one: where it is stored as another one in its turn,
+/// or is an untagged enum that holds such a type bare, the column compiles, whatever that type is stored as.
 /// A generic struct is checked once its type parameters are known, by its [`index_defs`](AIndexed::index_defs):
 /// `cargo build` refuses such a column where a table takes its indexes, but `cargo check` does not.
 /// The derive checks neither a field that a function of its own stores (`with`, `store_with`),
