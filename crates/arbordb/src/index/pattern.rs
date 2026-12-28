@@ -52,7 +52,8 @@ enum PatternSeg {
 
 impl Pattern {
     /// Parses a pattern such as `users/*` or `org/teams/*`. The empty string is the
-    /// root pattern.
+    /// root pattern. An empty segment is refused, wherever it stands:
+    /// [`IndexDef::new`](super::IndexDef::new) has left out the `/` that a pattern may start with.
     pub(crate) fn parse(pattern: &str) -> AdbResult<Pattern> {
         let mut segs = Vec::new();
         if pattern.is_empty() {

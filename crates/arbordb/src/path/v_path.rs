@@ -16,6 +16,9 @@ use std::{
 /// the intra-value navigation path — the counterpart of an
 /// [`APath`](super::APath), which addresses a whole value and carries no index.
 ///
+/// Its text never starts with a `/`, as that of an `APath` may: parsing one that does fails with
+/// [`InvalidPath`](AdbError::InvalidPath), which catches `/users/alice` where a `VPath` is expected.
+///
 /// The path of an entry of a [`Map`](crate::data::Map) holds its key whole, as one name, whatever the key:
 /// `.` and `..` included, which [`push_name`](Self::push_name) takes for steps, as the text of a path does.
 /// The text of such a path (its [`Display`]) reads back as another path, or as none.
@@ -404,9 +407,10 @@ mod tests {
     #[test]
     fn a_text_that_is_no_path_is_refused_for_what_is_wrong_in_it() {
         for (text, refusal) in [
-            ("/", "empty segment in '/'"),
+            ("/", "'/' starts with a '/', which only an access path may do"),
+            ("/a", "'/a' starts with a '/', which only an access path may do"),
+            ("//a", "'//a' starts with a '/', which only an access path may do"),
             ("a/", "empty segment in 'a/'"),
-            ("/a", "empty segment in '/a'"),
             ("a//b", "empty segment in 'a//b'"),
             ("]", "reserved character in segment ']' of ']'"),
             ("a/b]c/d", "reserved character in segment 'b]c' of 'a/b]c/d'"),

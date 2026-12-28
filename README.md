@@ -89,9 +89,18 @@ A table is a tree of two kinds of **arbor-node** (an *a-node* for short):
 The fixed root is `AKey::ROOT`. An **access path** (`APath`) is a slash-separated address of names, e.g. `users/alice`.
 Access paths are never persisted; they resolve by walking directories from the root (amortized by a per-table cache),
 which is why a value's identity follows its key, not its location.
+The text of one may start with a `/`, as in a file system: `/users/alice` is `users/alice`, and `/` is the root.
 
 A file's value is **never shredded** — it is one blob. Navigation *inside* a value, down to a scalar,
 uses a `VPath` (`home/city`, `tags[2]`), read zero-copy over the blob.
+The text of a `VPath` never starts with a `/`, and is refused where it does (`AdbError::InvalidPath`).
+So this `/` tells an access path from a `VPath` where nothing else does, as in constants:
+
+```rust
+const ALICE: &str = "/users/alice"; // a value of the table
+const CITY: &str = "home/city"; // a field inside that value
+```
+
 A map whose keys are texts (`BTreeMap<String, T>`) takes any of them:
 its accessors, its `store` and its `load` reach an entry at its key whole, `.` and `..` included,
 which the text of a path and `VPath::child_name` take for steps.
@@ -647,6 +656,7 @@ two `index(...)` of one name fail to compile, whatever their definitions.
 A name is any text, the empty one included: a table compares it whole, and never reads it as a path.
 
 A pattern is a path in which each segment `*` matches any single child, and any other is a name, matched as it stands.
+It may start with a `/`, as an access path may: `/users/*` and `users/*` are one pattern.
 A table refuses to create an index whose pattern can select no value (`AdbError::InvalidPath`):
 the empty one, which selects the root of the table alone, where no value is ever stored,
 or one with a segment `.` or `..`, a step that an access path resolves, rather than a name that it holds.
@@ -957,7 +967,7 @@ since a report names entities of every owner, whatever their rights.
 
 `txn.rooted(root)` returns a view that interprets every path relative to a fixed root,
 and scopes index queries to that subtree: the scope given to one (`under`), and the paths that it returns,
-are relative to the root too. Views nest.
+are relative to the root too. So is a path that starts with a `/`: none leads out of the view. Views nest.
 
 ```rust
 # use arbordb::ArborDb;

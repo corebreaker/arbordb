@@ -1,7 +1,19 @@
-//! Shared path-parsing helpers: the validation of a name, and the reading of the text of a value path.
+//! Shared path-parsing helpers: the `/` that the text of an access path may start with, the validation of a name,
+//! and the reading of the text of a value path.
 
 use super::{segment::Segment, steps::Steps};
 use crate::error::{AdbError, AdbResult};
+
+/// `text`, that of an access path or of the pattern of an index, without the `/` that it may start with,
+/// which stands for the root, where both start in any case.
+/// Where a second one follows, the text has an empty segment: it is left whole, for its refusal to tell it as given.
+#[inline]
+pub(crate) fn strip_root_slash(text: &str) -> &str {
+    match text.strip_prefix('/') {
+        Some(rest) if !rest.starts_with('/') => rest,
+        _ => text,
+    }
+}
 
 /// Refuses `name`, one of the text `full` of an access path, where it holds a character that no name holds there.
 pub(super) fn validate_name(name: &str, full: &str) -> AdbResult<()> {
@@ -22,6 +34,19 @@ fn reserved_character(name: &str, full: &str) -> AdbError {
 #[cold]
 fn reserved_name(name: &str, full: &str) -> AdbError {
     AdbError::InvalidPath(format!("reserved segment '{name}' in '{full}'"))
+}
+
+/// What the refusal of `full` tells, the text of a value path that has an empty segment.
+/// One that starts with a `/` has it there: it may well be an access path, given in place of a value path.
+///
+/// It returns no whole error: a call that does, though never made, has each short path take 1.5 ns longer to read.
+#[cold]
+fn empty_segment(full: &str) -> String {
+    if full.starts_with('/') {
+        format!("'{full}' starts with a '/', which only an access path may do")
+    } else {
+        format!("empty segment in '{full}'")
+    }
 }
 
 /// Reads the segments of `text`, that of a value path other than the root.
@@ -45,7 +70,7 @@ pub(super) fn read_steps(text: &str) -> AdbResult<Steps> {
         };
 
         match token {
-            "" => return Err(AdbError::InvalidPath(format!("empty segment in '{text}'"))),
+            "" => return Err(AdbError::InvalidPath(empty_segment(text))),
             "." => {} // current path — a no-op
             ".." => {
                 // Parent — drop the preceding segment; a `..` past the root is invalid.

@@ -59,6 +59,26 @@ fn rooted_read_and_write_forward_relative_paths() {
 }
 
 #[test]
+fn a_path_that_starts_with_a_slash_starts_from_the_root_of_the_view() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    let w = table.write().unwrap();
+    w.store_value("alice", &user(10)).unwrap();
+    w.rooted("/users").unwrap().store_value("/alice", &user(30)).unwrap();
+    w.commit().unwrap();
+
+    let r = table.read().unwrap();
+    let users = r.rooted("/users").unwrap();
+    assert_eq!(users.root().to_string(), "users");
+
+    // The table has an `alice` at its root too, which no path given to the view reaches.
+    assert_eq!(users.get_as::<i64>("/alice", "age").unwrap(), Some(30));
+    assert_eq!(users.load_value("/users/alice").unwrap(), None);
+    assert_eq!(users.rooted("/alice").unwrap().root().to_string(), "users/alice");
+}
+
+#[test]
 fn rooted_write_forwards_every_operation() {
     use arbordb::{
         data::{Leaf, LeafMut},

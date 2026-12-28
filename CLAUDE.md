@@ -147,6 +147,8 @@ The root is `AKey::ROOT`. A file's value is never shredded — it is one blob. r
 - `APath` — a filesystem-like access path (names only, no list index).
   It resolves by walking the directory tree from `AKey::ROOT`
   (load parent dir blob → binary-search the name → child `AKey` → repeat), amortized by the caches.
+  Its text may start with a `/`, which changes nothing; that of a `VPath` may not, which tells the two apart.
+  `IndexDef::new` takes it out of a pattern, so that the registry never records it: ArborDb 1.0.0 cannot parse it.
 - `VPath` — an intra-value path (`Name` + `Index [i]` segments) that navigates WITHIN a file's `Value` to a `Scalar`.
   It is the successor to StratoDb's `SPath`.
   `child_name` takes `.` and `..` for steps; a map reaches each entry at its key whole, through `child_key`,

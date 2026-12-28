@@ -170,11 +170,13 @@ mod tests {
         }
 
         // Refused with `InvalidPath`, whose text begins with `invalid path`, naming the index.
-        assert_eq!(
-            over("by_email", "").validate().unwrap_err().to_string(),
-            "invalid path: index 'by_email' has an empty pattern, which selects the root of the table alone, \
-             where no value is ever stored: '*' selects each of its children"
-        );
+        for pattern in ["", "/"] {
+            assert_eq!(
+                over("by_email", pattern).validate().unwrap_err().to_string(),
+                "invalid path: index 'by_email' has an empty pattern, which selects the root of the table alone, \
+                 where no value is ever stored: '*' selects each of its children"
+            );
+        }
 
         for (pattern, step) in [
             (".", "."),
@@ -191,8 +193,8 @@ mod tests {
             );
         }
 
-        // An empty segment is refused where the pattern is parsed.
-        for pattern in ["/", "/users", "users/", "users//bob"] {
+        // An empty segment is refused where the pattern is parsed, even after the `/` that a pattern may start with.
+        for pattern in ["//", "//users", "users/", "users//bob"] {
             assert_eq!(
                 over("by_email", pattern).validate().unwrap_err().to_string(),
                 format!("invalid path: empty segment in index pattern '{pattern}'")

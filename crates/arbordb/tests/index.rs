@@ -25,6 +25,7 @@
 //! a table refuses a pattern that can select no value, the empty one or one with a segment `.` or `..`,
 //! and an `IndexDef` built by hand with an alias that its column would never read.
 //! Its name is any text, which is never read as a path.
+//! Its pattern may start with a `/`, as an access path may, and makes the same index as without it.
 //!
 //! A column names a field whose type may be stored as a scalar other than `Null`:
 //! one on a struct, a list, a map or a tagged enum fails to compile (`tests/ui/index/scalars.rs`),
@@ -116,6 +117,38 @@ fn create_ensure_and_delete_declared_indexes() {
 
     // A second drop is a no-op.
     assert_eq!(table.delete_indexes::<Member>().unwrap(), 0);
+}
+
+#[test]
+fn a_pattern_may_start_with_a_slash_and_makes_the_same_index_as_without_it() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+
+    {
+        let w = table.write().unwrap();
+        w.store("/members/ann", &member("ann", 30)).unwrap();
+        w.commit().unwrap();
+    }
+
+    // Registered with the `/` or without it, an index is the same one for a call that writes its pattern the other way.
+    for [first, next] in [["/members/*", "members/*"], ["members/*", "/members/*"]] {
+        table.create_indexes::<Member>(first).unwrap();
+        assert_eq!(table.index_def("by_age").unwrap(), Some(by_age("by_age", false)));
+
+        table.create_indexes::<Member>(next).unwrap();
+        table.ensure_indexes::<Member>(next).unwrap();
+
+        // The back-fill, then a write, each found the members.
+        let w = table.write().unwrap();
+        w.store("members/bob", &member("bob", 20)).unwrap();
+        assert_eq!(
+            w.find::<Member>("by_age", &[]).unwrap(),
+            [member("bob", 20), member("ann", 30)]
+        );
+        drop(w);
+
+        assert_eq!(table.delete_indexes::<Member>().unwrap(), 1);
+    }
 }
 
 #[test]

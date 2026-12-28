@@ -20,7 +20,7 @@ use crate::inode::NodeTimestamps;
 /// The refusal of a file stored at the view's root, as [`WriteTxn`] refuses one at the table's.
 const STORE_AT_ROOT: &str = "cannot store a file at the root";
 
-/// A [`WriteTxn`] whose access paths are relative to a fixed root.
+/// A [`WriteTxn`] whose access paths are relative to a fixed root, those that start with a `/` included.
 ///
 /// The view's root is to it what the table's root is to its transaction:
 /// the empty path addresses it, and a write that would replace, remove or relink it is refused,

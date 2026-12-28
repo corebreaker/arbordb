@@ -173,7 +173,7 @@ impl Table {
     ///
     /// `pattern` selects which nodes are the indexed *entities*: a slash-separated
     /// access path where `*` matches any single child and every other segment
-    /// matches literally (`users/*` indexes every direct child of `users`). It is
+    /// matches literally (`users/*`, or `/users/*`, indexes every direct child of `users`). It is
     /// not recursive. It must be able to select a value, as `create_index` requires:
     /// the empty string `""`, which selects the table root alone, is refused.
     ///
