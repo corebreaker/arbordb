@@ -12,6 +12,7 @@ use arbordb::{
     path::VPath,
     txn::{FoundEntry, IndexQuery},
     AKey,
+    AdbError,
     AdbResult,
     ArborDb,
     NodeKind,
@@ -19,6 +20,7 @@ use arbordb::{
     Value,
 };
 use std::{
+    assert_matches,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
     thread::sleep,
@@ -453,6 +455,12 @@ macro_rules! read_by_key {
                 let path = txn.path_of(file).unwrap().unwrap();
                 assert_eq!(txn.key_of(path).unwrap(), Some(file));
             }
+            "load, of a directory" => {
+                assert_matches!(txn.load::<i64>(dir), Err(AdbError::CannotAccess(_)));
+            }
+            "export_to_json, of a directory" => {
+                assert_matches!(txn.export_to_json(dir, None), Err(AdbError::CannotAccess(_)));
+            }
             read => panic!("no read is named {read}"),
         }
     }};
@@ -476,6 +484,9 @@ fn a_read_by_a_key_is_an_access_of_its_a_node_alone() {
         ("exists", of_none),
         ("times", of_none),
         ("key_of, path_of", of_none),
+        // Each reads the entry of the directory, to find that it holds no value.
+        ("load, of a directory", of_the_directory),
+        ("export_to_json, of a directory", of_the_directory),
     ];
 
     let fill = |db: &ArborDb| {

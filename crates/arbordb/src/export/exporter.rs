@@ -8,7 +8,6 @@
 
 use super::{json::to_json, yaml::to_yaml};
 use crate::{
-    engine::EntryKind,
     error::{AdbError, AdbResult},
     path::{IntoLocation, IntoValuePath, Location, VPath},
     txn::{
@@ -101,14 +100,11 @@ impl<P: IntoValuePath> YamlExporter<P> for Value {
 /// file there. A directory has no value of its own — its children are separate
 /// a-nodes — so it is refused; a path or a key that leads to nothing is not found. Works
 /// for a read snapshot or a writer's own uncommitted state alike.
+///
+/// It looks for the file once, and so never asks for its kind first:
+/// in a database that ArborDb 1.0 created, each search by a key may go over the whole table.
 fn txn_value(src: &dyn Grab, location: Location) -> AdbResult<Value> {
-    match grab::kind(src, &location)? {
-        Some(EntryKind::File) => grab::load_value(src, &location)?.ok_or_else(|| location.not_found()),
-        Some(EntryKind::Dir) => Err(AdbError::CannotAccess(format!(
-            "'{location}' is a directory and cannot be exported"
-        ))),
-        None => Err(location.not_found()),
-    }
+    grab::load_value(src, &location)?.ok_or_else(|| location.not_found())
 }
 
 /// Resolves `base` within an in-memory [`Value`] to the addressed subtree, or

@@ -1,6 +1,6 @@
 //! A database that ArborDb 1.0.0 created opens as it is, and keeps its format whatever is written there:
 //! no entry of it records the directory that holds its a-node, as each one of a new database does.
-//! A key leads to its a-node there all the same.
+//! A key leads to its a-node there all the same, through one pass over the table.
 //!
 //! ArborDb 1.0.0 itself wrote the two files of the folder `databases`. Each holds, in the table `t`:
 //!
@@ -13,17 +13,23 @@
 //! `1.0.0-protected.arbordb` is protected by the password `master-pw`.
 //! It has a user, `alice`, of the password `alice-pw`, to whom `users/bob` and the directory `a/b` are closed.
 
+mod counting;
 mod raw_entries;
 
 use arbordb::{
-    data::{LeafMut, Scalar},
+    data::{Leaf, LeafMut, Scalar},
     entry::EntryKind,
+    export::{JsonExporter, YamlExporter},
     path::APath,
     txn::{ReadTxn, WriteTxn},
     ArborDb,
     Value,
 };
 
+#[cfg(feature = "permissions")]
+use arbordb::acl::{AclClass, Rights};
+
+use counting::asked;
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use tempfile::TempDir;
 
@@ -247,6 +253,74 @@ fn a_database_of_1_0_0_opens_as_it_is_and_keeps_its_format() {
     assert_as_written(&open(&path));
     assert_of_the_first_format(&path);
     assert_writes_keep_the_format("1.0.0.arbordb", open);
+}
+
+#[test]
+fn a_read_by_a_key_goes_over_the_table_once() {
+    let (_dir, path) = copy_of("1.0.0.arbordb");
+    let table = ArborDb::open(&path).unwrap().open_table("other").unwrap();
+
+    // A pass keeps the key of each directory: those of 500 take more room than whatever else a read asks for.
+    let w = table.write().unwrap();
+    for n in 0..250 {
+        w.store_value(format!("users/{n}/profile/age"), &number(n)).unwrap();
+    }
+    w.commit().unwrap();
+
+    // Through a view, each read needs the directories that lead to its a-node.
+    let r = table.read().unwrap();
+    let [dir, file] = ["users/125/profile", "users/125/profile/age"].map(|path| r.key_of(path).unwrap().unwrap());
+    let view = r.rooted("users").unwrap();
+
+    let reads: &[(&str, &dyn Fn())] = &[
+        ("path_of", &|| assert!(view.path_of(file).unwrap().is_some())),
+        ("load", &|| assert_eq!(view.load::<i64>(file).unwrap(), Some(125))),
+        ("load_value", &|| {
+            assert_eq!(view.load_value(file).unwrap(), Some(number(125)))
+        }),
+        #[cfg(feature = "serde")]
+        ("load_serde_value", &|| {
+            assert_eq!(view.load_serde_value::<i64>(file).unwrap(), Some(125))
+        }),
+        ("fetch", &|| {
+            assert!(view.fetch::<Leaf<'static, i64>>(file).unwrap().is_some())
+        }),
+        ("get", &|| {
+            assert_eq!(view.get(file, "").unwrap(), Some(Scalar::I64(125)))
+        }),
+        ("kind", &|| assert_eq!(view.kind(file).unwrap(), Some(EntryKind::File))),
+        ("exists", &|| assert!(view.exists(file).unwrap())),
+        ("ls", &|| assert_eq!(view.ls(dir).unwrap().len(), 1)),
+        ("export_to_json", &|| {
+            assert_eq!(view.export_to_json(file, None).unwrap(), "125")
+        }),
+        ("export_to_yaml", &|| {
+            assert_eq!(view.export_to_yaml(file).unwrap(), "125\n")
+        }),
+        #[cfg(feature = "entry-timestamps")]
+        ("times", &|| assert!(view.times(file).unwrap().is_some())),
+        #[cfg(feature = "permissions")]
+        ("get_acl", &|| {
+            assert_eq!(view.get_acl(file, AclClass::Other).unwrap(), Rights::None)
+        }),
+        #[cfg(feature = "permissions")]
+        ("owner", &|| assert_eq!(view.owner(file).unwrap(), None)),
+        #[cfg(feature = "permissions")]
+        ("groups", &|| assert!(view.groups(file).unwrap().is_empty())),
+    ];
+
+    let mut pass = None;
+    for (read, run) in reads {
+        // The first time, a read fills the caches as well.
+        run();
+
+        let bytes = asked(run);
+        let pass = *pass.get_or_insert(bytes);
+        assert!(
+            bytes.abs_diff(pass) < pass / 2,
+            "{read}: {bytes} bytes, where one pass over the table asks for {pass}"
+        );
+    }
 }
 
 #[cfg(feature = "permissions")]
