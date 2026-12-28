@@ -49,6 +49,8 @@ fn seed() -> u64 {
 ///
 /// That generator is no cryptographic one: whoever knows a key may compute others. So a key is no secret.
 /// It gives no right either: under `permissions`, a read by a key asks for the rights that the read by the path does.
+///
+/// It prints as `key:` and its UUID, and [`from_str`](Self::from_str) reads that text, or the UUID alone.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AKey(Uuid);
 
@@ -155,8 +157,9 @@ impl From<AKey> for Vec<u8> {
 impl FromStr for AKey {
     type Err = AdbError;
 
+    /// Reads a key from the text that it prints, or from its UUID alone.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Uuid::parse_str(s)
+        Uuid::parse_str(s.strip_prefix("key:").unwrap_or(s))
             .map(Self)
             .map_err(|err| AdbError::BadKey(err.to_string()))
     }
@@ -222,12 +225,23 @@ mod tests {
     }
 
     #[test]
-    fn parses_from_a_uuid_string() {
-        let uuid = Uuid::from_u128(0xDEAD_BEEF);
-        let text = uuid.to_string();
+    fn a_key_reads_from_the_text_that_it_prints_and_from_its_uuid_alone() {
+        let key = AKey::generate();
+        let uuid = Uuid::from(key).to_string();
 
-        assert_eq!(AKey::from_str(&text).unwrap(), AKey::from(uuid));
-        assert_matches!(AKey::from_str("not-a-uuid"), Err(AdbError::BadKey(_)));
+        assert_eq!(AKey::from_str(&key.to_string()).unwrap(), key);
+        assert_eq!(AKey::from_str(&uuid).unwrap(), key);
+
+        for text in [
+            "",
+            "key:",
+            "not-a-uuid",
+            "key:not-a-uuid",
+            &format!("key:{key}"),
+            &format!("KEY:{uuid}"),
+        ] {
+            assert_matches!(AKey::from_str(text), Err(AdbError::BadKey(_)), "{text}");
+        }
     }
 
     #[test]

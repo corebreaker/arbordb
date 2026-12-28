@@ -1010,6 +1010,7 @@ fn main() -> arbordb::AdbResult<()> {
   or fails (`AdbError::KeyNotFound`) where it needs something there, as an `ls` or an export does.
 - **It means something in its table alone.** Where your application has several, keep the name of the table beside it.
 - **A value may hold one** as a `Uuid`, which an `AKey` turns into (`Uuid::from(key)`), and comes from (`AKey::from`).
+- **Its text** is `key:` and its UUID: a key prints so, and `AKey::from_str` reads that text, or the UUID alone.
 - **It is no secret, and gives no right:** whoever knows a key may compute others.
   On a [protected database](#permissions--integrity), a read by a key asks for the rights that the path asks for,
   on what it reads and on each directory that leads there, and fails without them (`AdbError::PermissionDenied`).
