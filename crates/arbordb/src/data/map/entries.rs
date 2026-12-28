@@ -48,7 +48,7 @@ impl<K: AMapKey, T: AData> AData for BTreeMap<K, T> {
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
         match K::TEXT {
             Some(text) => encode_entries(self.iter().map(|(key, value)| (text(key), value)), enc),
-            None => encode_entries(borrowed(&by_name(self, &VPath::root())?), enc),
+            None => encode_by_name(self, enc),
         }
     }
 
@@ -74,7 +74,7 @@ impl<K: AMapKey + Hash, T: AData, S: BuildHasher + Default> AData for HashMap<K,
     }
 
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
-        encode_entries(borrowed(&by_name(self, &VPath::root())?), enc)
+        encode_by_name(self, enc)
     }
 
     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
@@ -135,6 +135,18 @@ fn store_entries<'a, T: AData + 'a, W: Writer>(
     }
 
     Ok(())
+}
+
+/// Writes `entries`, those of a map, into `enc` as an object, in the order of the names of their keys,
+/// and returns its offset.
+fn encode_by_name<'a, K: AMapKey + 'a, T: AData + 'a>(
+    entries: impl IntoIterator<Item = (&'a K, &'a T)>,
+    enc: &mut NodeEncoder,
+) -> AdbResult<u32> {
+    match by_name(entries, &VPath::root()) {
+        Ok(named) => encode_entries(borrowed(&named), enc),
+        Err(error) => Ok(enc.refuse(error)),
+    }
 }
 
 /// Writes `entries`, each a name and its value, which stand in the order of the names, into `enc` as an object,

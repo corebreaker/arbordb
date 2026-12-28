@@ -852,6 +852,12 @@ Deferred to the end: the benchmark-comparison tool.
   A new container type's `store` must clear what it would not write over; only an `AFlatten` type may merge.
   A set and a heap clear any list that they find (`store_anew`),
   since none of their elements has a place of its own.
+- **The error of a refused store tells the path from the root of the value.**
+  A vnode may be built apart from what holds it, and its error then tells a path that starts at that vnode.
+  So an `encode_node`, which is given no path, refuses its vnode (`NodeEncoder::refuse`) rather than fail:
+  the containers that hold it add their steps (`codec/refused.rs`).
+  An accessor knows the path of the vnode that it stores, and puts it before that of the error (`AdbError::below`).
+  Left alone: an `encode_node` written by hand that fails, whose error is passed on as it is.
 - **A test on a `MemTree` proves what a database does.**
   It is public for the tests of an `AData` written by hand,
   and `WriteTxn::store` builds each value that it cannot encode straight away in one, with no wrapper.

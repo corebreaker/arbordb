@@ -97,7 +97,9 @@ fn offer<D: AData>(
     // Built where it is to stand, so that no vnode of it goes deeper than the value it is a part of may.
     let depth = Depth::root(writer.max_depth()).below(at.len());
     let built = MemTree::rooted_at(depth);
-    data.store(&built, &VPath::root())?;
+
+    // The tree has a root of its own, where the path of an error starts: it is told from the root of the value.
+    data.store(&built, &VPath::root()).map_err(|error| error.below(at))?;
 
     let offered = offer_to(Arc::as_ptr(writer).cast(), built.into_tree());
     let made_way = make_way(&**writer, at);

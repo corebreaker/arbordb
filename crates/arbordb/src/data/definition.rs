@@ -255,8 +255,10 @@ pub trait AData: Sized {
     /// ```
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
         let writer = MemTree::rooted_at(enc.depth());
-        self.store(&writer, &VPath::root())?;
 
-        writer.encode(enc)
+        match self.store(&writer, &VPath::root()) {
+            Ok(()) => writer.encode(enc),
+            Err(error) => Ok(enc.refuse(error)),
+        }
     }
 }

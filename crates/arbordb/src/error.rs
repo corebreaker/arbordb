@@ -257,6 +257,32 @@ impl AdbError {
         E: Error + Send + Sync + 'static, {
         AdbError::Engine(Box::new(error))
     }
+
+    /// This error, told by a store that took the vnode at `base` for the root of its value:
+    /// the path that it tells, if any, goes on from `base`.
+    #[cold]
+    pub(crate) fn below(mut self, base: &VPath) -> Self {
+        if let Self::PathNotFound(path)
+        | Self::NodeWrittenTwice(path)
+        | Self::UnexpectedKey(path)
+        | Self::UnexpectedNode {
+            path,
+            ..
+        }
+        | Self::VariantNotFound {
+            path,
+            ..
+        }
+        | Self::IndexOutOfRange {
+            path,
+            ..
+        } = &mut self
+        {
+            *path = base.join(path);
+        }
+
+        self
+    }
 }
 
 /// What the message of [`AdbError::VariantNotFound`] ends with: the tag that the value holds, if any,
@@ -310,6 +336,44 @@ mod tests {
 
         assert_matches!(err, AdbError::Engine(_));
         assert!(err.to_string().contains("storage engine error"));
+    }
+
+    #[test]
+    fn an_error_put_below_a_path_goes_on_from_there_where_it_tells_a_path() {
+        let at = || VPath::root().child_name("x").child_index(2);
+        let base = VPath::root().child_name("held").child_key("..");
+
+        let errors = [
+            AdbError::PathNotFound(at()),
+            AdbError::NodeWrittenTwice(at()),
+            AdbError::UnexpectedKey(at()),
+            AdbError::UnexpectedNode {
+                path:     at(),
+                expected: "list",
+                found:    "leaf",
+            },
+            AdbError::VariantNotFound {
+                path:      at(),
+                tag:       None,
+                expecting: None,
+            },
+            AdbError::IndexOutOfRange {
+                path:  at(),
+                index: 2,
+                len:   0,
+            },
+        ];
+
+        for error in errors {
+            let told = error.to_string();
+            assert!(told.contains("x[2]"), "{told}");
+
+            assert_eq!(error.below(&base).to_string(), told.replace("x[2]", "held/../x[2]"));
+        }
+
+        // Any other is as it was.
+        let conversion = || AdbError::Conversion(String::from("x[2]"));
+        assert_eq!(conversion().below(&base).to_string(), conversion().to_string());
     }
 
     #[test]

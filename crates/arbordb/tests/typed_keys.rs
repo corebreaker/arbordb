@@ -398,12 +398,22 @@ fn a_map_that_holds_two_keys_of_one_name_is_refused_whole() {
     assert_matches!(w.store("v", &clash), Err(AdbError::NodeWrittenTwice(at)) if at == odd);
     assert_matches!(encodes_as_stored(&clash), Err(AdbError::NodeWrittenTwice(at)) if at == odd);
 
-    // Below the root, the error names the entry in the value.
+    // Below the root, the error names the entry in the value: either type of map may stand there.
     let maps = VPath::root().child_name("maps");
     let tree = MemTree::new();
     assert_matches!(
         clash.store(&tree, &maps),
         Err(AdbError::NodeWrittenTwice(at)) if at == maps.child_name("odd")
+    );
+
+    let sorted: BTreeMap<Parity, i64> = clash.clone().into_iter().collect();
+    assert_matches!(
+        w.store("v", &BTreeMap::from([("maps".to_owned(), vec![clash.clone()])])),
+        Err(AdbError::NodeWrittenTwice(at)) if at == maps.child_index(0).child_name("odd")
+    );
+    assert_matches!(
+        w.store("v", &(1_i64, sorted)),
+        Err(AdbError::NodeWrittenTwice(at)) if at == VPath::root().child_index(1).child_name("odd")
     );
 
     // Nothing is written, through the transaction or through an accessor of a map of such maps.
@@ -412,8 +422,12 @@ fn a_map_that_holds_two_keys_of_one_name_is_refused_whole() {
     w.store("maps", &BTreeMap::from([(1_u8, one_of_each.clone())])).unwrap();
     {
         let maps: MapMut<'_, HashMap<Parity, i64>, u8> = w.fetch_mut("maps").unwrap().unwrap();
-        assert_matches!(maps.insert(&1, &clash), Err(AdbError::NodeWrittenTwice(_)));
-        assert_matches!(maps.insert(&2, &clash), Err(AdbError::NodeWrittenTwice(_)));
+        for key in [1, 2] {
+            assert_matches!(
+                maps.insert(&key, &clash),
+                Err(AdbError::NodeWrittenTwice(at)) if at.to_string() == format!("{key}/odd")
+            );
+        }
     }
     assert_eq!(w.load("maps").unwrap(), Some(BTreeMap::from([(1_u8, one_of_each)])));
 }
