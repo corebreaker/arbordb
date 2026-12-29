@@ -152,6 +152,21 @@ a read goes so from a key up to the root. In format 1, that of ArborDb 1.0, none
 and a pass over the table finds the way. `--cfg arbordb_format_1` has the tests create databases of format 1,
 and `tests/databases` holds two that ArborDb 1.0.0 wrote.
 
+**Tables — an identifier and a name.** In the file, a table keeps for life the name that it was created under,
+its identifier: the engine holds the table by it, and the keys of `$inodes`, the index registry and the seals name it.
+So `rename_table` writes one record of `$metadata` (`tables::TableNames`), and no row of a table.
+No identifier is given twice, so that what tells of a table never leads to another one:
+once a table was renamed, each new one takes a number (`$table-<n>`),
+and the database requires `table-names`, a feature ArborDb 1.0.0 lacks.
+Until then, it records nothing of all this, and holds, to the byte, what it would hold without it.
+Whatever the file records of a table so takes its identifier,
+and whatever an application reads, an error included, its name: `TableState` holds both, and `TableRef` lends them.
+A `Table` holds the `Binding` of the name that it was opened on, which leads to the table that has the name,
+or to the first one that takes it, and to that one alone from then on.
+Under `permissions`, only an administrator renames a table (`Principal::require_table_manager`),
+but any user who may write creates one. The names are sealed (`perm::store::seal_table_names`):
+the control MAC binds them for a user, and a signature for the guest, which verifies them as it opens a table.
+
 **Keys & paths — three distinct notions:**
 - `AKey` — opaque 16-byte identity of a file or directory node,
   **stable across renames and moves** (a `mv` relinks a name; the key is unchanged).
@@ -454,8 +469,8 @@ Deferred to the end: the benchmark-comparison tool.
   A read snapshot's `(begin_read, generation)` is captured atomically
   against a commit's `(commit, generation bump)` via the version lock,
   so a snapshot never borrows another version's resolution.
-  A commit that changes a data table or `$inodes` must go through `DbInner::commit`,
-  which bumps the generation and retires the caches (outside the lock);
+  A commit that changes a data table or `$inodes` must go through `DbInner::commit_changing`,
+  as each `commit` of `DbInner` does, which bumps the generation and retires the caches (outside the lock);
   one that skips it leaves the caches serving the pre-commit state.
 - **In-memory state that a writer relies on is set before the commit, never after it.**
   The commit releases the write lock, so the next writer may begin before the line after it runs.
@@ -465,6 +480,14 @@ Deferred to the end: the benchmark-comparison tool.
   A commit that fails leaves them set, so a state set for nothing must cost time alone.
   Left alone: `mark_requires_unique_nulls_distinct`, set after its commit,
   since a writer that misses it only records the same requirement again.
+  What the name of a table leads to changes after the commit too, since one that fails must leave it as it was:
+  the commit changes it under the version lock, which a writer takes in turn before it reads it (`DbInner::target`).
+- **A handle leads to one table for as long as it lives.**
+  Each call of a `Table` finds its table through its `Binding`, under the version lock:
+  `DbInner::begin_read_of` for a read, and `DbInner::target` for a write. A new one goes there too.
+  The engine creates each table that a write transaction opens, even to read it:
+  so one opens its data table through `Target::open` alone, which tells its commit to record the name of the table,
+  and to lead the handles that waited for it there. A table opened otherwise would be created with no name.
 - **A transaction keeps its database open for as long as it lives, and lets it go last.**
   The engine closes a database once its last `Arc<DbInner>` is dropped. It waits for a live writer, but for no snapshot:
   each read that one then asks of the engine fails (`DatabaseClosed`),
@@ -520,6 +543,7 @@ Deferred to the end: the benchmark-comparison tool.
   `write`, and the registration or the deletion of indexes (`Table::register_all`, `Table::unregister`).
   So does `ArborDb::flush_access_times`, through `DbInner::require_writable` and `Principal::require_writer`,
   before it drains the access times buffered for the database: those of another handle stay buffered.
+  So does `ArborDb::rename_table`, through `ArborDb::require_table_manager`.
   A new one that calls `DbInner::begin_write` directly is refused on a database opened read-only,
   but lets the guest write, whatever `is_readonly` reports.
   No open begins one on an existing database: `bootstrap_metadata` reads its format version and the features

@@ -20,6 +20,7 @@ use super::{
 #[cfg(feature = "entry-timestamps")]
 use crate::{
     inode::{self, InodeTable},
+    tables::TableRef,
     time::timestamp_now,
 };
 
@@ -60,9 +61,9 @@ pub(in super::super) struct Context<'txn, 'a> {
     #[cfg(feature = "entry-timestamps")]
     inodes: &'a mut InodeTable<'txn>,
 
-    /// The table name, part of every `$inodes` key.
+    /// The table, whose identifier is part of every `$inodes` key.
     #[cfg(feature = "entry-timestamps")]
-    table: &'a str,
+    table: TableRef<'a>,
 
     /// One timestamp shared by every a-node this mutation touches.
     #[cfg(feature = "entry-timestamps")]
@@ -109,7 +110,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
     pub(in super::super) fn new(
         data: &'a mut DataTable<'txn>,
         inodes: &'a mut InodeTable<'txn>,
-        table: &'a str,
+        table: TableRef<'a>,
         format: &'static dyn Format,
         principal: &'a Principal,
         dirs: &'a WriteBuffer,
@@ -140,7 +141,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
     pub(in super::super) fn new(
         data: &'a mut DataTable<'txn>,
         inodes: &'a mut InodeTable<'txn>,
-        table: &'a str,
+        table: TableRef<'a>,
         format: &'static dyn Format,
         dirs: &'a WriteBuffer,
     ) -> Self {
@@ -203,7 +204,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
         let entry = read_entry(&*self.data, akey)?;
 
         #[cfg(feature = "entry-timestamps")]
-        let inode = inode::read_inode_bytes(&*self.inodes, self.table, akey)?;
+        let inode = inode::read_inode_bytes(&*self.inodes, self.table.id, akey)?;
 
         #[cfg(feature = "permissions")]
         let unsealed = self.dirs.unsealed_contains(akey);
@@ -281,7 +282,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
         };
 
         #[cfg(feature = "entry-timestamps")]
-        inode::restore_inode_bytes(self.inodes, self.table, akey, held.inode.as_deref())?;
+        inode::restore_inode_bytes(self.inodes, self.table.id, akey, held.inode.as_deref())?;
 
         #[cfg(feature = "permissions")]
         {
@@ -334,15 +335,15 @@ impl<'txn, 'a> Context<'txn, 'a> {
                         // The root carries no ACL; every other fresh a-node is owned by the writer.
                         let owner = (akey != AKey::ROOT).then_some(session.uid());
 
-                        inode::stamp(self.inodes, self.table, akey, self.now, owner)?;
+                        inode::stamp(self.inodes, self.table.id, akey, self.now, owner)?;
                         self.dirs.unsealed_put(akey);
                     }
-                    _ => inode::touch(self.inodes, self.table, akey, self.now)?,
+                    _ => inode::touch(self.inodes, self.table.id, akey, self.now)?,
                 }
             }
             // Timestamps-only build: record the write time in the inode.
             feature = "entry-timestamps" => {
-                inode::touch(self.inodes, self.table, akey, self.now)?;
+                inode::touch(self.inodes, self.table.id, akey, self.now)?;
             }
             _ => {}
         }
@@ -382,7 +383,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
 
             // The root carries no ACL; every other fresh a-node is owned by the writer.
             let owner = (akey != AKey::ROOT).then_some(session.uid());
-            let mut unsealed = inode::read_for_seal(self.inodes, self.table, akey, owner)?;
+            let mut unsealed = inode::read_for_seal(self.inodes, self.table.id, akey, owner)?;
             unsealed.touch(self.now);
 
             batch.push(Sealable {
@@ -394,7 +395,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
             pending.push(unsealed);
         }
 
-        let seals = perm::seal::seal_all(session.key(), session.signer(), self.table, &batch);
+        let seals = perm::seal::seal_all(session.key(), session.signer(), self.table.id, &batch);
         for (unsealed, seal) in pending.into_iter().zip(seals) {
             unsealed.seal(self.inodes, seal.mac, seal.sig)?;
         }
@@ -429,7 +430,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
         // Each inode was stamped as its a-node was written, its ACL included: only its tags are left.
         let mut pending = Vec::with_capacity(akeys.len());
         for &akey in akeys {
-            pending.push(inode::read_for_seal(self.inodes, self.table, akey, None)?);
+            pending.push(inode::read_for_seal(self.inodes, self.table.id, akey, None)?);
         }
 
         // The entries are borrowed for the seal alone, and released before the inodes are written back.
@@ -457,7 +458,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
                 })
                 .collect();
 
-            perm::seal::seal_all(session.key(), session.signer(), self.table, &batch)
+            perm::seal::seal_all(session.key(), session.signer(), self.table.id, &batch)
         };
 
         for (unsealed, seal) in pending.into_iter().zip(seals) {
@@ -532,7 +533,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
         self.checks.forget(akey);
 
         #[cfg(feature = "entry-timestamps")]
-        inode::forget(self.inodes, self.table, akey)?;
+        inode::forget(self.inodes, self.table.id, akey)?;
 
         // Drop any buffered copy so the commit-time flush never resurrects it.
         self.dirs.forget(akey);
@@ -796,7 +797,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
         if akey != AKey::ROOT
             && let Principal::User(session) = self.principal
         {
-            set_default_acl(self.inodes, self.table, akey, session.uid())?;
+            set_default_acl(self.inodes, self.table.id, akey, session.uid())?;
         }
 
         Ok(())
@@ -826,9 +827,9 @@ impl<'txn, 'a> Context<'txn, 'a> {
         }
 
         // The ACL and MAC come from one inode decode (the tag binds both).
-        let (acl, mac, _sig) = read_meta(&*self.inodes, self.table, akey)?;
+        let (acl, mac, _sig) = read_meta(&*self.inodes, self.table.id, akey)?;
         let acl = acl.map_or_default(|acl| acl.encode());
-        let expected = perm::integrity::mac_value(session.key(), self.table, akey, entry, &acl);
+        let expected = perm::integrity::mac_value(session.key(), self.table.id, akey, entry, &acl);
 
         match mac {
             Some(mac) if perm::integrity::ct_eq(&mac, &expected) => {
@@ -838,7 +839,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
             }
             _ => Err(AdbError::Tampered(format!(
                 "integrity check failed for an a-node in table '{}'",
-                self.table
+                self.table.name
             ))),
         }
     }
@@ -853,7 +854,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
             return Ok(());
         }
 
-        let acl = read_acl(&*self.inodes, self.table, akey)?;
+        let acl = read_acl(&*self.inodes, self.table.id, akey)?;
         perm::access::authorize(self.principal, akey, acl.as_ref(), needed)?;
 
         self.checks.grant(akey, needed);
@@ -895,7 +896,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
     /// Reads `akey`'s ACL, if it has one.
     #[cfg(feature = "permissions")]
     pub(super) fn acl(&self, akey: AKey) -> AdbResult<Option<Acl>> {
-        read_acl(&*self.inodes, self.table, akey)
+        read_acl(&*self.inodes, self.table.id, akey)
     }
 
     /// Replaces `akey`'s ACL.
@@ -909,7 +910,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
         // so no key hint resolved before it is trusted after it.
         self.bump_resolution();
 
-        set_acl(self.inodes, self.table, akey, acl)
+        set_acl(self.inodes, self.table.id, akey, acl)
     }
 
     /// Re-seals `akey`'s integrity tags after an ACL change: the entry bytes are
@@ -931,13 +932,13 @@ impl<'txn, 'a> Context<'txn, 'a> {
                 // no-coverage:stop
             };
 
-            let acl = read_acl(&*self.inodes, self.table, akey)?.map_or_default(|acl| acl.encode());
+            let acl = read_acl(&*self.inodes, self.table.id, akey)?.map_or_default(|acl| acl.encode());
 
-            let mac = perm::integrity::mac_value(session.key(), self.table, akey, &entry, &acl);
-            seal_mac(self.inodes, self.table, akey, mac)?;
+            let mac = perm::integrity::mac_value(session.key(), self.table.id, akey, &entry, &acl);
+            seal_mac(self.inodes, self.table.id, akey, mac)?;
 
-            let sig = perm::integrity::sign_value(session.signer(), self.table, akey, &entry, &acl);
-            seal_sig(self.inodes, self.table, akey, sig)?;
+            let sig = perm::integrity::sign_value(session.signer(), self.table.id, akey, &entry, &acl);
+            seal_sig(self.inodes, self.table.id, akey, sig)?;
         }
 
         Ok(())

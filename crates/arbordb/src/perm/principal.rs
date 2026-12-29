@@ -1,5 +1,7 @@
 //! The identity a database handle acts as.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::constants::{GUEST_USER, MASTER_UID, MASTER_GID, SUPER_GID};
 use crate::{
     crypto::{Signer, KEY_LEN, PUBKEY_LEN, SEED_LEN},
@@ -17,7 +19,10 @@ pub(crate) enum Principal {
     /// though the guest has no private key to seal (write) one.
     Guest {
         /// The database's public verification key, read in the clear at open.
-        pubkey: [u8; PUBKEY_LEN],
+        pubkey:   [u8; PUBKEY_LEN],
+        /// Whether the guest verified the names of the tables with that key
+        /// (see [`verify_table_names`](Self::verify_table_names)).
+        verified: AtomicBool,
     },
 
     /// An authenticated user of a protected database. Boxed because a [`Session`]
@@ -26,6 +31,32 @@ pub(crate) enum Principal {
 }
 
 impl Principal {
+    /// The guest of a protected database, which verifies what it reads with the public key `pubkey`.
+    pub(crate) fn guest(pubkey: [u8; PUBKEY_LEN]) -> Self {
+        Self::Guest {
+            pubkey,
+            verified: AtomicBool::new(false),
+        }
+    }
+
+    /// Has a guest verify the names that its database records of the tables, through `verify`,
+    /// which is handed the public key that the guest trusts. It does it once: only what it verified itself counts,
+    /// since another guest of the database may trust another key.
+    /// Any other principal has nothing to verify: a user checked them as it authenticated, with its integrity key.
+    pub(crate) fn verify_table_names(&self, verify: impl FnOnce(&[u8; PUBKEY_LEN]) -> AdbResult<()>) -> AdbResult<()> {
+        if let Self::Guest {
+            pubkey,
+            verified,
+        } = self
+            && !verified.load(Ordering::Relaxed)
+        {
+            verify(pubkey)?;
+            verified.store(true, Ordering::Relaxed);
+        }
+
+        Ok(())
+    }
+
     /// The name of the user this principal acts as: the authenticated user, `"guest"` for the guest
     /// of a protected database, or `None` for a database that has no permission system.
     pub(crate) fn name(&self) -> Option<&str> {
@@ -124,6 +155,16 @@ impl Principal {
         self.require_manager("compacting a database")
     }
 
+    /// Requires a principal that may rename a table, which holds the values of every owner:
+    /// one that may manage its indexes.
+    /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) for any other user,
+    /// and for the guest, as a write does ([`require_writer`](Self::require_writer)).
+    pub(crate) fn require_table_manager(&self) -> AdbResult<()> {
+        self.require_writer()?;
+
+        self.require_manager("renaming a table")
+    }
+
     /// Requires a principal that may do `task`, which concerns every owner of the database at once:
     /// any principal of an unprotected database, the master user, or a member of the master group.
     fn require_manager(&self, task: &str) -> AdbResult<()> {
@@ -208,7 +249,7 @@ impl Session {
     }
 
     /// Whether the user belongs to the master group, which administers users and
-    /// groups, manages indexes, and compacts the database (but does not bypass ACLs).
+    /// groups, manages tables and indexes, and compacts the database (but does not bypass ACLs).
     pub(crate) fn in_master_group(&self) -> bool {
         self.gids.contains(&MASTER_GID)
     }

@@ -1,36 +1,36 @@
 //! The database handle and the database-wide shared state behind it.
 
 use std::{
-    collections::HashMap,
     path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64},
         Arc,
-        Mutex,
     },
 };
-
-use redb::TableHandle;
 
 #[cfg(feature = "permissions")]
 use redb::{ReadOnlyTable, WriteTransaction};
 
 use super::{ArborDbBuilder, DbInner, Settings};
 use crate::{
-    constants::{is_reserved_table_name, UNIQUE_NULLS_DISTINCT_FEATURE},
+    constants::UNIQUE_NULLS_DISTINCT_FEATURE,
     engine::{self, EngineDb},
     error::{AdbError, AdbResult},
     table::Table,
+    tables::{self, TableNames},
 };
 
 #[cfg(feature = "permissions")]
-use crate::perm::{
-    constants::{MASTER_UID, GUEST_UID},
-    Principal,
-    PrincipalCell,
-    PublicKey,
-    Session,
-    self,
+use crate::{
+    perm::{
+        constants::{MASTER_UID, GUEST_UID},
+        Principal,
+        PrincipalCell,
+        PublicKey,
+        Session,
+        self,
+    },
+    tables::TableRef,
 };
 
 /// An ArborDb database: one file (or an in-memory store) holding any number of
@@ -164,9 +164,7 @@ impl ArborDb {
             let principal = if perm::store::is_protected(&txn)? {
                 // A guest carries the public verification key so its reads still verify
                 // each value's signature (it has no private key to seal one).
-                Principal::Guest {
-                    pubkey: perm::store::load_pubkey(&txn)?,
-                }
+                Principal::guest(perm::store::load_pubkey(&txn)?)
             } else {
                 Principal::Unrestricted
             };
@@ -179,7 +177,6 @@ impl ArborDb {
                 db,
                 format,
                 AtomicU64::new(0),
-                Mutex::new(HashMap::new()),
                 settings,
                 AtomicBool::new(has_indexes),
                 AtomicBool::new(requires_unique_nulls_distinct),
@@ -190,26 +187,30 @@ impl ArborDb {
     }
 
     /// Opens a handle to the table named `name`, from which transactions start.
-    /// The table is created lazily on its first write. The empty name is rejected,
-    /// as is any name starting with `$` (reserved for engine-internal tables such
+    /// The empty name is rejected, as is any name starting with `$` (reserved for engine-internal tables such
     /// as `$metadata`, `$index`, and `$inodes`).
+    ///
+    /// Where no table has the name, the handle waits for one: the table is created lazily on its first write.
+    /// The handle leads to the first table that takes the name, whether a write through any handle creates it,
+    /// or a [rename](Self::rename_table) gives it the name.
+    ///
+    /// A handle leads to one table for as long as it lives: it follows its table through each rename,
+    /// and never leads to another one that takes the name which its own left.
+    ///
+    /// Under `permissions`, a guest verifies the names that the database records of its tables,
+    /// which a rename makes it record: the first table that it opens fails
+    /// with [`Tampered`](AdbError::Tampered) where they were altered outside the library.
+    /// A guest holds no secret, so it misses names that were put back as they stood earlier, or erased altogether,
+    /// which an authentication tells.
     pub fn open_table(&self, name: &str) -> AdbResult<Table> {
-        if name.is_empty() {
-            return Err(AdbError::InvalidTableName(String::from("a table name cannot be empty")));
-        }
+        tables::check_name(name)?;
 
-        if is_reserved_table_name(name) {
-            return Err(AdbError::InvalidTableName(format!(
-                "'{name}' is reserved (a table name cannot start with '$')"
-            )));
-        }
-
-        let cache = self.inner.cache(name)?;
+        #[cfg(feature = "permissions")]
+        self.verify_table_names()?;
 
         Ok(Table::new(
             Arc::clone(&self.inner),
-            Arc::from(name),
-            cache,
+            self.inner.binding(name)?,
             #[cfg(feature = "permissions")]
             Arc::clone(&self.principal),
         ))
@@ -219,21 +220,120 @@ impl ArborDb {
     ///
     /// Reserved (`$`-prefixed) tables are omitted. A table is created lazily on
     /// its first write, so one that was [`open_table`](Self::open_table)ed but
-    /// never written to does not appear yet.
+    /// never written to does not appear yet. A table that was [renamed](Self::rename_table)
+    /// appears under the name that it has now.
     pub fn list_tables(&self) -> AdbResult<Vec<String>> {
-        let txn = self.inner.begin_read()?.txn;
+        #[cfg(feature = "permissions")]
+        self.verify_table_names()?;
 
-        // Collect owned names before the transaction is dropped; the reserved
-        // (`$`-prefixed) tables are engine bookkeeping, not user tables.
-        let mut names: Vec<String> = txn
-            .list_tables()?
-            .map(|handle| handle.name().to_string())
-            .filter(|name| !is_reserved_table_name(name))
-            .collect();
+        let txn = self.inner.begin_read()?.txn;
+        let names = TableNames::load(&txn.open_table(engine::META_TABLE)?)?;
+
+        let mut names = tables::list(txn.list_tables()?, &names)?
+            .into_values()
+            .collect::<Vec<_>>();
 
         names.sort();
 
         Ok(names)
+    }
+
+    /// Gives the table named `name` the name `new_name`.
+    ///
+    /// It writes one short record, however much the table holds: its values, their keys, their times and their rights,
+    /// and its indexes, stay as they are.
+    ///
+    /// ```
+    /// # use arbordb::ArborDb;
+    /// # fn main() -> arbordb::AdbResult<()> {
+    /// # let db = ArborDb::create_in_memory()?;
+    /// let users = db.open_table("users")?;
+    /// let w = users.write()?;
+    /// w.store("alice", &30_i64)?;
+    /// w.commit()?;
+    ///
+    /// db.rename_table("users", "people")?;
+    /// assert_eq!(db.list_tables()?, ["people"]);
+    ///
+    /// // The handle follows its table.
+    /// assert_eq!(users.name(), "people");
+    /// assert_eq!(users.read()?.load("alice")?, Some(30_i64));
+    ///
+    /// // The former name is free: a write there creates another table.
+    /// let w = db.open_table("users")?.write()?;
+    /// w.store("bob", &40_i64)?;
+    /// w.commit()?;
+    ///
+    /// assert_eq!(db.list_tables()?, ["people", "users"]);
+    /// assert!(!users.read()?.exists("bob")?);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// The handles opened on the table lead to it all the same, whatever thread uses them,
+    /// and so do those opened on `new_name`, which waited for a table to take it.
+    /// It is one more write transaction, serialized against those of the other threads:
+    /// it waits for the one that lives to end. A snapshot begun before it reads on.
+    ///
+    /// It fails with [`TableNotFound`](AdbError::TableNotFound) if no table is named `name`,
+    /// and with [`TableExists`](AdbError::TableExists) if one is named `new_name`, `name` itself included.
+    /// A table that was opened, and never written to, is no table yet.
+    /// Either name is one that [`open_table`](Self::open_table) takes
+    /// ([`InvalidTableName`](AdbError::InvalidTableName)).
+    ///
+    /// The database then requires the feature `table-names`:
+    /// ArborDb 1.0, which would look for the table under its former name, refuses to open it.
+    ///
+    /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) for a read-only handle
+    /// ([`is_readonly`](Self::is_readonly)). Under `permissions`, only the master user and the members
+    /// of the master group rename a table, which holds the values of every owner:
+    /// it fails likewise for any other user.
+    pub fn rename_table(&self, name: &str, new_name: &str) -> AdbResult<()> {
+        self.require_table_manager()?;
+        tables::check_name(name)?;
+        tables::check_name(new_name)?;
+
+        let txn = self.inner.begin_write()?;
+
+        #[cfg(feature = "permissions")]
+        let principal = self.confirmed_table_manager(&txn)?;
+
+        // The transaction holds the write lock: this snapshot reads the version that it began from.
+        let current = self.inner.begin_read()?.txn;
+        let id = tables::find(&current, name)?.ok_or_else(|| AdbError::TableNotFound {
+            table: name.to_string(),
+        })?;
+
+        if tables::find(&current, new_name)?.is_some() {
+            return Err(AdbError::TableExists {
+                table: new_name.to_string(),
+            });
+        }
+
+        let mut names = TableNames::load(&txn.open_table(engine::META_TABLE)?)?;
+        names.rename(&id, new_name);
+        tables::record(
+            &txn,
+            #[cfg(feature = "permissions")]
+            &principal,
+            &names,
+        )?;
+
+        self.inner.commit_rename(txn, &id, name, new_name)
+    }
+
+    /// Requires a handle that may rename a table: it fails
+    /// with [`PermissionDenied`](AdbError::PermissionDenied) on a database opened read-only, whatever the principal,
+    /// and, under `permissions`, for one that manages no table (`Principal::require_table_manager`).
+    /// A change of a table makes this check before it waits for the write lock,
+    /// and confirms the principal once its transaction holds it (`confirmed_table_manager`, under `permissions`).
+    fn require_table_manager(&self) -> AdbResult<()> {
+        self.inner.require_writable()?;
+
+        #[cfg(feature = "permissions")]
+        self.principal.current(&self.inner)?.require_table_manager()?;
+
+        Ok(())
     }
 
     /// Compacts the database: packs what its file holds at the start of it, and gives the space that this frees
@@ -348,7 +448,7 @@ impl ArborDb {
             }
         }
 
-        self.inner.commit(txn)
+        self.inner.commit_metadata(txn)
     }
 }
 
@@ -448,7 +548,7 @@ impl ArborDb {
 
                 // A password changes no principal: the other handles of the user go on as they were.
                 perm::store::change_user_password(&txn, session, entry)?;
-                self.inner.commit(txn)?;
+                self.inner.commit_metadata(txn)?;
 
                 Ok(self)
             }
@@ -546,13 +646,36 @@ impl ArborDb {
         }
 
         // A guest follows no change, so it is current at any epoch of the principals.
-        let guest = Principal::Guest {
-            pubkey: *pubkey.as_bytes(),
-        };
+        let guest = Principal::guest(*pubkey.as_bytes());
 
         Ok(Self {
             principal: Arc::new(PrincipalCell::new(guest, self.inner.principals())),
             inner:     self.inner,
+        })
+    }
+
+    /// The principal that `txn`, which renames a table, acts as: the one current once it holds the write lock,
+    /// so that no change to the users, the groups or the protection of the database commits before it ends.
+    /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) where a change committed
+    /// since [`require_table_manager`](Self::require_table_manager) leaves it no right to.
+    fn confirmed_table_manager(&self, txn: &WriteTransaction) -> AdbResult<Arc<Principal>> {
+        let principal = self.principal.within(&self.inner, txn)?;
+        principal.require_table_manager()?;
+
+        Ok(principal)
+    }
+
+    /// Verifies the names that the database records of its tables, for a guest, which holds no key to check them with
+    /// the rest of `$metadata`, as an authentication does. It fails with [`Tampered`](AdbError::Tampered)
+    /// where they were altered outside the library.
+    ///
+    /// A guest does it once, under the key that it trusts: the engine keeps the file for this process, whose own
+    /// changes seal the names again.
+    fn verify_table_names(&self) -> AdbResult<()> {
+        self.principal.latest(&self.inner).0.verify_table_names(|pubkey| {
+            let txn = self.inner.begin_read()?.txn;
+
+            perm::store::verify_table_names(&txn.open_table(engine::META_TABLE)?, pubkey)
         })
     }
 
@@ -685,11 +808,12 @@ impl ArborDb {
     /// removes does: a unique index no longer holds the values of a removed one taken.
     pub fn remove_user(&self, name: &str) -> AdbResult<()> {
         self.administer(|txn, principal, session| {
-            let uid = {
+            let (uid, names) = {
                 let meta = txn.open_table(engine::META_TABLE)?;
-                perm::store::uid_of(&meta, name)?
-            }
-            .ok_or_else(|| AdbError::CannotAccess(format!("no user named '{name}'")))?;
+
+                (perm::store::uid_of(&meta, name)?, TableNames::load(&meta)?)
+            };
+            let uid = uid.ok_or_else(|| AdbError::CannotAccess(format!("no user named '{name}'")))?;
 
             if uid == MASTER_UID || uid == GUEST_UID {
                 return Err(AdbError::PermissionDenied(format!(
@@ -698,14 +822,15 @@ impl ArborDb {
             }
 
             // The user tables to sweep for values this user owns, as the transaction sees them.
-            let tables: Vec<String> = txn
-                .list_tables()?
-                .map(|handle| handle.name().to_string())
-                .filter(|table| !is_reserved_table_name(table))
-                .collect();
+            let tables = tables::list(txn.list_tables()?, &names)?;
 
             // Reap the owned values in every table, taking them out of its indexes, then drop the record.
-            for table in &tables {
+            for (id, name) in &tables {
+                let table = TableRef {
+                    id,
+                    name,
+                };
+
                 crate::txn::reap_owned_in(txn, &self.inner, table, uid, principal)?;
             }
 
@@ -721,10 +846,11 @@ mod tests {
         assert_matches,
         collections::BTreeMap,
         io::{self, ErrorKind},
-        sync::{atomic::Ordering, OnceLock, Weak},
+        sync::{atomic::Ordering, Mutex, OnceLock, Weak},
+        thread,
     };
 
-    use redb::{backends::InMemoryBackend, BackendError, Database, StorageBackend};
+    use redb::{backends::InMemoryBackend, BackendError, Database, StorageBackend, WriteTransaction};
 
     use super::*;
     use crate::{
@@ -915,6 +1041,26 @@ mod tests {
     /// A call that registers the index of a table.
     type Registration = fn(&Table) -> AdbResult<()>;
 
+    /// Makes `call` on another thread, and hands `write` the write transaction of `db` that the call waits for,
+    /// once it does. Returns the answer of the call.
+    fn while_it_waits<T: Send>(
+        db: &ArborDb,
+        write: impl FnOnce(WriteTransaction),
+        call: impl FnOnce() -> T + Send,
+    ) -> T {
+        let txn = db.inner.begin_write().unwrap();
+
+        thread::scope(|scope| {
+            let answer = scope.spawn(call);
+            while !db.inner.has_a_writer_that_waits() {
+                thread::yield_now();
+            }
+
+            write(txn);
+            answer.join().unwrap()
+        })
+    }
+
     #[test]
     fn open_table_rejects_empty_and_reserved_names() {
         let db = ArborDb::create_in_memory().unwrap();
@@ -1073,5 +1219,54 @@ mod tests {
             register(&table).unwrap();
             assert_eq!(notes.take(), [true], "{call}");
         }
+    }
+
+    /// A rename finds the tables once it has waited for the writer that lives, which may create one meanwhile.
+    #[test]
+    fn a_rename_that_waits_for_a_writer_finds_the_table_that_the_writer_creates() {
+        let db = ArborDb::create_in_memory().unwrap();
+        db.open_table("users")
+            .unwrap()
+            .create_index(&by_age("*", false))
+            .unwrap();
+
+        let create = |txn: WriteTransaction| {
+            let target = db.inner.target(&txn, &db.inner.binding("people").unwrap()).unwrap();
+            drop(target.open(&txn).unwrap());
+            db.inner.commit(txn, &target).unwrap();
+        };
+
+        assert_matches!(
+            while_it_waits(&db, create, || db.rename_table("users", "people")),
+            Err(AdbError::TableExists { table }) if table == "people"
+        );
+        assert_eq!(db.list_tables().unwrap(), ["people", "users"]);
+    }
+
+    /// It checks its principal before it waits, so that a refusal never does, and again once it holds the write lock.
+    #[cfg(feature = "permissions")]
+    #[test]
+    fn a_user_demoted_while_it_waits_for_a_writer_renames_no_table() {
+        let guest = ArborDb::create_in_memory().unwrap();
+        let master = guest.clone().change_password("m").unwrap();
+        master.add_user("root", "r", false).unwrap();
+        master.assign_user_to_group("root", "master").unwrap();
+        let root = guest.with_authentication("root", "r").unwrap();
+
+        let w = master.open_table("users").unwrap().write().unwrap();
+        w.store("ann", &41_i64).unwrap();
+        w.commit().unwrap();
+
+        let demote = |txn: WriteTransaction| {
+            let principal = master.principal.current(&master.inner).unwrap();
+            let key = principal.administrator().unwrap().key();
+
+            perm::store::unassign(&txn, key, "root", "master").unwrap();
+            master.inner.commit_principals(txn).unwrap();
+        };
+
+        let answer = while_it_waits(&root, demote, || root.rename_table("users", "people"));
+        assert_matches!(answer, Err(AdbError::PermissionDenied(_)));
+        assert_eq!(master.list_tables().unwrap(), ["users"]);
     }
 }

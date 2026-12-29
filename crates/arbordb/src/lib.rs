@@ -22,6 +22,7 @@
 //! - Reads by the [key](AKey) of a file or of a directory, in place of its path: they find it wherever it was moved.
 //! - Concurrent [reads](txn::ReadTxn) and a single serialized [writer](txn::WriteTxn); snapshot-consistent reads,
 //!   durable-on-commit writes.
+//! - Tables [renamed](ArborDb::rename_table) at the cost of one short record, however large they are.
 //! - A [compaction](ArborDb::compact) of the database file, which gives its free space back to the system.
 //! - The dynamic [`Value`] document type, and the typed [`AData`] trait, with `#[derive(AData)]` (behind the `derive`
 //!   feature) and its Serde-style `#[arbor(...)]` attributes. The scalars, the collections and the pointers of the
@@ -78,6 +79,7 @@ mod engine;
 mod error;
 mod key;
 mod table;
+mod tables;
 mod time;
 mod value;
 mod vnode;

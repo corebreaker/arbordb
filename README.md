@@ -58,6 +58,8 @@ rather than shredding every scalar into its own keyed node.
   with a hand-written, dependency-free, read-only writer.
 - **Transactional.** Concurrent readers, a single serialized writer, snapshot-consistent reads,
   durable-on-commit writes.
+- **Tables renamed.** A rename writes one short record, however large the table,
+  and the handles open on it follow it. See [Tables](#tables).
 - **Compaction.** One call gives the free space of the file back to the system,
   after a large deletion or a bulk load. See [The size of the file](#the-size-of-the-file).
 - **Opaque engine.** The underlying key-value engine never appears in the public API.
@@ -1075,7 +1077,8 @@ fn main() -> arbordb::AdbResult<()> {
   A copy has a key of its own, and so has a value stored where another one was removed, or in place of a directory.
 - **A key that nothing has** is as a path where nothing stands: the read answers `None`,
   or fails (`AdbError::KeyNotFound`) where it needs something there, as an `ls` or an export does.
-- **It means something in its table alone.** Where your application has several, keep the name of the table beside it.
+- **It means something in its table alone.** Where your application has several, keep the name of the table beside it,
+  and change that name where the table is [renamed](#tables).
 - **A value may hold one** as a `Uuid`, which an `AKey` turns into (`Uuid::from(key)`), and comes from (`AKey::from`).
 - **Its text** is `key:` and its UUID: a key prints so, and `AKey::from_str` reads that text, or the UUID alone.
 - **It is no secret, and gives no right:** whoever knows a key may compute others.
@@ -1088,6 +1091,51 @@ and one by a user of a protected database, the master excepted.
 They go up from one directory to the next, in some microseconds.
 In a [database of ArborDb 1.0](#databases-of-arbordb-10), nothing tells which directory holds a value:
 they go over the whole table to find it, which takes some 90 ms for a million values.
+
+---
+
+## Tables
+
+The first write through a handle creates its table, where the database has none of that name.
+`rename_table` gives a table another name:
+
+```rust
+use arbordb::ArborDb;
+
+fn main() -> arbordb::AdbResult<()> {
+    let db = ArborDb::create_in_memory()?;
+    let users = db.open_table("users")?;
+    let w = users.write()?;
+    w.store("alice", &30_i64)?;
+    w.commit()?;
+
+    // The handles opened on the table follow it.
+    db.rename_table("users", "people")?;
+    assert_eq!(users.name(), "people");
+    assert_eq!(users.read()?.load::<i64>("alice")?, Some(30));
+
+    // Its former name is free, for a table that shares nothing with it.
+    assert!(!db.open_table("users")?.read()?.exists("alice")?);
+
+    Ok(())
+}
+```
+
+- **A rename writes one short record,** however large the table:
+  the values, their keys, their times and their rights stay as they are, and so do the indexes.
+  It fails where no table has the first name (`AdbError::TableNotFound`),
+  or where one has the second (`AdbError::TableExists`).
+- **A handle leads to one table for as long as it lives,** under whatever name,
+  even where another table took the one that it was opened on: open that name again to reach the other one.
+- **A handle may be opened on a name that no table has.** It reads an empty table,
+  and leads to the first one that takes the name, created there or renamed so.
+- **A rename is a write transaction:** it waits for the one that lives to end,
+  and a snapshot begun before it reads on.
+- **On a [protected database](#permissions--integrity),** only the master user and the members of the master group
+  rename a table, which holds the values of every owner. Any user who may write still creates one.
+
+A database where a table was renamed records that it requires the `table-names` feature,
+and ArborDb 1.0, which would not follow it, refuses to open it (`AdbError::FeatureRequired`).
 
 ---
 
@@ -1225,9 +1273,9 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   the **master group** administers users and groups (without bypassing value ACLs);
   only the master user and the master group register, drop, check or repair an index,
   which spans the values of every owner (see [Secondary indexes](#secondary-indexes)),
-  and [compact the file](#the-size-of-the-file), which holds them all;
+  [rename a table](#tables), which holds them, and [compact the file](#the-size-of-the-file);
   the **guest** is strictly read-only (it may only `Access`):
-  `Table::write` and the calls that manage the indexes refuse it (`AdbError::PermissionDenied`),
+  `Table::write` and the calls that manage the tables and their indexes refuse it (`AdbError::PermissionDenied`),
   as `compact` and `flush_access_times` do, and its reads record no access time.
 - **Integrity.** Every value carries two tamper tags over the same bytes — the value *and* its ACL:
   a keyed BLAKE3 MAC an authenticated reader verifies (fast, unforgeable without `K`),
@@ -1236,7 +1284,10 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   returning `AdbError::Tampered`; only an authenticated user holds the private seed,
   so only it can seal (write) a value.
   The user/group store carries a MAC bound to a monotonic epoch *and* the public key,
-  catching rollback or a key swap at authentication. Writes verify before they trust or re-seal,
+  catching rollback or a key swap at authentication.
+  It binds as well the names of the tables, once one was [renamed](#tables), which a guest verifies by a signature:
+  a guest alone misses names put back as they stood earlier, or erased altogether.
+  Writes verify before they trust or re-seal,
   so tampering cannot be laundered into a fresh valid tag. One limit: a guest holds no secret,
   so on its own it cannot detect an attacker that swaps the public key
   *and* re-signs a value — its check then covers only accidental corruption and naive tampering,
@@ -1247,7 +1298,7 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   so it can be stored or transmitted however you like).
   Pinning is optional: a database that never exports its key is still fully write-protected (a guest cannot write),
   but its guest reads should be treated as untrusted — reading as a guest is recommended only with a pinned key.
-- **Administration.** `add_user` / `add_group` / `rename_*` / `assign_user_to_group`
+- **Administration.** `add_user` / `add_group` / `rename_user` / `rename_group` / `assign_user_to_group`
   / `remove_user` (cascades the values it owns, which leave the indexes)
   / `remove_group` (unassigns it and strips it from every ACL, then seals again each a-node it strips,
   which it verifies first);
@@ -1385,7 +1436,8 @@ This release opens a database that ArborDb 1.0 created, and reads and writes the
 but for two kinds of values: a few [dates](#dates-and-times) that 1.0 stored no longer read,
 and a value that it nested past the limit of your database reads [down to that limit](#the-data-model) alone.
 The database keeps its format, so that 1.0 may open it again, unless it comes to hold what 1.0 would not keep right,
-such as a new index: it then records what it requires, and 1.0 refuses it (`AdbError::FeatureRequired`).
+such as a new index, or a [renamed table](#tables):
+it then records what it requires, and 1.0 refuses it (`AdbError::FeatureRequired`).
 
 A new database is of a later format, where the entry of each file, and of each directory, records which one holds it,
 so that a [key](#keys) leads to its path at once: in a database of 1.0, a pass over the whole table finds that path.

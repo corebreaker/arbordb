@@ -7,6 +7,8 @@
 //!
 //! Under `permissions`, only the master user and the members of the master group compact a protected database.
 
+mod raw_tables;
+
 use std::{
     assert_matches,
     collections::BTreeMap,
@@ -14,8 +16,6 @@ use std::{
     path::{Path, PathBuf},
     thread,
 };
-
-use redb::{Database, Key, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
 
 use arbordb::{
     data::Leaf,
@@ -33,11 +33,10 @@ use arbordb::{
     AdbResult,
 };
 
+use raw_tables::contents;
+
 /// A note: a rank, which an index keys.
 type Note = BTreeMap<String, i64>;
-
-/// The rows of a table, each key beside its value, in key order.
-type Rows = Vec<(Vec<u8>, Vec<u8>)>;
 
 /// How many bytes a draft takes.
 const DRAFT: usize = 100_000;
@@ -90,41 +89,6 @@ fn assert_thinned(table: &Table) {
     for n in (0..40).step_by(5) {
         assert_eq!(r.load(format!("drafts/{n}")).unwrap(), Some(draft(n)), "draft {n}");
     }
-}
-
-/// Every row that the database file at `path` holds, as the raw engine reads it, by the name of its table:
-/// the values, the entries of the indexes, and what ArborDb records of both.
-fn rows(path: &Path) -> BTreeMap<String, Rows> {
-    fn of<K: Key + 'static>(txn: &ReadTransaction, name: &str) -> Rows {
-        let table = txn.open_table(TableDefinition::<K, &[u8]>::new(name)).unwrap();
-
-        table
-            .iter()
-            .unwrap()
-            .map(|row| {
-                let (key, value) = row.unwrap();
-
-                (K::as_bytes(&key.value()).as_ref().to_vec(), value.value().to_vec())
-            })
-            .collect()
-    }
-
-    let db = Database::open(path).unwrap();
-    let txn = db.begin_read().unwrap();
-
-    txn.list_tables()
-        .unwrap()
-        .map(|table| {
-            let name = table.name();
-            let rows = match name {
-                "$metadata" => of::<&str>(&txn, name),
-                "$index" | "$inodes" => of::<&[u8]>(&txn, name),
-                _ => of::<u128>(&txn, name),
-            };
-
-            (String::from(name), rows)
-        })
-        .collect()
 }
 
 #[test]
@@ -270,9 +234,9 @@ fn a_compaction_changes_no_row_of_the_database() {
             w.commit().unwrap();
         }
 
-        let before = rows(&path);
+        let before = contents(&path);
         assert!(open(&path).compact().unwrap());
-        assert_eq!(rows(&path), before);
+        assert_eq!(contents(&path), before);
 
         // So each read answers as before, by a path or by the index, whose rows are in step with the values.
         let db = open(&path);

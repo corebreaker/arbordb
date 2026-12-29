@@ -22,7 +22,6 @@ use crate::{
     codec::Depth,
     engine::{
         child_of,
-        data_def,
         directories_of,
         fetch_entry_kind,
         get_entry_kind,
@@ -102,7 +101,7 @@ impl<'w> OwnState<'w> {
     /// Opens `writer`'s data table for one read.
     pub(super) fn open(writer: &'w WriteTxn) -> AdbResult<Self> {
         Ok(Self {
-            data: writer.txn().open_table(data_def(writer.table()))?,
+            data: writer.target().open(writer.txn())?,
             writer,
             #[cfg(feature = "entry-timestamps")]
             inodes: OnceCell::new(),
@@ -167,7 +166,7 @@ impl<'w> OwnState<'w> {
             // and its MAC, which verifies an engine-read directory blob just below.
             let mut meta = None;
             if !checks.granted(akey, Rights::Access) {
-                let (acl, mac, _sig) = read_meta(self.inodes()?, writer.table(), akey)?;
+                let (acl, mac, _sig) = read_meta(self.inodes()?, writer.target().id(), akey)?;
                 perm::access::authorize(writer.principal(), akey, acl.as_ref(), Rights::Access)?;
                 checks.grant(akey, Rights::Access);
 
@@ -202,7 +201,7 @@ impl<'w> OwnState<'w> {
                 let (acl, mac) = match meta {
                     Some(meta) => meta,
                     None => {
-                        let (acl, mac, _sig) = read_meta(self.inodes()?, writer.table(), akey)?;
+                        let (acl, mac, _sig) = read_meta(self.inodes()?, writer.target().id(), akey)?;
 
                         (acl, mac)
                     }
@@ -284,7 +283,7 @@ impl<'w> OwnState<'w> {
                     "an a-node was authorized between the authorization and the verification of another"
                 );
 
-                let (acl, mac, _sig) = read_meta(self.inodes()?, self.writer.table(), akey)?;
+                let (acl, mac, _sig) = read_meta(self.inodes()?, self.writer.target().id(), akey)?;
 
                 (acl, mac)
             }
@@ -306,7 +305,7 @@ impl<'w> OwnState<'w> {
         };
 
         let acl = acl.map_or_default(|acl| acl.encode());
-        let expected = perm::integrity::mac_value(session.key(), self.writer.table(), akey, entry, &acl);
+        let expected = perm::integrity::mac_value(session.key(), self.writer.target().id(), akey, entry, &acl);
 
         match mac {
             Some(mac) if perm::integrity::ct_eq(&mac, &expected) => {
@@ -316,7 +315,7 @@ impl<'w> OwnState<'w> {
             }
             _ => Err(AdbError::Tampered(format!(
                 "integrity check failed for an a-node in table '{}'",
-                self.writer.table()
+                self.writer.target().table_ref().name
             ))),
         }
     }
@@ -435,7 +434,7 @@ impl Grab for OwnState<'_> {
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>> {
         let meta = self.writer.txn().open_table(META_TABLE)?;
 
-        registry::lookup(&meta, self.writer.table(), index)
+        registry::lookup(&meta, self.writer.target().id(), index)
     }
 
     fn scan_index(&self, rows: &Span, backward: bool, visit: &mut RowVisitor<'_>) -> AdbResult<()> {
@@ -469,7 +468,7 @@ impl Grab for OwnState<'_> {
 
         // One decode of the inode yields both the ACL and the MAC:
         // the MAC is kept for the verification that follows, unless the a-node needs none.
-        let (acl, mac, _sig) = read_meta(self.inodes()?, self.writer.table(), akey)?;
+        let (acl, mac, _sig) = read_meta(self.inodes()?, self.writer.target().id(), akey)?;
         perm::access::authorize(self.writer.principal(), akey, acl.as_ref(), needed)?;
 
         checks.grant(akey, needed);
@@ -504,7 +503,7 @@ impl Grab for OwnState<'_> {
 
     #[cfg(feature = "permissions")]
     fn acl_of(&self, akey: AKey) -> AdbResult<Option<Acl>> {
-        read_acl(self.inodes()?, self.writer.table(), akey)
+        read_acl(self.inodes()?, self.writer.target().id(), akey)
     }
 
     #[cfg(feature = "permissions")]
@@ -535,7 +534,7 @@ impl Grab for OwnState<'_> {
 
     #[cfg(feature = "entry-timestamps")]
     fn timestamps_of(&self, akey: AKey) -> AdbResult<Option<NodeTimestamps>> {
-        read_timestamps(self.inodes()?, self.writer.table(), akey)
+        read_timestamps(self.inodes()?, self.writer.target().id(), akey)
     }
 }
 

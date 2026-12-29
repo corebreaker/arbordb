@@ -12,9 +12,10 @@ use super::{
 };
 use crate::{
     crypto::Signer,
-    engine::data_def,
+    engine::{data_def, META_TABLE},
     error::{AdbError, AdbResult},
     inode::{naming_group, read_for_seal, INODES_TABLE},
+    tables::TableNames,
 };
 
 /// Takes group `gid` out of the ACL of every a-node that names it, in every table that `txn` writes,
@@ -57,9 +58,7 @@ pub(crate) fn strip_group(txn: &WriteTransaction, key: &[u8], signer: &Signer, g
                 for ((&akey, page), unsealed) in akeys.iter().zip(&pages).zip(&mut pending) {
                     let expected = integrity::mac_value(key, &table, akey, page.value(), &unsealed.acl());
                     if !unsealed.mac().is_some_and(|mac| integrity::ct_eq(&mac, &expected)) {
-                        return Err(AdbError::Tampered(format!(
-                            "integrity check failed for an a-node in table '{table}'"
-                        )));
+                        return Err(tampered(txn, &table)?);
                     }
 
                     unsealed.strip_group(gid);
@@ -81,4 +80,14 @@ pub(crate) fn strip_group(txn: &WriteTransaction, key: &[u8], signer: &Signer, g
     }
 
     Ok(())
+}
+
+/// The tamper error naming the table whose identifier is `table`, as `txn` reads the names of the tables.
+fn tampered(txn: &WriteTransaction, table: &str) -> AdbResult<AdbError> {
+    let names = TableNames::load(&txn.open_table(META_TABLE)?)?;
+
+    Ok(AdbError::Tampered(format!(
+        "integrity check failed for an a-node in table '{}'",
+        names.name_of(table)
+    )))
 }

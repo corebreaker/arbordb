@@ -51,6 +51,7 @@ use crate::{
         Span,
     },
     path::{APath, IntoArborPath, IntoLocation, IntoValuePath},
+    tables::TableState,
     value::Value,
     AKey,
 };
@@ -99,10 +100,8 @@ use crate::{
 pub struct ReadTxn {
     /// The underlying engine read snapshot.
     txn:        ReadTransaction,
-    /// The table this snapshot reads.
-    table:      Arc<str>,
-    /// The table's shared path/blob cache.
-    cache:      Arc<PathCache>,
+    /// The table this snapshot reads, with the caches that its snapshots share.
+    table:      Arc<TableState>,
     /// The generation captured at snapshot start, tagging cache lookups.
     generation: u64,
     /// The data table, opened **lazily** on the first read that actually misses the
@@ -166,16 +165,14 @@ pub struct ReadTxn {
 impl ReadTxn {
     pub(crate) fn new(
         txn: ReadTransaction,
-        table: Arc<str>,
+        table: Arc<TableState>,
         inner: Arc<DbInner>,
-        cache: Arc<PathCache>,
         generation: u64,
         #[cfg(feature = "permissions")] principal: Arc<Principal>,
     ) -> AdbResult<Self> {
         Ok(Self {
             txn,
             table,
-            cache,
             generation,
             // Opened on first cache-missing access (see [`data`](Self::data)), so a
             // fully cache-served read never touches the engine's table registry.
@@ -194,6 +191,11 @@ impl ReadTxn {
             inodes_table: OnceLock::new(),
             inner,
         })
+    }
+
+    /// The path and blob caches of the table.
+    fn cache(&self) -> &PathCache {
+        self.table.cache()
     }
 
     /// Whether a-node `akey` has already been `Access`-authorized for this principal
@@ -259,7 +261,7 @@ impl ReadTxn {
             return Ok(slot.as_ref());
         }
 
-        let opened = open_existing(&self.txn, data_def(&self.table))?;
+        let opened = open_existing(&self.txn, data_def(self.table.id()))?;
 
         // On a race another thread may have set it first; keep whichever won.
         let _ = self.data_table.set(opened);
@@ -279,7 +281,7 @@ impl ReadTxn {
         table: &'t ReadOnlyTable<u128, EntryBytes>,
         akey: AKey,
     ) -> AdbResult<Option<EntryBlob<'t>>> {
-        if let Some(blob) = self.cache.get_blob(self.generation, akey)? {
+        if let Some(blob) = self.cache().get_blob(self.generation, akey)? {
             return Ok(Some(EntryBlob::shared(blob)));
         }
 
@@ -300,12 +302,12 @@ impl ReadTxn {
             return Ok(None);
         };
 
-        if !self.cache.admits_blob(self.generation, page.value().len()) {
+        if !self.cache().admits_blob(self.generation, page.value().len()) {
             return Ok(Some(EntryBlob::page(page)));
         }
 
         let blob = Arc::<[u8]>::from(page.value());
-        self.cache.put_blob(self.generation, akey, Arc::clone(&blob))?;
+        self.cache().put_blob(self.generation, akey, Arc::clone(&blob))?;
 
         Ok(Some(EntryBlob::shared(blob)))
     }
@@ -313,7 +315,7 @@ impl ReadTxn {
     /// Hands `read` the entry of `akey` where it stands: the copy that the blob cache holds, or else the engine's page,
     /// of which it leaves no copy there. `None` if the a-node is absent.
     fn read_in_place<R>(&self, akey: AKey, read: impl FnOnce(&[u8]) -> AdbResult<R>) -> AdbResult<Option<R>> {
-        if let Some(blob) = self.cache.get_blob(self.generation, akey)? {
+        if let Some(blob) = self.cache().get_blob(self.generation, akey)? {
             return read(&blob).map(Some);
         }
 
@@ -358,7 +360,7 @@ impl ReadTxn {
     #[cfg(feature = "permissions")]
     fn meta(&self, akey: AKey) -> AdbResult<Meta> {
         // Warm path: decode the cached bytes without touching the engine.
-        if let Some(bytes) = self.cache.get_inode(self.generation, akey)? {
+        if let Some(bytes) = self.cache().get_inode(self.generation, akey)? {
             return decode_meta(&bytes);
         }
 
@@ -366,10 +368,10 @@ impl ReadTxn {
             return Ok((None, None, None));
         };
 
-        match read_inode_bytes(inodes, &self.table, akey)? {
+        match read_inode_bytes(inodes, self.table.id(), akey)? {
             Some(bytes) => {
                 let bytes = Arc::new(bytes);
-                self.cache.put_inode(self.generation, akey, Arc::clone(&bytes))?;
+                self.cache().put_inode(self.generation, akey, Arc::clone(&bytes))?;
 
                 decode_meta(&bytes)
             }
@@ -414,16 +416,16 @@ impl ReadTxn {
                 // database-global integrity key (so the outcome is principal-independent
                 // and safe to share). The cache is empty after a reopen, so at-rest
                 // tampering is still caught on the first read.
-                if self.cache.get_mac_verified(self.generation, akey)? {
+                if self.cache().get_mac_verified(self.generation, akey)? {
                     return Ok(());
                 }
 
                 let acl = acl.map_or_default(|acl| acl.encode());
-                let expected = perm::integrity::mac_value(session.key(), &self.table, akey, blob, &acl);
+                let expected = perm::integrity::mac_value(session.key(), self.table.id(), akey, blob, &acl);
 
                 match mac {
                     Some(mac) if perm::integrity::ct_eq(&mac, &expected) => {
-                        self.cache.put_mac_verified(self.generation, akey)?;
+                        self.cache().put_mac_verified(self.generation, akey)?;
 
                         Ok(())
                     }
@@ -435,11 +437,13 @@ impl ReadTxn {
             // can check integrity without being able to forge (seal) a value.
             Principal::Guest {
                 pubkey,
+                ..
             } => {
                 let acl = acl.map_or_default(|acl| acl.encode());
+                let table = self.table.id();
 
                 match sig {
-                    Some(sig) if perm::integrity::verify_value(pubkey, &self.table, akey, blob, &acl, &sig) => Ok(()),
+                    Some(sig) if perm::integrity::verify_value(pubkey, table, akey, blob, &acl, &sig) => Ok(()),
                     _ => Err(self.tampered()),
                 }
             }
@@ -455,7 +459,7 @@ impl ReadTxn {
     fn tampered(&self) -> AdbError {
         AdbError::Tampered(format!(
             "integrity check failed for an a-node in table '{}'",
-            self.table
+            self.table.name()
         ))
     }
 
@@ -544,7 +548,7 @@ impl ReadTxn {
             }
         }
 
-        self.cache.put_path(self.generation, path.clone(), akey)?;
+        self.cache().put_path(self.generation, path.clone(), akey)?;
 
         Ok(Some(akey))
     }
@@ -760,7 +764,7 @@ impl Grab for ReadTxn {
         }
 
         // Warm path: a cached resolution is returned without opening the data table.
-        if let Some(akey) = self.cache.get_path(self.generation, path)? {
+        if let Some(akey) = self.cache().get_path(self.generation, path)? {
             return Ok(Some(akey));
         }
 
@@ -775,7 +779,7 @@ impl Grab for ReadTxn {
 
     fn entry_blob(&self, akey: AKey) -> AdbResult<Option<EntryBlob<'_>>> {
         // Warm path: a cached blob is served without opening the data table.
-        if let Some(blob) = self.cache.get_blob(self.generation, akey)? {
+        if let Some(blob) = self.cache().get_blob(self.generation, akey)? {
             return Ok(Some(EntryBlob::shared(blob)));
         }
 
@@ -787,11 +791,11 @@ impl Grab for ReadTxn {
 
     fn entry_kind(&self, akey: AKey) -> AdbResult<Option<EntryKind>> {
         // Warm path: a kind the caches hold, on its own or as the tag of a cached copy, opens no table.
-        if let Some(kind) = self.cache.get_kind(self.generation, akey)? {
+        if let Some(kind) = self.cache().get_kind(self.generation, akey)? {
             return Ok(Some(kind));
         }
 
-        if let Some(blob) = self.cache.get_blob(self.generation, akey)? {
+        if let Some(blob) = self.cache().get_blob(self.generation, akey)? {
             return Ok(Some(get_entry_kind(&blob)?));
         }
 
@@ -802,7 +806,7 @@ impl Grab for ReadTxn {
 
         let kind = fetch_entry_kind(table, akey)?;
         if let Some(kind) = kind {
-            self.cache.put_kind(self.generation, akey, kind)?;
+            self.cache().put_kind(self.generation, akey, kind)?;
         }
 
         Ok(kind)
@@ -819,7 +823,7 @@ impl Grab for ReadTxn {
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>> {
         let meta = self.txn.open_table(META_TABLE)?;
 
-        registry::lookup(&meta, &self.table, index)
+        registry::lookup(&meta, self.table.id(), index)
     }
 
     fn scan_index(&self, rows: &Span, backward: bool, visit: &mut RowVisitor<'_>) -> AdbResult<()> {
@@ -928,7 +932,7 @@ impl Grab for ReadTxn {
             return Ok(None);
         };
 
-        read_timestamps(&inodes, &self.table, akey)
+        read_timestamps(&inodes, self.table.id(), akey)
     }
 }
 
@@ -939,7 +943,7 @@ impl Drop for ReadTxn {
     fn drop(&mut self) {
         let times = std::mem::take(&mut *lock(&self.access_log));
 
-        self.inner.deposit_access(&self.table, times);
+        self.inner.deposit_access(self.table.id(), times);
     }
 }
 
@@ -977,7 +981,7 @@ mod tests {
         }
 
         // Only the root directory, which the path walked through, is held.
-        let (count, weight) = r.cache.blob_usage();
+        let (count, weight) = r.cache().blob_usage();
         assert_eq!(count, 1);
         assert!(weight < BlobCacheLimits::weight(64), "{weight} bytes cached");
     }
@@ -1001,7 +1005,7 @@ mod tests {
         }
 
         // The root directory and the large entry, copied once.
-        let (count, weight) = r.cache.blob_usage();
+        let (count, weight) = r.cache().blob_usage();
         assert_eq!(count, 2);
         assert!(weight > 100_000, "{weight} bytes cached");
     }
@@ -1028,9 +1032,9 @@ mod tests {
             }
 
             // Every read borrowed the engine's page; the paths are still cached.
-            assert_eq!(r.cache.blob_usage(), (0, 0));
+            assert_eq!(r.cache().blob_usage(), (0, 0));
             assert!(
-                r.cache
+                r.cache()
                     .get_path(r.generation, &APath::parse("small").unwrap())
                     .unwrap()
                     .is_some()
@@ -1053,8 +1057,8 @@ mod tests {
             assert_eq!(r.get_as::<i64>("v0", "xs[3]").unwrap(), Some(3));
 
             // This generation's entries alone: the root directory and `v0`, once each.
-            assert_eq!(r.cache.blob_usage().0, 2);
-            assert_eq!(r.cache.blob_generation(), r.generation);
+            assert_eq!(r.cache().blob_usage().0, 2);
+            assert_eq!(r.cache().blob_generation(), r.generation);
         }
     }
 
@@ -1069,7 +1073,7 @@ mod tests {
 
         let old = table.read().unwrap();
         assert_eq!(old.get_as::<i64>("a", "id").unwrap(), Some(1));
-        assert_eq!(old.cache.blob_usage().0, 2);
+        assert_eq!(old.cache().blob_usage().0, 2);
 
         let w = table.write().unwrap();
         w.store_value("a", &numbers(2, 4)).unwrap();
@@ -1077,13 +1081,13 @@ mod tests {
 
         // The commit retired everything the old snapshot cached, and the caches turn it
         // away from then on: it reads its own pages, caching nothing.
-        assert_eq!(old.cache.blob_usage(), (0, 0));
+        assert_eq!(old.cache().blob_usage(), (0, 0));
         assert_eq!(old.get_as::<i64>("a", "id").unwrap(), Some(1));
-        assert_eq!(old.cache.blob_usage(), (0, 0));
+        assert_eq!(old.cache().blob_usage(), (0, 0));
 
         let new = table.read().unwrap();
         assert_eq!(new.get_as::<i64>("a", "id").unwrap(), Some(2));
-        assert_eq!(new.cache.blob_usage().0, 2);
+        assert_eq!(new.cache().blob_usage().0, 2);
 
         // Neither snapshot sees the other's version.
         assert_eq!(old.get_as::<i64>("a", "id").unwrap(), Some(1));
@@ -1107,14 +1111,14 @@ mod tests {
 
         // The blob cache holds the root, walked through, and `d`, listed: none of the files,
         // whose kinds alone the kind cache holds.
-        assert_eq!(r.cache.blob_usage().0, 2);
-        assert_eq!(r.cache.kind_count(), 8);
+        assert_eq!(r.cache().blob_usage().0, 2);
+        assert_eq!(r.cache().kind_count(), 8);
 
         // `kind` and `exists` read a file's kind there, and copy no entry either.
         assert_eq!(r.kind("d/0").unwrap(), Some(EntryKind::File));
         assert!(r.exists("d/7").unwrap());
-        assert_eq!(r.cache.blob_usage().0, 2);
-        assert_eq!(r.cache.kind_count(), 8);
+        assert_eq!(r.cache().blob_usage().0, 2);
+        assert_eq!(r.cache().kind_count(), 8);
 
         // A new snapshot of the same generation finds the path and the kind cached: it opens no table at all.
         let again = table.read().unwrap();
@@ -1134,13 +1138,13 @@ mod tests {
         // Reading the file copies it into the blob cache, beside the root.
         let r = table.read().unwrap();
         assert_eq!(r.get_as::<i64>("f", "id").unwrap(), Some(1));
-        assert_eq!(r.cache.blob_usage().0, 2);
+        assert_eq!(r.cache().blob_usage().0, 2);
 
         // Its kind is then read from that copy, without opening the table, and is not cached on its own.
         let again = table.read().unwrap();
         assert_eq!(again.kind("f").unwrap(), Some(EntryKind::File));
         assert!(again.data_table.get().is_none());
-        assert_eq!(again.cache.kind_count(), 0);
+        assert_eq!(again.cache().kind_count(), 0);
     }
 
     #[test]
@@ -1154,7 +1158,7 @@ mod tests {
 
         let old = table.read().unwrap();
         assert!(old.exists("a").unwrap());
-        assert_eq!(old.cache.kind_count(), 1);
+        assert_eq!(old.cache().kind_count(), 1);
 
         let w = table.write().unwrap();
         w.store_value("b", &numbers(2, 4)).unwrap();
@@ -1162,15 +1166,15 @@ mod tests {
 
         // The commit retired the kind the old snapshot cached, and the caches turn it away from then on:
         // it reads its own pages, caching nothing.
-        assert_eq!(old.cache.kind_count(), 0);
+        assert_eq!(old.cache().kind_count(), 0);
         assert!(old.exists("a").unwrap());
         assert!(!old.exists("b").unwrap());
-        assert_eq!(old.cache.kind_count(), 0);
+        assert_eq!(old.cache().kind_count(), 0);
 
         let new = table.read().unwrap();
         assert!(new.exists("a").unwrap());
         assert!(new.exists("b").unwrap());
-        assert_eq!(new.cache.kind_count(), 2);
+        assert_eq!(new.cache().kind_count(), 2);
     }
 
     #[test]
@@ -1182,6 +1186,6 @@ mod tests {
         assert_eq!(r.kind("").unwrap(), None);
         assert!(!r.exists("").unwrap());
         assert!(r.ls("").unwrap().is_empty());
-        assert_eq!(r.cache.kind_count(), 0);
+        assert_eq!(r.cache().kind_count(), 0);
     }
 }
