@@ -1,25 +1,24 @@
 //! The database handle and the database-wide shared state behind it.
 
-use std::{
-    collections::HashMap,
-    sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc,
-        Mutex,
-        RwLock,
-        RwLockReadGuard,
-        RwLockWriteGuard,
-    },
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc,
+    RwLock,
+    RwLockReadGuard,
+    RwLockWriteGuard,
 };
+
+#[cfg(feature = "entry-timestamps")]
+use std::{collections::HashMap, sync::Mutex};
 
 use redb::WriteTransaction;
 
 use super::{Settings, Snapshot};
 use crate::{
-    error::{AdbError, AdbResult},
-    cache::PathCache,
     codec::Depth,
-    engine::{EngineDb, Format},
+    engine::{EngineDb, Format, META_TABLE},
+    error::{AdbError, AdbResult},
+    tables::{self, Binding, TableMap, TableNames, TableState, Target},
 };
 
 /// Database-wide shared state, held behind an [`Arc`] so an
@@ -30,6 +29,8 @@ pub(crate) struct DbInner {
     /// The lock serializes a read's `(snapshot, generation)` capture against a commit's
     /// `(commit, generation bump)`, so a snapshot never borrows another version
     /// (see [`begin_read`](Self::begin_read)).
+    /// It does as much for what the name of a table leads to, which a commit changes with it (see [`tables`]):
+    /// so nothing waits for this lock while it holds the bindings of the names.
     /// It gives the database to a compaction alone, from its beginning to its end (see [`compact`](Self::compact)).
     ///
     /// None of its holders waits for a transaction to end, whose commit would wait for the lock in turn:
@@ -43,8 +44,8 @@ pub(crate) struct DbInner {
     format:                         &'static dyn Format,
     /// The database-wide version counter, bumped on every committed write.
     generation:                     AtomicU64,
-    /// Per-table caches, created lazily on first use.
-    caches:                         Mutex<HashMap<String, Arc<PathCache>>>,
+    /// What the names of the tables lead to, each one from the first handle opened on it on.
+    tables:                         TableMap,
     /// What the application chose when it opened the database.
     settings:                       Settings,
     /// Whether any secondary index exists anywhere in the database. Primed at open,
@@ -73,8 +74,9 @@ pub(crate) struct DbInner {
     principals: AtomicU64,
 }
 
-/// Buffered access times, keyed by table, then by a-node, valued by the latest access time (epoch millis):
-/// a deposit looks its table up once, and keys each a-node by its key alone.
+/// Buffered access times, keyed by the identifier of a table, then by a-node,
+/// valued by the latest access time (epoch millis): a deposit looks its table up once,
+/// and keys each a-node by its key alone.
 #[cfg(feature = "entry-timestamps")]
 pub(crate) type AccessLog = HashMap<String, HashMap<crate::AKey, i64>>;
 
@@ -84,7 +86,6 @@ impl DbInner {
         db: EngineDb,
         format: &'static dyn Format,
         generation: AtomicU64,
-        caches: Mutex<HashMap<String, Arc<PathCache>>>,
         settings: Settings,
         has_indexes: AtomicBool,
         requires_unique_nulls_distinct: AtomicBool,
@@ -94,7 +95,7 @@ impl DbInner {
             db: RwLock::new(Arc::new(db)),
             format,
             generation,
-            caches,
+            tables: TableMap::new(settings.blob_cache),
             settings,
             has_indexes,
             requires_unique_nulls_distinct,
@@ -123,6 +124,13 @@ impl DbInner {
             // no-coverage:start — only runs if the lock was poisoned by a panicking holder
             .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))
         // no-coverage:stop
+    }
+
+    /// Whether a writer waits for the one that lives, as it does once it shares the engine's database
+    /// (see [`begin_write`](Self::begin_write)).
+    #[cfg(test)]
+    pub(super) fn has_a_writer_that_waits(&self) -> bool {
+        Arc::strong_count(&self.shared().unwrap()) > 1
     }
 
     /// Whether the database is opened read-only, so that it refuses every write.
@@ -172,6 +180,17 @@ impl DbInner {
         self.snapshot(&db)
     }
 
+    /// Begins a read snapshot, as [`begin_read`](Self::begin_read) does, for a handle that `binding` leads to a table,
+    /// and returns with it the table that the handle reads there: the vacant one, which holds nothing,
+    /// while no table has the name that the handle was opened on.
+    /// It fails with [`TableNotFound`](AdbError::TableNotFound) once the table of the handle was deleted.
+    pub(crate) fn begin_read_of(&self, binding: &Binding) -> AdbResult<(Snapshot, Arc<TableState>)> {
+        let db = self.shared()?;
+        let table = binding.table()?.unwrap_or_else(|| self.tables.vacant());
+
+        Ok((self.snapshot(&db)?, Arc::clone(table)))
+    }
+
     /// A snapshot of `db`, the engine's database, for a caller that holds the version lock,
     /// so that no commit moves the generation on meanwhile.
     fn snapshot(&self, db: &EngineDb) -> AdbResult<Snapshot> {
@@ -190,6 +209,39 @@ impl DbInner {
         let db = Arc::clone(&*self.shared()?);
 
         db.begin_write()
+    }
+
+    /// What the name `name` leads to, for a handle to be opened on it.
+    pub(crate) fn binding(&self, name: &str) -> AdbResult<Arc<Binding>> {
+        if let Some(binding) = self.tables.get(name)? {
+            return Ok(binding);
+        }
+
+        // No commit changes the tables while this holds the version lock: what the snapshot tells of the name
+        // is still so once the map holds it.
+        let db = self.shared()?;
+        let id = tables::find(&db.begin_read()?, name)?;
+
+        self.tables.add(name, id.as_deref())
+    }
+
+    /// The table that `txn` writes, a write transaction begun on a handle that `binding` leads to a table:
+    /// the one of the handle, or one to create, while no table has the name that the handle was opened on.
+    /// It fails with [`TableNotFound`](AdbError::TableNotFound) once the table of the handle was deleted.
+    pub(crate) fn target(&self, txn: &WriteTransaction, binding: &Arc<Binding>) -> AdbResult<Target> {
+        {
+            // The commit that let this transaction in changes the binding once it has released the write lock,
+            // under the version lock. No other one comes before this transaction ends.
+            let _guard = self.shared()?;
+            if let Some(table) = binding.table()? {
+                return Ok(Target::existing(Arc::clone(table)));
+            }
+        }
+
+        let name = binding.name();
+        let id = TableNames::next_id(&txn.open_table(META_TABLE)?, name)?;
+
+        Ok(Target::fresh(self.tables.table(&id, name), Arc::clone(binding)))
     }
 
     /// Compacts the database, and returns whether its file is shorter than before ([`EngineDb::compact`]),
@@ -215,11 +267,45 @@ impl DbInner {
         Arc::get_mut(&mut db).ok_or(AdbError::TransactionInProgress)?.compact()
     }
 
-    /// Commits `txn` and moves the database on to a new generation, atomically against
+    /// Commits `txn`, which writes `target`, and moves the database on to a new generation, atomically against
     /// a read's `(snapshot, generation)` capture, then retires every table's cached
     /// entries of the older generations — which no new snapshot reads.
-    pub(crate) fn commit(&self, txn: WriteTransaction) -> AdbResult<()> {
-        self.commit_bumping(txn, || ())
+    /// Where it creates the table, the handles opened on its name lead to it from then on.
+    pub(crate) fn commit(&self, txn: WriteTransaction, target: &Target) -> AdbResult<()> {
+        self.commit_changing(txn, || Ok(()), |()| target.settle())?;
+
+        Ok(())
+    }
+
+    /// Commits `txn`, which writes no table of the application, but access times, or the password of a user,
+    /// as [`commit`](Self::commit) does.
+    #[cfg(feature = "entry-timestamps")]
+    pub(crate) fn commit_metadata(&self, txn: WriteTransaction) -> AdbResult<()> {
+        self.commit_changing(txn, || Ok(()), |()| ())?;
+
+        Ok(())
+    }
+
+    /// Commits `txn`, which gives the table named `name`, whose identifier is `id`, the name `new_name`,
+    /// as [`commit`](Self::commit) does. The handles that led to the table still do,
+    /// and those opened on its new name, which led to none, lead to it from then on.
+    pub(crate) fn commit_rename(&self, txn: WriteTransaction, id: &str, name: &str, new_name: &str) -> AdbResult<()> {
+        self.commit_changing(txn, || self.tables.hold(), |names| names.rename(id, name, new_name))?;
+
+        Ok(())
+    }
+
+    /// Commits `txn`, which deletes the table named `name`, as [`commit`](Self::commit) does.
+    /// Each call through a handle that led to the table fails from then on.
+    pub(crate) fn commit_deletion(&self, txn: WriteTransaction, name: &str) -> AdbResult<()> {
+        let (deleted, generation) = self.commit_changing(txn, || self.tables.hold(), |names| names.delete(name))?;
+
+        // No name leads to the table any more, whose caches a snapshot begun before may still keep alive.
+        if let Some(table) = deleted {
+            table.cache().retire(generation);
+        }
+
+        Ok(())
     }
 
     /// Commits `txn`, which changes the users, the groups or the protection of the database, as
@@ -229,45 +315,41 @@ impl DbInner {
     /// Returns the new epoch, at which a principal that the change made is current.
     #[cfg(feature = "permissions")]
     pub(crate) fn commit_principals(&self, txn: WriteTransaction) -> AdbResult<u64> {
-        self.commit_bumping(txn, || self.principals.fetch_add(1, Ordering::AcqRel) + 1)
+        // Bumped before the commit, which releases the write lock: a writer that takes it next sees the bump.
+        // A commit that fails leaves it bumped, which costs a principal loaded again, that finds what it held.
+        let bump = || Ok(self.principals.fetch_add(1, Ordering::AcqRel) + 1);
+        let (epoch, _) = self.commit_changing(txn, bump, |epoch| epoch)?;
+
+        Ok(epoch)
     }
 
-    /// Commits `txn` under the version lock, after `bump`, whose result it returns,
-    /// then moves the database on to a new generation and retires the caches of the older ones.
-    fn commit_bumping<T>(&self, txn: WriteTransaction, bump: impl FnOnce() -> T) -> AdbResult<T> {
-        let (bumped, generation) = {
+    /// Commits `txn` under the version lock, between `before` and `after`, then moves the database on to a new
+    /// generation, which it returns with what `after` does, and retires the caches of the older ones.
+    ///
+    /// `before` does what a writer that waits for this commit must find, or whatever may fail:
+    /// the commit releases the write lock, and nothing takes it back. `after`, which is handed what `before` returned,
+    /// makes in memory the change that the commit made in the file: a commit that failed must leave it unmade.
+    /// Whoever relies on it takes the version lock first, a writer included (see [`target`](Self::target)).
+    fn commit_changing<T, U>(
+        &self,
+        txn: WriteTransaction,
+        before: impl FnOnce() -> AdbResult<T>,
+        after: impl FnOnce(T) -> U,
+    ) -> AdbResult<(U, u64)> {
+        let (changed, generation) = {
             let _guard = self.alone()?;
 
-            // Bumped before the commit, which releases the write lock: a writer that takes it next sees the bump.
-            // A commit that fails leaves it bumped, which costs a principal loaded again, that finds what it held.
-            let bumped = bump();
+            let prepared = before()?;
             txn.commit()?;
 
-            (bumped, self.generation.fetch_add(1, Ordering::AcqRel) + 1)
+            (after(prepared), self.generation.fetch_add(1, Ordering::AcqRel) + 1)
         };
 
         // Outside the version lock: a reader beginning meanwhile already sees the new
         // generation, and the caches never serve it anything older.
-        self.retire_caches(generation);
+        self.tables.retire_caches(generation);
 
-        Ok(bumped)
-    }
-
-    /// Retires every table's cached entries older than `generation`. Best-effort: a
-    /// poisoned registry skips it, since a lookup only ever hits under its own
-    /// generation anyway.
-    fn retire_caches(&self, generation: u64) {
-        // The registry lock is released before any cache lets its entries go.
-        let caches: Vec<Arc<PathCache>> = match self.caches.lock() {
-            Ok(caches) => caches.values().cloned().collect(),
-            // no-coverage:start — only runs if a lock was poisoned by a panicking holder
-            Err(_) => return,
-            // no-coverage:stop
-        };
-
-        for cache in caches {
-            cache.retire(generation);
-        }
+        Ok((changed, generation))
     }
 
     /// Whether any secondary index might exist — a conservative hint the write path
@@ -300,23 +382,8 @@ impl DbInner {
         self.requires_unique_nulls_distinct.store(true, Ordering::Release);
     }
 
-    /// The shared cache for table `name`, created on first use.
-    pub(crate) fn cache(&self, name: &str) -> AdbResult<Arc<PathCache>> {
-        let mut caches = self
-            .caches
-            .lock()
-            // no-coverage:start — only runs if the lock was poisoned by a panicking holder
-            .map_err(|_| AdbError::CannotAccess(String::from("the cache registry lock was poisoned")))?;
-        // no-coverage:stop
-
-        let cache = caches
-            .entry(name.to_string())
-            .or_insert_with(|| Arc::new(PathCache::new(self.settings.blob_cache)));
-
-        Ok(Arc::clone(cache))
-    }
-
-    /// Buffers the access times that a read snapshot recorded in `table`, keeping the latest time per a-node.
+    /// Buffers the access times that a read snapshot recorded in the table whose identifier is `table`,
+    /// keeping the latest time per a-node.
     /// Called when a read transaction ends; best-effort (a poisoned lock drops the
     /// batch rather than propagating, since access times are advisory).
     #[cfg(feature = "entry-timestamps")]
@@ -341,8 +408,8 @@ impl DbInner {
         merge_times(buffered, times);
     }
 
-    /// Buffers an access of each of `akeys` in `table`, all at `when`, keeping the latest time per a-node:
-    /// how a write transaction records its reads, for its commit to persist them.
+    /// Buffers an access of each of `akeys` in the table whose identifier is `table`, all at `when`,
+    /// keeping the latest time per a-node: how a write transaction records its reads, for its commit to persist them.
     /// Best-effort, as [`deposit_access`](Self::deposit_access) is.
     #[cfg(feature = "entry-timestamps")]
     pub(crate) fn deposit_accesses(&self, table: &str, akeys: &[crate::AKey], when: i64) {
@@ -386,7 +453,7 @@ impl DbInner {
 /// The access times that `log` buffers for `table`, an empty set first where it buffers none.
 #[cfg(feature = "entry-timestamps")]
 fn table_times<'l>(log: &'l mut AccessLog, table: &str) -> &'l mut HashMap<crate::AKey, i64> {
-    // The name of the table is copied once, when its first access time is buffered.
+    // The identifier of the table is copied once, when its first access time is buffered.
     if !log.contains_key(table) {
         log.insert(table.to_string(), HashMap::new());
     }
@@ -407,24 +474,78 @@ fn merge_times(into: &mut HashMap<crate::AKey, i64>, times: impl IntoIterator<It
 
 #[cfg(test)]
 mod tests {
-    use std::{assert_matches, thread};
+    use std::{
+        assert_matches,
+        sync::{
+            mpsc::{self, Receiver, Sender},
+            Mutex,
+        },
+        thread,
+        time::Duration,
+    };
+
+    use redb::{backends::InMemoryBackend, BackendError, Database, StorageBackend};
 
     use super::*;
-    use crate::engine::bootstrap_metadata;
+    use crate::engine::{bootstrap_metadata, data_def};
 
     #[cfg(feature = "entry-timestamps")]
     use crate::AKey;
 
+    /// What lets another thread in, and what tells that it ended.
+    type OtherThread = (Sender<()>, Receiver<()>);
+
+    /// A storage in memory that stops the thread which reads it next, once,
+    /// for as long as another thread takes to end, or 50 ms where that one waits in turn.
+    #[derive(Debug)]
+    struct Stopping {
+        /// The storage.
+        memory: InMemoryBackend,
+        /// The other thread, until the storage has stopped one for it.
+        other:  Arc<Mutex<Option<OtherThread>>>,
+    }
+
+    impl StorageBackend for Stopping {
+        fn len(&self) -> Result<u64, BackendError> {
+            self.memory.len()
+        }
+
+        fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
+            let other = self.other.lock().unwrap().take();
+            if let Some((lets_in, ended)) = other {
+                lets_in.send(()).unwrap();
+                let _ = ended.recv_timeout(Duration::from_millis(50));
+            }
+
+            self.memory.read(offset, out)
+        }
+
+        fn set_len(&self, len: u64) -> Result<(), BackendError> {
+            self.memory.set_len(len)
+        }
+
+        fn sync_data(&self) -> Result<(), BackendError> {
+            self.memory.sync_data()
+        }
+
+        fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
+            self.memory.write(offset, data)
+        }
+    }
+
     /// The shared state of a fresh in-memory database.
     fn inner() -> DbInner {
-        let db = EngineDb::create_in_memory().unwrap();
+        inner_of(EngineDb::create_in_memory().unwrap())
+    }
+
+    /// The shared state of `db`, a fresh database.
+    fn inner_of(db: EngineDb) -> DbInner {
         let format = bootstrap_metadata(&db).unwrap();
 
         DbInner::new(
             db,
             format,
             AtomicU64::new(0),
-            Mutex::new(HashMap::new()),
             Settings::default(),
             AtomicBool::new(false),
             AtomicBool::new(false),
@@ -439,19 +560,153 @@ mod tests {
         thread::scope(|scope| {
             let second = scope.spawn(|| inner.begin_write().map(drop));
 
-            // The second writer shares the engine's database once it waits for the first one.
-            while Arc::strong_count(&inner.shared().unwrap()) == 1 {
+            while !inner.has_a_writer_that_waits() {
                 thread::yield_now();
             }
 
             assert_matches!(inner.compact(|_| Ok(())), Err(AdbError::TransactionInProgress));
 
             // It waits without the version lock, which the commit of the first one takes.
-            inner.commit(first).unwrap();
+            inner.commit_changing(first, || Ok(()), |()| ()).unwrap();
             second.join().unwrap().unwrap();
         });
 
         assert_matches!(inner.compact(|_| Ok(())), Ok(false));
+    }
+
+    /// The commit that creates a table, or deletes one, releases the write lock before it changes what the name
+    /// of the table leads to. Whoever begins in between waits for that change, a writer included: it would otherwise
+    /// create a second table of the name, or bring back the one that is gone.
+    #[test]
+    fn whoever_begins_as_a_commit_ends_finds_what_it_made_of_the_table() {
+        /// Commits `txn` through `commit`, which changes a table of `inner` once `others_wait` has returned,
+        /// and returns what a writer and a reader find there, each of which begins before the change:
+        /// the identifier of the table, or `None` where the writer would create one, and the reader finds none.
+        fn found(
+            inner: &DbInner,
+            binding: &Arc<Binding>,
+            commit: impl FnOnce(&dyn Fn()),
+        ) -> [AdbResult<Option<String>>; 2] {
+            thread::scope(|scope| {
+                let (lets_in, let_in) = mpsc::channel();
+
+                let writer = scope.spawn(move || {
+                    let txn = inner.begin_write()?;
+                    lets_in.send(()).unwrap();
+                    let target = inner.target(&txn, binding)?;
+
+                    Ok((!target.is_new()).then(|| target.id().to_string()))
+                });
+
+                while !inner.has_a_writer_that_waits() {
+                    thread::yield_now();
+                }
+
+                let (reads, begun) = mpsc::channel();
+                let reader = scope.spawn(move || {
+                    begun.recv().unwrap();
+                    let (_, table) = inner.begin_read_of(binding)?;
+
+                    Ok((!Arc::ptr_eq(&table, inner.tables.vacant())).then(|| table.id().to_string()))
+                });
+
+                commit(&|| {
+                    let_in.recv().unwrap();
+                    reads.send(()).unwrap();
+                    thread::sleep(Duration::from_millis(50));
+                });
+
+                [writer.join().unwrap(), reader.join().unwrap()]
+            })
+        }
+
+        let inner = inner();
+        let binding = inner.binding("users").unwrap();
+
+        // The creation: both find the table.
+        let txn = inner.begin_write().unwrap();
+        let target = inner.target(&txn, &binding).unwrap();
+        drop(target.open(&txn).unwrap());
+
+        let answers = found(&inner, &binding, |others_wait| {
+            let create = |()| {
+                others_wait();
+                target.settle();
+            };
+
+            inner.commit_changing(txn, || Ok(()), create).unwrap();
+        });
+        for answer in answers {
+            assert_eq!(answer.unwrap().as_deref(), Some("users"));
+        }
+
+        // The deletion: both fail.
+        let txn = inner.begin_write().unwrap();
+        tables::delete(&txn, "users").unwrap();
+
+        let answers = found(&inner, &binding, |others_wait| {
+            let delete = |names: tables::HeldNames<'_>| {
+                others_wait();
+                names.delete("users");
+            };
+
+            inner.commit_changing(txn, || inner.tables.hold(), delete).unwrap();
+        });
+        for answer in answers {
+            assert_matches!(answer, Err(AdbError::TableNotFound { table }) if table == "users");
+        }
+    }
+
+    /// The first handle opened on a name looks for its table in a snapshot, then notes what the name leads to.
+    /// No commit comes in between: it would otherwise lead for good to a table that is gone, and create it again.
+    #[test]
+    fn a_handle_opened_on_a_table_that_is_deleted_meanwhile_leads_to_no_table() {
+        let other = Arc::<Mutex<_>>::default();
+        let storage = Stopping {
+            memory: InMemoryBackend::new(),
+            other:  Arc::clone(&other),
+        };
+
+        // The engine keeps no page in memory: it reads the storage each time that it looks for a table.
+        let db = Database::builder().set_cache_size(0).create_with_backend(storage);
+        let inner = &inner_of(EngineDb::Writable {
+            db:   db.unwrap(),
+            file: None,
+        });
+
+        let txn = inner.begin_write().unwrap();
+        drop(txn.open_table(data_def("users")).unwrap());
+        txn.commit().unwrap();
+
+        let binding = thread::scope(|scope| {
+            let (lets_in, let_in) = mpsc::channel();
+            let (ends, ended) = mpsc::channel();
+
+            let deletion = scope.spawn(move || {
+                let_in.recv().expect("the storage is read");
+
+                let txn = inner.begin_write().unwrap();
+                tables::delete(&txn, "users").unwrap();
+                inner.commit_deletion(txn, "users").unwrap();
+
+                // The other thread waits no longer, where this one had to wait for it.
+                let _ = ends.send(());
+            });
+
+            *other.lock().unwrap() = Some((lets_in, ended));
+            let binding = inner.binding("users").unwrap();
+
+            // Lets the deletion fail, rather than wait without end, where nothing was read.
+            other.lock().unwrap().take();
+            deletion.join().unwrap();
+
+            binding
+        });
+
+        assert_matches!(
+            inner.begin_read_of(&binding).map(drop),
+            Err(AdbError::TableNotFound { table }) if table == "users"
+        );
     }
 
     #[cfg(feature = "entry-timestamps")]

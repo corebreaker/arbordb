@@ -1,12 +1,13 @@
 //! The users, groups, and key-wrapping keyring of a protected database, persisted
-//! as two blobs (`users`, `groups`) in the reserved `$metadata` table.
+//! as two blobs (`users`, `groups`) in the reserved `$metadata` table,
+//! and the seals of what that table holds: theirs, and those of the names of the tables.
 //!
 //! A user record optionally carries a *keyring entry* — the database secret bundle
 //! (`K ‖ sk`: the integrity key and the Ed25519 signing seed) wrapped under that
 //! user's password. Authenticating unwraps it; a user with no keyring entry (the
 //! guest) simply cannot authenticate, so it can neither seal a value nor forge one.
 
-use redb::{ReadTransaction, ReadableTable, Table, TableHandle, WriteTransaction};
+use redb::{ReadTransaction, ReadableTable, Table, WriteTransaction};
 
 use super::{
     constants::{GUEST_UID, GUEST_USER, MASTER_GID, MASTER_GROUP, MASTER_UID, MASTER_USER, SUPER_GID, SUPER_GROUP},
@@ -17,12 +18,21 @@ use super::{
 };
 
 use crate::{
-    crypto::{self, KEY_LEN, NONCE_LEN, PUBKEY_LEN, SALT_LEN, SEED_LEN},
+    crypto::{self, Signer, KEY_LEN, NONCE_LEN, PUBKEY_LEN, SALT_LEN, SEED_LEN},
     codec::{put_bytes, put_u32, Reader},
-    constants::{META_CONTROL_MAC_KEY, META_EPOCH_KEY, META_GROUPS_KEY, META_PUBKEY_KEY, META_USERS_KEY},
+    constants::{
+        META_CONTROL_MAC_KEY,
+        META_EPOCH_KEY,
+        META_GROUPS_KEY,
+        META_PUBKEY_KEY,
+        META_TABLE_NAMES_KEY,
+        META_TABLE_NAMES_SIG_KEY,
+        META_USERS_KEY,
+    },
     engine::{data_def, required_features, require_feature, META_TABLE},
     error::{AdbError, AdbResult},
     inode::{read_for_seal, INODES_TABLE},
+    tables::{self, TableNames},
     AKey,
 };
 
@@ -309,37 +319,46 @@ fn read_epoch<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) -> AdbRes
     }
 }
 
-/// Re-seals the control plane after a change: bumps the monotonic epoch and rewrites
-/// the MAC binding it to the current user and group blobs. Every mutation of the
-/// store calls this so the tag always matches what is stored.
-fn seal_control(meta: &mut MetaTable<'_>, key: &[u8]) -> AdbResult<()> {
-    let users = meta.get(META_USERS_KEY)?.map_or_default(|guard| guard.value().to_vec());
-    let groups = meta
-        .get(META_GROUPS_KEY)?
-        .map_or_default(|guard| guard.value().to_vec());
-    let pubkey = read_pubkey_bytes(&*meta)?;
-    let epoch = read_epoch(&*meta)? + 1;
-
-    meta.insert(META_EPOCH_KEY, epoch.to_be_bytes().as_slice())?;
-    meta.insert(
-        META_CONTROL_MAC_KEY,
-        integrity::mac_control(key, epoch, &users, &groups, &pubkey).as_slice(),
-    )?;
-
-    Ok(())
-}
-
-/// Verifies the control plane against `key`. A mismatch means the user/group store
-/// was altered outside the library — for example by a program that opened the redb
-/// file directly — and surfaces as [`AdbError::Tampered`].
-fn verify_control<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R, key: &[u8]) -> AdbResult<()> {
+/// The MAC of what `meta` stores of the control plane, at the epoch `epoch`:
+/// the user and group blobs, the public verification key, and the names of the tables, where it records some.
+fn control_mac<R>(meta: &R, key: &[u8], epoch: u64) -> AdbResult<[u8; integrity::MAC_LEN]>
+where
+    R: ReadableTable<&'static str, &'static [u8]>, {
     let users = meta.get(META_USERS_KEY)?.map_or_default(|guard| guard.value().to_vec());
     let groups = meta
         .get(META_GROUPS_KEY)?
         .map_or_default(|guard| guard.value().to_vec());
     let pubkey = read_pubkey_bytes(meta)?;
-    let epoch = read_epoch(meta)?;
-    let expected = integrity::mac_control(key, epoch, &users, &groups, &pubkey);
+    let table_names = meta.get(META_TABLE_NAMES_KEY)?;
+
+    Ok(integrity::mac_control(
+        key,
+        epoch,
+        &users,
+        &groups,
+        &pubkey,
+        table_names.as_ref().map(|guard| guard.value()),
+    ))
+}
+
+/// Re-seals the control plane after a change: bumps the monotonic epoch and rewrites
+/// the MAC binding it to the current user and group blobs, and to the names of the tables. Every mutation of the
+/// store calls this so the tag always matches what is stored.
+fn seal_control(meta: &mut MetaTable<'_>, key: &[u8]) -> AdbResult<()> {
+    let epoch = read_epoch(&*meta)? + 1;
+    let mac = control_mac(&*meta, key, epoch)?;
+
+    meta.insert(META_EPOCH_KEY, epoch.to_be_bytes().as_slice())?;
+    meta.insert(META_CONTROL_MAC_KEY, mac.as_slice())?;
+
+    Ok(())
+}
+
+/// Verifies the control plane against `key`. A mismatch means the user/group store, or the names of the tables,
+/// was altered outside the library — for example by a program that opened the redb
+/// file directly — and surfaces as [`AdbError::Tampered`].
+fn verify_control<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R, key: &[u8]) -> AdbResult<()> {
+    let expected = control_mac(meta, key, read_epoch(meta)?)?;
 
     match meta.get(META_CONTROL_MAC_KEY)? {
         Some(guard) if integrity::ct_eq(guard.value(), &expected) => Ok(()),
@@ -347,6 +366,56 @@ fn verify_control<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R, key: 
             "the permission store failed its integrity check",
         ))),
     }
+}
+
+/// Signs with `signer` the names that `meta` records of the tables, for a guest to verify them
+/// ([`verify_table_names`]). It signs nothing where it records none.
+fn sign_table_names(meta: &mut MetaTable<'_>, signer: &Signer) -> AdbResult<()> {
+    let signature = meta
+        .get(META_TABLE_NAMES_KEY)?
+        .map(|names| integrity::sign_table_names(signer, names.value()));
+
+    if let Some(signature) = signature {
+        meta.insert(META_TABLE_NAMES_SIG_KEY, signature.as_slice())?;
+    }
+
+    Ok(())
+}
+
+/// Seals the names that `meta` records of the tables, once they changed, with the secrets of `session`:
+/// their signature, which a guest verifies, and the control plane, which binds them for a user.
+/// Any user may seal them, since any one may create a table, which a database that records names adds there.
+pub(crate) fn seal_table_names(meta: &mut MetaTable<'_>, session: &Session) -> AdbResult<()> {
+    sign_table_names(meta, session.signer())?;
+    seal_control(meta, session.key())
+}
+
+/// Verifies with `pubkey`, the public key that a guest trusts, the names that `meta` records of the tables:
+/// it fails with [`Tampered`](AdbError::Tampered) where they were altered outside the library.
+/// A database that records none has nothing to verify, as one whose record was erased with its signature
+/// (see [`integrity`]); the library never leaves the one without the other.
+pub(crate) fn verify_table_names<R>(meta: &R, pubkey: &[u8; PUBKEY_LEN]) -> AdbResult<()>
+where
+    R: ReadableTable<&'static str, &'static [u8]>, {
+    let names = meta.get(META_TABLE_NAMES_KEY)?;
+    let signature = meta.get(META_TABLE_NAMES_SIG_KEY)?;
+
+    let is_sound = match (&names, &signature) {
+        (None, None) => true,
+        (Some(names), Some(signature)) => signature
+            .value()
+            .try_into()
+            .is_ok_and(|signature| integrity::verify_table_names(pubkey, names.value(), &signature)),
+        _ => false,
+    };
+
+    if !is_sound {
+        return Err(AdbError::Tampered(String::from(
+            "the names of the tables failed their integrity check",
+        )));
+    }
+
+    Ok(())
 }
 
 /// Whether the database that the snapshot `txn` reads has a permission system
@@ -421,9 +490,7 @@ where
                 // no-coverage:stop
             }
 
-            Ok(Reloaded::Changed(Principal::Guest {
-                pubkey: pubkey_of(meta)?,
-            }))
+            Ok(Reloaded::Changed(Principal::guest(pubkey_of(meta)?)))
         }
         Principal::Guest {
             ..
@@ -492,17 +559,15 @@ impl Promotion {
         } = self;
 
         let pubkey = crypto::public_key(&seed);
+        let signer = Signer::new(&seed);
 
         // The user tables, as this transaction sees them, so their a-nodes can be back-filled with a
         // default ACL and an integrity tag below (data written before protection).
-        let tables: Vec<String> = txn
-            .list_tables()?
-            .map(|handle| handle.name().to_string())
-            .filter(|name| !crate::constants::is_reserved_table_name(name))
-            .collect();
+        let tables;
 
         {
             let mut meta = txn.open_table(META_TABLE)?;
+            tables = tables::list(txn.list_tables()?, &TableNames::load(&meta)?)?;
 
             if meta.get(META_USERS_KEY)?.is_some() {
                 return Err(AdbError::CannotAccess("the database is already protected".into()));
@@ -548,7 +613,9 @@ impl Promotion {
 
             // Store the public verification key in the clear *before* sealing the control
             // plane, which binds it — a later swap of it then fails verification at auth.
+            // It binds as well the names of the tables, which a guest verifies on their own.
             meta.insert(META_PUBKEY_KEY, pubkey.as_slice())?;
+            sign_table_names(&mut meta, &signer)?;
             seal_control(&mut meta, &key)?;
         }
 
@@ -556,9 +623,8 @@ impl Promotion {
         // pre-existing a-node, so authenticated reads verify and non-root data has an owner.
         // Each table's a-nodes are sealed as one batch, across threads under `parallel`.
         {
-            let signer = crypto::Signer::new(&seed);
             let mut inodes = txn.open_table(INODES_TABLE)?;
-            for table in &tables {
+            for table in tables.keys() {
                 let rows: Vec<(AKey, Vec<u8>)> = {
                     let data = txn.open_table(data_def(table))?;
                     data.iter()?

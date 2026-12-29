@@ -31,6 +31,23 @@ pub enum AdbError {
     #[error("invalid table name: {0}")]
     InvalidTableName(String),
 
+    /// No table has the name that a [rename](crate::ArborDb::rename_table) gives,
+    /// or the table that a [`Table`](crate::Table) led to was [deleted](crate::ArborDb::delete_table):
+    /// each call of that handle then fails so, and none brings the table back.
+    /// Open the name again for a handle on the table that has it now, or on one to create.
+    #[error("table not found: {table}")]
+    TableNotFound {
+        /// The name of the table, or the last that it had where it was deleted.
+        table: String,
+    },
+
+    /// A [rename](crate::ArborDb::rename_table) gives a table the name of another one, or its own.
+    #[error("a table named '{table}' already exists")]
+    TableExists {
+        /// The name that is taken.
+        table: String,
+    },
+
     /// No value is stored at the requested access path.
     #[error("value not found: {0}")]
     ValueNotFound(APath),

@@ -23,7 +23,7 @@ use crate::{
     data::{AData, AMut, ARef, AValue, Scalar},
     db::DbInner,
     durability::Durability,
-    engine::{data_def, entry_split, Entry, EntryBlob, EntryKind, Format, INDEX_TABLE, META_TABLE},
+    engine::{entry_split, Entry, EntryBlob, EntryKind, Format, INDEX_TABLE, META_TABLE},
     error::{AdbError, AdbResult},
     index::{
         maintenance,
@@ -32,6 +32,7 @@ use crate::{
         IndexJournal,
     },
     path::{APath, IntoArborPath, IntoLocation, IntoValuePath, VPath},
+    tables::Target,
     value::Value,
     AKey,
 };
@@ -47,7 +48,9 @@ use crate::{
 #[cfg(feature = "permissions")]
 use crate::{
     acl::{AclClass, Rights},
+    engine::data_def,
     perm::{self, Principal},
+    tables::TableRef,
 };
 
 #[cfg(feature = "permissions")]
@@ -64,7 +67,7 @@ use super::context::CheckMemo;
 pub(crate) fn reap_owned_in(
     txn: &WriteTransaction,
     inner: &DbInner,
-    table: &str,
+    table: TableRef<'_>,
     uid: u32,
     principal: &Principal,
 ) -> AdbResult<()> {
@@ -72,12 +75,12 @@ pub(crate) fn reap_owned_in(
     let indexes = if inner.has_any_index() {
         let meta = txn.open_table(META_TABLE)?;
 
-        registry::for_table(&meta, table)?
+        registry::for_table(&meta, table.id)?
     } else {
         Vec::new()
     };
 
-    let mut data = txn.open_table(data_def(table))?;
+    let mut data = txn.open_table(data_def(table.id))?;
     let mut inodes = txn.open_table(INODES_TABLE)?;
     // Reaping writes straight through the engine (buffering off), so each unlink lands at once,
     // and every directory it changes is sealed once, at the end.
@@ -123,12 +126,11 @@ pub(crate) fn reap_owned_in(
 /// see [`fetch_mut`](Self::fetch_mut).
 pub struct WriteTxn {
     /// The underlying engine write transaction.
-    txn:   WriteTransaction,
-    /// The table this transaction writes. An `Arc<str>` so a transaction start clones
-    /// a pointer, not the string bytes.
-    table: Arc<str>,
+    txn:    WriteTransaction,
+    /// The table this transaction writes, which its commit creates where the database has none of its name.
+    target: Target,
     /// The database-wide shared state (for the generation bump on commit).
-    inner: Arc<DbInner>,
+    inner:  Arc<DbInner>,
 
     /// The write-back cache of dirty directories, flushed (and, under `permissions`,
     /// sealed) at commit. Buffering is on only for an index-free database (so index
@@ -164,7 +166,7 @@ pub struct WriteTxn {
 impl WriteTxn {
     pub(crate) fn new(
         txn: WriteTransaction,
-        table: Arc<str>,
+        target: Target,
         inner: Arc<DbInner>,
         #[cfg(feature = "permissions")] principal: Arc<Principal>,
     ) -> Self {
@@ -173,7 +175,7 @@ impl WriteTxn {
 
         Self {
             txn,
-            table,
+            target,
             inner,
             dirs,
             durability: Durability::Immediate,
@@ -207,8 +209,8 @@ impl WriteTxn {
     }
 
     /// The table this transaction writes.
-    pub(super) fn table(&self) -> &str {
-        &self.table
+    pub(super) fn target(&self) -> &Target {
+        &self.target
     }
 
     /// The on-disk format of the database.
@@ -248,7 +250,7 @@ impl WriteTxn {
         }
 
         // A writer deposits directly into the database-wide log; `commit` persists it in this same transaction.
-        self.inner.deposit_accesses(&self.table, akeys, timestamp_now());
+        self.inner.deposit_accesses(self.target.id(), akeys, timestamp_now());
     }
 
     /// Resolves `path` and reads the resolved a-node's kind over one opening of this transaction's own state —
@@ -682,12 +684,12 @@ impl WriteTxn {
         }
         .ok_or_else(|| AdbError::CannotAccess(format!("no user named '{owner}'")))?;
 
-        let mut data = self.txn.open_table(data_def(&self.table))?;
+        let mut data = self.target.open(&self.txn)?;
         let mut inodes = self.txn.open_table(INODES_TABLE)?;
         let mut ctx = Context::new(
             &mut data,
             &mut inodes,
-            &self.table,
+            self.target.table_ref(),
             self.inner.format(),
             self.principal.as_ref(),
             &self.dirs,
@@ -719,12 +721,12 @@ impl WriteTxn {
             _ => None,
         };
 
-        let mut data = self.txn.open_table(data_def(&self.table))?;
+        let mut data = self.target.open(&self.txn)?;
         let mut inodes = self.txn.open_table(INODES_TABLE)?;
         let mut ctx = Context::new(
             &mut data,
             &mut inodes,
-            &self.table,
+            self.target.table_ref(),
             self.inner.format(),
             self.principal.as_ref(),
             &self.dirs,
@@ -747,12 +749,12 @@ impl WriteTxn {
         let path = path.into_arbor_path()?;
         let gid = self.require_gid(group)?;
 
-        let mut data = self.txn.open_table(data_def(&self.table))?;
+        let mut data = self.target.open(&self.txn)?;
         let mut inodes = self.txn.open_table(INODES_TABLE)?;
         let mut ctx = Context::new(
             &mut data,
             &mut inodes,
-            &self.table,
+            self.target.table_ref(),
             self.inner.format(),
             self.principal.as_ref(),
             &self.dirs,
@@ -769,12 +771,12 @@ impl WriteTxn {
         let path = path.into_arbor_path()?;
         let gid = self.require_gid(group)?;
 
-        let mut data = self.txn.open_table(data_def(&self.table))?;
+        let mut data = self.target.open(&self.txn)?;
         let mut inodes = self.txn.open_table(INODES_TABLE)?;
         let mut ctx = Context::new(
             &mut data,
             &mut inodes,
-            &self.table,
+            self.target.table_ref(),
             self.inner.format(),
             self.principal.as_ref(),
             &self.dirs,
@@ -901,7 +903,7 @@ impl WriteTxn {
     fn indexes(&self) -> AdbResult<Vec<IndexEntry>> {
         let meta = self.txn.open_table(META_TABLE)?;
 
-        registry::for_table(&meta, &self.table)
+        registry::for_table(&meta, self.target.id())
     }
 
     /// Brackets a mutation with index maintenance: remove the affected entities'
@@ -934,7 +936,7 @@ impl WriteTxn {
         };
 
         let format = self.inner.format();
-        let mut data = self.txn.open_table(data_def(&self.table))?;
+        let mut data = self.target.open(&self.txn)?;
         self.mutations.fetch_add(1, Ordering::Relaxed);
 
         #[cfg(feature = "entry-timestamps")]
@@ -945,13 +947,15 @@ impl WriteTxn {
                 feature = "permissions" => Context::new(
                     &mut data,
                     &mut inodes,
-                    &self.table,
+                    self.target.table_ref(),
                     format,
                     self.principal.as_ref(),
                     &self.dirs,
                     &self.checks,
                 ),
-                feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, format, &self.dirs),
+                feature = "entry-timestamps" => {
+                    Context::new(&mut data, &mut inodes, self.target.table_ref(), format, &self.dirs)
+                }
                 _ => Context::new(&mut data, format, &self.dirs),
             };
 
@@ -969,14 +973,14 @@ impl WriteTxn {
                     feature = "permissions" => Context::new(
                         &mut data,
                         &mut inodes,
-                        &self.table,
+                        self.target.table_ref(),
                         format,
                         self.principal.as_ref(),
                         &self.dirs,
                         &self.checks,
                     ),
                     feature = "entry-timestamps" => {
-                        Context::new(&mut data, &mut inodes, &self.table, format, &self.dirs)
+                        Context::new(&mut data, &mut inodes, self.target.table_ref(), format, &self.dirs)
                     }
                     _ => Context::new(&mut data, format, &self.dirs),
                 };
@@ -1008,13 +1012,15 @@ impl WriteTxn {
             feature = "permissions" => Context::new(
                 &mut data,
                 &mut inodes,
-                &self.table,
+                self.target.table_ref(),
                 format,
                 self.principal.as_ref(),
                 &self.dirs,
                 &self.checks,
             ),
-            feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &self.table, format, &self.dirs),
+            feature = "entry-timestamps" => {
+                Context::new(&mut data, &mut inodes, self.target.table_ref(), format, &self.dirs)
+            }
             _ => Context::new(&mut data, format, &self.dirs),
         };
 
@@ -1194,7 +1200,7 @@ impl WriteTxn {
     pub fn commit(self) -> AdbResult<()> {
         let WriteTxn {
             mut txn,
-            table,
+            target,
             inner,
             dirs,
             durability,
@@ -1214,7 +1220,7 @@ impl WriteTxn {
         {
             let (buffered_dirs, buffered_files) = dirs.take();
             if !buffered_dirs.is_empty() || !buffered_files.is_empty() || dirs.unsealed_dirty() {
-                let mut data = txn.open_table(data_def(&table))?;
+                let mut data = target.open(&txn)?;
 
                 #[cfg(feature = "entry-timestamps")]
                 let mut inodes = txn.open_table(INODES_TABLE)?;
@@ -1223,13 +1229,15 @@ impl WriteTxn {
                     feature = "permissions" => Context::new(
                         &mut data,
                         &mut inodes,
-                        &table,
+                        target.table_ref(),
                         inner.format(),
                         principal.as_ref(),
                         &dirs,
                         &checks,
                     ),
-                    feature = "entry-timestamps" => Context::new(&mut data, &mut inodes, &table, inner.format(), &dirs),
+                    feature = "entry-timestamps" => {
+                        Context::new(&mut data, &mut inodes, target.table_ref(), inner.format(), &dirs)
+                    }
                     _ => Context::new(&mut data, inner.format(), &dirs),
                 };
 
@@ -1258,11 +1266,18 @@ impl WriteTxn {
         // those entries, that a reader must understand them (once per database).
         let recorded = keeps_null_distinct.into_inner() && requirement::require_unique_nulls_distinct(&txn, &inner)?;
 
+        // One that creates its table records the name of it, in a database that records those of its tables.
+        target.record(
+            &txn,
+            #[cfg(feature = "permissions")]
+            &principal,
+        )?;
+
         // Apply this transaction's durability to the engine commit (the default is
         // full/`Immediate`; a relaxed level trades recent-commit crash-safety for speed).
         txn.set_durability(durability.to_engine())?;
 
-        inner.commit(txn)?;
+        inner.commit(txn, &target)?;
 
         if recorded {
             inner.mark_requires_unique_nulls_distinct();

@@ -31,7 +31,7 @@ use super::{
     pattern::Pattern,
     physical::{IndexTable, PhysicalEntry},
     registry::IndexEntry,
-    scan,
+    Span,
 };
 use crate::{
     codec::{ArchivedNode, ArchivedValue, Depth},
@@ -108,16 +108,7 @@ where
 /// Removes every physical entry belonging to `entry`, across all indexed entities.
 /// Call when an index is dropped.
 pub(crate) fn delete_all(index: &mut IndexTable<'_>, entry: &IndexEntry) -> AdbResult<()> {
-    let mut keys = Vec::new();
-    scan::each_row(index, entry.id(), |k, _| {
-        keys.push(k.to_vec());
-
-        Ok(())
-    })?;
-
-    for k in keys {
-        index.remove(k.as_slice())?;
-    }
+    index.retain_in(Span::of(entry.id()).keys(), |_, _| false)?;
 
     Ok(())
 }
@@ -205,7 +196,7 @@ mod tests {
     use crate::codec::{encode, encode_dir};
     use crate::engine::{data_def, dir_entry, file_entry, INDEX_TABLE, META_TABLE};
     use crate::error::AdbError;
-    use crate::index::{key, registry, IndexColumn, IndexDef, Span};
+    use crate::index::{key, registry, scan, IndexColumn, IndexDef};
     use crate::path::VPath;
     use crate::value::Value;
 

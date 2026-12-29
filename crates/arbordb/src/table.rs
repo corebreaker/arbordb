@@ -5,7 +5,6 @@ use std::sync::Arc;
 use redb::{ReadTransaction, ReadableTable, WriteTransaction};
 
 use crate::{
-    cache::PathCache,
     db::DbInner,
     engine::{data_def, open_existing, INDEX_TABLE, META_TABLE},
     error::{AdbError, AdbResult},
@@ -20,6 +19,7 @@ use crate::{
         IndexReport,
     },
     path::APath,
+    tables::{Binding, TableState, Target},
     txn::{ReadTxn, WriteTxn},
 };
 
@@ -28,15 +28,18 @@ use crate::perm::{Principal, PrincipalCell};
 
 /// A handle to one named table. Cheap to clone; reads are concurrent, writes are
 /// serialized by the engine.
+///
+/// It leads to one table for as long as it lives, through each [rename](crate::ArborDb::rename_table) of it.
+/// Once that table is [deleted](crate::ArborDb::delete_table), each of its calls but [`name`](Self::name) fails
+/// with [`TableNotFound`](AdbError::TableNotFound), whatever table takes the name afterwards.
+/// One [opened](crate::ArborDb::open_table) on a name that no table has reads as an empty table,
+/// until a table takes the name.
 #[derive(Clone)]
 pub struct Table {
     /// The database-wide shared state.
-    inner: Arc<DbInner>,
-    /// This table's name. An `Arc<str>` so each transaction start clones a pointer,
-    /// not the string bytes.
-    name:  Arc<str>,
-    /// This table's shared path/blob cache.
-    cache: Arc<PathCache>,
+    inner:   Arc<DbInner>,
+    /// What the name that the handle was opened on leads to, shared with every handle opened on it.
+    binding: Arc<Binding>,
 
     /// The identity transactions from this handle act as, shared with the [`ArborDb`](crate::ArborDb)
     /// that opened it: each transaction acts as the principal current when it begins.
@@ -47,22 +50,24 @@ pub struct Table {
 impl Table {
     pub(crate) fn new(
         inner: Arc<DbInner>,
-        name: Arc<str>,
-        cache: Arc<PathCache>,
+        binding: Arc<Binding>,
         #[cfg(feature = "permissions")] principal: Arc<PrincipalCell>,
     ) -> Self {
         Self {
             inner,
-            name,
-            cache,
+            binding,
             #[cfg(feature = "permissions")]
             principal,
         }
     }
 
-    /// The table's name.
+    /// The table's name: the one that it has now, whatever name the handle was opened on,
+    /// or the last one that it had, once it was deleted.
+    ///
+    /// Another thread may [rename](crate::ArborDb::rename_table) the table at any time:
+    /// the text returned stays as it is, and the next call returns the new name.
     pub fn name(&self) -> &str {
-        &self.name
+        self.binding.name()
     }
 
     /// Begins a read transaction — a consistent snapshot. The snapshot and its
@@ -73,16 +78,15 @@ impl Table {
     /// reaches it, and it fails with [`PermissionDenied`](AdbError::PermissionDenied) once the user of the handle
     /// was removed (see [`ArborDb::is_readonly`](crate::ArborDb::is_readonly)).
     pub fn read(&self) -> AdbResult<ReadTxn> {
-        let snapshot = self.inner.begin_read()?;
+        let (snapshot, table) = self.inner.begin_read_of(&self.binding)?;
 
         #[cfg(feature = "permissions")]
         let principal = self.principal.in_snapshot(&snapshot)?;
 
         ReadTxn::new(
             snapshot.txn,
-            self.name.clone(),
+            table,
             Arc::clone(&self.inner),
-            Arc::clone(&self.cache),
             snapshot.generation,
             #[cfg(feature = "permissions")]
             principal,
@@ -107,9 +111,11 @@ impl Table {
         #[cfg(feature = "permissions")]
         let principal = self.confirmed_writer(&txn)?;
 
+        let target = self.inner.target(&txn, &self.binding)?;
+
         Ok(WriteTxn::new(
             txn,
-            self.name.clone(),
+            target,
             Arc::clone(&self.inner),
             #[cfg(feature = "permissions")]
             principal,
@@ -237,19 +243,19 @@ impl Table {
 
     /// The definition of the named index on this table, if it exists.
     pub fn index_def(&self, name: &str) -> AdbResult<Option<IndexDef>> {
-        let txn = self.inner.begin_read()?.txn;
-        let meta = txn.open_table(META_TABLE)?;
+        let (snapshot, table) = self.inner.begin_read_of(&self.binding)?;
+        let meta = snapshot.txn.open_table(META_TABLE)?;
 
-        Ok(registry::lookup(&meta, &self.name, name)?.map(|entry| entry.into_def()))
+        Ok(registry::lookup(&meta, table.id(), name)?.map(|entry| entry.into_def()))
     }
 
     /// Whether an index named `name` is registered on this table (decodes only each
     /// record's table and name, never a full definition).
     pub fn has_index(&self, name: &str) -> AdbResult<bool> {
-        let txn = self.inner.begin_read()?.txn;
-        let meta = txn.open_table(META_TABLE)?;
+        let (snapshot, table) = self.inner.begin_read_of(&self.binding)?;
+        let meta = snapshot.txn.open_table(META_TABLE)?;
 
-        registry::has(&meta, &self.name, name)
+        registry::has(&meta, table.id(), name)
     }
 
     /// Drops the index named `name`: in one transaction it removes the registry
@@ -302,10 +308,10 @@ impl Table {
     /// even where no index of that name exists. A check reads the values as they are stored,
     /// and leaves it to the reads of a transaction to verify their integrity.
     pub fn check_index(&self, name: &str) -> AdbResult<IndexReport> {
-        let txn = self.begin_check()?;
-        let entry = self.registered(&txn.open_table(META_TABLE)?, name)?;
+        let (txn, table) = self.begin_check()?;
+        let entry = registered(&txn.open_table(META_TABLE)?, table.id(), name)?;
 
-        self.check(&txn, &entry)
+        check(&txn, &table, &entry)
     }
 
     /// Checks every index of this table, as [`check_index`](Self::check_index) does each, all as of one snapshot:
@@ -314,10 +320,10 @@ impl Table {
     /// It fails where `check_index` fails on any of them, and then reports none.
     /// Under `permissions`, it refuses whom `check_index` refuses, even where the table has no index.
     pub fn check_indexes(&self) -> AdbResult<Vec<IndexReport>> {
-        let txn = self.begin_check()?;
-        let entries = registry::for_table(&txn.open_table(META_TABLE)?, &self.name)?;
+        let (txn, table) = self.begin_check()?;
+        let entries = registry::for_table(&txn.open_table(META_TABLE)?, table.id())?;
 
-        entries.iter().map(|entry| self.check(&txn, entry)).collect()
+        entries.iter().map(|entry| check(&txn, &table, entry)).collect()
     }
 
     /// Repairs the index named `name`: checks it, as [`check_index`](Self::check_index) does,
@@ -350,13 +356,17 @@ impl Table {
         let txn = self.inner.begin_write()?;
 
         #[cfg(feature = "permissions")]
-        self.confirmed_writer(&txn)?.require_index_manager()?;
+        let principal = self.confirmed_writer(&txn)?;
+        #[cfg(feature = "permissions")]
+        principal.require_index_manager()?;
+
+        let target = self.inner.target(&txn, &self.binding)?;
 
         let (report, keeps_null_distinct) = {
             let mut meta = txn.open_table(META_TABLE)?;
-            let entry = self.registered(&meta, name)?;
+            let entry = registered(&meta, target.id(), name)?;
 
-            let data = txn.open_table(data_def(&self.name))?;
+            let data = target.open(&txn)?;
             let mut index = txn.open_table(INDEX_TABLE)?;
 
             let comparison = Comparison::new(&entry, Some(&data), Some(&index))?;
@@ -365,8 +375,8 @@ impl Table {
 
                 // Its rows hold no names, as those of ArborDb 1.0: compared with the entries that hold them,
                 // each of them gives way to another one, which the report does not tell.
-                registry::hold_names(&mut meta, &self.name, name)?;
-                let entry = self.registered(&meta, name)?;
+                registry::hold_names(&mut meta, target.id(), name)?;
+                let entry = registered(&meta, target.id(), name)?;
                 let renewed = Comparison::new(&entry, Some(&data), Some(&index))?;
                 let (_, keeps_null_distinct) = renewed.repair(&mut index)?;
 
@@ -379,40 +389,27 @@ impl Table {
             }
         };
 
-        self.commit_entries(txn, keeps_null_distinct)?;
+        self.commit_entries(
+            txn,
+            &target,
+            keeps_null_distinct,
+            #[cfg(feature = "permissions")]
+            &principal,
+        )?;
 
         Ok(report)
     }
 
-    /// The index named `name` on this table, as `meta` registers it:
-    /// it fails with [`IndexNotFound`](AdbError::IndexNotFound) if the table has none of that name.
-    fn registered<M>(&self, meta: &M, name: &str) -> AdbResult<IndexEntry>
-    where
-        M: ReadableTable<&'static str, &'static [u8]>, {
-        registry::lookup(meta, &self.name, name)?.ok_or_else(|| AdbError::IndexNotFound {
-            index: name.to_string(),
-        })
-    }
-
-    /// Begins the snapshot that a check of the indexes of this table reads.
+    /// Begins the snapshot that a check of the indexes of this table reads, and returns the table with it.
     /// Under `permissions`, it refuses a principal that manages no index (`Principal::require_index_manager`),
     /// before the check looks for any.
-    fn begin_check(&self) -> AdbResult<ReadTransaction> {
-        let snapshot = self.inner.begin_read()?;
+    fn begin_check(&self) -> AdbResult<(ReadTransaction, Arc<TableState>)> {
+        let (snapshot, table) = self.inner.begin_read_of(&self.binding)?;
 
         #[cfg(feature = "permissions")]
         self.principal.in_snapshot(&snapshot)?.require_index_manager()?;
 
-        Ok(snapshot.txn)
-    }
-
-    /// Checks index `entry` of this table, as of the snapshot `txn`.
-    /// A table that the file lacks reads as an empty one, as it does for a query.
-    fn check(&self, txn: &ReadTransaction, entry: &IndexEntry) -> AdbResult<IndexReport> {
-        let data = open_existing(txn, data_def(&self.name))?;
-        let index = open_existing(txn, INDEX_TABLE)?;
-
-        Ok(Comparison::new(entry, data.as_ref(), index.as_ref())?.into_report())
+        Ok((snapshot.txn, table))
     }
 
     /// Requires a handle that may write: it fails with [`PermissionDenied`](AdbError::PermissionDenied)
@@ -423,13 +420,17 @@ impl Table {
     /// whether it writes values ([`write`](Self::write)), or registers or drops indexes
     /// ([`register_all`](Self::register_all), [`unregister`](Self::unregister)),
     /// so that a refusal never waits for the write lock,
-    /// and confirms the principal once its transaction holds it (`confirmed_writer`, under `permissions`).
-    /// It fails likewise, under `permissions`, for a handle whose user was removed.
+    /// and confirms the principal once its transaction holds it (`confirmed_writer`, under `permissions`),
+    /// then the table (`DbInner::target`).
+    /// It fails likewise, under `permissions`, for a handle whose user was removed,
+    /// and with [`TableNotFound`](AdbError::TableNotFound) for one whose table was deleted.
     fn require_writer(&self) -> AdbResult<()> {
         self.inner.require_writable()?;
 
         #[cfg(feature = "permissions")]
         self.principal.current(&self.inner)?.require_writer()?;
+
+        self.binding.table()?;
 
         Ok(())
     }
@@ -479,6 +480,8 @@ impl Table {
         #[cfg(feature = "permissions")]
         let principal = self.confirmed_writer(&txn)?;
 
+        let target = self.inner.target(&txn, &self.binding)?;
+
         // Register each definition; on a fresh creation recover the entry (it carries the new id)
         // so the back-fill below can build its keys.
         let fresh = {
@@ -486,48 +489,59 @@ impl Table {
             let mut fresh = Vec::new();
 
             for def in defs {
-                if register(&mut meta, &self.name, def)? {
+                if register(&mut meta, target.id(), def)? {
                     // Only an administrator registers an index: the transaction, dropped, takes this one back.
                     #[cfg(feature = "permissions")]
                     principal.require_index_manager()?;
 
-                    fresh.extend(registry::lookup(&meta, &self.name, def.name())?);
+                    fresh.extend(registry::lookup(&meta, target.id(), def.name())?);
                 }
             }
 
             fresh
         };
 
-        let keeps_null_distinct = self.backfill(&txn, &fresh)?;
+        let keeps_null_distinct = backfill(&txn, &target, &fresh)?;
 
         // Before the commit, which lets the next writer in, but after the registrations and the back-fill,
         // which may fail: a database marked for an index that it does not hold is slower to write until it is reopened.
         self.inner.mark_has_index(&txn);
 
-        self.commit_entries(txn, keeps_null_distinct)
+        self.commit_entries(
+            txn,
+            &target,
+            keeps_null_distinct,
+            #[cfg(feature = "permissions")]
+            &principal,
+        )
     }
 
-    /// Back-fills the freshly-registered indexes `entries`: indexes every pre-existing entity each one matches,
-    /// reading from the data table into the shared index table.
-    /// Returns whether it kept a `Null` distinct in a unique index (see [`maintenance::insert`]).
-    fn backfill(&self, txn: &WriteTransaction, entries: &[IndexEntry]) -> AdbResult<bool> {
-        if entries.is_empty() {
-            return Ok(false);
-        }
-
-        let data = txn.open_table(data_def(&self.name))?;
-        let mut index = txn.open_table(INDEX_TABLE)?;
-
-        maintenance::insert(&data, &mut index, entries, &APath::root(), None)
-    }
-
-    /// Commits `txn`, which wrote entries of the indexes of this table, and no value.
+    /// Commits `txn`, which wrote entries of the indexes of `target`, and no value.
     /// Where one of them keeps a `Null` distinct in a unique index (see [`maintenance::insert`]),
     /// the commit records the `unique-nulls-distinct` requirement with it.
-    fn commit_entries(&self, txn: WriteTransaction, keeps_null_distinct: bool) -> AdbResult<()> {
+    ///
+    /// An index registered on a table that no write created yet creates it: the commit then goes on
+    /// as that of a [`WriteTxn`] does, and any other one leaves the caches alone, since they hold no index.
+    fn commit_entries(
+        &self,
+        txn: WriteTransaction,
+        target: &Target,
+        keeps_null_distinct: bool,
+        #[cfg(feature = "permissions")] principal: &Principal,
+    ) -> AdbResult<()> {
         let recorded = keeps_null_distinct && requirement::require_unique_nulls_distinct(&txn, &self.inner)?;
 
-        txn.commit()?;
+        if target.is_created() {
+            target.record(
+                &txn,
+                #[cfg(feature = "permissions")]
+                principal,
+            )?;
+
+            self.inner.commit(txn, target)?;
+        } else {
+            txn.commit()?;
+        }
 
         if recorded {
             self.inner.mark_requires_unique_nulls_distinct();
@@ -558,6 +572,8 @@ impl Table {
         #[cfg(feature = "permissions")]
         let principal = self.confirmed_writer(&txn)?;
 
+        let target = self.inner.target(&txn, &self.binding)?;
+
         let removed = {
             let mut meta = txn.open_table(META_TABLE)?;
             let mut removed = 0;
@@ -565,7 +581,7 @@ impl Table {
             for name in names {
                 // Drop the registry record first; the recovered entry carries the id the physical purge below needs.
                 // The index table opens only for an index to purge, so that a database with none gains no `$index`.
-                if let Some(entry) = registry::delete(&mut meta, &self.name, name)? {
+                if let Some(entry) = registry::delete(&mut meta, target.id(), name)? {
                     // Only an administrator drops an index: the transaction, dropped, keeps its record.
                     #[cfg(feature = "permissions")]
                     principal.require_index_manager()?;
@@ -583,4 +599,37 @@ impl Table {
 
         Ok(removed)
     }
+}
+
+/// The index named `name` on the table whose identifier is `table`, as `meta` registers it:
+/// it fails with [`IndexNotFound`](AdbError::IndexNotFound) if the table has none of that name.
+fn registered<M>(meta: &M, table: &str, name: &str) -> AdbResult<IndexEntry>
+where
+    M: ReadableTable<&'static str, &'static [u8]>, {
+    registry::lookup(meta, table, name)?.ok_or_else(|| AdbError::IndexNotFound {
+        index: name.to_string(),
+    })
+}
+
+/// Checks index `entry` of `table`, as of the snapshot `txn`.
+/// A table that the file lacks reads as an empty one, as it does for a query.
+fn check(txn: &ReadTransaction, table: &TableState, entry: &IndexEntry) -> AdbResult<IndexReport> {
+    let data = open_existing(txn, data_def(table.id()))?;
+    let index = open_existing(txn, INDEX_TABLE)?;
+
+    Ok(Comparison::new(entry, data.as_ref(), index.as_ref())?.into_report())
+}
+
+/// Back-fills the freshly-registered indexes `entries` of `target`:
+/// indexes every pre-existing entity each one matches, reading from the data table into the shared index table.
+/// Returns whether it kept a `Null` distinct in a unique index (see [`maintenance::insert`]).
+fn backfill(txn: &WriteTransaction, target: &Target, entries: &[IndexEntry]) -> AdbResult<bool> {
+    if entries.is_empty() {
+        return Ok(false);
+    }
+
+    let data = target.open(txn)?;
+    let mut index = txn.open_table(INDEX_TABLE)?;
+
+    maintenance::insert(&data, &mut index, entries, &APath::root(), None)
 }

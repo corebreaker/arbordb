@@ -12,6 +12,7 @@ use crate::{
     constants::META_INDEX_REGISTRY_KEY,
     error::{AdbError, AdbResult},
     index::{definitions::IndexDef, requirement},
+    tables::TableNames,
 };
 
 /// The write handle to the metadata table.
@@ -233,7 +234,8 @@ impl RegistryRepository {
 
             return Err(AdbError::SchemaMismatch(format!(
                 "index '{name}' on table '{table}' already exists with a different definition",
-                name = def.name()
+                name = def.name(),
+                table = TableNames::load(&*meta)?.name_of(table)
             )));
         }
 

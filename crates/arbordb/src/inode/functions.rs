@@ -18,8 +18,8 @@ use super::{acl::Acl, unsealed::read_for_seal};
 use crate::{codec::Reader, crypto::SIG_LEN, error::AdbError};
 
 /// Encodes the composite `$inodes` key for a-node `akey` in table `table`
-/// (length-prefixed name, then the 16-byte key). Lookups are point-only, so key
-/// ordering is irrelevant.
+/// (length-prefixed name, then the 16-byte key): the inodes of one table so stand side by side,
+/// for [`forget_table`] to drop them all.
 pub(super) fn inode_key(table: &str, akey: AKey) -> Vec<u8> {
     let mut key = Vec::with_capacity(4 + table.len() + 16);
     put_bytes(&mut key, table.as_bytes());
@@ -63,6 +63,15 @@ pub(crate) fn stamp(inodes: &mut InodeTable, table: &str, akey: AKey, now: i64, 
 /// Drops a-node `akey`'s inode (called when the a-node itself is removed).
 pub(crate) fn forget(inodes: &mut InodeTable, table: &str, akey: AKey) -> AdbResult<()> {
     inodes.remove(inode_key(table, akey).as_slice())?;
+
+    Ok(())
+}
+
+/// Drops the inode of every a-node of `table` (called when the table itself is deleted).
+pub(crate) fn forget_table(inodes: &mut InodeTable, table: &str) -> AdbResult<()> {
+    // The length of its name comes first in each key, so that no key of another table stands between these two.
+    let [first, last] = [u128::MIN, u128::MAX].map(|akey| inode_key(table, AKey::from(akey)));
+    inodes.retain_in(first.as_slice()..=last.as_slice(), |_, _| false)?;
 
     Ok(())
 }
