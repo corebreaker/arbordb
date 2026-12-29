@@ -213,16 +213,20 @@ pub(super) fn innermost() -> VPath {
 /// a read that went down from the root each time would answer alike, and only take longer the deeper the value.
 #[track_caller]
 pub(super) fn assert_remembers(reader: &(impl Reader + ?Sized)) {
-    let reads: [&dyn Fn(&VPath) -> String; 6] = [
+    let reads: [&dyn Fn(&VPath) -> String; 7] = [
         &|at| told(reader.scalar_at(at)),
         &|at| told(reader.kind_at(at)),
         &|at| told(reader.leaf_at(at)),
         &|at| told(reader.len_at(at)),
         &|at| told(reader.keys_at(at)),
         &|at| told(reader.exists_at(at)),
+        &|at| told(reader.value_at(at)),
     ];
 
-    for (read, name) in reads.iter().zip(["scalar", "kind", "leaf", "len", "keys", "exists"]) {
+    for (read, name) in reads
+        .iter()
+        .zip(["scalar", "kind", "leaf", "len", "keys", "exists", "value"])
+    {
         let list = innermost();
         assert!(!list.remembers());
 
@@ -308,7 +312,7 @@ pub(super) fn told<T: Debug>(answer: AdbResult<T>) -> String {
 }
 
 /// What each read at `at` answers through `reader`.
-pub(super) fn reads(reader: &(impl Reader + ?Sized), at: &VPath) -> [String; 6] {
+pub(super) fn reads(reader: &(impl Reader + ?Sized), at: &VPath) -> [String; 7] {
     [
         told(reader.scalar_at(at)),
         told(reader.kind_at(at)),
@@ -316,11 +320,12 @@ pub(super) fn reads(reader: &(impl Reader + ?Sized), at: &VPath) -> [String; 6] 
         told(reader.len_at(at)),
         told(reader.keys_at(at)),
         told(reader.exists_at(at)),
+        told(reader.value_at(at)),
     ]
 }
 
 /// What each read at `at` must answer through the reader of a value that is `value`.
-pub(super) fn reads_of(value: &Value, at: &VPath) -> [String; 6] {
+pub(super) fn reads_of(value: &Value, at: &VPath) -> [String; 7] {
     let vnode = value.subtree(at);
 
     let leaf = match vnode {
@@ -345,6 +350,8 @@ pub(super) fn reads_of(value: &Value, at: &VPath) -> [String; 6] {
         told(len),
         told(keys),
         told(Ok(vnode.is_some())),
+        // A vnode of any kind will do: one alone is refused, that which lacks what stands at `at`.
+        told(vnode.ok_or_else(|| refusal(value, at, NodeKind::Object))),
     ]
 }
 

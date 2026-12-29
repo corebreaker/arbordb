@@ -159,8 +159,8 @@ impl<'a> ArchivedNode<'a> {
         self.value(&Unread::new(self.blob_len()))
     }
 
-    /// [`to_value`](Self::to_value), on a walk that may still read `unread`.
-    fn value(self, unread: &Unread) -> AdbResult<Value> {
+    /// [`to_value`](Self::to_value), on a walk that takes the bytes that it reads out of `unread`.
+    pub(crate) fn value(self, unread: &Unread) -> AdbResult<Value> {
         match self.kind()? {
             NodeKind::Leaf => self.scalar(unread).map(Value::Leaf),
             NodeKind::List => {

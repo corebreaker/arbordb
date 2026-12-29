@@ -400,6 +400,23 @@ mod tests {
     }
 
     #[test]
+    fn a_vnode_is_read_whole_whatever_the_names_of_its_fields() {
+        // Each names a field, though the text of a path reads it as a step, as no name, as two of them, or as an index.
+        let names = [".", "..", "", "a/b", "c[0]"];
+        let fields = Value::Node(names.map(|name| (String::from(name), Value::new_empty_list())).into());
+        let value = Value::Node([(String::from(".."), fields.clone())].into());
+
+        let blob = encode(&value, Depth::default()).unwrap();
+        let stored = ArchivedReader::new(blob.as_slice(), 0, Depth::default()).unwrap();
+        let tree = MemTree::from(value.clone());
+
+        for reader in [&stored as &dyn Reader, &tree] {
+            assert_eq!(reader.value_at(&VPath::root()).unwrap(), value);
+            assert_eq!(reader.value_at(&VPath::root().child_key("..")).unwrap(), fields);
+        }
+    }
+
+    #[test]
     fn a_tree_writes_and_removes_no_vnode_past_its_limit_whatever_stands_there() {
         let (value, _, edits) = each_edit(0);
         let limited = |max| MemTree::from(value.clone()).with_max_depth(max);

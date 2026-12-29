@@ -678,6 +678,7 @@ Deferred to the end: the benchmark-comparison tool.
   An application acts on `AdbError::Corrupt`, as by restoring a backup: it stands for bytes that cannot be decoded.
   A read that needs a vnode of a given kind (`Reader::leaf_at`, `len_at`, `keys_at`) fails with `UnexpectedNode`
   where one of another kind stands, at its path or on the way there, and with `PathNotFound` where none does.
+  So does `value_at`, which takes a vnode of any kind at its path.
   `access/unexpected.rs` answers for each reader: `stopped` for those of this crate, whose `read_at`
   (`access/in_place.rs`, `access/tree.rs`) goes down the value once, whether the read passes or fails,
   and `unexpected` for any other.

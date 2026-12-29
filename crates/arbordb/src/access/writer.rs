@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::Reader;
-use crate::{data::Scalar, error::AdbResult, vnode::NodeKind, path::VPath};
+use crate::{data::Scalar, error::AdbResult, value::Value, vnode::NodeKind, path::VPath};
 
 /// Read/write access to the vnode tree of a single value being built or edited.
 ///
@@ -56,6 +56,10 @@ impl Reader for Box<dyn Writer + '_> {
         (**self).leaf_at(at)
     }
 
+    fn value_at(&self, at: &VPath) -> AdbResult<Value> {
+        (**self).value_at(at)
+    }
+
     fn max_depth(&self) -> u32 {
         (**self).max_depth()
     }
@@ -98,6 +102,10 @@ impl Reader for Arc<dyn Writer + '_> {
 
     fn leaf_at(&self, at: &VPath) -> AdbResult<Scalar> {
         (**self).leaf_at(at)
+    }
+
+    fn value_at(&self, at: &VPath) -> AdbResult<Value> {
+        (**self).value_at(at)
     }
 
     fn max_depth(&self) -> u32 {

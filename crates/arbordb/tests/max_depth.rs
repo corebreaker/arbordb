@@ -382,6 +382,11 @@ fn a_value_stored_where_the_limit_was_higher_is_read_down_to_a_lower_one() {
             assert_too_deep("get", max, r.get("v", in_deep(max + 1)));
 
             assert_too_deep("load_value", max, r.load_value("v"));
+            assert_too_deep(
+                "value_at, one vnode after the other",
+                max,
+                Untold(reader_of(&r, "v")).value_at(&VPath::root()),
+            );
             assert_too_deep("export_to_json", max, r.export_to_json("v", None));
             assert_too_deep("export_to_yaml", max, r.export_to_yaml("v"));
             #[cfg(feature = "serde")]

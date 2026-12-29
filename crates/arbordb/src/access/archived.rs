@@ -14,6 +14,7 @@ use crate::{
     error::{AdbError, AdbResult},
     vnode::NodeKind,
     path::{TreeIds, VPath},
+    value::Value,
 };
 
 /// A read cursor over one stored file's value blob, held in `B`: the transaction's
@@ -102,6 +103,10 @@ impl<B: Deref<Target = [u8]>> Reader for ArchivedReader<B> {
         self.begin()?.leaf_at(at)
     }
 
+    fn value_at(&self, at: &VPath) -> AdbResult<Value> {
+        self.begin()?.value_at(at)
+    }
+
     fn max_depth(&self) -> u32 {
         self.depth.left()
     }
@@ -115,7 +120,6 @@ mod tests {
     use crate::{
         access::edits::{assert_remembers, far_down},
         codec,
-        value::Value,
     };
 
     fn vp(s: &str) -> VPath {

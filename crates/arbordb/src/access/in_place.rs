@@ -10,6 +10,7 @@ use crate::{
     data::Scalar,
     error::{AdbError, AdbResult},
     path::{TreeState, VPath},
+    value::Value,
     vnode::NodeKind,
 };
 
@@ -84,7 +85,8 @@ fn refused(at: &VPath, steps: usize, last: ArchivedNode<'_>, needed: NodeKind) -
     }
 }
 
-/// Each read is inlined into the reader that begins it: a call in between would slow the read of a scalar by a quarter.
+/// Each read is inlined into the reader that begins it, but that of a vnode with all that it holds:
+/// a call in between would slow the read of a scalar by a quarter.
 impl Reader for InPlace<'_> {
     #[inline(always)]
     fn scalar_at(&self, at: &VPath) -> AdbResult<Option<Scalar>> {
@@ -126,6 +128,12 @@ impl Reader for InPlace<'_> {
         self.meter.decode(leaf)
     }
 
+    fn value_at(&self, at: &VPath) -> AdbResult<Value> {
+        // A vnode of any kind will do: the read fails only where none stands, by an error that never tells the kind
+        // named here.
+        self.read_at(at, NodeKind::Object, |node| self.meter.value(node).map(Some))
+    }
+
     fn max_depth(&self) -> u32 {
         self.root.depth().left()
     }
@@ -137,7 +145,6 @@ mod tests {
     use crate::{
         codec::{encode, ArchivedValue, Depth},
         path::TreeIds,
-        value::Value,
     };
 
     #[test]

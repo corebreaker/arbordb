@@ -15,9 +15,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::{
-    codec::{ArchivedNode, Reader},
+    codec::{ArchivedNode, Reader, Unread},
     data::Scalar,
     error::AdbResult,
+    value::Value,
 };
 
 /// How many times the bytes of a value its reads take before the value is checked.
@@ -75,6 +76,16 @@ impl Meter {
         scalar
     }
 
+    /// The value of `node`, with all that it holds, once the bytes that it stands in are counted:
+    /// a walk that reads each of them once.
+    pub(super) fn value(&self, node: ArchivedNode<'_>) -> AdbResult<Value> {
+        let unread = Unread::new(node.blob_len());
+        let value = node.value(&unread);
+        self.count(node.blob_len() - unread.left());
+
+        value
+    }
+
     /// Counts the bytes of the names that a read returned, and hands them back.
     pub(super) fn names(&self, names: Vec<String>) -> Vec<String> {
         self.count(names.iter().map(|name| name.len() + 1).sum());
@@ -92,7 +103,7 @@ impl Meter {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
+    use std::{assert_matches, fmt::Debug};
 
     use super::*;
     use crate::{
@@ -112,22 +123,31 @@ mod tests {
         .unwrap()
     }
 
-    /// How many reads of the first element of `blob` pass, of `times` of them.
-    fn passed(blob: &[u8], times: usize) -> usize {
+    /// How many reads of the vnode at `at` in `blob` pass, of `times` of them, each made by `read`.
+    fn passed_by<T: Debug>(
+        read: impl Fn(&Meter, ArchivedNode<'_>) -> AdbResult<T>,
+        blob: &[u8],
+        at: &VPath,
+        times: usize,
+    ) -> usize {
         let root = ArchivedValue::new(blob, Depth::default()).unwrap().root();
         let meter = Meter::default();
-        let first = VPath::root().child_index(0);
 
         let reads = (0..times).map(|_| {
             meter.begin(root)?;
 
-            meter.scalar(root.navigate(&first)?.unwrap())
+            read(&meter, root.navigate(at)?.unwrap())
         });
 
         reads
             .inspect(|read| assert_matches!(read, Ok(_) | Err(AdbError::Corrupt(_))))
             .filter(AdbResult::is_ok)
             .count()
+    }
+
+    /// How many reads of the first element of `blob`, a text, pass, of `times` of them.
+    fn passed(blob: &[u8], times: usize) -> usize {
+        passed_by(Meter::scalar, blob, &VPath::root().child_index(0), times)
     }
 
     #[test]
@@ -158,6 +178,38 @@ mod tests {
         // and those of a larger one eight times its bytes.
         assert_eq!(passed(&list(3), 1_000), LEAST / 1_006 + 1);
         assert_eq!(passed(&list(10_000), 1_000), TIMES * list(10_000).len() / 1_006 + 1);
+    }
+
+    #[test]
+    fn a_vnode_read_whole_counts_for_the_bytes_of_all_that_it_holds() {
+        let first = VPath::root().child_index(0);
+        let whole = |blob: &[u8], at: &VPath, times| passed_by(Meter::value, blob, at, times);
+
+        // As many reads pass as of the same text by its scalar.
+        assert_eq!(whole(&list(1), &first, 1_000), 1_000);
+        assert_eq!(whole(&list(3), &first, 1_000), passed(&list(3), 1_000));
+
+        // A list of a hundred bytes or so, in a corrupted value: each read takes the bytes of its elements too.
+        let numbers = NodeEncoder::blob(Depth::default(), |enc| {
+            enc.begin()?;
+            enc.begin()?;
+            let numbers: Vec<_> = (0..10).map(|n| enc.leaf(&Scalar::I64(n)).unwrap()).collect();
+            let numbers = enc.list(&numbers);
+
+            Ok(enc.list(&[numbers; 100]))
+        });
+
+        // For each of them, the byte of its kind, that of its type, eight for the number, and four for its offset,
+        // beside five for the list; one byte more counts for the read itself.
+        let taken = 10 * (1 + 1 + 8 + 4) + 5 + 1;
+        assert_eq!(whole(&numbers.unwrap(), &first, 10_000), LEAST / taken + 1);
+
+        // One that is refused counts as well, for what it took: all the bytes, where they would be read twice.
+        let twice = list(100);
+        let root = ArchivedValue::new(&twice, Depth::default()).unwrap().root();
+        let meter = Meter::default();
+        assert_matches!(meter.value(root), Err(AdbError::Corrupt(_)));
+        assert!(meter.read.load(Ordering::Relaxed) > 1_000);
     }
 
     #[test]

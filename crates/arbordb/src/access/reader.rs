@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::unexpected;
-use crate::{codec::DEFAULT_MAX_DEPTH, data::Scalar, error::AdbResult, vnode::NodeKind, path::VPath};
+use crate::{codec::DEFAULT_MAX_DEPTH, data::Scalar, error::AdbResult, value::Value, vnode::NodeKind, path::VPath};
 
 /// Read access to the vnode tree of a single stored value.
 ///
@@ -15,6 +15,7 @@ use crate::{codec::DEFAULT_MAX_DEPTH, data::Scalar, error::AdbResult, vnode::Nod
 /// or [`keys_at`](Self::keys_at), fails with [`UnexpectedNode`](crate::AdbError::UnexpectedNode)
 /// where one of another kind stands, at the path or in place of the container that should hold it,
 /// and with [`PathNotFound`](crate::AdbError::PathNotFound) where none does.
+/// So does [`value_at`](Self::value_at), which takes a vnode of any kind at the path itself.
 /// The value is sound either way: any method tells of a damaged one with [`Corrupt`](crate::AdbError::Corrupt).
 pub trait Reader {
     /// The scalar at `at`, or `None` if nothing is there or it is not a leaf.
@@ -43,6 +44,36 @@ pub trait Reader {
         match self.scalar_at(at)? {
             Some(scalar) => Ok(scalar),
             None => Err(unexpected(self, at, NodeKind::Leaf.as_str())),
+        }
+    }
+
+    /// The vnode at `at`, whatever its kind, with all that it holds; errors if nothing is there.
+    ///
+    /// It is the read of a type that takes a vnode of any shape, as [`Value`] does:
+    /// the cursor over a stored blob goes through its bytes once, rather than look for each vnode in turn.
+    ///
+    /// By default, it does look for each of them: it asks [`kind_at`](Self::kind_at) for what is there,
+    /// then [`leaf_at`](Self::leaf_at), or [`len_at`](Self::len_at) or [`keys_at`](Self::keys_at),
+    /// and itself for each child. So a reader that wraps another one passes on its answer.
+    fn value_at(&self, at: &VPath) -> AdbResult<Value> {
+        match self.kind_at(at)? {
+            Some(NodeKind::Leaf) => self.leaf_at(at).map(Value::Leaf),
+            Some(NodeKind::List) => {
+                let elements = (0..self.len_at(at)? as u64).map(|index| self.value_at(&at.child_index(index)));
+
+                elements.collect::<AdbResult<_>>().map(Value::List)
+            }
+            Some(NodeKind::Object) => {
+                let fields = self.keys_at(at)?.into_iter().map(|name| {
+                    let field = self.value_at(&at.child_key(name.as_str()))?;
+
+                    Ok((name, field))
+                });
+
+                fields.collect::<AdbResult<_>>().map(Value::Node)
+            }
+            // No vnode stands at `at`, so the error never tells the kind named here.
+            None => Err(unexpected(self, at, NodeKind::Object.as_str())),
         }
     }
 
@@ -86,6 +117,10 @@ impl Reader for Box<dyn Reader + '_> {
         (**self).leaf_at(at)
     }
 
+    fn value_at(&self, at: &VPath) -> AdbResult<Value> {
+        (**self).value_at(at)
+    }
+
     fn max_depth(&self) -> u32 {
         (**self).max_depth()
     }
@@ -114,6 +149,10 @@ impl Reader for Arc<dyn Reader + '_> {
 
     fn leaf_at(&self, at: &VPath) -> AdbResult<Scalar> {
         (**self).leaf_at(at)
+    }
+
+    fn value_at(&self, at: &VPath) -> AdbResult<Value> {
+        (**self).value_at(at)
     }
 
     fn max_depth(&self) -> u32 {

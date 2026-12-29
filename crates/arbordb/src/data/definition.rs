@@ -189,8 +189,9 @@ pub trait AData: Sized {
     /// or an entry whose name is that of no key of a map ([`UnexpectedKey`](crate::AdbError::UnexpectedKey)).
     /// A type that tells how many elements its list holds, as a tuple does, takes no longer one:
     /// it would lose the elements past its own, and nothing tells what they are.
-    /// An impl written by hand passes on what the methods of [`Reader`] that need a vnode of a given kind answer:
-    /// [`leaf_at`](Reader::leaf_at), [`len_at`](Reader::len_at) and [`keys_at`](Reader::keys_at).
+    /// An impl written by hand passes on what the methods of [`Reader`] that need a vnode there answer:
+    /// [`leaf_at`](Reader::leaf_at), [`len_at`](Reader::len_at) and [`keys_at`](Reader::keys_at),
+    /// each of which needs one of a given kind, and [`value_at`](Reader::value_at), which takes any.
     ///
     /// Where nothing stands at `at`, an `Option` is `None`,
     /// and so a type whose parts may all be missing, as a struct of options, loads each of them by default.
