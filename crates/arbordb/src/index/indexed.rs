@@ -41,8 +41,9 @@ use crate::error::{AdbError, AdbResult};
 /// Each field on the way holds a derived struct, an `Option` or a `Cow` of one, or, once in a column,
 /// a type stored as one (`into`) or a pointer to one (`Box`, `Rc`, `Arc`):
 /// the derive knows the fields of no other type.
-/// So a column that goes through a scalar, a list, a map, an enum, a type whose [`AData`](crate::data::AData) impl
-/// is written by hand, or a field that a function of its own stores (`with`, `store_with`), fails to compile,
+/// So a column that goes through a scalar, a list, a map, an enum, a [`Value`](crate::Value),
+/// a type whose [`AData`](crate::data::AData) impl is written by hand,
+/// or a field that a function of its own stores (`with`, `store_with`), fails to compile,
 /// and so does one that names no field that the struct there stores.
 /// An [`IndexDef`] built by hand can index any vnode of a value, at its path.
 ///
@@ -50,6 +51,7 @@ use crate::error::{AdbError, AdbResult};
 /// one on a struct, a list, a map, an `Option` of one of them, or an enum, even one of unit variants alone,
 /// fails to compile, since the index would hold every entity under `Null` there too:
 /// a tag stores an enum as an object, and `untagged` a unit variant as a `Null` leaf.
+/// A [`Value`](crate::Value) compiles, since it may hold a scalar: a list or an object is indexed under `Null`.
 /// An untagged enum compiles where a newtype variant may hold a scalar, which it stores bare,
 /// a type stored as another one (`into`) where that one may be a scalar, and a pointer where what it holds may be one.
 /// The derive looks no further than that one: where it is stored as another one in its turn,

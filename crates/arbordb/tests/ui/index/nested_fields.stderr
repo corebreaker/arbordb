@@ -117,3 +117,9 @@ error[E0080]: evaluation panicked: index column `twice.city` goes through `twice
     |
 218 | #[arbor(index(name = "by_twice", columns(twice.city)))]
     |                                          ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `payload.user` goes through `payload`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`) or of a pointer to one (`Box`)
+   --> tests/ui/index/nested_fields.rs:244:41
+    |
+244 | #[arbor(index(name = "by_user", columns(payload.user)))]
+    |                                         ^^^^^^^ evaluation of `_` failed here

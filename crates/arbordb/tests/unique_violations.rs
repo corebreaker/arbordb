@@ -7,7 +7,7 @@
 //! A mutation that fails on its own, where a unique index may refuse it, is taken back the same way.
 //! Whatever the transaction commits, every entity it holds is indexed, and no two hold the same unique key.
 //!
-//! An operation of a mutable accessor that stores a whole value — a map entry inserted, an option set,
+//! An operation of a mutable accessor that stores a whole value — a map entry inserted, an option or a document set,
 //! a value pushed onto a list — is one mutation, whatever the shape of the value: a refusal takes it back whole.
 //! So is a value stored with [`access::store`](arbordb::access::store()) through the writer of an accessor
 //! of the caller's own: the index judges the value it lands, never one of the states it goes through.
@@ -16,7 +16,7 @@ use std::{assert_matches, collections::BTreeMap, fmt::Debug, sync::Arc};
 
 use arbordb::{
     access::{self, Writer},
-    data::{AData, AIdentifiable, AMut, LeafMut, MapMut, OptMut, Scalar, SeqMut},
+    data::{AData, AIdentifiable, AMut, DocumentMut, LeafMut, MapMut, OptMut, Scalar, SeqMut},
     entry::Entry,
     index::{IndexColumn, IndexDef, Nulls},
     path::VPath,
@@ -24,6 +24,7 @@ use arbordb::{
     AdbResult,
     ArborDb,
     Table,
+    Value,
 };
 
 /// A user: an id, which tells users apart, and an age, which the index keys.
@@ -40,6 +41,13 @@ fn user(id: i64, age: i64) -> User {
 /// A user identified by `id`, with no age.
 fn ageless(id: i64) -> User {
     BTreeMap::from([(String::from("id"), id)])
+}
+
+/// The dynamic value that `user` is stored as.
+fn dynamic(user: User) -> Value {
+    let fields = user.into_iter().map(|(name, n)| (name, Value::Leaf(Scalar::I64(n))));
+
+    Value::Node(fields.collect())
 }
 
 /// A team whose members are `members`.
@@ -226,9 +234,10 @@ fn write_duplicate_ages(table: &Table) {
 }
 
 /// Writes through mutable accessors, each in an operation that stores a whole value, ages that another entity holds:
-/// a map entry inserted and an option set where an age was, a user pushed onto an empty list of members,
-/// and a user set into the option that leads one. A user is a map, so storing one takes several writes of a cursor,
-/// which the operation makes one: the refusal takes it back whole, and the transaction commits what it wrote besides.
+/// a map entry inserted and an option set where an age was, a user set whole in place of another,
+/// a user pushed onto an empty list of members, and a user set into the option that leads one.
+/// A user is a map, so storing one takes several writes of a cursor, which the operation makes one:
+/// the refusal takes it back whole, and the transaction commits what it wrote besides.
 fn write_duplicate_ages_through_accessors(table: &Table) {
     seed(table);
 
@@ -246,9 +255,11 @@ fn write_duplicate_ages_through_accessors(table: &Table) {
         let bob: MapMut<'_, i64> = w.fetch_mut("users/bob").unwrap().unwrap();
         let optional: MapMut<'_, Option<i64>> = w.fetch_mut("users/bob").unwrap().unwrap();
         let age: OptMut<'_, i64> = optional.get("age").unwrap().unwrap();
+        let document: DocumentMut<'_> = w.fetch_mut("users/bob").unwrap().unwrap();
 
         assert_refused(bob.insert("age", &30));
         assert_refused(age.set(Some(&30)));
+        assert_refused(document.set(&dynamic(user(2, 30))));
         assert_eq!(w.load::<User>("users/bob").unwrap(), Some(user(2, 40)));
         assert_eq!(w.find::<User>("by_age", &[]).unwrap(), [user(1, 30), user(2, 40)]);
 
@@ -275,6 +286,8 @@ fn write_duplicate_ages_through_accessors(table: &Table) {
         );
 
         // The accessors go on writing: a lead set in place keeps the members after it.
+        document.set(&dynamic(user(2, 39))).unwrap();
+        assert_eq!(w.find::<User>("by_age", &[]).unwrap(), [user(1, 30), user(2, 39)]);
         bob.insert("age", &41).unwrap();
         blue.insert("members", &vec![user(2, 31)]).unwrap();
         lead.set(Some(&user(8, 37))).unwrap();

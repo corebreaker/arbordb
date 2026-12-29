@@ -23,11 +23,12 @@ use redb::{Database, ReadableTable, TableDefinition};
 use arbordb::{
     access::{self, Reader, Writer},
     acl::{AclClass, Rights},
-    data::{AData, AIdentifiable, AMut, LeafMut, Map, MapMut, SeqMut, SetMut},
+    data::{AData, AIdentifiable, AMut, DocumentMut, LeafMut, Map, MapMut, SeqMut, SetMut},
     path::VPath,
     AdbError,
     AdbResult,
     ArborDb,
+    Value,
 };
 
 /// The data table backing the `"t"` table — an `AKey` (`u128`) to an entry blob.
@@ -331,6 +332,12 @@ fn a_read_through_a_mutable_accessor_is_refused_on_a_value_whose_own_acl_denies_
     assert_denied(set.contains(&1));
     assert_denied(set.insert(&1));
     assert_denied(set.remove(&3));
+
+    // Nor does a document tell him so much as the kind of the value.
+    let document: DocumentMut<'_> = w.fetch_mut("shared/map").unwrap().unwrap();
+    assert_denied(document.get());
+    assert_denied(document.kind());
+    assert_denied(document.set(&Value::default()));
 
     // A value he may read, he reads through an accessor too, though he may not write it.
     let open: LeafMut<'_, i64> = w.fetch_mut("shared/open").unwrap().unwrap();

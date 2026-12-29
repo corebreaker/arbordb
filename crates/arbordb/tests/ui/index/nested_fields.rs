@@ -1,7 +1,7 @@
 //! Index columns on a field of a field (`order.id`) that the types of the fields refuse.
 //! A column goes through a derived struct, an option of one, a type stored as one, or a pointer to one,
 //! since the derive knows the fields of no other type: not through a scalar, a list, a map, an enum,
-//! a type whose `AData` impl is written by hand, nor a field that a function of its own stores,
+//! a `Value`, a type whose `AData` impl is written by hand, nor a field that a function of its own stores,
 //! nor through a second type stored as another one, or a second pointer.
 //! It names a field that the struct there stores, by its identifier, rather than by the name at which it is stored,
 //! and, like any other column, one whose type may be stored as a scalar other than `Null`.
@@ -235,6 +235,15 @@ struct Accepted {
     #[arbor(flatten)]
     audit:  Audit,
     shared: Rc<Order>,
+}
+
+/// A column on a value of any shape, which may be a scalar, compiles, but none goes through it:
+/// no type tells what stands there.
+#[derive(AData)]
+#[arbor(index(name = "by_payload", columns(payload)))]
+#[arbor(index(name = "by_user", columns(payload.user)))]
+struct Event {
+    payload: arbordb::Value,
 }
 
 fn main() {}

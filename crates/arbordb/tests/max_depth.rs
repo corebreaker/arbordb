@@ -19,7 +19,7 @@ use tempfile::TempDir;
 
 use arbordb::{
     access::{Reader, Writer},
-    data::{AIdentifiable, AMut, ARef, Map, MapMut, Scalar, SeqMut},
+    data::{AIdentifiable, AMut, ARef, Document, DocumentMut, Map, MapMut, Scalar, SeqMut},
     export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef},
     path::VPath,
@@ -121,6 +121,59 @@ fn a_database_takes_a_value_as_deep_as_its_limit_and_no_deeper() {
     let w = table.write().unwrap();
     w.store_value("v", &nested(128)).unwrap();
     assert_too_deep("store_value", 128, w.store_value("v", &nested(129)));
+}
+
+#[test]
+fn a_dynamic_value_goes_as_deep_as_the_limit_wherever_it_is_stored_from() {
+    // One that no stack holds, whose drop would overflow this one.
+    let endless = (0..100_000).fold(Value::new_empty_list(), |value, _| Value::List(vec![value]));
+    let endless = ManuallyDrop::new(endless);
+
+    on_a_large_stack(|| {
+        for max in LIMITS {
+            let table = table(max);
+            let w = table.write().unwrap();
+
+            w.store("v", &nested(max)).unwrap();
+            assert_too_deep("store", max, w.store("v", &nested(max + 1)));
+            assert_too_deep("store of an endless one", max, w.store::<Value>("v", &endless));
+            assert_eq!(w.load("v").unwrap(), Some(nested(max)));
+
+            // Through an accessor, it takes the place of any other one, down to the same limit.
+            {
+                let document: DocumentMut<'_> = w.fetch_mut("v").unwrap().unwrap();
+                document.set(&Value::default()).unwrap();
+                document.set(&nested(max)).unwrap();
+                assert_too_deep("set", max, document.set(&nested(max + 1)));
+                assert_too_deep("set to an endless one", max, document.set(&endless));
+                assert_eq!(document.get().unwrap(), nested(max));
+            }
+
+            // The limit is that of the whole value, of which a part takes the steps that lead to it.
+            if max > 0 {
+                w.store("list", &vec![nested(max - 1)]).unwrap();
+                assert_too_deep("store in a list", max, w.store("list", &vec![nested(max)]));
+
+                let list: SeqMut<'_, Value> = w.fetch_mut("list").unwrap().unwrap();
+                list.push(&nested(max - 1)).unwrap();
+                assert_too_deep("push", max, list.push(&nested(max)));
+                assert_too_deep("set in a list", max, list.get(1).unwrap().unwrap().set(&nested(max)));
+                assert_eq!(w.load("list").unwrap(), Some(vec![nested(max - 1), nested(max - 1)]));
+            }
+
+            w.commit().unwrap();
+
+            // A reader of the application's own reads it as well, one vnode after the other.
+            let r = table.read().unwrap();
+            let document: Document<'_> = r.fetch("v").unwrap().unwrap();
+            assert_eq!(r.load("v").unwrap(), Some(nested(max)));
+            assert_eq!(document.get().unwrap(), nested(max));
+            assert_eq!(
+                Untold(reader_of(&r, "v")).value_at(&VPath::root()).unwrap(),
+                nested(max)
+            );
+        }
+    });
 }
 
 #[cfg(feature = "serde")]
@@ -382,6 +435,7 @@ fn a_value_stored_where_the_limit_was_higher_is_read_down_to_a_lower_one() {
             assert_too_deep("get", max, r.get("v", in_deep(max + 1)));
 
             assert_too_deep("load_value", max, r.load_value("v"));
+            assert_too_deep("load", max, r.load::<Value>("v"));
             assert_too_deep(
                 "value_at, one vnode after the other",
                 max,
@@ -396,6 +450,15 @@ fn a_value_stored_where_the_limit_was_higher_is_read_down_to_a_lower_one() {
             assert_eq!(w.get("v", "n").unwrap(), Some(Scalar::I64(1)));
             assert_too_deep("get in a write", max, w.get("v", in_deep(max + 1)));
             assert_too_deep("load_value in a write", max, w.load_value("v"));
+
+            // A document reads the parts that stand within the limit, whatever stands beside them.
+            let document: DocumentMut<'_> = w.fetch_mut("v").unwrap().unwrap();
+            assert_too_deep("get of a document", max, document.get());
+            assert_eq!(document.kind().unwrap(), NodeKind::Object);
+            assert_eq!(
+                document.map().get("n").unwrap().unwrap().get().unwrap(),
+                Value::Leaf(Scalar::I64(1))
+            );
         }
 
         assert_eq!(stored.table(200).read().unwrap().load_value("v").unwrap(), Some(deep()));
@@ -605,6 +668,14 @@ mod typed {
         next: Boxed<Ring>,
     }
 
+    /// A number, or anything else.
+    #[derive(AData, Debug, PartialEq)]
+    #[arbor(untagged)]
+    enum Anything {
+        Number(i64),
+        Other(Value),
+    }
+
     /// The field of [`deep`] that stands within any limit.
     #[derive(AData, Debug, PartialEq)]
     struct Shallow {
@@ -754,6 +825,7 @@ mod typed {
             // The variants of an enum are tried in turn, and none of them takes the value: it tells why.
             assert_too_deep("load", 7, r.load::<Nested>("v"));
             assert_too_deep("load of a map", 7, r.load::<BTreeMap<String, Nested>>("v"));
+            assert_too_deep("load of anything", 7, r.load::<Anything>("v"));
 
             let map: Map<'_, Nested> = r.fetch("v").unwrap().unwrap();
             assert_eq!(map.keys().unwrap(), ["deep", "n"]);

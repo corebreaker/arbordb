@@ -111,6 +111,7 @@ fn every_read_of_a_tampered_file_through_a_write_is_rejected() {
     // Each read verifies the entry it borrows before reading any of it, its kind included.
     let file = "dir_alpha/file_beta";
     assert_matches!(w.load_value(file), Err(AdbError::Tampered(_)));
+    assert_matches!(w.load::<Value>(file), Err(AdbError::Tampered(_)));
     assert_matches!(w.get(file, ""), Err(AdbError::Tampered(_)));
     assert_matches!(w.kind(file), Err(AdbError::Tampered(_)));
     assert_matches!(w.exists(file), Err(AdbError::Tampered(_)));

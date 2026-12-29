@@ -20,7 +20,8 @@ use super::{AData, FieldNames};
 ///   `Vec`, of a tuple, or of a struct marked `#[arbor(positional)]`;
 /// - an `Option` stores its `None` as a `Null` leaf, which would replace the object too;
 /// - an enum clears its vnode before it stores a variant, so that a single variant survives a change;
-/// - a map clears the object that holds the parent's fields, and loads every field of the object as one of its entries.
+/// - a map clears the object that holds the parent's fields, and loads every field of the object as one of its entries;
+/// - a [`Value`](crate::Value) does what a scalar, a list or a map does, whichever it holds.
 ///
 /// The derive leaves out a type that `from` / `into` / `try_from` store as another one,
 /// whatever that other type: such a type may implement it by hand, as may a hand-written [`AData`] type,

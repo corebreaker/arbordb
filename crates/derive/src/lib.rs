@@ -84,6 +84,7 @@ use proc_macro::TokenStream;
 /// and fails to load from a scalar, from a `None` or from a list.
 /// It takes any object, since a struct ignores the fields that it does not know:
 /// in an untagged enum, whose first variant that loads wins, it goes after the other structs, and after a map.
+/// A `Value` takes anything, and goes after them all.
 /// A positional one needs its list, and takes one that lacks its last fields, where they may be missing:
 /// it goes there after the types that hold fewer elements, and before a `Vec`, which takes any number of them.
 ///
