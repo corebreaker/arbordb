@@ -534,6 +534,7 @@ const TAGGED: Answers = [Needs("object"), Needs("object"), Lacks("/kind"), Lacks
 fn a_load_tells_the_vnode_that_stands_in_place_of_the_one_that_its_type_needs() {
     assert_loads::<i64>(LEAF);
     assert_loads::<Celsius>(LEAF);
+    assert_loads::<Scalar>(LEAF);
     assert_loads::<String>([Mismatch("str"), Needs("leaf"), Needs("leaf"), Lacks("")]);
     assert_loads::<Bytes>([Mismatch("bytes"), Needs("leaf"), Needs("leaf"), Lacks("")]);
     #[cfg(feature = "bigint-as-scalar")]
@@ -737,6 +738,7 @@ where
 #[test]
 fn an_accessor_tells_the_vnode_that_stands_in_place_of_the_one_that_it_reads() {
     assert_reads::<i64, _>(|leaf| leaf.get(), LEAF);
+    assert_reads::<Scalar, _>(|leaf| leaf.get(), LEAF);
     assert_reads::<Vec<i64>, _>(|list| list.len(), LIST);
     assert_reads::<Vec<i64>, _>(|list| list.is_empty(), LIST);
     assert_reads::<Vec<i64>, _>(|list| list.get(0).map(|element| element.is_some()), LIST);
@@ -752,6 +754,7 @@ fn an_accessor_tells_the_vnode_that_stands_in_place_of_the_one_that_it_reads() {
     assert_reads::<Adjacent, _>(|variant| variant.variant(), TAGGED);
 
     assert_mut_reads::<i64, _>(|leaf| leaf.get(), LEAF);
+    assert_mut_reads::<Scalar, _>(|leaf| leaf.get(), LEAF);
     assert_mut_reads::<Vec<i64>, _>(|list| list.len(), LIST);
     assert_mut_reads::<Vec<i64>, _>(|list| list.is_empty(), LIST);
     assert_mut_reads::<Vec<i64>, _>(|list| list.get(0).map(|element| element.is_some()), LIST);

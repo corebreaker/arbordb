@@ -38,8 +38,12 @@ use crate::{
 /// two maps, two sets or two heaps that hold the same are so stored as the same bytes, whatever their hashers,
 /// each of which must have a default.
 ///
+/// Where the type of a leaf is known only once the program runs, a [`Scalar`](super::Scalar) stands for it,
+/// beside others in a struct as anywhere else: it loads from a leaf of any type.
+///
 /// An option stores its `None` as a `Null` leaf.
-/// So a value that is stored as one itself loads as `None` from an option, as a `Some(())` does, or a `Some(None)`.
+/// So a value that is stored as one itself loads as `None` from an option, as a `Some(())` does, or a `Some(None)`,
+/// or a `Some` of a `Scalar` that is null.
 ///
 /// The never type stands for what cannot be, as an argument of a generic type.
 ///
