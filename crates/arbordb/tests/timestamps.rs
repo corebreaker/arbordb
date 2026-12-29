@@ -13,7 +13,7 @@ use std::{
 
 use arbordb::{
     access::{self, Reader, Writer},
-    data::{AIdentifiable, AMut, Leaf, LeafMut, MapMut, Scalar, SetMut},
+    data::{AIdentifiable, AMut, DocumentMut, Leaf, LeafMut, MapMut, Scalar, SetMut},
     entry::EntryKind,
     export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef},
@@ -313,28 +313,31 @@ fn a_read_through_a_mutable_accessor_advances_the_access_time() {
         w.store("leaf", &1i64).unwrap();
         w.store("map", &map).unwrap();
         w.store("set", &BTreeSet::from([1i64, 2])).unwrap();
+        w.store("document", &leaf(3)).unwrap();
         w.commit().unwrap();
     }
-    let before = [times("leaf"), times("map"), times("set")];
+    let before = ["leaf", "map", "set", "document"].map(times);
 
     sleep(Duration::from_millis(5));
 
     // A read through an accessor is an access of its value, as a `load` is; the commit persists it.
-    // So is a look-up in a set, which reads its elements in a copy of the file.
+    // So is a look-up in a set, which reads its elements in a copy of the file, and a value read whole.
     {
         let w = t.write().unwrap();
         let leaf: LeafMut<'_, i64> = w.fetch_mut("leaf").unwrap().unwrap();
         let map: MapMut<'_, i64> = w.fetch_mut("map").unwrap().unwrap();
         let set: SetMut<'_, i64> = w.fetch_mut("set").unwrap().unwrap();
+        let document: DocumentMut<'_> = w.fetch_mut("document").unwrap().unwrap();
         assert_eq!(leaf.get().unwrap(), 1);
         assert_eq!(map.keys().unwrap(), ["key"]);
         assert!(set.contains(&2).unwrap());
+        assert_eq!(document.get().unwrap(), self::leaf(3));
 
-        drop((leaf, map, set));
+        drop((leaf, map, set, document));
         w.commit().unwrap();
     }
 
-    for (before, after) in before.into_iter().zip([times("leaf"), times("map"), times("set")]) {
+    for (before, after) in before.into_iter().zip(["leaf", "map", "set", "document"].map(times)) {
         assert_eq!(after.modified(), before.modified(), "a read modifies nothing");
         assert!(
             after.accessed() > before.accessed(),
@@ -354,14 +357,16 @@ fn a_write_through_a_mutable_accessor_does_not_bump_the_access_time() {
         let w = t.write().unwrap();
         w.store("leaf", &1i64).unwrap();
         w.store("map", &map).unwrap();
+        w.store("document", &map).unwrap();
         w.commit().unwrap();
     }
-    let before = [times("leaf"), times("map")];
+    let before = ["leaf", "map", "document"].map(times);
 
     sleep(Duration::from_millis(5));
 
     // An in-place scalar patch, then structural writes that each load the value to rewrite it whole:
-    // `insert` removes the entry it replaces and makes room for a list, `remove` takes an entry away.
+    // `insert` removes the entry it replaces and makes room for a list, `remove` takes an entry away,
+    // and a document is set to a value of another shape.
     {
         let w = t.write().unwrap();
         let leaf: LeafMut<'_, i64> = w.fetch_mut("leaf").unwrap().unwrap();
@@ -370,12 +375,14 @@ fn a_write_through_a_mutable_accessor_does_not_bump_the_access_time() {
         map.insert("new", &vec![2, 3]).unwrap();
         assert!(map.remove("old").unwrap());
 
-        drop(leaf);
-        drop(map);
+        let document: DocumentMut<'_> = w.fetch_mut("document").unwrap().unwrap();
+        document.set(&Value::List(vec![self::leaf(1)])).unwrap();
+
+        drop((leaf, map, document));
         w.commit().unwrap();
     }
 
-    for (before, after) in before.into_iter().zip([times("leaf"), times("map")]) {
+    for (before, after) in before.into_iter().zip(["leaf", "map", "document"].map(times)) {
         assert!(
             after.modified() > before.modified(),
             "a write through an accessor modifies its value"
@@ -413,12 +420,17 @@ fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_modifies_n
         assert!(!map.remove("absent").unwrap());
         map.insert("old", &vec![1]).unwrap();
 
+        // Nor does a file set whole to a value equal to its own.
+        let document: DocumentMut<'_> = w.fetch_mut("map").unwrap().unwrap();
+        let equal = BTreeMap::from([(String::from("old"), Value::List(vec![leaf(1)]))]);
+        document.set(&Value::Node(equal)).unwrap();
+
         // Nor does removing an element that the set does not hold, or inserting one that it holds.
         let set: SetMut<'_, i64> = w.fetch_mut("set").unwrap().unwrap();
         assert!(!set.remove(&3).unwrap());
         assert!(!set.insert(&2).unwrap());
 
-        drop((map, set));
+        drop((map, document, set));
         w.commit().unwrap();
     }
 

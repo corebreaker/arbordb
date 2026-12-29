@@ -64,6 +64,11 @@ impl Unread {
         }
     }
 
+    /// How many are left.
+    pub(crate) fn left(&self) -> usize {
+        self.left.get()
+    }
+
     /// Reads `bytes` more of them, or fails with [`Corrupt`](AdbError::Corrupt) where fewer are left:
     /// several offsets then lead to the same ones.
     #[inline]

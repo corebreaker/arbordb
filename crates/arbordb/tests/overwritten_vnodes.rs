@@ -10,6 +10,7 @@
 //! which would not load from a longer one.
 //! A set and a heap clear the list that they find whatever it holds, since the element at an index is another one
 //! each time: it takes nothing from the one that stood there.
+//! A `Value` takes the place of what stands there as the scalar, the list or the map that it holds does.
 //! Any other derived struct writes its fields into the object there, and leaves the others,
 //! as the fields of a flattened struct merge into the object of its parent.
 //! The in-memory writer that builds a value for `store` refuses to clear a container that an earlier write placed,
@@ -585,6 +586,60 @@ fn an_element_of_a_set_or_of_a_heap_takes_nothing_from_the_one_that_stood_at_its
     assert_eq!(writes_over(&vec![1_i64], &BTreeSet::from([9_i64, 8])), cleared(8, 9));
     assert_eq!(writes_over(&vec![1_i64], &HashSet::from([9_i64, 8])), cleared(8, 9));
     assert_eq!(writes_over(&vec![1_i64], &BinaryHeap::from([8_i64, 9])), cleared(9, 8));
+}
+
+#[test]
+fn a_dynamic_value_takes_the_place_of_what_stands_there_whole() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let w = table.write().unwrap();
+
+    let lists = |entries: &[(&str, &[i64])]| {
+        entries
+            .iter()
+            .map(|(name, list)| (name.to_string(), list.to_vec()))
+            .collect::<BTreeMap<_, _>>()
+    };
+
+    // Whatever the shape of either, down to the parts of the parts: an object is a map, never a struct,
+    // whose fields would merge into those of the other.
+    let values = [
+        value_of(&5_i64),
+        value_of(&None::<i64>),
+        value_of(&Vec::<i64>::new()),
+        value_of(&vec![1_i64, 2, 3]),
+        value_of(&vec![9_i64]),
+        value_of(&vec![vec![1_i64, 2, 3], vec![4]]),
+        value_of(&map([])),
+        value_of(&map([("a", 1), ("b", 2)])),
+        value_of(&map([("b", 5), ("..", 6)])),
+        value_of(&lists(&[("a", &[1, 2]), ("b", &[])])),
+        value_of(&vec![map([("a", 1), ("b", 2)]), map([("c", 3)])]),
+        value_of(&vec![map([("b", 5)])]),
+    ];
+
+    for before in &values {
+        assert_eq!(value_of(before), *before);
+
+        for stored in &values {
+            assert_replaced(&w, before, stored);
+        }
+    }
+
+    // Over a container that holds no more than it stores, each part takes the place of the one there.
+    assert_eq!(
+        writes_over(&values[3], &value_of(&vec![7_i64, 8, 9])),
+        [
+            "ensure_container('', list)",
+            "put_scalar('[0]', I64(7))",
+            "put_scalar('[1]', I64(8))",
+            "put_scalar('[2]', I64(9))",
+        ]
+    );
+    assert_eq!(
+        writes_over(&value_of(&map([("a", 1)])), &value_of(&map([("a", 5)]))),
+        ["ensure_container('', object)", "put_scalar('a', I64(5))"]
+    );
 }
 
 #[test]

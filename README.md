@@ -45,7 +45,8 @@ rather than shredding every scalar into its own keyed node.
   or `#[derive(AData)]` with Serde-style `#[arbor(...)]` attributes
   (rename, skip, default, custom (de)serialization, `from`/`into`/`try_from`, enum representations, generics, flatten,
   and structs stored as lists, which spare the names of their fields),
-  over the [collections, the maps, the sets and the pointers](#types-of-the-standard-library) of the standard library.
+  over the [collections, the maps, the sets and the pointers](#types-of-the-standard-library) of the standard library,
+  and over [parts of any type](#parts-of-any-type), known only once the program runs.
 - **Secondary indexes.** Named, composite, per-column ASC/DESC, optionally unique, over fields at any depth,
   scoped to a path pattern (`users/*`).
   The key encoding is order-preserving: a query matches a prefix of the columns, then a range of the next one,
@@ -329,6 +330,66 @@ fn main() -> arbordb::AdbResult<()> {
 
 A `[u8; N]` holds one scalar for each byte, as a `Vec<u8>` does: `Bytes` holds them all in one.
 
+### Parts of any type
+
+Two types of ArborDb stand for a part of a value whose type is known only once the program runs,
+in a field beside others, or in a collection:
+
+| Type     | Loads from           | Stored as                                    | Accessors                 |
+|----------|----------------------|----------------------------------------------|---------------------------|
+| `Scalar` | a scalar of any type | that scalar                                  | `Leaf`, `LeafMut`         |
+| `Value`  | anything             | what it holds: a scalar, a list or an object | `Document`, `DocumentMut` |
+
+```rust
+use arbordb::{data::Scalar, AData, ArborDb, NodeKind, Value};
+
+#[derive(AData)]
+struct Event {
+    source:  String,
+    level:   Scalar, // a number or a text, as each source has it
+    payload: Value,  // whatever the source sends
+}
+
+fn main() -> arbordb::AdbResult<()> {
+    let events = ArborDb::create_in_memory()?.open_table("events")?;
+
+    let mut payload = Value::new_empty_node();
+    payload.set_value("user", Value::Leaf(Scalar::Str(String::from("alice"))));
+    payload.set_value("tries[0]", Value::Leaf(Scalar::U32(3)));
+
+    let w = events.write()?;
+    w.store("login", &Event { source: String::from("auth"), level: Scalar::I64(2), payload })?;
+
+    if let Some(event) = w.fetch_mut::<ArborEventMut>("login")? {
+        let payload = event.payload_mut();
+
+        // Each entry of a map has such an accessor in turn, and so does each element of a list.
+        if payload.kind()? == NodeKind::Object
+            && let Some(tries) = payload.map().get("tries")?
+        {
+            tries.list().push(&Value::Leaf(Scalar::U32(4)))?;
+        }
+    }
+    w.commit()?;
+
+    let r = events.read()?;
+    assert_eq!(r.get_as::<u32>("login", "payload/tries[1]")?, Some(4));
+
+    Ok(())
+}
+```
+
+- **The accessor of a `Value`** tells the `kind` of what stands there, then goes down into it,
+  as a `leaf()`, a `list()` or a `map()`. `get` reads the whole of it,
+  and `set` puts a value of any shape in its place, in one write.
+- **A field may become one of them,** or be one no longer, and still load the values stored before:
+  a `Value` that holds a list is stored as a `Vec` is, and one that holds an object, as a map is.
+- **An option of either** loads as `None` where it holds a `Null`, which is what a `None` is stored as.
+- **An index column** reads the scalar that either holds, and `Null` where a `Value` holds a list or an object.
+  No column that a type declares goes further down, as `columns(payload.user)` would, since no type tells what is there:
+  an `IndexDef` built by hand reads `payload/user`.
+- **A query over values of several types** returns each as a `Value`: `find::<Value>("by_date", &[])`.
+
 ### Positional structs
 
 A struct is stored as an object, which holds the name of each of its fields.
@@ -415,6 +476,7 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   An `untagged` enum tries its variants as they are declared, and the first that loads wins, as with Serde.
   A struct ignores the fields that it does not know, so one whose fields may all be missing takes any object:
   declare its variant after those of the other structs, and after that of a map.
+  A `Value` takes anything: declare its variant last.
   A positional struct, or a tuple variant, whose last fields or elements may be missing takes a list that lacks them:
   declare it after the variants that store fewer.
   An enum with no variant takes any of them, as Serde's does: it has no value to store, and no value loads as one.
@@ -466,7 +528,8 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   a deprecated one is reported there, unless the definition allows it.
 - **Flatten:** `flatten` merges the fields of a struct that the derive stores as an object into that of its parent,
   whether the field holds the struct or a pointer to it (`Box<Meta>`).
-  A field of any other type — a scalar, a list, an option, a map, an enum — fails to compile, as it is not `AFlatten`.
+  A field of any other type — a scalar, a list, an option, a map, an enum, a `Value` — fails to compile,
+  as it is not `AFlatten`.
   The struct may hold values of the type that flattens it, through a list, a map or an option:
   a `Doc` may flatten a `History<Doc>`, which keeps the earlier states of the document in a `Vec<Doc>`.
   A generic type may flatten its own parameter, which must then be `AFlatten` wherever the type is stored or loaded.
@@ -678,7 +741,8 @@ So does a field whose type is never stored as a scalar other than `Null`:
 a struct, a list, a tuple, an array, a map, a set, `()`, an `Option` of one of them, or an enum,
 even one of unit variants alone, which its tag stores as an object (`{"Gold": Null}` under external tagging),
 and `untagged` as a `Null` leaf.
-An untagged enum compiles as a column where a newtype variant may hold a scalar, which it stores bare,
+A `Value` compiles as a column, since it may hold a scalar: a list or an object there is indexed under `Null`.
+An untagged enum compiles as one where a newtype variant may hold a scalar, which it stores bare,
 a type stored as another one (`into`) where that one may be a scalar, and a pointer where what it holds may be one.
 The derive looks no further than that one: where it is stored as another one in its turn,
 or is an untagged enum that holds such a type bare, the column compiles, whatever that type is stored as.
@@ -719,8 +783,8 @@ and goes through a flattened one, whose fields it finds in the object of the typ
 It reads `Null` where the value misses one of them, or holds `None` there.
 Each field on the way holds a derived struct, an `Option` or a `Cow` of one, or, once in a column,
 a type stored as one (`into`) or a pointer to one (`Box`, `Rc`, `Arc`): the derive knows the fields of no other type.
-So a column that goes through a scalar, a list, a tuple, an array, a map, an enum, a type whose `AData` impl
-is written by hand, or a field that a function of its own stores, fails to compile,
+So a column that goes through a scalar, a list, a tuple, an array, a map, an enum, a `Value`,
+a type whose `AData` impl is written by hand, or a field that a function of its own stores, fails to compile,
 and so does one that names no field that the struct there stores.
 
 An index has one column at least: an `index(...)` whose `columns()` names none fails to compile,
@@ -1390,8 +1454,9 @@ so each release of `arbordb` requires the derive at its own version, and at no o
   One that a unique index refuses once applied — a `store`, a `cp`, a `mv` or a write through a mutable accessor —
   is taken back whole, with the entries it took out: it writes nothing, and fails with `AdbError::UniqueViolation`.
   Each operation of a mutable accessor is one mutation, whatever the shape of the value it stores:
-  a `MapMut::insert`, a `SetMut::insert`, an `OptMut::set` or a `SeqMut::push` puts the whole value in place,
-  in one write, so that a refused one leaves the value as it was, and the index sees no state halfway through it.
+  a `MapMut::insert`, a `SetMut::insert`, an `OptMut::set`, a `DocumentMut::set` or a `SeqMut::push`
+  puts the whole value in place, in one write, so that a refused one leaves the value as it was,
+  and the index sees no state halfway through it.
   So does `access::store`, which stores a value through the writer of an accessor of the caller's own:
   `AData::store` through that writer makes one mutation per vnode it writes, each judged alone.
 

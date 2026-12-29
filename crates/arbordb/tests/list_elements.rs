@@ -1,6 +1,6 @@
 //! A vnode put in place of an element of a list keeps its index, and the elements after it keep theirs.
 //!
-//! `OptMut::set` and `OptMut::clear` put a value in place of the vnode at their path,
+//! `OptMut::set`, `OptMut::clear` and `DocumentMut::set` put a value in place of the vnode at their path,
 //! and the `store` of a derived enum clears the vnode at its path before it writes its variant,
 //! so that nothing of what they replace survives.
 //! At an element of a list, removing that vnode would shift the elements after it,
@@ -17,7 +17,7 @@ use std::{
 
 use arbordb::{
     access::{Reader, Writer},
-    data::{AIdentifiable, AMut, Seq, SeqMut, Scalar},
+    data::{AIdentifiable, AMut, DocumentMut, Seq, SeqMut, Scalar},
     path::VPath,
     txn::WriteTxn,
     AData,
@@ -307,6 +307,43 @@ fn an_option_set_or_cleared_at_an_element_of_a_list_through_a_writer_of_ones_own
     );
     assert_options_replaced_in_place_through_a_writer_of_ones_own(&shapes(), &Shape::Dot);
     assert_options_replaced_in_place_through_a_writer_of_ones_own(&shapes(), &rect);
+}
+
+#[test]
+fn a_document_set_at_an_element_of_a_list_replaces_that_element_alone() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let w = table.write().unwrap();
+
+    // One value takes the place of another: a scalar that of an object, a list that of the scalar,
+    // then an object that of the list.
+    let scalar = Value::Leaf(Scalar::I64(20));
+    let list = Value::List(vec![scalar.clone(), Value::new_empty_list()]);
+    let mut object = Value::new_empty_node();
+    assert!(object.set_value("w", scalar.clone()));
+
+    // A file of the transaction, then a value in memory, through a writer of the caller's own.
+    w.store("v", &shapes().to_vec()).unwrap();
+    let writer = Arc::new(Editing::default());
+    shapes().to_vec().store(&*writer, &VPath::root()).unwrap();
+
+    let documents: [DocumentMut<'_>; 2] = [
+        w.fetch_mut("v").unwrap().unwrap(),
+        AMut::open(Arc::clone(&writer) as Arc<dyn Writer>, VPath::root()),
+    ];
+
+    for document in documents {
+        let mut expected = document.get().unwrap();
+
+        for index in INDEXES {
+            for value in [&scalar, &list, &object] {
+                document.list().get(index).unwrap().unwrap().set(value).unwrap();
+
+                assert!(expected.set_value(element(index), value.clone()));
+                assert_eq!(document.get().unwrap(), expected, "{value:?} at [{index}]");
+            }
+        }
+    }
 }
 
 #[test]

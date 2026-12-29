@@ -22,7 +22,7 @@ use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use tempfile::TempDir;
 
 use arbordb::{
-    data::{Array, Map, MapMut, Scalar, Seq, SeqMut},
+    data::{Array, Document, DocumentMut, Map, MapMut, Scalar, Seq, SeqMut},
     export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef, Nulls},
     path::{APath, VPath},
@@ -259,6 +259,20 @@ const WHOLE_READS: &[(&str, Operation)] = &[
     ("load_value in a write", |table| {
         table.write()?.load_value("v").map(drop)
     }),
+    ("load of a dynamic value", |table| {
+        table.read()?.load::<Value>("v").map(drop)
+    }),
+    ("get of a document", |table| {
+        let document: Document<'_> = table.read()?.fetch("v")?.unwrap();
+
+        document.get().map(drop)
+    }),
+    ("get of a document, in a write", |table| {
+        let w = table.write()?;
+        let document: DocumentMut<'_> = w.fetch_mut("v")?.unwrap();
+
+        document.get().map(drop)
+    }),
     ("export_to_json", |table| {
         table.read()?.export_to_json("v", None).map(drop)
     }),
@@ -275,6 +289,9 @@ const WHOLE_READS: &[(&str, Operation)] = &[
 const LIST_READS: &[(&str, Operation)] = &[
     ("load of a list", |table| {
         table.read()?.load::<Vec<String>>("v").map(drop)
+    }),
+    ("load of a list of dynamic values", |table| {
+        table.read()?.load::<Vec<Value>>("v").map(drop)
     }),
     ("each element", |table| {
         let list: Seq<'_, String> = table.read()?.fetch("v")?.unwrap();
@@ -893,6 +910,7 @@ fn assert_reads_end(table: &Table, name: &str) {
     let _ = r.ls(name);
     let _ = r.kind(at.as_str());
     let _ = r.load_value(at.as_str());
+    let _ = r.load::<Value>(at.as_str());
     let _ = r.load::<BTreeMap<String, Vec<String>>>(at.as_str());
     let _ = r.load::<BTreeMap<String, (String, BTreeMap<String, i64>, Option<i64>)>>(at.as_str());
     let _ = r.get(at.as_str(), "k[1]");
@@ -906,6 +924,11 @@ fn assert_reads_end(table: &Table, name: &str) {
     if let Ok(Some(map)) = w.fetch_mut::<MapMut<'_, i64>>(at.as_str()) {
         let _ = map.keys();
         let _ = map.insert("m", &1);
+    }
+
+    if let Ok(Some(document)) = w.fetch_mut::<DocumentMut<'_>>(at.as_str()) {
+        let _ = document.kind();
+        let _ = document.get();
     }
 
     // The transaction is dropped, not committed: each tree is left as it is, and the test waits for no disk.

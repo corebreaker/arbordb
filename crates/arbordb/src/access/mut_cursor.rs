@@ -25,7 +25,8 @@
 //! as it does through the accessor of a snapshot (see [`unexpected`](super::unexpected())).
 //! A write that a unique index refuses fails with `UniqueViolation`, and writes nothing either:
 //! each operation is one mutation of the transaction, taken back whole.
-//! So is an operation of a typed accessor that stores a value — `MapMut::insert`, `OptMut::set`, `SeqMut::push` —,
+//! So is an operation of a typed accessor that stores a value —
+//! `MapMut::insert`, `OptMut::set`, `DocumentMut::set`, `SeqMut::push` —,
 //! whatever the shape of the value: it hands the cursor the vnode the value stores,
 //! with the write it asks for to vacate its place — the removal of a vnode,
 //! or a `Null` leaf in place of an element of a list —, and the cursor puts the vnode there instead,
@@ -64,6 +65,7 @@ use crate::{
     vnode::NodeKind,
     path::{APath, TreeIds, VPath},
     txn::{Draft, WriteTxn},
+    value::Value,
     AKey,
 };
 
@@ -285,6 +287,10 @@ impl Reader for MutCursor<'_> {
         self.read(|value| value.leaf_at(at))
     }
 
+    fn value_at(&self, at: &VPath) -> AdbResult<Value> {
+        self.read(|value| value.value_at(at))
+    }
+
     fn max_depth(&self) -> u32 {
         self.txn.root_depth().left()
     }
@@ -371,12 +377,12 @@ mod tests {
             make_room,
             replace,
             store,
+            ArchivedReader,
             MemTree,
         },
-        codec::{encode, Depth},
+        codec::{encode, Depth, NodeEncoder},
         data::{AData, AIdentifiable, AMut, Map, MapMut},
         error::AdbError,
-        value::Value,
         ArborDb,
     };
 
@@ -528,6 +534,7 @@ mod tests {
                 ("len_at", cursor.len_at(&at).map(drop)),
                 ("keys_at", cursor.keys_at(&at).map(drop)),
                 ("exists_at", cursor.exists_at(&at).map(drop)),
+                ("value_at", cursor.value_at(&at).map(drop)),
                 ("put_scalar", cursor.put_scalar(&at, Scalar::I64(1))),
                 ("ensure_container (list)", cursor.ensure_container(&at, true)),
                 ("ensure_container (object)", cursor.ensure_container(&at, false)),
@@ -656,7 +663,7 @@ mod tests {
 
     /// Operations of every kind on [`sample`]: scalars patched in place or re-encoded, containers created,
     /// kept or replaced, removals, writes the value has no room for, and reads, some of which fail.
-    const OPERATIONS: [Operation; 25] = [
+    const OPERATIONS: [Operation; 28] = [
         |w| w.put_scalar(&vp("n"), Scalar::I64(6)).map(|()| String::new()),
         |w| {
             w.put_scalar(&vp("s"), Scalar::Str(String::from("a longer text")))
@@ -681,6 +688,9 @@ mod tests {
         |w| w.leaf_at(&vp("n")).map(|scalar| format!("{scalar:?}")),
         |w| w.leaf_at(&vp("xs")).map(|scalar| format!("{scalar:?}")),
         |w| w.leaf_at(&vp("n/x")).map(|scalar| format!("{scalar:?}")),
+        |w| w.value_at(&VPath::root()).map(|value| format!("{value:?}")),
+        |w| w.value_at(&vp("xs")).map(|value| format!("{value:?}")),
+        |w| w.value_at(&vp("n/x")).map(|value| format!("{value:?}")),
         |w| w.exists_at(&VPath::root()).map(|exists| exists.to_string()),
         |w| w.exists_at(&vp("xs[5]")).map(|exists| exists.to_string()),
         |w| w.remove(&vp("fresh")).map(|removed| removed.to_string()),
@@ -923,6 +933,49 @@ mod tests {
 
             assert_remembers(cursor);
         });
+    }
+
+    #[test]
+    fn a_handle_has_the_cursor_that_it_holds_read_a_vnode_whole() {
+        // Three elements that share their bytes: a cursor that reads the list whole refuses to go through them again.
+        // The reads that a handle would make in its place, one for each vnode, would find nothing wrong there.
+        let shared = NodeEncoder::blob(Depth::default(), |enc| {
+            enc.begin()?;
+            let text = enc.leaf(&Scalar::Str("x".repeat(100)))?;
+
+            Ok(enc.list(&[text; 3]))
+        });
+        let shared = shared.unwrap();
+
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+        let w = table.write().unwrap();
+        let path = APath::parse("v").unwrap();
+        w.store_value(&path, &sample()).unwrap();
+        w.store_blob_at(&path, &shared).unwrap();
+
+        let snapshot = || ArchivedReader::new(shared.as_slice(), 0, Depth::default()).unwrap();
+        let raw: Raw<'_> = w.fetch_mut(&path).unwrap().unwrap();
+
+        let boxed_reader: Box<dyn Reader + '_> = Box::new(snapshot());
+        let arced_reader: Arc<dyn Reader + '_> = Arc::new(snapshot());
+        let boxed: Box<dyn Writer + '_> = Box::new(Arc::clone(&raw.cursor));
+        let handles: [&dyn Reader; 4] = [&boxed_reader, &arced_reader, &boxed, &raw.cursor];
+
+        for (at, handle) in handles.into_iter().enumerate() {
+            assert_matches!(
+                handle.value_at(&VPath::root()),
+                Err(AdbError::Corrupt(_)),
+                "the handle {at}"
+            );
+
+            for index in 0..3 {
+                assert_eq!(
+                    handle.leaf_at(&VPath::root().child_index(index)).unwrap(),
+                    Scalar::Str("x".repeat(100))
+                );
+            }
+        }
     }
 
     #[test]

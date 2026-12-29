@@ -2,8 +2,9 @@
 //! to put there instead: the operation is then one write.
 //!
 //! An operation that stores a value — [`MapMut::insert`](crate::data::MapMut::insert),
-//! [`OptMut::set`](crate::data::OptMut::set), [`SeqMut::push`](crate::data::SeqMut::push) — puts it in place
-//! of the vnode at a path, or past the end of a list. Through the public [`Writer`] trait, that takes several writes:
+//! [`OptMut::set`](crate::data::OptMut::set), [`DocumentMut::set`](crate::data::DocumentMut::set),
+//! [`SeqMut::push`](crate::data::SeqMut::push) — puts it in place of the vnode at a path, or past the end of a list.
+//! Through the public [`Writer`] trait, that takes several writes:
 //! one that vacates the place of what is there, then a write of the value's container, then one of each value it holds.
 //! Through the cursor of `WriteTxn::fetch_mut`, each is one mutation of the transaction, which a unique index may
 //! refuse, and which is taken back alone: those before a refused one would stay, and a commit would persist them.

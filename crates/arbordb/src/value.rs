@@ -23,6 +23,14 @@ use crate::{
 /// A dynamic document: a scalar leaf, an ordered list, or a named map of values —
 /// the faithful in-memory form of a stored value.
 ///
+/// It is an [`AData`](crate::AData) too, which loads from anything: a field of this type holds a part of a value
+/// whose shape is known only once the program runs, and a [`Document`](crate::data::Document) reads it in place.
+/// So:
+///
+/// - in an option, one that holds a `Null` is stored as a `None` is, and loads as it;
+/// - the column of an index on such a field reads the scalar that it holds, and a list or an object as `Null`;
+/// - in an untagged enum, whose first variant that loads wins, the variant that holds one goes last.
+///
 /// A stored value is at most 128 steps deep — no path in it has more than 128 segments —,
 /// unless the application sets another limit ([`ArborDbBuilder::max_depth`](crate::ArborDbBuilder::max_depth)).
 /// A store refuses a deeper one ([`AdbError::TooDeep`]), whatever it is made from.

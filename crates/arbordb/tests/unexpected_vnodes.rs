@@ -79,6 +79,9 @@ type Answers = [Answer; 4];
 /// What a read that needs a leaf answers.
 const LEAF: Answers = [Reads, Needs("leaf"), Needs("leaf"), Lacks("")];
 
+/// What a read that takes a vnode of any kind answers.
+const ANY: Answers = [Reads, Reads, Reads, Lacks("")];
+
 /// What a read that needs a list answers.
 const LIST: Answers = [Needs("list"), Reads, Needs("list"), Lacks("")];
 
@@ -215,6 +218,21 @@ fn load<T: AData>(table: &Table) -> Option<String> {
     refused
 }
 
+/// Asserts that `read`, which reads the field of a [`Held`], tells of the leaf or of the list that stands in place
+/// of the struct, rather than of the field that it lacks, whether the field may be missing or not.
+#[track_caller]
+fn assert_needs_the_struct(what: &str, read: impl Fn(&Table) -> Option<String>) {
+    let [leaf, list, ..] = vnodes();
+
+    for (kind, vnode) in [leaf, list] {
+        assert_eq!(
+            read(&table_of(&vnode.unwrap())),
+            Needs("object").refusal("", kind),
+            "{what}: a field of a {kind}"
+        );
+    }
+}
+
 /// Asserts that a `load` of a `T` answers as `answers` tell, at the root of a value and in a field of it.
 #[track_caller]
 fn assert_loads<T: AData>(answers: Answers) {
@@ -222,17 +240,7 @@ fn assert_loads<T: AData>(answers: Answers) {
 
     assert_answers(what, "", answers, |vnode| vnode, load::<T>);
     assert_answers(what, "at", answers, held, load::<Held<T>>);
-
-    // In place of the struct that holds the field, a leaf or a list is told, rather than the field that it lacks,
-    // whether the field may be missing or not.
-    let [leaf, list, ..] = vnodes();
-    for (kind, vnode) in [leaf, list] {
-        assert_eq!(
-            load::<Held<T>>(&table_of(&vnode.unwrap())),
-            Needs("object").refusal("", kind),
-            "{what}: a field of a {kind}"
-        );
-    }
+    assert_needs_the_struct(what, load::<Held<T>>);
 }
 
 /// A struct, whose field is that of the object of [`vnodes`].
@@ -534,6 +542,7 @@ const TAGGED: Answers = [Needs("object"), Needs("object"), Lacks("/kind"), Lacks
 fn a_load_tells_the_vnode_that_stands_in_place_of_the_one_that_its_type_needs() {
     assert_loads::<i64>(LEAF);
     assert_loads::<Celsius>(LEAF);
+    assert_loads::<Scalar>(LEAF);
     assert_loads::<String>([Mismatch("str"), Needs("leaf"), Needs("leaf"), Lacks("")]);
     assert_loads::<Bytes>([Mismatch("bytes"), Needs("leaf"), Needs("leaf"), Lacks("")]);
     #[cfg(feature = "bigint-as-scalar")]
@@ -561,6 +570,11 @@ fn a_load_tells_the_vnode_that_stands_in_place_of_the_one_that_its_type_needs() 
     // An option is `None` where nothing stands, and needs what the value that it may hold does.
     assert_loads::<Option<i64>>([Reads, Needs("leaf"), Needs("leaf"), Reads]);
     assert_loads::<Option<Vec<i64>>>([Needs("list"), Reads, Needs("list"), Reads]);
+
+    // A dynamic value takes a vnode of any kind, but needs one.
+    assert_loads::<Value>(ANY);
+    assert_loads::<Box<Value>>(ANY);
+    assert_loads::<Option<Value>>([Reads; 4]);
 
     // A struct whose fields may all be missing needs its object, whatever holds it, and whatever it holds.
     assert_loads::<Optional>(OPTIONAL);
@@ -700,15 +714,16 @@ fn assert_reads<T, V>(read: impl Fn(T::Ref<'static>) -> AdbResult<V>, answers: A
 where
     T: AData + 'static, {
     let what = type_name::<T>();
-    let at_root = |table: &Table| read(table.read().unwrap().fetch("v").unwrap().unwrap());
+    let at_root = |table: &Table| refusal(read(table.read().unwrap().fetch("v").unwrap().unwrap()));
     let in_field = |table: &Table| {
         let held: ArborHeld<'static, T> = table.read().unwrap().fetch("v").unwrap().unwrap();
 
-        read(held.at())
+        refusal(read(held.at()))
     };
 
-    assert_answers(what, "", answers, |vnode| vnode, |table| refusal(at_root(table)));
-    assert_answers(what, "at", answers, held, |table| refusal(in_field(table)));
+    assert_answers(what, "", answers, |vnode| vnode, at_root);
+    assert_answers(what, "at", answers, held, in_field);
+    assert_needs_the_struct(what, in_field);
 }
 
 /// Asserts that `read`, through the accessor of a `T` from a write, answers as `answers` tell,
@@ -721,22 +736,24 @@ where
     let at_root = |table: &Table| {
         let w = table.write().unwrap();
 
-        read(w.fetch_mut("v").unwrap().unwrap())
+        refusal(read(w.fetch_mut("v").unwrap().unwrap()))
     };
     let in_field = |table: &Table| {
         let w = table.write().unwrap();
         let held: ArborHeldMut<'_, T> = w.fetch_mut("v").unwrap().unwrap();
 
-        read(held.at_mut())
+        refusal(read(held.at_mut()))
     };
 
-    assert_answers(what, "", answers, |vnode| vnode, |table| refusal(at_root(table)));
-    assert_answers(what, "at", answers, held, |table| refusal(in_field(table)));
+    assert_answers(what, "", answers, |vnode| vnode, at_root);
+    assert_answers(what, "at", answers, held, in_field);
+    assert_needs_the_struct(what, in_field);
 }
 
 #[test]
 fn an_accessor_tells_the_vnode_that_stands_in_place_of_the_one_that_it_reads() {
     assert_reads::<i64, _>(|leaf| leaf.get(), LEAF);
+    assert_reads::<Scalar, _>(|leaf| leaf.get(), LEAF);
     assert_reads::<Vec<i64>, _>(|list| list.len(), LIST);
     assert_reads::<Vec<i64>, _>(|list| list.is_empty(), LIST);
     assert_reads::<Vec<i64>, _>(|list| list.get(0).map(|element| element.is_some()), LIST);
@@ -750,8 +767,14 @@ fn an_accessor_tells_the_vnode_that_stands_in_place_of_the_one_that_it_reads() {
     assert_reads::<External, _>(|variant| variant.variant(), OBJECT);
     assert_reads::<Internal, _>(|variant| variant.variant(), TAGGED);
     assert_reads::<Adjacent, _>(|variant| variant.variant(), TAGGED);
+    assert_reads::<Value, _>(|value| value.kind(), ANY);
+    assert_reads::<Value, _>(|value| value.get(), ANY);
+    assert_reads::<Value, _>(|value| value.leaf().get(), LEAF);
+    assert_reads::<Value, _>(|value| value.list().len(), LIST);
+    assert_reads::<Value, _>(|value| value.map().keys(), OBJECT);
 
     assert_mut_reads::<i64, _>(|leaf| leaf.get(), LEAF);
+    assert_mut_reads::<Scalar, _>(|leaf| leaf.get(), LEAF);
     assert_mut_reads::<Vec<i64>, _>(|list| list.len(), LIST);
     assert_mut_reads::<Vec<i64>, _>(|list| list.is_empty(), LIST);
     assert_mut_reads::<Vec<i64>, _>(|list| list.get(0).map(|element| element.is_some()), LIST);
@@ -764,6 +787,11 @@ fn an_accessor_tells_the_vnode_that_stands_in_place_of_the_one_that_it_reads() {
     assert_mut_reads::<External, _>(|variant| variant.variant(), OBJECT);
     assert_mut_reads::<Internal, _>(|variant| variant.variant(), TAGGED);
     assert_mut_reads::<Adjacent, _>(|variant| variant.variant(), TAGGED);
+    assert_mut_reads::<Value, _>(|value| value.kind(), ANY);
+    assert_mut_reads::<Value, _>(|value| value.get(), ANY);
+    assert_mut_reads::<Value, _>(|value| value.leaf().get(), LEAF);
+    assert_mut_reads::<Value, _>(|value| value.list().len(), LIST);
+    assert_mut_reads::<Value, _>(|value| value.map().keys(), OBJECT);
 }
 
 #[test]

@@ -276,6 +276,14 @@ a `load` refuses any other, as `07` for the key 7 (`UnexpectedKey`).
 A `Box`, an `Rc` and an `Arc` have the constants of a type stored as another one,
 since what they hold may hold them in turn (E0391): a column of an index goes through one of them at most.
 
+**Parts of any type.** A `Scalar` and a `Value` are `AData`, for a part whose type is known only once the program runs.
+A `Value` is stored as what it holds, so a field may become one, and load the values stored before.
+It loads by one read of the whole vnode, `Reader::value_at`, which goes through its bytes once.
+By default, that read looks for each vnode below at its own path: a reader that wraps another one passes it on.
+An `AKey` is no `AData`, on purpose: it reads a `Null` leaf as `AKey::ROOT`,
+so a field of that type would load a `None` stored before as the key of the root, with no error.
+A `Value` is no `AFlatten` either: its `store` would take the place of the object that its parent writes into.
+
 **Dates and times.** They are those of `jiff`, whose types stand in the public API
 (`Scalar`, `AValue`, `NodeTimestamps`): a new major of `jiff` makes one of ArborDb.
 `time.rs` alone turns them into the parts that storage and the index keys hold,
@@ -315,7 +323,7 @@ It asks each `AData` type how its `store` writes a value (`AData::STORED`, hidde
 a derived struct tells its fields, and where it stores each, so that a column goes through no other type;
 a list, a tuple, an array, a map and a derived enum, but an untagged one whose newtype variant may be a scalar,
 tell `Container`, as a new container type must, or a column on it would compile, and read `Null` alone;
-a scalar, and a type written by hand, tell nothing (`Any`, the default), and may so end a column.
+a scalar, a `Value`, and a type written by hand, tell nothing (`Any`, the default), and may so end a column.
 An `Option` and a type stored as another one tell what the type they store does.
 The latter takes it through `AData::STORED_OR_DELEGATED` (hidden), which looks into no type stored as another one:
 the type it is stored as may hold it in turn, bare in an untagged enum, or in a field of a struct,
@@ -533,8 +541,9 @@ Deferred to the end: the benchmark-comparison tool.
   Each mutation is taken back alone, so an accessor operation must be one mutation (see the next invariant).
   Under a journal, every a-node write must go through `Context::put_entry`, `Context::put_in_parent`
   or `Context::remove_entry`, which record it: one that bypasses them escapes the undo.
-- **An accessor operation that stores a value is one write.** `MapMut::insert`, `OptMut::set` and `SeqMut::push`
-  replace a vnode, which takes several calls of the public `Writer` trait: a removal, the container, each value in it.
+- **An accessor operation that stores a value is one write.**
+  `MapMut::insert`, `OptMut::set`, `DocumentMut::set` and `SeqMut::push` replace a vnode,
+  which takes several calls of the public `Writer` trait: a removal, the container, each value in it.
   Through `access::replace` (`access::append` for a push), the operation builds the vnode in a `MemTree`,
   as `store` builds a value, and offers it, in a thread-local slot that names the writer by its address,
   with the write it asks for to vacate its place: a removal, or a `Null` leaf in place of an element of a list.
@@ -678,6 +687,7 @@ Deferred to the end: the benchmark-comparison tool.
   An application acts on `AdbError::Corrupt`, as by restoring a backup: it stands for bytes that cannot be decoded.
   A read that needs a vnode of a given kind (`Reader::leaf_at`, `len_at`, `keys_at`) fails with `UnexpectedNode`
   where one of another kind stands, at its path or on the way there, and with `PathNotFound` where none does.
+  So does `value_at`, which takes a vnode of any kind at its path.
   `access/unexpected.rs` answers for each reader: `stopped` for those of this crate, whose `read_at`
   (`access/in_place.rs`, `access/tree.rs`) goes down the value once, whether the read passes or fails,
   and `unexpected` for any other.

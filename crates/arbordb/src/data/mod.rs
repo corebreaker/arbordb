@@ -8,6 +8,7 @@ mod attempts;
 mod bytes;
 mod clear;
 mod definition;
+mod document;
 mod elements;
 mod encode;
 mod field_names;
@@ -49,6 +50,7 @@ pub use self::{
     attempts::Attempts,
     bytes::Bytes,
     definition::AData,
+    document::{Document, DocumentMut},
     elements::{elements_at, elements_if_list, list_for},
     encode::encodes_as_stored,
     field_names::FieldNames,

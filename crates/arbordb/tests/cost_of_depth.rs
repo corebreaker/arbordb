@@ -4,7 +4,7 @@
 //! A typed `load` reaches each part of a value by its path from the root, and a `store` that builds the value does too.
 //! Were each path a copy of the one above it, they would take a memory that grows with the square of the depth,
 //! and the time to fill it. So would the values stored through a mutable accessor
-//! (`access::store`, `MapMut::insert`, `OptMut::set`, `SeqMut::push`),
+//! (`access::store`, `MapMut::insert`, `OptMut::set`, `DocumentMut::set`, `SeqMut::push`),
 //! and those that `SetMut::insert` moves to make room for another one,
 //! were the whole file decoded, then encoded again, for each vnode that they write.
 //!
@@ -21,8 +21,8 @@ use std::{
 };
 
 use arbordb::{
-    access::{self, Reader, Writer},
-    data::{AIdentifiable, AMut, MapMut, OptMut, SeqMut, SetMut},
+    access::{self, MemTree, Reader, Writer},
+    data::{AIdentifiable, AMut, DocumentMut, MapMut, OptMut, SeqMut, SetMut},
     path::VPath,
     txn::WriteTxn,
     AData,
@@ -319,6 +319,14 @@ fn ring(depth: u32) -> Ring {
     (0..depth).fold(Ring::Number(1), |value, _| Ring::List(vec![value.into()]))
 }
 
+/// A dynamic value, whose lists and maps hold one another by turns.
+fn dynamic(depth: u32) -> Value {
+    (0..depth).fold(Value::default(), |value, step| match step % 2 {
+        0 => Value::List(vec![value]),
+        _ => Value::Node(BTreeMap::from([(String::from("k"), value)])),
+    })
+}
+
 /// Asserts that a value that `make` makes of a given depth costs as much more to load, whatever it is loaded through,
 /// as it is deeper.
 fn assert_loads_in_proportion<T: AData + Clone + std::fmt::Debug + PartialEq>(name: &str, make: fn(u32) -> T) {
@@ -427,6 +435,19 @@ fn a_load_costs_as_much_more_as_the_value_is_deeper() {
         assert_loads_in_proportion("a flattened struct", flattened);
         assert_loads_in_proportion("a type stored as another one", converted);
         assert_loads_in_proportion("an enum whose load comes back to it", ring);
+        assert_loads_in_proportion("a dynamic value", dynamic);
+
+        // A value in memory has no bytes to go through once: each vnode is looked for at its path.
+        assert_in_proportion("load of a dynamic value from one in memory", |depth| {
+            let value = dynamic(depth);
+            let tree = MemTree::from(value.clone()).with_max_depth(depth);
+
+            let mut loaded = Value::default();
+            let cost = asked(|| loaded = Value::load(&tree, &VPath::root()).unwrap());
+            assert_eq!(loaded, value);
+
+            cost
+        });
     });
 }
 
@@ -441,6 +462,20 @@ fn a_store_costs_as_much_more_as_the_value_is_deeper() {
         assert_stores_in_proportion("pointers and collections of the standard library", standard);
         assert_stores_in_proportion("a positional struct, an array and a tuple", listed);
         assert_stores_in_proportion("a flattened struct", flattened);
+        assert_stores_in_proportion("a dynamic value", dynamic);
+
+        // An accessor that takes no other type puts one in place of the whole file, which goes as deep.
+        assert_in_proportion("DocumentMut::set", |depth| {
+            let (table, value) = (table(depth + 1), dynamic(depth));
+            let w = table.write().unwrap();
+            w.store("v", &vec![value.clone()]).unwrap();
+
+            let document: DocumentMut<'_> = w.fetch_mut("v").unwrap().unwrap();
+            let cost = asked(|| document.set(&value).unwrap());
+            assert_eq!(document.get().unwrap(), value);
+
+            cost
+        });
 
         // Not a type stored as another one: `into` takes it by value, so that each level clones all that it holds.
     });

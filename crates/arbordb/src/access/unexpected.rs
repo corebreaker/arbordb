@@ -63,10 +63,11 @@ mod tests {
         codec::{self, Depth},
         data::Scalar,
         error::AdbResult,
+        value::Value,
     };
 
-    /// A reader of a caller's own, which answers what the one that it holds does, but for `leaf_at`,
-    /// whose default it keeps, and which holds nothing without one.
+    /// A reader of a caller's own, which answers what the one that it holds does, but for `leaf_at` and `value_at`,
+    /// whose defaults it keeps, and which holds nothing without one.
     struct Own<'a>(Option<&'a dyn Reader>);
 
     impl Reader for Own<'_> {
@@ -118,13 +119,14 @@ mod tests {
         answer.map_or_else(|error| error.to_string(), |value| format!("{value:?}"))
     }
 
-    /// The answers of the reads through `reader` that need a vnode of a given kind at `at`:
-    /// those of a leaf, of a list and of an object.
-    fn answers(reader: &dyn Reader, at: &VPath) -> [String; 3] {
+    /// The answers of the reads through `reader` that need a vnode at `at`:
+    /// those of a leaf, of a list and of an object, then that of a vnode of any kind.
+    fn answers(reader: &dyn Reader, at: &VPath) -> [String; 4] {
         [
             told(reader.leaf_at(at)),
             told(reader.len_at(at)),
             told(reader.keys_at(at)),
+            told(reader.value_at(at)),
         ]
     }
 
@@ -144,14 +146,22 @@ mod tests {
         // Nothing there, where a vnode could stand: a field that an object lacks, or an element past the end of a list.
         let missing = |path| array::from_fn(|_| format!("path not found: {path}"));
 
-        // The path of a read, then what it answers where it needs a leaf, a list and an object there.
-        let cases: [(&str, [String; 3]); 12] = [
+        // What stands at a path, whole.
+        let whole = |path: &str| {
+            let value = sample().into_value();
+
+            format!("{:?}", value.get_value_ref(path).unwrap())
+        };
+
+        // The path of a read, then what it answers where it needs a leaf, a list, an object, and any vnode there.
+        let cases: [(&str, [String; 4]); 12] = [
             (
                 "n",
                 [
                     String::from("I64(5)"),
                     unexpected("n", "list", "leaf"),
                     unexpected("n", "object", "leaf"),
+                    whole("n"),
                 ],
             ),
             (
@@ -160,6 +170,7 @@ mod tests {
                     unexpected("xs", "leaf", "list"),
                     String::from("2"),
                     unexpected("xs", "object", "list"),
+                    whole("xs"),
                 ],
             ),
             (
@@ -168,6 +179,7 @@ mod tests {
                     unexpected("", "leaf", "object"),
                     unexpected("", "list", "object"),
                     String::from(r#"["n", "xs"]"#),
+                    whole(""),
                 ],
             ),
             ("n/x", through("n", "object", "leaf")),
@@ -204,7 +216,12 @@ mod tests {
         for reader in [&damaged as &dyn Reader, &Own(Some(&damaged))] {
             for path in [&at, &at.child_name("x"), &at.child_index(0)] {
                 assert_matches!(reader.leaf_at(path), Err(AdbError::Corrupt(_)), "at '{path}'");
+                assert_matches!(reader.value_at(path), Err(AdbError::Corrupt(_)), "at '{path}'");
             }
+
+            // So does a read of the whole of what holds it, and of nothing else beside it.
+            assert_matches!(reader.value_at(&VPath::root()), Err(AdbError::Corrupt(_)));
+            assert_matches!(reader.value_at(&VPath::root().child_name("xs")), Ok(Value::List(_)));
         }
 
         assert_matches!(damaged.len_at(&at), Err(AdbError::Corrupt(_)));
@@ -217,7 +234,7 @@ mod tests {
 
         for path in ["", "n", "xs[0]/k"] {
             let at = VPath::parse(path).unwrap();
-            let missing: [String; 3] = array::from_fn(|_| format!("path not found: {path}"));
+            let missing: [String; 4] = array::from_fn(|_| format!("path not found: {path}"));
 
             assert_eq!(answers(&nothing, &at), missing);
             assert!(!nothing.exists_at(&at).unwrap(), "at '{path}'");

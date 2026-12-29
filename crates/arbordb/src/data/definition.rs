@@ -38,8 +38,14 @@ use crate::{
 /// two maps, two sets or two heaps that hold the same are so stored as the same bytes, whatever their hashers,
 /// each of which must have a default.
 ///
+/// Where the type of a part is known only once the program runs, two types of ArborDb stand for it,
+/// beside others in a struct as anywhere else: a [`Scalar`](super::Scalar), for a leaf that holds one of any type,
+/// and a [`Value`](crate::Value), for a vnode of any shape. A `Value` is stored as what it holds,
+/// and loads from what a value of any other type is stored as: a [`Document`](super::Document) reads it in place.
+///
 /// An option stores its `None` as a `Null` leaf.
-/// So a value that is stored as one itself loads as `None` from an option, as a `Some(())` does, or a `Some(None)`.
+/// So a value that is stored as one itself loads as `None` from an option, as a `Some(())` does, or a `Some(None)`,
+/// or a `Some` of a `Scalar` or of a `Value` that is null.
 ///
 /// The never type stands for what cannot be, as an argument of a generic type.
 ///
@@ -73,8 +79,8 @@ pub trait AData: Sized {
     /// The derive of an index refuses a column on a field that is never stored as a scalar other than `Null`,
     /// which would read `Null` for every value, and one that goes through a field to another that it does not store
     /// (see [`AIndexed`](crate::index::AIndexed)).
-    /// A scalar keeps the default, [`Stored::Any`], and so does an impl written by hand:
-    /// a column on a field of its type is taken, whatever it stores, but none goes through that field.
+    /// A scalar keeps the default, [`Stored::Any`], and so do a [`Value`](crate::Value) and an impl written by hand:
+    /// a column on a field of such a type is taken, whatever it stores, but none goes through that field.
     /// Public only so that the code the derive generates can declare and check it from the user's crate;
     /// it is **not** part of the stable API.
     #[doc(hidden)]
@@ -97,9 +103,9 @@ pub trait AData: Sized {
     /// Whether [`load`](Self::load) may come back to this type, at the vnode that it was given,
     /// through another type that it loads there: the derive then notes it, so that it fails rather than never end
     /// ([`Loading`](super::Loading)).
-    /// It is `false` for a type that reads a leaf, or that goes down into the value: a scalar, a list, a map,
-    /// and a derived struct or enum, but for what they load at their own vnode, whose constant they take:
-    /// a flattened field, and the element of a newtype variant of an untagged enum.
+    /// It is `false` for a type that reads a leaf, or that goes down into the value:
+    /// a scalar, a list, a map, a `Value`, and a derived struct or enum, but for what they load at their own vnode,
+    /// whose constant they take: a flattened field, and the element of a newtype variant of an untagged enum.
     /// An `Option` takes that of the type it holds.
     /// A type stored as another one (`from`) keeps the default, `true`, whatever that other type is:
     /// the other may hold it in turn, and two constants that read each other fail to compile (E0391).
@@ -115,7 +121,7 @@ pub trait AData: Sized {
     /// A type whose parts may all be missing looks at its own vnode first,
     /// since none of its parts would tell what stands there ([`object_or_nothing`](super::object_or_nothing),
     /// or [`elements_at`](super::elements_at) for one stored as a list).
-    /// It is `false` for a type that needs its vnode: a scalar, a list, a map, and a tagged enum;
+    /// It is `false` for a type that needs its vnode: a scalar, a list, a map, a `Value`, and a tagged enum;
     /// and `true` for an `Option`, which is `None` where nothing stands.
     /// A derived struct has it `true` where it is for each of its fields, but for those that need no vnode,
     /// whatever their types: one that is never loaded, one with a `default`,
@@ -150,8 +156,8 @@ pub trait AData: Sized {
     /// A derived struct has it `true` where it is for one of the fields that it loads there: not one with a `default`,
     /// and one that a function of the user's own loads (`load_with`) counts as a type written by hand.
     /// Its `load` then fails below the depth that a value reaches ([`within_reach`](super::within_reach)).
-    /// It is `false` for any other type: a scalar, a list, a map and a tagged enum fail there, an `Option` is `None`,
-    /// and an untagged enum tries no newtype variant whose element's type has it `true`.
+    /// It is `false` for any other type: a scalar, a list, a map, a `Value` and a tagged enum fail there,
+    /// an `Option` is `None`, and an untagged enum tries no newtype variant whose element's type has it `true`.
     /// Public only so that the code the derive generates can declare and read it from the user's crate;
     /// it is **not** part of the stable API.
     #[doc(hidden)]
@@ -164,6 +170,7 @@ pub trait AData: Sized {
     /// so that none of the elements past its length, nor of the fields it does not hold, survives.
     /// The list is that of a `Vec`, of an array, of a tuple, or of a positional struct, say.
     /// That of a set or of a heap is cleared whatever it holds, since none of its elements has a place of its own.
+    /// A [`Value`](crate::Value) does as the scalar, the list or the map that it holds.
     /// Any other derived struct writes its fields into the object there, and leaves the others,
     /// as the fields of a flattened struct merge into the object of its parent ([`AFlatten`](super::AFlatten)):
     /// a field of another name keeps its vnode, and so does a field that the struct skips (`skip_store_if`).
@@ -185,8 +192,9 @@ pub trait AData: Sized {
     /// or an entry whose name is that of no key of a map ([`UnexpectedKey`](crate::AdbError::UnexpectedKey)).
     /// A type that tells how many elements its list holds, as a tuple does, takes no longer one:
     /// it would lose the elements past its own, and nothing tells what they are.
-    /// An impl written by hand passes on what the methods of [`Reader`] that need a vnode of a given kind answer:
-    /// [`leaf_at`](Reader::leaf_at), [`len_at`](Reader::len_at) and [`keys_at`](Reader::keys_at).
+    /// An impl written by hand passes on what the methods of [`Reader`] that need a vnode there answer:
+    /// [`leaf_at`](Reader::leaf_at), [`len_at`](Reader::len_at) and [`keys_at`](Reader::keys_at),
+    /// each of which needs one of a given kind, and [`value_at`](Reader::value_at), which takes any.
     ///
     /// Where nothing stands at `at`, an `Option` is `None`,
     /// and so a type whose parts may all be missing, as a struct of options, loads each of them by default.

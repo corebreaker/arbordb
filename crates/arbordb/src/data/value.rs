@@ -214,6 +214,9 @@ impl<T: AValue> AValue for Option<T> {
 // Every scalar type is also `AData`: it stores as a single leaf, so a scalar field
 // and a composite field decompose through the same trait. The impls are concrete
 // (not a blanket over `AValue`) to stay coherent with the container and derived impls.
+//
+// An `AKey` is the exception, on purpose. It reads a `Null` leaf as `AKey::ROOT`:
+// a field of that type would load a `None` stored before as the key of the root, with no error.
 macro_rules! scalar_adata {
     ($t:ty) => {
         impl AData for $t {
@@ -261,6 +264,9 @@ scalar_adata!(Date);
 scalar_adata!(Time);
 scalar_adata!(Timestamp);
 scalar_adata!(SignedDuration);
+
+// One whose type is known only once the program runs: it loads from a leaf of any type.
+scalar_adata!(Scalar);
 
 // When a big-number type is BOTH a native `Scalar` and an as-data type, it stores
 // as its native leaf. The as-data-only path (`Bytes` leaf) lives in `bignum`.
