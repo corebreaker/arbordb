@@ -13,8 +13,8 @@ use crate::{
     index::registry::MetaTable,
 };
 
-/// What a database records of the names of its tables: nothing before the first rename of one,
-/// so that a database which sees none holds, to the byte, what it would hold without it.
+/// What a database records of the names of its tables: nothing before the first rename or deletion of one,
+/// so that a database which sees neither holds, to the byte, what it would hold without them.
 /// It then records the name of each table that goes by another one than its identifier,
 /// and the number that the next table created takes for its own.
 ///
@@ -125,7 +125,7 @@ impl TableNames {
 
     /// The identifier of the next table created in the database of `meta`, whose name is `name`:
     /// a numbered one, which no table ever had, or `name` itself where the database records nothing,
-    /// since no table of that name was ever renamed. It decodes no name.
+    /// since no table of that name was ever renamed or deleted. It decodes no name.
     pub(crate) fn next_id<M>(meta: &M, name: &str) -> AdbResult<String>
     where
         M: ReadableTable<&'static str, &'static [u8]>, {
@@ -161,6 +161,13 @@ impl TableNames {
             self.names.insert(id.to_string(), name.to_string());
         }
     }
+
+    /// Takes the table whose identifier is `id` out, once it is deleted.
+    /// The database records the names of its tables from then on, so that no table takes this identifier again.
+    pub(crate) fn delete(&mut self, id: &str) {
+        self.next.get_or_insert_default();
+        self.names.remove(id);
+    }
 }
 
 /// What `record` holds: the number of the next table created, then the identifier and the name of each table that it
@@ -176,8 +183,8 @@ fn read(record: &[u8]) -> AdbResult<(u64, impl Iterator<Item = AdbResult<(&str, 
 
 /// Reads the identifier and the name of a table.
 ///
-/// The one is never that of a table of the engine's own, which a call would then read as one of the application,
-/// nor empty, which the engine takes for a mistake of its caller. The other is one that a handle may open.
+/// The one is never that of a table of the engine's own, which a call would then read, or delete, as one of the
+/// application, nor empty, which the engine takes for a mistake of its caller. The other is one that a handle may open.
 fn read_entry<'r>(r: &mut Reader<'r>) -> AdbResult<(&'r str, &'r str)> {
     let mut text = || {
         std::str::from_utf8(r.bytes()?)
@@ -222,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn a_database_records_the_names_of_its_tables_once_one_is_renamed() {
+    fn a_database_records_the_names_of_its_tables_once_one_is_renamed_or_deleted() {
         let mut names = TableNames::default();
         assert_eq!((names.next, names.name_of("users")), (None, "users"));
 
@@ -238,6 +245,15 @@ mod tests {
         names.rename("users", "users");
         assert_eq!(names.name_of("users"), "users");
         assert_eq!(names.names.len(), 1);
+
+        // The identifier of a table deleted is never given again.
+        names.delete("$table-0");
+        assert_eq!(names.next, Some(1));
+        assert!(names.names.is_empty());
+
+        let mut names = TableNames::default();
+        names.delete("users");
+        assert_eq!(names.next, Some(0));
     }
 
     #[test]

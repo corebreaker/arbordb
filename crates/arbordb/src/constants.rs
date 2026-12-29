@@ -12,7 +12,7 @@ pub(crate) const INDEX_TABLE_NAME: &str = "$index";
 #[cfg(any(feature = "entry-timestamps", feature = "permissions"))]
 pub(crate) const INODES_TABLE_NAME: &str = "$inodes";
 
-/// What starts the identifier of each table created once a table of its database was renamed:
+/// What starts the identifier of each table created once a table of its database was renamed or deleted:
 /// a number follows it, which no other table ever has (see [`TableNames`](crate::tables::TableNames)).
 pub(crate) const TABLE_ID_PREFIX: &str = "$table-";
 
@@ -22,7 +22,7 @@ pub(crate) const VACANT_TABLE_ID: &str = "$none";
 /// The metadata key holding the on-disk format version.
 pub(crate) const META_FORMAT_VERSION_KEY: &str = "format_version";
 
-/// The metadata key holding the names of the tables, from the first rename of one on
+/// The metadata key holding the names of the tables, from the first rename or deletion of one on
 /// (see [`TableNames`](crate::tables::TableNames)).
 pub(crate) const META_TABLE_NAMES_KEY: &str = "table_names";
 
@@ -58,7 +58,7 @@ pub(crate) const INDEX_COLUMN_ALIASES_FEATURE: &str = "index-column-aliases";
 /// the file must be refused by it.
 pub(crate) const INDEX_ENTRY_NAMES_FEATURE: &str = "index-entry-names";
 
-/// The required feature recording that a table was renamed, so that a table may go by another name
+/// The required feature recording that a table was renamed or deleted, so that a table may go by another name
 /// in the file than the one it has. ArborDb 1.0.0 would find a renamed table under its former name,
 /// and would list no table created since: the file must be refused by it.
 pub(crate) const TABLE_NAMES_FEATURE: &str = "table-names";

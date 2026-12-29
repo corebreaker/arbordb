@@ -1095,6 +1095,26 @@ mod tests {
     }
 
     #[test]
+    fn a_table_that_is_deleted_leaves_nothing_in_its_caches() {
+        let db = ArborDb::create_in_memory().unwrap();
+        let table = db.open_table("t").unwrap();
+
+        let w = table.write().unwrap();
+        w.store_value("a", &numbers(1, 4)).unwrap();
+        w.commit().unwrap();
+
+        let old = table.read().unwrap();
+        assert_eq!(old.get_as::<i64>("a", "id").unwrap(), Some(1));
+        assert_eq!(old.cache().blob_usage().0, 2);
+
+        // No name leads to the table any more, but the snapshot keeps its caches alive, and reads its own pages.
+        assert!(db.delete_table("t").unwrap());
+        assert_eq!(old.cache().blob_usage(), (0, 0));
+        assert_eq!(old.get_as::<i64>("a", "id").unwrap(), Some(1));
+        assert_eq!(old.cache().blob_usage(), (0, 0));
+    }
+
+    #[test]
     fn a_listing_caches_the_kinds_of_its_children_but_not_their_entries() {
         let db = ArborDb::create_in_memory().unwrap();
         let table = db.open_table("t").unwrap();

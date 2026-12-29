@@ -196,9 +196,12 @@ impl ArborDb {
     ///
     /// A handle leads to one table for as long as it lives: it follows its table through each rename,
     /// and never leads to another one that takes the name which its own left.
+    /// Once its table is [deleted](Self::delete_table), each of its calls fails
+    /// with [`TableNotFound`](AdbError::TableNotFound), and none creates the table again:
+    /// open the name again for a handle on the table to create.
     ///
     /// Under `permissions`, a guest verifies the names that the database records of its tables,
-    /// which a rename makes it record: the first table that it opens fails
+    /// which a rename or a deletion makes it record: the first table that it opens fails
     /// with [`Tampered`](AdbError::Tampered) where they were altered outside the library.
     /// A guest holds no secret, so it misses names that were put back as they stood earlier, or erased altogether,
     /// which an authentication tells.
@@ -281,7 +284,7 @@ impl ArborDb {
     /// Either name is one that [`open_table`](Self::open_table) takes
     /// ([`InvalidTableName`](AdbError::InvalidTableName)).
     ///
-    /// The database then requires the feature `table-names`:
+    /// The database then requires the feature `table-names`, as a [deletion](Self::delete_table) makes it do:
     /// ArborDb 1.0, which would look for the table under its former name, refuses to open it.
     ///
     /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) for a read-only handle
@@ -322,7 +325,79 @@ impl ArborDb {
         self.inner.commit_rename(txn, &id, name, new_name)
     }
 
-    /// Requires a handle that may rename a table: it fails
+    /// Deletes the table named `name`, whatever it holds: its values, their times and their rights, and its indexes.
+    /// Returns whether there was one (`false`, and nothing changes, where no table has the name).
+    ///
+    /// ```
+    /// # use arbordb::{AdbError, ArborDb};
+    /// # fn main() -> arbordb::AdbResult<()> {
+    /// # let db = ArborDb::create_in_memory()?;
+    /// let drafts = db.open_table("drafts")?;
+    /// let w = drafts.write()?;
+    /// w.store("note", &String::from("Buy milk"))?;
+    /// w.commit()?;
+    ///
+    /// assert!(db.delete_table("drafts")?);
+    /// assert!(!db.delete_table("drafts")?);
+    ///
+    /// // The handle leads to no table any more, and brings none back.
+    /// let refused = drafts.write().map(drop);
+    /// assert!(matches!(refused, Err(AdbError::TableNotFound { .. })));
+    ///
+    /// // The name is free: a handle opened anew creates another table.
+    /// let w = db.open_table("drafts")?.write()?;
+    /// assert_eq!(w.load::<String>("note")?, None);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// It is one write transaction, which changes nothing where it fails, serialized against those of the other
+    /// threads: it waits for the one that lives to end. A snapshot begun before it reads on, to its end.
+    /// It goes through all that the database holds of the table, though it decodes no value:
+    /// a table goes even where a value of it is damaged.
+    ///
+    /// The database file keeps the space of what it held, for later writes to fill:
+    /// [`compact`](Self::compact) gives it back to the system.
+    ///
+    /// The database then requires the feature `table-names`, as a [rename](Self::rename_table) makes it do:
+    /// ArborDb 1.0 would list no table created since, and refuses to open it.
+    ///
+    /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) for a read-only handle
+    /// ([`is_readonly`](Self::is_readonly)), even where no table has the name.
+    /// Under `permissions`, only the master user and the members of the master group delete a table,
+    /// whoever owns the values that it holds, and whatever their rights: it fails likewise for any other user.
+    pub fn delete_table(&self, name: &str) -> AdbResult<bool> {
+        self.require_table_manager()?;
+        tables::check_name(name)?;
+
+        let txn = self.inner.begin_write()?;
+
+        #[cfg(feature = "permissions")]
+        let principal = self.confirmed_table_manager(&txn)?;
+
+        // The transaction holds the write lock: this snapshot reads the version that it began from.
+        let found = tables::find(&self.inner.begin_read()?.txn, name)?;
+        let Some(id) = found else {
+            return Ok(false);
+        };
+
+        tables::delete(&txn, &id)?;
+
+        let mut names = TableNames::load(&txn.open_table(engine::META_TABLE)?)?;
+        names.delete(&id);
+        tables::record(
+            &txn,
+            #[cfg(feature = "permissions")]
+            &principal,
+            &names,
+        )?;
+
+        self.inner.commit_deletion(txn, name)?;
+
+        Ok(true)
+    }
+
+    /// Requires a handle that may rename a table, or delete it: it fails
     /// with [`PermissionDenied`](AdbError::PermissionDenied) on a database opened read-only, whatever the principal,
     /// and, under `permissions`, for one that manages no table (`Principal::require_table_manager`).
     /// A change of a table makes this check before it waits for the write lock,
@@ -654,8 +729,8 @@ impl ArborDb {
         })
     }
 
-    /// The principal that `txn`, which renames a table, acts as: the one current once it holds the write lock,
-    /// so that no change to the users, the groups or the protection of the database commits before it ends.
+    /// The principal that `txn`, which renames a table or deletes it, acts as: the one current once it holds the write
+    /// lock, so that no change to the users, the groups or the protection of the database commits before it ends.
     /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) where a change committed
     /// since [`require_table_manager`](Self::require_table_manager) leaves it no right to.
     fn confirmed_table_manager(&self, txn: &WriteTransaction) -> AdbResult<Arc<Principal>> {
@@ -1221,36 +1296,85 @@ mod tests {
         }
     }
 
-    /// A rename finds the tables once it has waited for the writer that lives, which may create one meanwhile.
+    /// A call finds its table, then waits for the writer that lives, which may delete the table meanwhile,
+    /// or create another one: the call goes by what that writer leaves.
     #[test]
-    fn a_rename_that_waits_for_a_writer_finds_the_table_that_the_writer_creates() {
-        let db = ArborDb::create_in_memory().unwrap();
-        db.open_table("users")
-            .unwrap()
-            .create_index(&by_age("*", false))
-            .unwrap();
+    fn a_call_that_waits_for_a_writer_finds_the_tables_that_the_writer_leaves() {
+        /// What a call answers, on a database that holds the table `users` alone, once the writer that it waits for
+        /// made `change`: the database then holds the tables `left`, and the call adds none.
+        fn after(
+            change: fn(&ArborDb, WriteTransaction),
+            left: &[&str],
+            call: impl FnOnce(&ArborDb, &Table) -> AdbResult<()> + Send,
+        ) -> AdbResult<()> {
+            let db = ArborDb::create_in_memory().unwrap();
+            let table = db.open_table("users").unwrap();
+            table.create_index(&by_age("*", false)).unwrap();
 
-        let create = |txn: WriteTransaction| {
+            let answer = while_it_waits(&db, |txn| change(&db, txn), || call(&db, &table));
+            assert_eq!(db.list_tables().unwrap(), left);
+
+            answer
+        }
+
+        let deleted = |db: &ArborDb, txn: WriteTransaction| {
+            tables::delete(&txn, "users").unwrap();
+            db.inner.commit_deletion(txn, "users").unwrap();
+        };
+        for (call, answer) in [
+            ("write", after(deleted, &[], |_, table| table.write().map(drop))),
+            (
+                "create_index",
+                after(deleted, &[], |_, table| table.create_index(&by_age("*", false))),
+            ),
+            (
+                "ensure_indexes",
+                after(deleted, &[], |_, table| table.ensure_indexes::<User>("*")),
+            ),
+            (
+                "delete_index",
+                after(deleted, &[], |_, table| table.delete_index("by_age").map(drop)),
+            ),
+            (
+                "repair_index",
+                after(deleted, &[], |_, table| table.repair_index("by_age").map(drop)),
+            ),
+            (
+                "rename_table",
+                after(deleted, &[], |db, _| db.rename_table("users", "people")),
+            ),
+        ] {
+            assert_matches!(answer, Err(AdbError::TableNotFound { table }) if table == "users", "{call}");
+        }
+
+        let answer = after(deleted, &[], |db, _| {
+            assert!(!db.delete_table("users")?);
+
+            Ok(())
+        });
+        assert_matches!(answer, Ok(()));
+
+        let created = |db: &ArborDb, txn: WriteTransaction| {
             let target = db.inner.target(&txn, &db.inner.binding("people").unwrap()).unwrap();
             drop(target.open(&txn).unwrap());
             db.inner.commit(txn, &target).unwrap();
         };
-
         assert_matches!(
-            while_it_waits(&db, create, || db.rename_table("users", "people")),
+            after(created, &["people", "users"], |db, _| db.rename_table("users", "people")),
             Err(AdbError::TableExists { table }) if table == "people"
         );
-        assert_eq!(db.list_tables().unwrap(), ["people", "users"]);
     }
 
     /// It checks its principal before it waits, so that a refusal never does, and again once it holds the write lock.
     #[cfg(feature = "permissions")]
     #[test]
-    fn a_user_demoted_while_it_waits_for_a_writer_renames_no_table() {
+    fn a_user_demoted_while_it_waits_for_a_writer_changes_no_table() {
+        /// A call that renames a table, or deletes it.
+        type Change = fn(&ArborDb) -> AdbResult<()>;
+
         let guest = ArborDb::create_in_memory().unwrap();
         let master = guest.clone().change_password("m").unwrap();
         master.add_user("root", "r", false).unwrap();
-        master.assign_user_to_group("root", "master").unwrap();
         let root = guest.with_authentication("root", "r").unwrap();
 
         let w = master.open_table("users").unwrap().write().unwrap();
@@ -1265,8 +1389,17 @@ mod tests {
             master.inner.commit_principals(txn).unwrap();
         };
 
-        let answer = while_it_waits(&root, demote, || root.rename_table("users", "people"));
-        assert_matches!(answer, Err(AdbError::PermissionDenied(_)));
+        let changes: [(&str, Change); 2] = [
+            ("rename_table", |db| db.rename_table("users", "people")),
+            ("delete_table", |db| db.delete_table("users").map(drop)),
+        ];
+        for (call, change) in changes {
+            master.assign_user_to_group("root", "master").unwrap();
+
+            let answer = while_it_waits(&root, demote, || change(&root));
+            assert_matches!(answer, Err(AdbError::PermissionDenied(_)), "{call}");
+        }
+
         assert_eq!(master.list_tables().unwrap(), ["users"]);
     }
 }

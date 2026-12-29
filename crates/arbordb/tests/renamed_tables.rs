@@ -517,6 +517,7 @@ fn names_that_cannot_be_read_fail_the_calls_that_need_them() {
             ("open_table", db.open_table("people").map(drop)),
             ("list_tables", db.list_tables().map(drop)),
             ("rename_table", db.rename_table("people", "staff")),
+            ("delete_table", db.delete_table("people").map(drop)),
         ] {
             assert_matches!(result, Err(AdbError::Corrupt(_)), "{call}");
         }

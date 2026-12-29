@@ -58,8 +58,9 @@ rather than shredding every scalar into its own keyed node.
   with a hand-written, dependency-free, read-only writer.
 - **Transactional.** Concurrent readers, a single serialized writer, snapshot-consistent reads,
   durable-on-commit writes.
-- **Tables renamed.** A rename writes one short record, however large the table,
-  and the handles open on it follow it. See [Tables](#tables).
+- **Tables renamed and deleted.** A rename writes one short record, however large the table,
+  and a deletion takes away all that the table holds. The handles open on it follow it through each rename,
+  and never bring it back once it is deleted. See [Tables](#tables).
 - **Compaction.** One call gives the free space of the file back to the system,
   after a large deletion or a bulk load. See [The size of the file](#the-size-of-the-file).
 - **Opaque engine.** The underlying key-value engine never appears in the public API.
@@ -1097,10 +1098,10 @@ they go over the whole table to find it, which takes some 90 ms for a million va
 ## Tables
 
 The first write through a handle creates its table, where the database has none of that name.
-`rename_table` gives a table another name:
+`rename_table` gives a table another name, and `delete_table` takes one away, whatever it holds:
 
 ```rust
-use arbordb::ArborDb;
+use arbordb::{AdbError, ArborDb};
 
 fn main() -> arbordb::AdbResult<()> {
     let db = ArborDb::create_in_memory()?;
@@ -1117,6 +1118,11 @@ fn main() -> arbordb::AdbResult<()> {
     // Its former name is free, for a table that shares nothing with it.
     assert!(!db.open_table("users")?.read()?.exists("alice")?);
 
+    // Once the table is deleted, no handle brings it back.
+    assert!(db.delete_table("people")?);
+    assert!(matches!(users.write(), Err(AdbError::TableNotFound { .. })));
+    assert!(db.list_tables()?.is_empty());
+
     Ok(())
 }
 ```
@@ -1125,17 +1131,21 @@ fn main() -> arbordb::AdbResult<()> {
   the values, their keys, their times and their rights stay as they are, and so do the indexes.
   It fails where no table has the first name (`AdbError::TableNotFound`),
   or where one has the second (`AdbError::TableExists`).
-- **A handle leads to one table for as long as it lives,** under whatever name,
-  even where another table took the one that it was opened on: open that name again to reach the other one.
+- **A deletion takes all that the file holds of the table,** its indexes included, in one transaction,
+  and returns `false` where no table has the name. It reads no value, so a damaged table goes as any other does.
+  The file keeps the space, for later writes to fill, until [`compact`](#the-size-of-the-file) gives it back.
+- **A handle leads to one table for as long as it lives,** under whatever name.
+  Once that table is deleted, each call of the handle fails (`AdbError::TableNotFound`),
+  even where another table took the name since: open the name again to reach that one.
 - **A handle may be opened on a name that no table has.** It reads an empty table,
   and leads to the first one that takes the name, created there or renamed so.
-- **A rename is a write transaction:** it waits for the one that lives to end,
+- **Each of the two is a write transaction:** it waits for the one that lives to end,
   and a snapshot begun before it reads on.
 - **On a [protected database](#permissions--integrity),** only the master user and the members of the master group
-  rename a table, which holds the values of every owner. Any user who may write still creates one.
+  rename or delete a table, which holds the values of every owner. Any user who may write still creates one.
 
-A database where a table was renamed records that it requires the `table-names` feature,
-and ArborDb 1.0, which would not follow it, refuses to open it (`AdbError::FeatureRequired`).
+A database where a table was renamed, or deleted, records that it requires the `table-names` feature,
+and ArborDb 1.0, which would follow neither, refuses to open it (`AdbError::FeatureRequired`).
 
 ---
 
@@ -1273,7 +1283,7 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
   the **master group** administers users and groups (without bypassing value ACLs);
   only the master user and the master group register, drop, check or repair an index,
   which spans the values of every owner (see [Secondary indexes](#secondary-indexes)),
-  [rename a table](#tables), which holds them, and [compact the file](#the-size-of-the-file);
+  [rename or delete a table](#tables), which holds them, and [compact the file](#the-size-of-the-file);
   the **guest** is strictly read-only (it may only `Access`):
   `Table::write` and the calls that manage the tables and their indexes refuse it (`AdbError::PermissionDenied`),
   as `compact` and `flush_access_times` do, and its reads record no access time.

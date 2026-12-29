@@ -13,7 +13,7 @@
 //! group blobs *and the public verification key*, so none can be rolled back,
 //! spliced, or (the public key) swapped on its own — a swap of the public key,
 //! which would otherwise fool the guest, is caught at authentication.
-//! It binds as well the names that the database records of its tables, once one was renamed:
+//! It binds as well the names that the database records of its tables, once one was renamed or deleted:
 //! were two of them exchanged, each table would be read under the name of the other,
 //! with every tag of its values right, since they bind the identifier that the table keeps.
 //! An **Ed25519 signature** of these names lets the guest verify them too.

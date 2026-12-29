@@ -155,15 +155,15 @@ and `tests/databases` holds two that ArborDb 1.0.0 wrote.
 **Tables — an identifier and a name.** In the file, a table keeps for life the name that it was created under,
 its identifier: the engine holds the table by it, and the keys of `$inodes`, the index registry and the seals name it.
 So `rename_table` writes one record of `$metadata` (`tables::TableNames`), and no row of a table.
-No identifier is given twice, so that what tells of a table never leads to another one:
-once a table was renamed, each new one takes a number (`$table-<n>`),
+No identifier is given twice, so that nothing that still tells of a deleted table ever leads to another one:
+once a table was renamed or deleted, each new one takes a number (`$table-<n>`),
 and the database requires `table-names`, a feature ArborDb 1.0.0 lacks.
 Until then, it records nothing of all this, and holds, to the byte, what it would hold without it.
 Whatever the file records of a table so takes its identifier,
 and whatever an application reads, an error included, its name: `TableState` holds both, and `TableRef` lends them.
 A `Table` holds the `Binding` of the name that it was opened on, which leads to the table that has the name,
 or to the first one that takes it, and to that one alone from then on.
-Under `permissions`, only an administrator renames a table (`Principal::require_table_manager`),
+Under `permissions`, only an administrator renames or deletes a table (`Principal::require_table_manager`),
 but any user who may write creates one. The names are sealed (`perm::store::seal_table_names`):
 the control MAC binds them for a user, and a signature for the guest, which verifies them as it opens a table.
 
@@ -482,9 +482,10 @@ Deferred to the end: the benchmark-comparison tool.
   since a writer that misses it only records the same requirement again.
   What the name of a table leads to changes after the commit too, since one that fails must leave it as it was:
   the commit changes it under the version lock, which a writer takes in turn before it reads it (`DbInner::target`).
-- **A handle leads to one table for as long as it lives.**
+- **A handle leads to one table for as long as it lives, and none brings back a table that was deleted.**
   Each call of a `Table` finds its table through its `Binding`, under the version lock:
-  `DbInner::begin_read_of` for a read, and `DbInner::target` for a write. A new one goes there too.
+  `DbInner::begin_read_of` for a read, and `Table::require_writer` then `DbInner::target` for a write.
+  A new one goes there too, and into `calls` of `tests/deleted_tables.rs`, which makes each one on a deleted table.
   The engine creates each table that a write transaction opens, even to read it:
   so one opens its data table through `Target::open` alone, which tells its commit to record the name of the table,
   and to lead the handles that waited for it there. A table opened otherwise would be created with no name.
@@ -543,7 +544,7 @@ Deferred to the end: the benchmark-comparison tool.
   `write`, and the registration or the deletion of indexes (`Table::register_all`, `Table::unregister`).
   So does `ArborDb::flush_access_times`, through `DbInner::require_writable` and `Principal::require_writer`,
   before it drains the access times buffered for the database: those of another handle stay buffered.
-  So does `ArborDb::rename_table`, through `ArborDb::require_table_manager`.
+  So do `ArborDb::rename_table` and `delete_table`, through `ArborDb::require_table_manager`.
   A new one that calls `DbInner::begin_write` directly is refused on a database opened read-only,
   but lets the guest write, whatever `is_readonly` reports.
   No open begins one on an existing database: `bootstrap_metadata` reads its format version and the features

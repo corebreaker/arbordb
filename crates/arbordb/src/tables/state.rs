@@ -1,17 +1,25 @@
 //! [`TableState`]: one table of a database, which every handle and every transaction on it share.
 
-use std::sync::OnceLock;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    OnceLock,
+};
 
-use crate::cache::{BlobCacheLimits, PathCache};
+use crate::{
+    cache::{BlobCacheLimits, PathCache},
+    error::AdbError,
+};
 
 /// One table of a database: what the file calls it, what the application does, and its caches.
 pub(crate) struct TableState {
     /// The identifier of the table, by which the engine holds it: it never changes.
-    id:    Box<str>,
+    id:      Box<str>,
     /// The name that the table had when this state was made, which leads to those that it took since.
-    name:  Name,
+    name:    Name,
+    /// Whether the table was deleted, for good.
+    deleted: AtomicBool,
     /// The path and blob caches of the table.
-    cache: PathCache,
+    cache:   PathCache,
 }
 
 /// A name of a table, with the one that it took next.
@@ -49,9 +57,10 @@ impl TableState {
     /// The table named `name`, whose identifier is `id`, with empty caches: `limits` bound that of the blobs.
     pub(super) fn new(id: &str, name: &str, limits: BlobCacheLimits) -> Self {
         Self {
-            id:    Box::from(id),
-            name:  Name::new(name),
-            cache: PathCache::new(limits),
+            id:      Box::from(id),
+            name:    Name::new(name),
+            deleted: AtomicBool::new(false),
+            cache:   PathCache::new(limits),
         }
     }
 
@@ -61,7 +70,8 @@ impl TableState {
         &self.id
     }
 
-    /// The name of the table: what the application calls it, and so each error that tells of it.
+    /// The name of the table, or the last one that it had, once it was deleted: what the application calls it,
+    /// and so each error that tells of it.
     pub(crate) fn name(&self) -> &str {
         &self.name.last().text
     }
@@ -81,11 +91,28 @@ impl TableState {
         }
     }
 
+    /// Whether the table was deleted.
+    pub(super) fn is_deleted(&self) -> bool {
+        self.deleted.load(Ordering::Acquire)
+    }
+
+    /// The failure of a call through a handle that led to the table, once it was deleted.
+    pub(super) fn not_found(&self) -> AdbError {
+        AdbError::TableNotFound {
+            table: self.name().to_string(),
+        }
+    }
+
     /// Gives the table another name: its caller holds the version lock for itself alone.
     pub(super) fn rename(&self, name: &str) {
         let renamed = self.name.last().next.set(Box::new(Name::new(name)));
 
         debug_assert!(renamed.is_ok(), "two renames of one table ran at once");
+    }
+
+    /// Marks the table as deleted: its caller holds the version lock for itself alone.
+    pub(super) fn delete(&self) {
+        self.deleted.store(true, Ordering::Release);
     }
 }
 

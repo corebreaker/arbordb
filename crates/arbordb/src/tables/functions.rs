@@ -1,4 +1,4 @@
-//! What is told of the tables of a database by their names, and what records these.
+//! What is told of the tables of a database by their names, and what is done to one as a whole.
 
 use std::collections::BTreeMap;
 
@@ -7,10 +7,13 @@ use redb::{ReadTransaction, TableHandle, UntypedTableHandle, WriteTransaction};
 use super::{names::Recorded, TableNames};
 use crate::{
     constants::{is_reserved_table_name, TABLE_ID_PREFIX},
-    engine::{data_def, open_existing, META_TABLE},
+    engine::{data_def, open_existing, INDEX_TABLE, META_TABLE},
     error::{AdbError, AdbResult},
-    index::registry,
+    index::{maintenance, registry},
 };
+
+#[cfg(feature = "entry-timestamps")]
+use crate::inode::{self, INODES_TABLE};
 
 #[cfg(feature = "permissions")]
 use crate::perm::{self, Principal};
@@ -73,6 +76,32 @@ pub(crate) fn list(
     };
 
     held.filter(|table| is_table_id(table.name())).map(named).collect()
+}
+
+/// Deletes, within `txn`, the table whose identifier is `id`, with all that the database holds of it:
+/// its indexes and their rows, the inode of each of its a-nodes, and its values.
+/// It decodes no value, so that a table goes whatever it holds.
+///
+/// Its caller [records](record) that no table has the identifier any more.
+pub(crate) fn delete(txn: &WriteTransaction, id: &str) -> AdbResult<()> {
+    {
+        let mut meta = txn.open_table(META_TABLE)?;
+
+        for entry in registry::for_table(&meta, id)? {
+            registry::delete(&mut meta, id, entry.def().name())?;
+
+            // The index table opens only for an index to purge, so that a database with none gains no `$index`.
+            maintenance::delete_all(&mut txn.open_table(INDEX_TABLE)?, &entry)?;
+        }
+    }
+
+    #[cfg(feature = "entry-timestamps")]
+    inode::forget_table(&mut txn.open_table(INODES_TABLE)?, id)?;
+
+    // The engine takes the handle back before it deletes the table, which it checks to be one of values.
+    txn.delete_table(txn.open_table(data_def(id))?)?;
+
+    Ok(())
 }
 
 /// Records `names`, those of the tables once `txn` has changed them.

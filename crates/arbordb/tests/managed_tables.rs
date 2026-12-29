@@ -1,7 +1,7 @@
-//! Under `permissions`, who renames a table, and what keeps the names of the tables from an alteration.
+//! Under `permissions`, who renames a table or deletes it, and what keeps the names of the tables from an alteration.
 //!
-//! A table holds the values of every owner: only the master user and the members of the master group rename one,
-//! whatever the rights on what it holds, as they alone manage its indexes.
+//! A table holds the values of every owner: only the master user and the members of the master group
+//! rename or delete one, whatever the rights on what it holds, as they alone manage its indexes.
 //! Any user who may write still creates one, which a database that records the names of its tables then adds there.
 //!
 //! The integrity tags of an a-node bind the name that its table has in the file, which never changes:
@@ -31,8 +31,8 @@ use arbordb::{
 
 use raw_tables::{contents, metadata, names_record, set_metadata, NAMES, NAMES_SIGNATURE};
 
-/// The message with which a rename refuses a user that administers nothing.
-const MANAGERS_ONLY: &str = "renaming a table requires the master user or a master-group member";
+/// The message with which a rename or a deletion refuses a user that administers nothing.
+const MANAGERS_ONLY: &str = "renaming or deleting a table requires the master user or a master-group member";
 
 /// The message with which a write refuses the guest.
 const GUEST_READ_ONLY: &str = "the guest user is read-only";
@@ -85,17 +85,18 @@ fn refused<T>(result: AdbResult<T>, message: &str) -> bool {
     matches!(result, Err(AdbError::PermissionDenied(got)) if got == message)
 }
 
-/// Checks that the owner of `db` is refused each rename, with `message`, whatever the name that it gives:
-/// that of a table, that of none, or one that no table may have.
+/// Checks that the owner of `db` is refused each rename and each deletion, with `message`,
+/// whatever the name that it gives: that of a table, that of none, or one that no table may have.
 #[track_caller]
 fn assert_manages_no_table(db: &ArborDb, message: &str) {
     for name in ["users", "nothing", "", "$metadata"] {
         assert!(refused(db.rename_table(name, "people"), message), "{name}");
+        assert!(refused(db.delete_table(name), message), "{name}");
     }
 }
 
 #[test]
-fn only_the_master_and_the_members_of_the_master_group_rename_a_table() {
+fn only_the_master_and_the_members_of_the_master_group_rename_or_delete_a_table() {
     let (_dir, path) = tmp_db();
     let (guest, master) = protected(&path);
     let [alice, root] = ["alice", "root"].map(|name| guest.clone().with_authentication(name, name).unwrap());
@@ -112,15 +113,19 @@ fn only_the_master_and_the_members_of_the_master_group_rename_a_table() {
     w.commit().unwrap();
     assert_eq!(master.list_tables().unwrap(), ["users"]);
 
-    // A member of the master group renames it, though it may not read what it holds.
+    // A member of the master group renames it, and deletes it, though it may not read what it holds.
     root.rename_table("users", "people").unwrap();
     assert_matches!(
         load(&root.open_table("people").unwrap(), "ann"),
         Err(AdbError::PermissionDenied(_))
     );
     assert_eq!(load(&table, "ann").unwrap(), Some(41));
+    assert!(root.delete_table("people").unwrap());
+    assert_matches!(load(&table, "ann"), Err(AdbError::TableNotFound { .. }));
 
     // So does the master, and no user that has left the group.
+    store(&alice.open_table("users").unwrap(), "ann", 41);
+    master.rename_table("users", "people").unwrap();
     master.rename_table("people", "users").unwrap();
     master.remove_user_from_group("root", "master").unwrap();
     assert_manages_no_table(&root, MANAGERS_ONLY);
@@ -128,6 +133,9 @@ fn only_the_master_and_the_members_of_the_master_group_rename_a_table() {
     // Nor one that is removed.
     master.remove_user("root").unwrap();
     assert_manages_no_table(&root, "the user 'root' was removed");
+
+    assert!(master.delete_table("users").unwrap());
+    assert!(!master.delete_table("users").unwrap());
 }
 
 #[test]
@@ -476,4 +484,7 @@ fn an_altered_a_node_is_told_by_the_name_that_its_table_has() {
     drop(w);
 
     assert_altered(master.remove_group("staff"));
+
+    // The table is deleted all the same.
+    assert!(master.delete_table("people").unwrap());
 }

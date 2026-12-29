@@ -155,14 +155,14 @@ impl Principal {
         self.require_manager("compacting a database")
     }
 
-    /// Requires a principal that may rename a table, which holds the values of every owner:
+    /// Requires a principal that may rename a table or delete it, which holds the values of every owner:
     /// one that may manage its indexes.
     /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) for any other user,
     /// and for the guest, as a write does ([`require_writer`](Self::require_writer)).
     pub(crate) fn require_table_manager(&self) -> AdbResult<()> {
         self.require_writer()?;
 
-        self.require_manager("renaming a table")
+        self.require_manager("renaming or deleting a table")
     }
 
     /// Requires a principal that may do `task`, which concerns every owner of the database at once:

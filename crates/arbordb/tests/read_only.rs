@@ -119,7 +119,7 @@ fn read_note(table: &Table) {
 }
 
 /// Every write that a handle may ask of `db`, each beside its name: a write transaction on the table of the note,
-/// the registration, the deletion and the repair of its indexes, and the rename of a table,
+/// the registration, the deletion and the repair of its indexes, and the rename and the deletion of a table,
 /// whether they would change any or not, the compaction, the flush of the access times, with none buffered,
 /// and the change of a password.
 fn writes(db: &ArborDb) -> Vec<(&'static str, AdbResult<()>)> {
@@ -140,6 +140,8 @@ fn writes(db: &ArborDb) -> Vec<(&'static str, AdbResult<()>)> {
         ("repair_index (no-op)", table.repair_index("by_count").map(|_| ())),
         ("rename_table", db.rename_table("t", "other")),
         ("rename_table (no table)", db.rename_table("none", "other")),
+        ("delete_table", db.delete_table("t").map(|_| ())),
+        ("delete_table (no-op)", db.delete_table("none").map(|_| ())),
         ("compact", db.compact().map(|_| ())),
     ];
 

@@ -15,7 +15,7 @@ use crate::{
 /// The bindings of the names that handles were opened on, by name.
 ///
 /// That of a name which a table has in the latest version of the database leads to this table,
-/// and any other one leads to none yet: a commit that creates or renames a table keeps it so,
+/// and any other one leads to none yet: a commit that creates, renames or deletes a table keeps it so,
 /// before it lets the version lock go. Nothing is known of a name that the map does not hold.
 pub(crate) struct TableMap {
     /// The bindings.
@@ -76,7 +76,7 @@ impl TableMap {
         &self.vacant
     }
 
-    /// Holds the bindings, for a commit that renames a table to change them as soon as it is made.
+    /// Holds the bindings, for a commit that renames a table, or deletes it, to change them as soon as it is made.
     pub(crate) fn hold(&self) -> AdbResult<HeldNames<'_>> {
         Ok(HeldNames {
             bindings: self.bindings()?,
@@ -91,7 +91,7 @@ impl TableMap {
         let tables: Vec<Arc<TableState>> = match self.bindings.lock() {
             Ok(bindings) => bindings
                 .values()
-                .filter_map(|binding| binding.table().map(Arc::clone))
+                .filter_map(|binding| binding.bound().map(Arc::clone))
                 .collect(),
             // no-coverage:start — only runs if a lock was poisoned by a panicking holder
             Err(_) => return,
@@ -104,7 +104,7 @@ impl TableMap {
     }
 }
 
-/// The bindings of a [`TableMap`], held by a commit that changes the name of a table:
+/// The bindings of a [`TableMap`], held by a commit that changes the name of a table, or deletes it:
 /// nothing fails once the commit is made.
 pub(crate) struct HeldNames<'m> {
     /// The bindings.
@@ -119,7 +119,7 @@ impl HeldNames<'_> {
     fn take(&mut self, name: &str) -> Option<Arc<TableState>> {
         let binding = self.bindings.remove(name)?;
 
-        binding.table().map(Arc::clone)
+        binding.bound().map(Arc::clone)
     }
 
     /// Gives the table named `name`, whose identifier is `id`, the name `new_name`, which no table has.
@@ -135,17 +135,36 @@ impl HeldNames<'_> {
         };
 
         let binding = match self.bindings.remove(new_name) {
-            Some(binding) if binding.table().is_none() => binding,
-            _ => Arc::new(Binding::free(new_name)),
+            Some(binding) if binding.bound().is_none() => binding,
+            taken => {
+                // A damaged file lost the table that has the name, whose last index was deleted since:
+                // nothing is left of it, and it is gone as if it were deleted.
+                if let Some(lost) = taken.as_ref().and_then(|binding| binding.bound()) {
+                    lost.delete();
+                }
+
+                Arc::new(Binding::free(new_name))
+            }
         };
 
         binding.bind(table);
         self.bindings.insert(new_name.to_string(), binding);
     }
+
+    /// Deletes the table named `name`, and returns it, where a handle was opened on it since the database was:
+    /// each call through such a handle fails from now on, and the name is free.
+    pub(crate) fn delete(mut self, name: &str) -> Option<Arc<TableState>> {
+        let table = self.take(name)?;
+        table.delete();
+
+        Some(table)
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     /// A map that holds no name yet.
@@ -171,19 +190,34 @@ mod tests {
         let tables = tables();
         let users = tables.add("users", Some("users")).unwrap();
         let people = tables.add("people", None).unwrap();
-        let table = Arc::clone(users.table().unwrap());
+        let table = Arc::clone(users.table().unwrap().unwrap());
 
-        assert!(people.table().is_none());
+        assert_matches!(people.table().map(|table| table.is_none()), Ok(true));
         assert_eq!(people.name(), "people");
 
         // Both lead to the table once it is renamed, and its former name is free again.
         tables.hold().unwrap().rename("users", "users", "people");
         for binding in [&users, &people] {
-            assert!(Arc::ptr_eq(binding.table().unwrap(), &table));
+            assert!(Arc::ptr_eq(binding.table().unwrap().unwrap(), &table));
             assert_eq!(binding.name(), "people");
         }
 
         assert!(tables.get("users").unwrap().is_none());
+
+        // So they do once it is deleted, and another table of its name is not theirs.
+        let deleted = tables.hold().unwrap().delete("people").unwrap();
+        assert!(Arc::ptr_eq(&deleted, &table));
+
+        let other = tables.add("people", Some("$table-0")).unwrap();
+        for binding in [&users, &people] {
+            assert_matches!(
+                binding.table().map(drop),
+                Err(AdbError::TableNotFound { table }) if table == "people"
+            );
+            assert_eq!(binding.name(), "people");
+        }
+
+        assert_eq!(other.table().unwrap().unwrap().id(), "$table-0");
     }
 
     #[test]
@@ -192,7 +226,11 @@ mod tests {
         let people = tables.add("people", None).unwrap();
 
         tables.hold().unwrap().rename("users", "users", "people");
-        let table = people.table().unwrap();
+        let table = people.table().unwrap().unwrap();
         assert_eq!((table.id(), table.name()), ("users", "people"));
+
+        // Nothing leads to the other one, whose name is free afterwards.
+        assert!(tables.hold().unwrap().delete("orders").is_none());
+        assert!(tables.get("orders").unwrap().is_none());
     }
 }

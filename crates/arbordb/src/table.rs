@@ -30,6 +30,8 @@ use crate::perm::{Principal, PrincipalCell};
 /// serialized by the engine.
 ///
 /// It leads to one table for as long as it lives, through each [rename](crate::ArborDb::rename_table) of it.
+/// Once that table is [deleted](crate::ArborDb::delete_table), each of its calls but [`name`](Self::name) fails
+/// with [`TableNotFound`](AdbError::TableNotFound), whatever table takes the name afterwards.
 /// One [opened](crate::ArborDb::open_table) on a name that no table has reads as an empty table,
 /// until a table takes the name.
 #[derive(Clone)]
@@ -59,7 +61,8 @@ impl Table {
         }
     }
 
-    /// The table's name: the one that it has now, whatever name the handle was opened on.
+    /// The table's name: the one that it has now, whatever name the handle was opened on,
+    /// or the last one that it had, once it was deleted.
     ///
     /// Another thread may [rename](crate::ArborDb::rename_table) the table at any time:
     /// the text returned stays as it is, and the next call returns the new name.
@@ -417,13 +420,17 @@ impl Table {
     /// whether it writes values ([`write`](Self::write)), or registers or drops indexes
     /// ([`register_all`](Self::register_all), [`unregister`](Self::unregister)),
     /// so that a refusal never waits for the write lock,
-    /// and confirms the principal once its transaction holds it (`confirmed_writer`, under `permissions`).
-    /// It fails likewise, under `permissions`, for a handle whose user was removed.
+    /// and confirms the principal once its transaction holds it (`confirmed_writer`, under `permissions`),
+    /// then the table (`DbInner::target`).
+    /// It fails likewise, under `permissions`, for a handle whose user was removed,
+    /// and with [`TableNotFound`](AdbError::TableNotFound) for one whose table was deleted.
     fn require_writer(&self) -> AdbResult<()> {
         self.inner.require_writable()?;
 
         #[cfg(feature = "permissions")]
         self.principal.current(&self.inner)?.require_writer()?;
+
+        self.binding.table()?;
 
         Ok(())
     }
