@@ -77,6 +77,11 @@ impl TableMap {
     }
 
     /// Holds the bindings, for a commit that renames a table, or deletes it, to change them as soon as it is made.
+    ///
+    /// The commit calls this once it has the version lock, never before: a thread that opens a handle
+    /// asks for the bindings while it shares that lock ([`DbInner::binding`](crate::db::DbInner::binding)),
+    /// and each of the two would otherwise wait for the other without end.
+    /// It does so before it is made, not after: this may fail, and nothing takes a commit back.
     pub(crate) fn hold(&self) -> AdbResult<HeldNames<'_>> {
         Ok(HeldNames {
             bindings: self.bindings()?,
@@ -105,7 +110,8 @@ impl TableMap {
 }
 
 /// The bindings of a [`TableMap`], held by a commit that changes the name of a table, or deletes it:
-/// nothing fails once the commit is made.
+/// nothing fails once the commit is made. They then follow, in memory,
+/// the change that [`TableNames`](super::TableNames) records in the file.
 pub(crate) struct HeldNames<'m> {
     /// The bindings.
     bindings: MutexGuard<'m, HashMap<String, Arc<Binding>>>,
@@ -122,9 +128,9 @@ impl HeldNames<'_> {
         binding.bound().map(Arc::clone)
     }
 
-    /// Gives the table named `name`, whose identifier is `id`, the name `new_name`, which no table has.
+    /// Follows the rename of the table named `name`, whose identifier is `id`, to `new_name`, which no table had.
     /// The handles opened on that name lead to the table from now on, as those that led to it already do.
-    pub(crate) fn rename(mut self, id: &str, name: &str, new_name: &str) {
+    pub(crate) fn follow_rename(mut self, id: &str, name: &str, new_name: &str) {
         let table = match self.take(name) {
             Some(table) => {
                 table.rename(new_name);
@@ -151,9 +157,10 @@ impl HeldNames<'_> {
         self.bindings.insert(new_name.to_string(), binding);
     }
 
-    /// Deletes the table named `name`, and returns it, where a handle was opened on it since the database was:
+    /// Follows the deletion of the table named `name`, which it returns
+    /// where a handle was opened on it since the database was:
     /// each call through such a handle fails from now on, and the name is free.
-    pub(crate) fn delete(mut self, name: &str) -> Option<Arc<TableState>> {
+    pub(crate) fn follow_deletion(mut self, name: &str) -> Option<Arc<TableState>> {
         let table = self.take(name)?;
         table.delete();
 
@@ -196,7 +203,7 @@ mod tests {
         assert_eq!(people.name(), "people");
 
         // Both lead to the table once it is renamed, and its former name is free again.
-        tables.hold().unwrap().rename("users", "users", "people");
+        tables.hold().unwrap().follow_rename("users", "users", "people");
         for binding in [&users, &people] {
             assert!(Arc::ptr_eq(binding.table().unwrap().unwrap(), &table));
             assert_eq!(binding.name(), "people");
@@ -205,7 +212,7 @@ mod tests {
         assert!(tables.get("users").unwrap().is_none());
 
         // So they do once it is deleted, and another table of its name is not theirs.
-        let deleted = tables.hold().unwrap().delete("people").unwrap();
+        let deleted = tables.hold().unwrap().follow_deletion("people").unwrap();
         assert!(Arc::ptr_eq(&deleted, &table));
 
         let other = tables.add("people", Some("$table-0")).unwrap();
@@ -225,12 +232,12 @@ mod tests {
         let tables = tables();
         let people = tables.add("people", None).unwrap();
 
-        tables.hold().unwrap().rename("users", "users", "people");
+        tables.hold().unwrap().follow_rename("users", "users", "people");
         let table = people.table().unwrap().unwrap();
         assert_eq!((table.id(), table.name()), ("users", "people"));
 
         // Nothing leads to the other one, whose name is free afterwards.
-        assert!(tables.hold().unwrap().delete("orders").is_none());
+        assert!(tables.hold().unwrap().follow_deletion("orders").is_none());
         assert!(tables.get("orders").unwrap().is_none());
     }
 }

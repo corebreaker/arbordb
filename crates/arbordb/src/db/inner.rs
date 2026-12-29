@@ -289,16 +289,19 @@ impl DbInner {
     /// Commits `txn`, which gives the table named `name`, whose identifier is `id`, the name `new_name`,
     /// as [`commit`](Self::commit) does. The handles that led to the table still do,
     /// and those opened on its new name, which led to none, lead to it from then on.
+    /// The bindings are held between the version lock and the commit, for the reasons that [`TableMap::hold`] tells.
     pub(crate) fn commit_rename(&self, txn: WriteTransaction, id: &str, name: &str, new_name: &str) -> AdbResult<()> {
-        self.commit_changing(txn, || self.tables.hold(), |names| names.rename(id, name, new_name))?;
+        self.commit_changing(txn, || self.tables.hold(), |map| map.follow_rename(id, name, new_name))?;
 
         Ok(())
     }
 
     /// Commits `txn`, which deletes the table named `name`, as [`commit`](Self::commit) does.
     /// Each call through a handle that led to the table fails from then on.
+    /// The bindings are held as [`commit_rename`](Self::commit_rename) holds them.
     pub(crate) fn commit_deletion(&self, txn: WriteTransaction, name: &str) -> AdbResult<()> {
-        let (deleted, generation) = self.commit_changing(txn, || self.tables.hold(), |names| names.delete(name))?;
+        let (deleted, generation) =
+            self.commit_changing(txn, || self.tables.hold(), |map| map.follow_deletion(name))?;
 
         // No name leads to the table any more, whose caches a snapshot begun before may still keep alive.
         if let Some(table) = deleted {
@@ -645,9 +648,9 @@ mod tests {
         tables::delete(&txn, "users").unwrap();
 
         let answers = found(&inner, &binding, |others_wait| {
-            let delete = |names: tables::HeldNames<'_>| {
+            let delete = |map: tables::HeldNames<'_>| {
                 others_wait();
-                names.delete("users");
+                map.follow_deletion("users");
             };
 
             inner.commit_changing(txn, || inner.tables.hold(), delete).unwrap();
