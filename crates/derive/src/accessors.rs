@@ -6,6 +6,10 @@
 //! getter, …). This is the ArborDb difference from StratoDb: navigation is by
 //! `VPath`, so no per-vnode key is resolved or stored.
 
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote, quote_spanned};
+use syn::{ext::IdentExt, Visibility};
+
 use crate::{
     companions::Companions,
     derived_name::derived,
@@ -13,9 +17,6 @@ use crate::{
     generics::Generics,
     place::{as_trait, on_type},
 };
-use proc_macro2::TokenStream;
-use quote::{format_ident, quote, quote_spanned};
-use syn::{ext::IdentExt, Visibility};
 
 /// Generates both accessor types of the struct `type_name`, their getters, and their trait impls.
 /// Each type and each getter is documented, since a public struct has public ones,

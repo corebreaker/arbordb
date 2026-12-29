@@ -6,11 +6,12 @@
 //! and a database that another handle holds open.
 
 mod common;
-use common::assert_already_open;
+
+use std::{assert_matches, fs, path::PathBuf};
 
 use arbordb::{data::Scalar, AdbError, ArborDb, Value};
 
-use std::{assert_matches, fs, path::PathBuf};
+use common::assert_already_open;
 
 /// A throwaway path for a database file, which no file holds yet.
 fn tmp_db() -> (tempfile::TempDir, PathBuf) {

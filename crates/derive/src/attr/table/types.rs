@@ -1,11 +1,12 @@
 //! The `#[arbor(...)]` attributes that each shape of a type reads.
 
+use syn::Error;
+
 use crate::{
     attr::container::{ContainerAttrs, TypeKey as Key},
     enums::Tagging::{self, Adjacent, External, Internal, Untagged},
     generics::Generics,
 };
-use syn::Error;
 
 /// A type stored as another one, as the refusal of an attribute there ends, with why none applies
 /// that describes how the type would be stored itself.

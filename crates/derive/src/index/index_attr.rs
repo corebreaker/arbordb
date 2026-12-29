@@ -1,11 +1,11 @@
 //! The parsed `#[arbor(index(...))]` declaration.
 
+use syn::{parse::ParseStream, punctuated::Punctuated, Error, LitStr, Token, Result as SynResult};
+
 use crate::{
     attr::keys::Keys,
     index::{column_spec::ColumnSpec, item::Item},
 };
-
-use syn::{parse::ParseStream, punctuated::Punctuated, Error, LitStr, Token, Result as SynResult};
 
 /// A parsed `index(name = "...", columns(...), unique)` declaration.
 pub(crate) struct IndexAttr {

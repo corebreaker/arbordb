@@ -2,8 +2,9 @@
 
 #![cfg(feature = "derive")]
 
-use arbordb::{AData, ArborDb};
 use std::marker::PhantomData;
+
+use arbordb::{AData, ArborDb};
 
 #[derive(AData, Debug, Clone, PartialEq)]
 struct Point {
@@ -47,11 +48,12 @@ fn derived_struct_round_trips() {
 
 #[test]
 fn direct_encoder_matches_the_value_path_for_a_derived_struct() {
+    use std::collections::BTreeMap;
+
     use arbordb::{
         data::{encodes_as_stored, Scalar},
         Value,
     };
-    use std::collections::BTreeMap;
 
     // Fields declared OUT of sorted-name order, with an `Option` and a `Vec`, to stress
     // the direct encoder's field sort and its container composition against the

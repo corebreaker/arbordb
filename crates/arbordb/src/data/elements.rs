@@ -104,14 +104,14 @@ fn of_another_length<R: Reader>(reader: &R, at: &VPath, first: usize) -> AdbErro
 
 #[cfg(test)]
 mod tests {
+    use std::{fmt::Debug, sync::Arc};
+
     use super::*;
     use crate::{
         access::{ArchivedReader, MemTree},
         codec::{self, Depth},
         data::Scalar,
     };
-
-    use std::{fmt::Debug, sync::Arc};
 
     /// The value `{ n: 5, none: null, empty: [], xs: [1, [2]] }`.
     fn sample() -> MemTree {

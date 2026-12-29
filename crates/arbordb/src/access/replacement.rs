@@ -22,6 +22,8 @@
 //! Any other writer, one of the caller's own or one that wraps a cursor, leaves the offer:
 //! it makes the write it is asked for, and the value is then stored at the path through it, one write at a time.
 
+use std::{cell::RefCell, mem::DropGuard, ptr, sync::Arc};
+
 use super::{MemTree, Reader, Tree, Writer};
 use crate::{
     codec::Depth,
@@ -29,8 +31,6 @@ use crate::{
     error::AdbResult,
     path::{Segment, VPath},
 };
-
-use std::{cell::RefCell, mem::DropGuard, ptr, sync::Arc};
 
 thread_local! {
     /// The vnode offered, on this thread, to the writer of the accessor operation that runs on it.
@@ -144,6 +144,8 @@ pub(crate) fn take<W: ?Sized>(writer: &W) -> Option<Tree> {
 
 #[cfg(test)]
 mod tests {
+    use std::{assert_matches, cell::Cell, collections::BTreeMap};
+
     use super::*;
     use crate::{
         data::{AMut, LeafMut, MapMut, OptMut, SeqMut},
@@ -151,8 +153,6 @@ mod tests {
         value::Value,
         vnode::NodeKind,
     };
-
-    use std::{assert_matches, cell::Cell, collections::BTreeMap};
 
     fn leaf(n: i64) -> Value {
         Value::Leaf(Scalar::I64(n))

@@ -12,6 +12,8 @@
 
 #![cfg(feature = "derive")]
 
+use std::{collections::BTreeMap, fmt::Debug, marker::PhantomData};
+
 use arbordb::{
     access::{Reader, Writer},
     data::{AFlatten, AValue, Scalar},
@@ -22,8 +24,6 @@ use arbordb::{
     Table,
     Value,
 };
-
-use std::{collections::BTreeMap, fmt::Debug, marker::PhantomData};
 
 /// A table whose file `v` holds `value`, which loads back from it.
 #[track_caller]

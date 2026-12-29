@@ -9,6 +9,8 @@
 
 #![cfg(feature = "derive")]
 
+use std::{assert_matches, collections::BTreeMap, sync::Arc};
+
 use arbordb::{
     access::{self, Writer},
     data::{AIdentifiable, AMut, Map, MapMut, Scalar, SeqMut},
@@ -20,8 +22,6 @@ use arbordb::{
     ArborDb,
     Value,
 };
-
-use std::{assert_matches, collections::BTreeMap, sync::Arc};
 
 /// A note whose tags are a map.
 #[derive(AData, Debug, Clone, PartialEq)]

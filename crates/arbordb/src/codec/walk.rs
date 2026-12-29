@@ -8,6 +8,8 @@
 //! and fails with [`Corrupt`](crate::error::AdbError::Corrupt) once it would read some of them again:
 //! what it makes of a value, and the time that it takes, keep to the size of its blob.
 
+use std::{collections::BTreeMap, slice::Iter};
+
 use super::{
     archived::ArchivedNode,
     bounds::Unread,
@@ -21,8 +23,6 @@ use crate::{
     value::Value,
     vnode::NodeKind,
 };
-
-use std::{collections::BTreeMap, slice::Iter};
 
 /// The elements of a list, in order.
 pub(crate) struct Elements<'a> {
@@ -222,10 +222,10 @@ impl<'a> ArchivedNode<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::codec::{encode, ArchivedValue, Depth, NodeEncoder};
-
-    use std::assert_matches;
 
     /// Asserts that each walk over the value of `blob` ends with an error, or that none does.
     #[track_caller]

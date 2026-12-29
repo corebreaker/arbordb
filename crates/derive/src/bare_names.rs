@@ -12,9 +12,10 @@
 //! - a function of a trait, or of a type, by the path of either, and never as a method, which a trait of the module may
 //!   have too.
 
-use crate::expand::expand;
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use syn::{parse2, parse_str, File};
+
+use crate::expand::expand;
 
 /// The definitions of structs, and of types stored as another one, which hold every attribute that these take.
 /// Each name that a definition holds is told from one that the derive writes by the `user` in it.

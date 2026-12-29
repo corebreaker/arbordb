@@ -4,6 +4,8 @@
 //! or every read would find it tampered with. It is verified first, as a change of its ACL through a transaction
 //! verifies it: a seal over an entry altered outside the library would make the alteration pass for a write of its own.
 
+use redb::{ReadableTable, WriteTransaction};
+
 use super::{
     integrity,
     seal::{seal_all, Sealable, MAX_BATCH},
@@ -14,8 +16,6 @@ use crate::{
     error::{AdbError, AdbResult},
     inode::{naming_group, read_for_seal, INODES_TABLE},
 };
-
-use redb::{ReadableTable, WriteTransaction};
 
 /// Takes group `gid` out of the ACL of every a-node that names it, in every table that `txn` writes,
 /// and seals each one again under the integrity `key` and `signer`: one write of its inode per a-node,

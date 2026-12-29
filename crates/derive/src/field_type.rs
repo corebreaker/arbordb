@@ -8,12 +8,13 @@
 //! (`place`): built anew at each use, it took more than a quarter of the time that a plain struct takes to expand.
 //! So the type of a field builds it at its first use, and every other one takes it from there.
 
-use crate::place::{as_trait, ends, on_type};
+use std::{cell::OnceCell, iter};
+
 use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned, ToTokens};
 use syn::Type;
 
-use std::{cell::OnceCell, iter};
+use crate::place::{as_trait, ends, on_type};
 
 /// The type of a field, or of an element of a tuple variant.
 /// As tokens, it is the type as the definition writes it.

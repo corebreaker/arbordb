@@ -17,6 +17,8 @@
 
 #![cfg(feature = "derive")]
 
+use std::{assert_matches, cell::Cell, collections::BTreeMap, fmt::Debug, marker::PhantomData, slice};
+
 use arbordb::{
     data::{encodes_as_stored, AIdentifiable, OptMut, Scalar, Seq},
     index::{AIndexed, IndexColumn, IndexDef},
@@ -28,8 +30,6 @@ use arbordb::{
     Table,
     Value,
 };
-
-use std::{assert_matches, cell::Cell, collections::BTreeMap, fmt::Debug, marker::PhantomData, slice};
 
 /// An empty table of a new database.
 fn table() -> Table {

@@ -14,6 +14,12 @@
 
 mod counting;
 
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+    thread,
+};
+
 use arbordb::{
     access::{self, Reader, Writer},
     data::{AIdentifiable, AMut, MapMut, OptMut, SeqMut, SetMut},
@@ -27,12 +33,6 @@ use arbordb::{
 };
 
 use counting::asked;
-
-use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::Arc,
-    thread,
-};
 
 /// Asserts that what `cost` tells for a given depth, in bytes, grows about as much as the depth does.
 #[track_caller]

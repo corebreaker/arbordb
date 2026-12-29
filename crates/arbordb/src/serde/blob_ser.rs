@@ -10,11 +10,7 @@
 //! support: a unit variant is a string leaf, and every other variant is a one-field
 //! object `{ variant: payload }`.
 
-use crate::{
-    codec::{Depth, NodeEncoder},
-    data::Scalar,
-    error::{AdbError, AdbResult},
-};
+use std::collections::BTreeMap;
 
 use serde::{
     ser::{
@@ -32,7 +28,11 @@ use serde::{
     Serializer,
 };
 
-use std::collections::BTreeMap;
+use crate::{
+    codec::{Depth, NodeEncoder},
+    data::Scalar,
+    error::{AdbError, AdbResult},
+};
 
 /// Serializes `value`, whose root stands at `depth`, straight into a value blob (header included).
 pub(super) fn to_blob<T: Serialize + ?Sized>(value: &T, depth: Depth) -> AdbResult<Vec<u8>> {
@@ -601,9 +601,9 @@ impl Serializer for KeySerializer {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     #[test]
     fn a_float_key_stringifies() {

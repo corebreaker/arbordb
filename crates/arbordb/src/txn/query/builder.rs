@@ -1,5 +1,7 @@
 //! [`IndexQuery`] — the builder of an index query, and the ways to run it.
 
+use std::ops::{Bound, RangeBounds};
+
 use super::{
     super::{ReadTxn, WriteTxn},
     found_entry::FoundEntry,
@@ -13,8 +15,6 @@ use crate::{
     path::APath,
     AKey,
 };
-
-use std::ops::{Bound, RangeBounds};
 
 /// The transaction an [`IndexQuery`] runs against.
 #[derive(Clone, Copy)]

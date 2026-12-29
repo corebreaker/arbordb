@@ -9,7 +9,16 @@
 //! these tests are built with every set of them.
 
 mod common;
-use common::assert_already_open;
+
+use std::{
+    assert_matches,
+    collections::BTreeMap,
+    fmt::Debug,
+    fs,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+};
 
 use arbordb::{
     data::{Leaf, Scalar},
@@ -24,18 +33,10 @@ use arbordb::{
     Durability,
 };
 
-use std::{
-    assert_matches,
-    collections::BTreeMap,
-    fmt::Debug,
-    fs,
-    path::{Path, PathBuf},
-    sync::mpsc,
-    thread,
-};
-
 #[cfg(feature = "permissions")]
 use arbordb::acl::AclClass;
+
+use common::assert_already_open;
 
 /// A note: a count, which an index keys.
 type Note = BTreeMap<String, i64>;

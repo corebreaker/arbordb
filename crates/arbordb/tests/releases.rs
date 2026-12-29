@@ -4,8 +4,9 @@
 //! with the derive of another one, a project fails to compile, on code that its author never wrote.
 //! What a release requires is settled once it is published, so it is checked here, before.
 
-use serde_json::Value;
 use std::{fs, path::Path, process::Command};
+
+use serde_json::Value;
 
 /// Runs `cargo` in `directory`, and returns what it prints.
 #[track_caller]

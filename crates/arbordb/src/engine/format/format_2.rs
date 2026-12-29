@@ -1,13 +1,13 @@
 //! [`Format2`] — the format of the databases that this release creates.
 
+use std::collections::HashSet;
+
 use super::Format;
 use crate::{
     engine::{Directories, EntryKind},
     error::{AdbError, AdbResult},
     AKey,
 };
-
-use std::collections::HashSet;
 
 /// The format of the databases that this release creates: each entry records the parent of its a-node.
 #[derive(Debug)]

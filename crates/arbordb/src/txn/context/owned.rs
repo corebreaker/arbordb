@@ -1,8 +1,8 @@
 //! [`Owned`] — a top-most a-node that a user owns, which the removal of the user reaps.
 
-use crate::{path::APath, AKey};
-
 use smol_str::SmolStr;
+
+use crate::{path::APath, AKey};
 
 /// A top-most a-node that a user owns, which the removal of the user reaps with its whole subtree:
 /// where it is linked, and its path, at which the indexes of its table take out the entries of what it holds.

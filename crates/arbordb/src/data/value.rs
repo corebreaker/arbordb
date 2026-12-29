@@ -1,5 +1,13 @@
 //! The [`AValue`] trait, mapping Rust types to and from a [`Scalar`].
 
+use jiff::{
+    civil::{Date, Time},
+    SignedDuration,
+    Timestamp,
+};
+
+use uuid::Uuid;
+
 use super::{
     definition::AData,
     leaf::{Leaf, LeafMut},
@@ -13,14 +21,6 @@ use crate::{
     path::VPath,
     AKey,
 };
-
-use jiff::{
-    civil::{Date, Time},
-    SignedDuration,
-    Timestamp,
-};
-
-use uuid::Uuid;
 
 /// A Rust type that maps to and from a single persisted [`Scalar`] (leaf) value.
 pub trait AValue: Sized {
@@ -275,9 +275,9 @@ scalar_adata!(super::rational::BigRational);
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     #[test]
     fn scalar_is_its_own_avalue() {
@@ -330,8 +330,9 @@ mod tests {
     #[cfg(all(feature = "bigint-as-scalar", feature = "bigint-as-data"))]
     #[test]
     fn bigint_is_adata_via_a_native_scalar_leaf() {
-        use crate::ArborDb;
         use num_bigint::BigInt;
+
+        use crate::ArborDb;
 
         let big = BigInt::parse_bytes(b"123456789012345678901234567890", 10).unwrap();
 

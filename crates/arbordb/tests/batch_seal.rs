@@ -7,6 +7,11 @@
 
 #![cfg(feature = "permissions")]
 
+use std::{
+    assert_matches,
+    path::{Path, PathBuf},
+};
+
 use arbordb::{
     acl::{AclClass, Rights},
     data::{LeafMut, Scalar},
@@ -14,11 +19,6 @@ use arbordb::{
     path::VPath,
     AdbError,
     ArborDb,
-};
-
-use std::{
-    assert_matches,
-    path::{Path, PathBuf},
 };
 
 /// How many values each test writes:

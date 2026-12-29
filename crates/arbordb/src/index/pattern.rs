@@ -23,6 +23,10 @@
 //! A query on an index whose rows hold none finds them by the same walk, for the entities that it matches alone
 //! ([`Pattern::names_of`]).
 
+use std::collections::{HashMap, HashSet};
+
+use redb::ReadableTable;
+
 use super::names::{next_name, Names};
 use crate::{
     codec::ArchivedDir,
@@ -31,9 +35,6 @@ use crate::{
     path::{is_step, APath},
     AKey,
 };
-
-use redb::ReadableTable;
-use std::collections::{HashMap, HashSet};
 
 /// A parsed index scope pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,6 +273,11 @@ impl Pattern {
 
 #[cfg(test)]
 mod tests {
+    use std::{assert_matches, collections::BTreeMap};
+
+    use redb::{Database, backends::InMemoryBackend};
+    use smol_str::SmolStr;
+
     use super::*;
     use crate::{
         codec::{encode, encode_dir, Depth},
@@ -279,10 +285,6 @@ mod tests {
         engine::{data_def, dir_entry, file_entry},
         value::Value,
     };
-
-    use redb::{Database, backends::InMemoryBackend};
-    use smol_str::SmolStr;
-    use std::{assert_matches, collections::BTreeMap};
 
     fn lit(name: &str) -> PatternSeg {
         PatternSeg::Lit(name.to_string())

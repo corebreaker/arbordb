@@ -6,6 +6,8 @@
 //! - its accessors open each element without a read, and none of them adds one;
 //! - an element takes any type that is `AData`, a tuple or an array in turn.
 
+use std::{collections::BTreeMap, fmt::Debug, ops::RangeInclusive};
+
 use arbordb::{
     data::{AIdentifiable, Array, ArrayMut, Leaf, LeafMut, MapMut, OptMut, Scalar, Seq, SeqMut, Tuple, TupleMut},
     txn::WriteTxn,
@@ -14,8 +16,6 @@ use arbordb::{
     Table,
     Value,
 };
-
-use std::{collections::BTreeMap, fmt::Debug, ops::RangeInclusive};
 
 /// An empty table of a new database.
 fn table() -> Table {

@@ -10,6 +10,8 @@
 //! [`get_value`](Value::get_value) / [`set_value`](Value::set_value), which create
 //! containers as needed and never silently destroy data along the way.
 
+use std::{collections::BTreeMap, mem::replace};
+
 use crate::{
     codec::Depth,
     data::Scalar,
@@ -17,8 +19,6 @@ use crate::{
     path::{IntoValuePath, Segment, VPath},
     vnode::NodeKind,
 };
-
-use std::{collections::BTreeMap, mem::replace};
 
 /// A dynamic document: a scalar leaf, an ordered list, or a named map of values —
 /// the faithful in-memory form of a stored value.
@@ -490,9 +490,9 @@ fn descend_mut<'a>(mut current: &'a mut Value, segments: &[Segment]) -> Option<&
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     fn leaf(n: i64) -> Value {
         Value::new_leaf(Scalar::I64(n))

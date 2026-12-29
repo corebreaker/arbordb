@@ -7,6 +7,16 @@
 //!
 //! Under `permissions`, only the master user and the members of the master group compact a protected database.
 
+use std::{
+    assert_matches,
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    thread,
+};
+
+use redb::{Database, Key, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
+
 use arbordb::{
     data::Leaf,
     index::{IndexColumn, IndexDef},
@@ -15,15 +25,6 @@ use arbordb::{
     ArborDb,
     Durability,
     Table,
-};
-
-use redb::{Database, Key, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
-use std::{
-    assert_matches,
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-    thread,
 };
 
 #[cfg(feature = "permissions")]

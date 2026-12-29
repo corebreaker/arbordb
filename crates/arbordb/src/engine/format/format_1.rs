@@ -1,13 +1,13 @@
 //! [`Format1`] — the format of the databases that ArborDb 1.0.0 created.
 
+use std::collections::HashMap;
+
 use super::Format;
 use crate::{
     engine::Directories,
     error::{AdbError, AdbResult},
     AKey,
 };
-
-use std::collections::HashMap;
 
 /// The format of the databases that ArborDb 1.0.0 created: no entry records the parent of its a-node.
 #[derive(Debug)]

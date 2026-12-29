@@ -1,7 +1,7 @@
 //! [`EngineDb`]: the engine's database behind a handle,
 //! opened to be written, or read-only where the system refuses to let this process write its file.
 
-use crate::error::{AdbError, AdbResult};
+use std::{fs::File, io::ErrorKind, path::Path};
 
 use redb::{
     backends::InMemoryBackend,
@@ -15,7 +15,8 @@ use redb::{
     TransactionError,
     WriteTransaction,
 };
-use std::{fs::File, io::ErrorKind, path::Path};
+
+use crate::error::{AdbError, AdbResult};
 
 /// The message with which a database opened read-only refuses every write.
 const READ_ONLY: &str = "the database is open read-only";
@@ -165,9 +166,9 @@ fn is_write_refused(error: &DatabaseError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::{assert_matches, io, path::PathBuf};
+
+    use super::*;
 
     /// A database file in a throwaway directory, created, then closed.
     fn closed_db() -> (tempfile::TempDir, PathBuf) {

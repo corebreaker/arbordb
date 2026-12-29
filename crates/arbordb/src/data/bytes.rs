@@ -72,14 +72,14 @@ impl From<Bytes> for Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use std::{assert_matches, collections::BTreeMap};
+
     use super::*;
     use crate::{
         access::ArchivedReader,
         codec::{self, Depth},
         value::Value,
     };
-
-    use std::{assert_matches, collections::BTreeMap};
 
     #[test]
     fn from_scalar_rejects_a_non_bytes_scalar() {

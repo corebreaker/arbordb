@@ -1,8 +1,9 @@
 //! Types that flatten a field which holds them, but cannot be flattened: each is refused, once,
 //! by an error that points at the type of the field, rather than by an overflow.
 
-use arbordb::AData;
 use std::collections::BTreeMap;
+
+use arbordb::AData;
 
 /// The earlier states of a value of `T`, which may flatten them.
 #[derive(AData)]

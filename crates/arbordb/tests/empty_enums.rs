@@ -7,8 +7,9 @@
 
 #![cfg(feature = "derive")]
 
-use arbordb::{data::Scalar, AData, AdbError, ArborDb, Table, Value};
 use std::{assert_matches, collections::BTreeMap, convert::Infallible, fmt::Debug};
+
+use arbordb::{data::Scalar, AData, AdbError, ArborDb, Table, Value};
 
 /// An enum with no variant.
 #[derive(AData, Debug, PartialEq)]

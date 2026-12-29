@@ -228,10 +228,10 @@ impl IndexDef {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::path::VPath;
-
-    use std::assert_matches;
 
     fn by_email(unique: bool) -> IndexDef {
         IndexDef::new(

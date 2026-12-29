@@ -7,6 +7,8 @@
 //! and, like any other column, one whose type may be stored as a scalar other than `Null`.
 //! Each column is refused at the field that stops it, all of them at once.
 
+use std::{collections::BTreeMap, rc::Rc};
+
 use arbordb::{
     access::{Reader, Writer},
     data::{AFlatten, Leaf, LeafMut},
@@ -14,8 +16,6 @@ use arbordb::{
     AData,
     AdbResult,
 };
-
-use std::{collections::BTreeMap, rc::Rc};
 
 /// A struct, stored as an object.
 #[derive(AData)]
@@ -25,14 +25,14 @@ struct Place {
 
 /// Stores a place as its city: the module of `with`.
 mod city {
-    use super::Place;
-
     use arbordb::{
         access::{Reader, Writer},
         path::VPath,
         AData,
         AdbResult,
     };
+
+    use super::Place;
 
     /// Stores the city of `place`.
     pub fn store<W: Writer>(place: &Place, writer: &W, at: &VPath) -> AdbResult<()> {

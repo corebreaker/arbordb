@@ -17,6 +17,8 @@
 
 #![cfg(feature = "derive")]
 
+use std::collections::BTreeMap;
+
 use arbordb::{
     access::{Reader, Writer},
     data::{AFlatten, Scalar},
@@ -27,8 +29,6 @@ use arbordb::{
     ArborDb,
     Value,
 };
-
-use std::collections::BTreeMap;
 
 /// A struct that may be flattened.
 #[derive(AData, Debug, Clone, PartialEq)]

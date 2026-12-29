@@ -7,6 +7,10 @@
 //! in name order (a [`BTreeMap`] supplies that), so a child is found without
 //! decoding the whole map.
 
+use std::collections::BTreeMap;
+
+use smol_str::SmolStr;
+
 use super::{
     bounds::Unread,
     put_u32,
@@ -14,9 +18,6 @@ use super::{
 };
 
 use crate::{error::AdbResult, AKey};
-
-use smol_str::SmolStr;
-use std::collections::BTreeMap;
 
 /// An entry of a directory's table: name offset (`u32`) + name length (`u32`) + child key (16).
 type Entry = [u8; 4 + 4 + 16];
@@ -105,10 +106,10 @@ fn child(entry: &Entry) -> AKey {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::{codec::flipped, error::AdbError};
-
-    use std::assert_matches;
 
     fn dir(pairs: &[(&str, u128)]) -> BTreeMap<SmolStr, AKey> {
         pairs.iter().map(|(n, k)| (SmolStr::from(*n), AKey::from(*k))).collect()

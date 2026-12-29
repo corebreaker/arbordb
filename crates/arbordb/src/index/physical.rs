@@ -19,14 +19,14 @@
 //! has no entry in that form: ArborDb 1.0.0 never wrote it. The value of each of its entries tells more
 //! than the entity (see the `row` module), which takes no part in the uniqueness rule.
 
+use redb::{ReadableTable, Table};
+
 use super::{names::Names, row, IndexDef, IndexId, IndexJournal, Nulls, key};
 use crate::{
     data::Scalar,
     error::{AdbError, AdbResult},
     AKey,
 };
-
-use redb::{ReadableTable, Table};
 
 /// The writable `$index` table.
 pub(crate) type IndexTable<'txn> = Table<'txn, &'static [u8], &'static [u8]>;
@@ -223,11 +223,12 @@ impl PhysicalEntry {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{engine::INDEX_TABLE, index::IndexColumn, path::VPath};
+    use std::assert_matches;
 
     use redb::{Database, backends::InMemoryBackend};
-    use std::assert_matches;
+
+    use super::*;
+    use crate::{engine::INDEX_TABLE, index::IndexColumn, path::VPath};
 
     const ID: IndexId = IndexId(7);
 

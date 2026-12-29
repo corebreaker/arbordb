@@ -10,16 +10,16 @@
 //! Serde reads each vnode once, so that the whole of a `T` is one walk over its blob, which reads no byte twice:
 //! where a corrupted blob would have it do so, the walk fails ([`Unread`]).
 
+use serde::{
+    de::{self, DeserializeOwned, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor},
+    Deserializer,
+};
+
 use crate::{
     codec::{ArchivedNode, ArchivedValue, Depth, Elements, Fields, Unread},
     data::Scalar,
     error::{AdbError, AdbResult},
     vnode::NodeKind,
-};
-
-use serde::{
-    de::{self, DeserializeOwned, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor},
-    Deserializer,
 };
 
 /// Reconstructs a `T` straight from a value blob, whose root stands at `depth`, reading it zero-copy.
@@ -444,15 +444,16 @@ impl<'de> VariantAccess<'de> for VariantReader<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{codec, value::Value};
-
-    use serde::Deserialize;
     use std::{
         assert_matches,
         cell::Cell,
         collections::{BTreeMap, HashMap},
     };
+
+    use serde::Deserialize;
+
+    use super::*;
+    use crate::{codec, value::Value};
 
     /// A type that holds itself where it stands, with no container around it.
     #[derive(Deserialize, Debug, PartialEq, Eq, Hash)]

@@ -4,6 +4,8 @@
 //! allocated once and never reused, so a leftover physical entry can never collide
 //! with a future index.
 
+use redb::{ReadableTable, Table};
+
 use super::{super::IndexId, IndexEntry};
 use crate::{
     codec::{self, Reader},
@@ -11,8 +13,6 @@ use crate::{
     error::{AdbError, AdbResult},
     index::{definitions::IndexDef, requirement},
 };
-
-use redb::{ReadableTable, Table};
 
 /// The write handle to the metadata table.
 pub(crate) type MetaTable<'txn> = Table<'txn, &'static str, &'static [u8]>;
@@ -283,14 +283,15 @@ impl RegistryRepository {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
+    use redb::{Database, backends::InMemoryBackend};
+
     use super::*;
     use crate::codec::flipped;
     use crate::engine::META_TABLE;
     use crate::index::{IndexColumn, IndexDef};
     use crate::path::VPath;
-
-    use redb::{Database, backends::InMemoryBackend};
-    use std::assert_matches;
 
     fn db() -> Database {
         Database::builder().create_with_backend(InMemoryBackend::new()).unwrap()

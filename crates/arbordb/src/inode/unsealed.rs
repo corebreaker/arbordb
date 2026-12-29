@@ -1,9 +1,10 @@
 //! [`UnsealedInode`] — an a-node's inode read for a protected write and held until both its integrity tags are known,
 //! so that a batch can read every inode it writes, seal all its a-nodes at once, then write each inode back.
 
+use redb::ReadableTable;
+
 use super::{acl::Acl, functions::inode_key, node::Inode, InodeTable};
 use crate::{crypto::SIG_LEN, error::AdbResult, AKey};
-use redb::ReadableTable;
 
 /// An a-node's inode, read for a protected write and held until both its integrity tags are known.
 ///

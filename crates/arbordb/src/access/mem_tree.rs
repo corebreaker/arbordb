@@ -25,6 +25,8 @@
 //! of a value already there. Were such a write refused, the right `store` of a map would fail,
 //! since it first clears the map that it finds.
 
+use std::cell::{Cell, RefCell};
+
 use super::{
     tree::{Tree, Vnode},
     Reader,
@@ -39,14 +41,14 @@ use crate::{
     vnode::NodeKind,
 };
 
-use std::cell::{Cell, RefCell};
-
 /// A value in memory, to read and write through [`Reader`] and [`Writer`], with no database.
 ///
 /// It is for the tests of a type whose [`AData`](crate::data::AData) is written by hand:
 /// they see what its `store` writes, and what its `load` makes of a value built by hand.
 ///
 /// ```
+/// use std::{collections::BTreeMap, ops::Range};
+///
 /// use arbordb::{
 ///     access::{MemTree, Reader, Writer},
 ///     data::{Map, MapMut, Scalar},
@@ -55,7 +57,6 @@ use std::cell::{Cell, RefCell};
 ///     AdbResult,
 ///     Value,
 /// };
-/// use std::{collections::BTreeMap, ops::Range};
 ///
 /// /// An interval, stored as an object that holds its two bounds.
 /// #[derive(Debug, PartialEq)]
@@ -299,6 +300,8 @@ impl Writer for MemTree {
 
 #[cfg(test)]
 mod tests {
+    use std::{assert_matches, sync::Arc};
+
     use super::*;
     use crate::{
         access::{
@@ -307,8 +310,6 @@ mod tests {
         },
         codec::encode,
     };
-
-    use std::{assert_matches, sync::Arc};
 
     fn vp(s: &str) -> VPath {
         VPath::parse(s).unwrap()

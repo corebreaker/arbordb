@@ -18,6 +18,14 @@
 //!
 //! [`ArborDb::current_user`]: crate::ArborDb::current_user
 
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+    OnceLock,
+};
+
+use redb::{ReadableTable, WriteTransaction};
+
 use super::{
     store::{self, Reloaded},
     Principal,
@@ -26,13 +34,6 @@ use crate::{
     db::{DbInner, Snapshot},
     engine::META_TABLE,
     error::{AdbError, AdbResult},
-};
-
-use redb::{ReadableTable, WriteTransaction};
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc,
-    OnceLock,
 };
 
 /// The principal that a handle acts as, shared by the handle, its clones and the tables they open,

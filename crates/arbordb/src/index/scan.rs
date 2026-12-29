@@ -1,10 +1,11 @@
 //! The scan over the shared `$index` table: the rows of an index, or a block of them, in either order.
 
-use super::{IndexId, Span};
-use crate::error::AdbResult;
+use std::ops::ControlFlow;
 
 use redb::ReadableTable;
-use std::ops::ControlFlow;
+
+use super::{IndexId, Span};
+use crate::error::AdbResult;
 
 /// What a scan hands the key and the value of each row: it tells whether the scan goes on to the next one,
 /// and ends it with its first failure.

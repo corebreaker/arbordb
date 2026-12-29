@@ -5,6 +5,8 @@
 
 #![cfg(feature = "permissions")]
 
+use std::{assert_matches, collections::BTreeMap, path::PathBuf};
+
 use arbordb::{
     acl::{AclClass, Rights},
     data::{AValue, Scalar},
@@ -14,8 +16,6 @@ use arbordb::{
     ArborDb,
     Value,
 };
-
-use std::{assert_matches, collections::BTreeMap, path::PathBuf};
 
 fn leaf(n: i64) -> Value {
     Value::Leaf(Scalar::I64(n))

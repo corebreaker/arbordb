@@ -24,6 +24,10 @@
 //! The code that asks something of the other type, or a conversion between the two,
 //! stands at the attribute that names it, where the compiler then reports what is missing (`place`).
 
+use proc_macro2::TokenStream;
+use quote::{quote, quote_spanned};
+use syn::{Attribute, Data, DeriveInput, Error, Field, Result as SynResult};
+
 use crate::{
     attr::{
         table::{unused_on_type, TypeShape, STORED_AS_ANOTHER},
@@ -34,10 +38,6 @@ use crate::{
     place::on,
     refusal,
 };
-
-use proc_macro2::TokenStream;
-use quote::{quote, quote_spanned};
-use syn::{Attribute, Data, DeriveInput, Error, Field, Result as SynResult};
 
 /// Expands a delegated `AData` impl for a container carrying `from`/`into`/`try_from`.
 pub(crate) fn convert_impl(

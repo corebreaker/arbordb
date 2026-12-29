@@ -1,8 +1,9 @@
 //! Parameters that the derive refuses, all of them at once: one with an `#[arbor(...)]`, which would do nothing there,
 //! and one with the name of its type, or of an accessor of it, which hides it from the impls.
 
-use arbordb::AData;
 use std::marker::PhantomData;
+
+use arbordb::AData;
 
 /// Each parameter has an attribute, a known one or not.
 #[derive(AData)]

@@ -2,6 +2,8 @@
 //! the read-side directory-tree walk. The concrete engine (redb) is confined to
 //! this layer.
 
+use redb::{Key, ReadOnlyTable, ReadTransaction, ReadableTable, TableDefinition, TableError, Value};
+
 use super::{
     database::EngineDb,
     entry::{get_entry_kind, entry_split, EntryKind},
@@ -15,8 +17,6 @@ use crate::{
     error::{AdbError, AdbResult},
     AKey,
 };
-
-use redb::{Key, ReadOnlyTable, ReadTransaction, ReadableTable, TableDefinition, TableError, Value};
 
 /// The value type of a data table: an a-node's entry blob. redb hands back a slice
 /// borrowing the page, which is exactly the zero-copy read path.
@@ -161,10 +161,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::assert_matches;
 
     use redb::{backends::InMemoryBackend, Database, ReadOnlyDatabase, ReadableDatabase};
-    use std::assert_matches;
+
+    use super::*;
 
     /// The format version that `db` records.
     fn recorded_version(db: &EngineDb) -> Option<u64> {

@@ -14,12 +14,7 @@
 //! [`Str`](Scalar::Str). Width-preserving self-describing formats (CBOR, MessagePack)
 //! keep the exact integer width.
 
-use crate::{
-    codec::capacity,
-    data::Scalar,
-    time::{duration_text, instant_text, time_text},
-    value::Value,
-};
+use std::{collections::BTreeMap, fmt};
 
 use serde::{
     de::{self, MapAccess, SeqAccess, Visitor},
@@ -29,7 +24,12 @@ use serde::{
     Serializer,
 };
 
-use std::{collections::BTreeMap, fmt};
+use crate::{
+    codec::capacity,
+    data::Scalar,
+    time::{duration_text, instant_text, time_text},
+    value::Value,
+};
 
 impl Serialize for Scalar {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -212,9 +212,9 @@ impl<'de> Visitor<'de> for ValueVisitor {
 
 #[cfg(test)]
 mod tests {
-    use crate::{data::Scalar, value::Value};
-
     use std::collections::BTreeMap;
+
+    use crate::{data::Scalar, value::Value};
 
     fn sample() -> Value {
         Value::Node(BTreeMap::from([

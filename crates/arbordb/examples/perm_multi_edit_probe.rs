@@ -11,8 +11,9 @@
 //! Run with:
 //! `cargo run -p arbordb --features "derive permissions" --release --example perm_multi_edit_probe`
 
-use arbordb::{AData, ArborDb, Table};
 use std::time::Instant;
+
+use arbordb::{AData, ArborDb, Table};
 
 #[derive(AData, Clone)]
 struct Counter {

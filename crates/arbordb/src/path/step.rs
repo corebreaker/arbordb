@@ -1,12 +1,12 @@
 //! [`Step`]: the last step of a path that shares the one above it.
 
-use super::{place::Place, segment::Segment, steps::Steps, tree_id::TreeId};
-
 use std::{
     mem,
     panic::{RefUnwindSafe, UnwindSafe},
     sync::{Arc, OnceLock},
 };
+
+use super::{place::Place, segment::Segment, steps::Steps, tree_id::TreeId};
 
 /// The last step of a path, shared with the copies of the path, and with those that go on below it.
 ///

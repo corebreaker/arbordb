@@ -13,6 +13,8 @@
 
 #![cfg(feature = "derive")]
 
+use std::{assert_matches, collections::BTreeMap};
+
 use arbordb::{
     data::Scalar,
     index::{AIndexed, IndexColumn, IndexDef},
@@ -22,8 +24,6 @@ use arbordb::{
     ArborDb,
     Value,
 };
-
-use std::{assert_matches, collections::BTreeMap};
 
 /// A file whose fields are stored at names that hold dots, which a path carries, under an index on its size,
 /// which it loads from `size.bytes` where an older file holds it there.

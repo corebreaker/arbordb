@@ -15,6 +15,8 @@
 
 #![cfg(feature = "derive")]
 
+use std::{any::type_name, assert_matches, cell::Cell, collections::BTreeMap, fmt::Debug, sync::Arc};
+
 use arbordb::{
     access::{Reader, Writer},
     data::{AIdentifiable, ARef, Scalar},
@@ -26,8 +28,6 @@ use arbordb::{
     NodeKind,
     Table,
 };
-
-use std::{any::type_name, assert_matches, cell::Cell, collections::BTreeMap, fmt::Debug, sync::Arc};
 
 /// The options of an application, each of which may be missing.
 #[derive(AData, Clone, Debug, PartialEq)]

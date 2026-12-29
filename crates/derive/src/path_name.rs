@@ -9,6 +9,7 @@
 //! So the runtime refuses each of them in the text of a path, and in an index that a table creates.
 
 use std::fmt::Display;
+
 use syn::{Error, LitStr};
 
 /// The refusal of the name that `lit` holds, pointing at it, unless a path carries it as one name:

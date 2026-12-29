@@ -9,6 +9,12 @@
 //! Stored over an object that holds a field which it does not, a map clears that object first:
 //! no such field survives.
 
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+    hash::{BuildHasher, Hash},
+};
+
 use super::{
     key::{name_of, AMapKey},
     Map,
@@ -21,12 +27,6 @@ use crate::{
     data::{clear::clear_container, AData, NodeEncoder, Stored},
     error::{AdbError, AdbResult},
     path::VPath,
-};
-
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, HashMap},
-    hash::{BuildHasher, Hash},
 };
 
 impl<K: AMapKey, T: AData> AData for BTreeMap<K, T> {

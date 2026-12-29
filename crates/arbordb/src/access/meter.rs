@@ -12,13 +12,13 @@
 //! it walks over the whole value ([`ArchivedNode::check`]). A sound one passes, and the count begins again:
 //! the walk costs a fraction of the reads before it. Any other fails the read, and the `load` with it.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use crate::{
     codec::{ArchivedNode, Reader},
     data::Scalar,
     error::AdbResult,
 };
-
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How many times the bytes of a value its reads take before the value is checked.
 const TIMES: usize = 8;
@@ -92,14 +92,14 @@ impl Meter {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::{
         codec::{ArchivedValue, Depth, NodeEncoder},
         error::AdbError,
         path::VPath,
     };
-
-    use std::assert_matches;
 
     /// The bytes of a list of `len` elements, each offset of which leads to the same text of a thousand bytes.
     fn list(len: usize) -> Vec<u8> {

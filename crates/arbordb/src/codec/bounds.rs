@@ -11,9 +11,9 @@
 //! - a walk over a whole value reads each byte of its blob **once** ([`Unread`]): where two offsets led to one vnode, a
 //!   few hundred bytes would otherwise make a value of any size.
 
-use crate::error::{AdbError, AdbResult};
-
 use std::cell::Cell;
+
+use crate::error::{AdbError, AdbResult};
 
 /// The most room, in bytes, that a count makes at once ([`capacity`]).
 const MAX_ROOM: usize = 1 << 20;
@@ -91,9 +91,9 @@ fn read_twice() -> AdbError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     #[test]
     fn a_count_fits_the_bytes_that_could_hold_its_entries() {

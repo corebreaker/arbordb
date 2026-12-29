@@ -15,6 +15,16 @@
 mod older_indexes;
 mod raw_entries;
 
+use std::{
+    assert_matches,
+    collections::BTreeMap,
+    fmt::{Display, Formatter, Result as FmtResult},
+    path::PathBuf,
+};
+
+use redb::{Database, Key, ReadableDatabase, ReadableTable, TableDefinition, TableHandle, Value};
+use tempfile::TempDir;
+
 use arbordb::{
     data::{MapMut, Scalar},
     index::{IndexColumn, IndexDef, IndexReport, Nulls, StaleEntry},
@@ -24,16 +34,6 @@ use arbordb::{
     AdbError,
     ArborDb,
     Table,
-};
-
-use redb::{Database, Key, ReadableDatabase, ReadableTable, TableDefinition, TableHandle, Value};
-use tempfile::TempDir;
-
-use std::{
-    assert_matches,
-    collections::BTreeMap,
-    fmt::{Display, Formatter, Result as FmtResult},
-    path::PathBuf,
 };
 
 /// A user: an age, which the indexes key, unless it has none.
@@ -1191,12 +1191,12 @@ fn neither_a_check_nor_a_repair_is_an_access_of_a_value() {
 mod rights {
     //! Under `permissions`, only the master user and the members of the master group check and repair an index.
 
-    use super::*;
-
     use arbordb::{
         acl::{AclClass, Rights},
         AdbResult,
     };
+
+    use super::*;
 
     /// The message that refuses a user that administers nothing.
     const MANAGERS_ONLY: &str = "managing indexes requires the master user or a master-group member";

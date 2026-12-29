@@ -1,5 +1,9 @@
 //! A handle to a single table, from which transactions are started.
 
+use std::sync::Arc;
+
+use redb::{ReadTransaction, ReadableTable, WriteTransaction};
+
 use crate::{
     cache::PathCache,
     db::DbInner,
@@ -18,9 +22,6 @@ use crate::{
     path::APath,
     txn::{ReadTxn, WriteTxn},
 };
-
-use redb::{ReadTransaction, ReadableTable, WriteTransaction};
-use std::sync::Arc;
 
 #[cfg(feature = "permissions")]
 use crate::perm::{Principal, PrincipalCell};

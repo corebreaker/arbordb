@@ -28,10 +28,10 @@
 //! So does one that reads many vnodes, and writes none, through [`read_many`],
 //! unless its file is so large that a copy of it would take longer than the reads.
 
+use std::{cell::RefCell, mem::DropGuard, ptr, sync::Arc};
+
 use super::Writer;
 use crate::{data::AData, error::AdbResult, path::VPath};
-
-use std::{cell::RefCell, mem::DropGuard, ptr, sync::Arc};
 
 thread_local! {
     /// The errand sent, on this thread, to the writer of the value [`store`] stores, and whether the writer ran it.
@@ -217,6 +217,8 @@ pub(crate) fn serve<W: ?Sized>(writer: &W, run: impl FnOnce(Errand) -> AdbResult
 
 #[cfg(test)]
 mod tests {
+    use std::{assert_matches, collections::BTreeMap};
+
     use super::*;
     use crate::{
         access::{MemTree, Reader},
@@ -227,8 +229,6 @@ mod tests {
         value::Value,
         ArborDb,
     };
-
-    use std::{assert_matches, collections::BTreeMap};
 
     /// An object of which `store` writes the field `a` alone, as a struct writes its fields into the object there,
     /// then, when `then` names a path, a scalar at it.

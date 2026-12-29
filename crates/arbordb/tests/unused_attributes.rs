@@ -18,6 +18,8 @@
 
 #![cfg(feature = "derive")]
 
+use std::{fmt::Debug, marker::PhantomData};
+
 use arbordb::{
     data::Scalar,
     index::{AIndexed, IndexColumn, IndexDef},
@@ -27,8 +29,6 @@ use arbordb::{
     Table,
     Value,
 };
-
-use std::{fmt::Debug, marker::PhantomData};
 
 /// The value one, the default of an element that names a function.
 fn one() -> i64 {

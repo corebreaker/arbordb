@@ -114,6 +114,10 @@ pub(super) fn value_of(entity: AKey, unique: bool, told: Option<(&Names, bool)>)
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
+    use redb::{backends::InMemoryBackend, Database};
+
     use super::*;
     use crate::{
         codec::flipped,
@@ -122,9 +126,6 @@ mod tests {
         index::{registry, IndexColumn},
         path::VPath,
     };
-
-    use redb::{backends::InMemoryBackend, Database};
-    use std::assert_matches;
 
     /// An index by a name, then by an age in descending order, `unique` or not:
     /// one whose rows hold names, or none where it is `older`.

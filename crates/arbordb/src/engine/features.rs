@@ -11,6 +11,8 @@
 //! The record is one metadata blob under [`META_REQUIRED_FEATURES_KEY`]: a `u32`
 //! count followed by that many length-prefixed UTF-8 feature names.
 
+use redb::{ReadableTable, Table};
+
 use crate::{
     codec::{self, Reader},
     constants::{
@@ -22,8 +24,6 @@ use crate::{
     },
     error::{AdbError, AdbResult},
 };
-
-use redb::{ReadableTable, Table};
 
 /// Whether this build understands the named feature: an optional cargo feature it
 /// was compiled with, or a format extension every build since its introduction
@@ -120,11 +120,12 @@ pub(crate) fn require(meta: &mut Table<'_, &'static str, &'static [u8]>, name: &
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{codec::flipped, engine::META_TABLE};
+    use std::assert_matches;
 
     use redb::{Database, backends::InMemoryBackend};
-    use std::assert_matches;
+
+    use super::*;
+    use crate::{codec::flipped, engine::META_TABLE};
 
     #[test]
     fn is_supported_maps_each_known_feature_and_rejects_the_rest() {

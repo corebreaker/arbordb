@@ -1,5 +1,10 @@
 //! [`Search`] — the run of an index query: what each way to run it makes of the rows that it matches.
 
+use std::{
+    collections::{HashMap, HashSet},
+    ops::ControlFlow,
+};
+
 use super::{super::grab::Grab, FoundEntry, IndexQuery};
 
 use crate::{
@@ -10,11 +15,6 @@ use crate::{
     index::{registry::IndexEntry, Names, Pattern, Row, Span},
     path::{APath, VPath},
     AKey,
-};
-
-use std::{
-    collections::{HashMap, HashSet},
-    ops::ControlFlow,
 };
 
 #[cfg(feature = "permissions")]

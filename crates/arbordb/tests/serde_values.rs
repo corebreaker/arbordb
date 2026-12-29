@@ -4,9 +4,11 @@
 
 #![cfg(feature = "serde")]
 
-use arbordb::ArborDb;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use arbordb::ArborDb;
 
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
 struct Account {

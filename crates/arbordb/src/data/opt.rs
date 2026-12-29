@@ -1,6 +1,8 @@
 //! `Option<T>` as `AData`: `None` is stored as a present `Null` leaf, `Some(v)` as
 //! `v`'s own shape.
 
+use std::{marker::PhantomData, sync::Arc};
+
 use super::{
     refs::{AIdentifiable, AMut, ARef},
     AData,
@@ -14,8 +16,6 @@ use crate::{
     error::AdbResult,
     path::VPath,
 };
-
-use std::{marker::PhantomData, sync::Arc};
 
 impl<T: AData> AData for Option<T> {
     type Mut<'t> = OptMut<'t, T>;
@@ -155,14 +155,14 @@ impl<'t, T: AData> AMut<'t> for OptMut<'t, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::{
         access::ArchivedReader,
         codec::{self, Depth},
         value::Value,
     };
-
-    use std::collections::BTreeMap;
 
     #[test]
     fn an_absent_optional_value_is_none() {

@@ -1,5 +1,10 @@
 //! [`Directories`] — the directories of a table, for a [`Format`](super::Format) to find those that lead to an a-node.
 
+use std::collections::HashSet;
+
+use redb::ReadableTable;
+use smol_str::SmolStr;
+
 use super::{
     entry::{entry_split, get_entry_kind, Head},
     functions::EntryBytes,
@@ -7,10 +12,6 @@ use super::{
 };
 
 use crate::{codec::ArchivedDir, error::AdbResult, AKey};
-
-use redb::ReadableTable;
-use smol_str::SmolStr;
-use std::collections::HashSet;
 
 /// The directories of one table, as the transaction that reads it sees them:
 /// a snapshot as they were committed, a writer with its own changes.
@@ -87,14 +88,15 @@ fn children(entry: &[u8]) -> AdbResult<Option<ArchivedDir<'_>>> {
 
 #[cfg(test)]
 mod tests {
+    use std::{assert_matches, collections::BTreeMap};
+
+    use redb::{backends::InMemoryBackend, Database};
+
     use super::{
         super::entry::{dir_entry, file_entry},
         *,
     };
     use crate::{codec::encode_dir, engine::data_def, error::AdbError};
-
-    use redb::{backends::InMemoryBackend, Database};
-    use std::{assert_matches, collections::BTreeMap};
 
     /// The entry of a directory of `children`, in the root.
     fn directory(children: &[(&str, AKey)]) -> Vec<u8> {

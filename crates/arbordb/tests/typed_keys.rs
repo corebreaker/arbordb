@@ -9,6 +9,23 @@
 //!
 //! What the text of a path makes of the names that a map holds is told in `map_keys.rs`.
 
+use std::{
+    assert_matches,
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+    fmt::Debug,
+    hash::{BuildHasherDefault, DefaultHasher, Hash},
+    rc::Rc,
+    sync::Arc,
+};
+
+use jiff::{
+    civil::{date, time, Date, Time},
+    Timestamp,
+};
+
+use uuid::{uuid, Uuid};
+
 use arbordb::{
     access::MemTree,
     data::{encodes_as_stored, AIdentifiable, AMapKey, AMut, Map, MapMut, Scalar},
@@ -20,22 +37,6 @@ use arbordb::{
     ArborDb,
     Table,
     Value,
-};
-
-use jiff::{
-    civil::{date, time, Date, Time},
-    Timestamp,
-};
-
-use uuid::{uuid, Uuid};
-use std::{
-    assert_matches,
-    borrow::Cow,
-    collections::{BTreeMap, HashMap},
-    fmt::Debug,
-    hash::{BuildHasherDefault, DefaultHasher, Hash},
-    rc::Rc,
-    sync::Arc,
 };
 
 /// An empty table of a new database.

@@ -2,9 +2,9 @@
 //! A hash is not enough, even for a `HashMap` or a `HashSet`: the object of a map names each of its entries,
 //! and two sets that hold the same elements are stored alike.
 
-use arbordb::AData;
-
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+
+use arbordb::AData;
 
 /// A type that no map has for a key, nor a set for an element, though it has a hash.
 #[derive(AData, PartialEq, Eq, Hash)]

@@ -9,6 +9,8 @@
 
 #![cfg(feature = "derive")]
 
+use std::{assert_matches, borrow::Cow, fmt::Debug, marker::PhantomData};
+
 use arbordb::{
     access::{Reader, Writer},
     data::{AValue, Leaf, LeafMut, Scalar},
@@ -18,8 +20,6 @@ use arbordb::{
     ArborDb,
     Table,
 };
-
-use std::{assert_matches, borrow::Cow, fmt::Debug, marker::PhantomData};
 
 /// A text, borrowed where a value is stored, owned where it is loaded.
 #[derive(Clone, Debug, PartialEq)]

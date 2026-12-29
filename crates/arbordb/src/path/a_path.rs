@@ -1,13 +1,15 @@
 //! [`APath`]: a slash-separated, name-only address of a whole stored value.
 
-use super::functions::{held_step, is_step, strip_root_slash, validate_name};
-use crate::error::{AdbError, AdbResult};
-use smallvec::SmallVec;
-use smol_str::SmolStr;
 use std::{
     fmt::{Debug, Display, Formatter, Result as FmtResult},
     str::FromStr,
 };
+
+use smallvec::SmallVec;
+use smol_str::SmolStr;
+
+use super::functions::{held_step, is_step, strip_root_slash, validate_name};
+use crate::error::{AdbError, AdbResult};
 
 /// The inline capacity of an access path's name buffer. Access paths are short
 /// (a value's address in the virtual filesystem), so a small inline buffer keeps
@@ -218,9 +220,9 @@ impl Debug for APath {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     #[test]
     fn parses_and_displays() {

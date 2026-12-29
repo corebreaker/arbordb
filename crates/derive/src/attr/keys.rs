@@ -1,8 +1,9 @@
 //! [`Keys`]: the keys given to one site of `#[arbor(...)]`, which takes each of them once, but those that add to it.
 
-use super::given::Given;
 use quote::ToTokens;
 use syn::{Error, Result as SynResult};
+
+use super::given::Given;
 
 /// The keys given so far to one site of `#[arbor(...)]` — a type, a variant, a field, an element of a tuple variant
 /// or an `index(...)` —, so that a key given to it twice fails to compile, pointing at the second, as Serde's does:

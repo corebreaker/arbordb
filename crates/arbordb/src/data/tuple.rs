@@ -4,6 +4,8 @@
 //! So a tuple loads from a list of its own length alone ([`elements_of`]),
 //! and its accessors open each element without a read, as those of a derived struct open its fields.
 
+use std::{marker::PhantomData, sync::Arc};
+
 use super::{
     elements::{elements_of, list_for},
     refs::{AIdentifiable, AMut, ARef},
@@ -17,8 +19,6 @@ use crate::{
     error::AdbResult,
     path::VPath,
 };
-
-use std::{marker::PhantomData, sync::Arc};
 
 /// A read accessor for a tuple `T`, of one to twelve elements.
 ///

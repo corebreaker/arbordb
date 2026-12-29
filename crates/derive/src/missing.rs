@@ -17,10 +17,10 @@
 //! `AData::MAY_BE_MISSING`, and `AData::MAY_NOT_END`. Those of the type that the derive expands take them in turn,
 //! and so does `AData::MAY_BE_MISSING_OR_DELEGATED`, which looks into no type stored as another one (`convert`).
 
-use crate::{attr::FieldAttrs, field_code::any, field_type::FieldType};
-
 use proc_macro2::TokenStream;
 use quote::quote;
+
+use crate::{attr::FieldAttrs, field_code::any, field_type::FieldType};
 
 /// One part of a container, a field of an object or an element of a list: its type, and its attributes.
 pub(crate) type Part<'p> = (&'p FieldType<'p>, &'p FieldAttrs);

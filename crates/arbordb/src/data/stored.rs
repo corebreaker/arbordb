@@ -1,10 +1,10 @@
 //! [`Stored`]: how a type stores its values, as far as the type tells,
 //! for the derive of an index to check the fields that its columns name, and to find where a value holds them.
 
+use std::cmp::Ordering;
+
 use super::field_names::compared;
 use crate::path::VPath;
-
-use std::cmp::Ordering;
 
 /// A field that a derived struct stores: its identifier, by which a column names it, a raw one without its `r#`,
 /// then the names at which `load` looks for it in the object of the struct, in turn:

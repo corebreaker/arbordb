@@ -1,9 +1,20 @@
+use std::{collections::BTreeMap, sync::Arc};
+
+use redb::ReadableTable;
+use smol_str::SmolStr;
+
 use crate::{
     codec::ArchivedDir,
     engine::{entry_split, read_entry, with_parent, EntryBytes, EntryKind, Format},
     error::{AdbError, AdbResult},
     path::APath,
     AKey,
+};
+
+use super::{
+    journal::{Held, Journal},
+    Directory,
+    WriteBuffer,
 };
 
 #[cfg(feature = "entry-timestamps")]
@@ -26,16 +37,6 @@ use crate::{
     inode::{read_acl, read_meta, seal_mac, seal_sig, set_acl, set_default_acl, Acl},
     perm::{self, seal::Sealable, Principal, Session},
 };
-
-use super::{
-    journal::{Held, Journal},
-    Directory,
-    WriteBuffer,
-};
-
-use redb::ReadableTable;
-use smol_str::SmolStr;
-use std::{collections::BTreeMap, sync::Arc};
 
 /// The per-transaction data table (borrows the write transaction).
 pub(in super::super) type DataTable<'txn> = redb::Table<'txn, u128, EntryBytes>;

@@ -1,11 +1,11 @@
 //! [`Reached`] — the directories that a walk down a table has gone down.
 
+use std::collections::HashSet;
+
 use crate::{
     error::{AdbError, AdbResult},
     AKey,
 };
-
-use std::collections::HashSet;
 
 /// The directories that a walk down a table has gone down, each of which is to be reached once.
 ///
@@ -32,9 +32,9 @@ impl Reached {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     #[test]
     fn a_walk_goes_down_a_directory_once() {

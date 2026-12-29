@@ -1,9 +1,9 @@
 //! YAML rendering of a [`Value`], in block style.
 
+use std::collections::BTreeMap;
+
 use super::{scalar::write_scalar, string::quote};
 use crate::value::Value;
-
-use std::collections::BTreeMap;
 
 /// Renders `value` as a YAML document (block style), terminated by a newline.
 ///

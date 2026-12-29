@@ -1,11 +1,5 @@
 //! Scalar leaf values: the [`Scalar`] enum and its storage encoding.
 
-use crate::{
-    codec::{self, Reader},
-    time::{day_number, decode_date, decode_duration, decode_instant, decode_time, instant_parts, time_parts},
-    error::{AdbError, AdbResult},
-};
-
 use uuid::Uuid;
 use jiff::{
     civil::{Date, Time},
@@ -18,6 +12,12 @@ use num_bigint::BigInt;
 
 #[cfg(feature = "bigfloat-as-scalar")]
 use num_bigfloat::{BigFloat, INF_NEG, INF_POS, NAN as FLOAT_NAN, ZERO as FLOAT_ZERO};
+
+use crate::{
+    codec::{self, Reader},
+    time::{day_number, decode_date, decode_duration, decode_instant, decode_time, instant_parts, time_parts},
+    error::{AdbError, AdbResult},
+};
 
 #[cfg(feature = "rational-as-scalar")]
 use super::rational::{decode_rational, BigRational};
@@ -405,10 +405,11 @@ fn encode_float(buf: &mut Vec<u8>, v: &BigFloat) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::assert_matches;
 
     use jiff::civil::{date, time};
-    use std::assert_matches;
+
+    use super::*;
 
     fn roundtrip(scalar: Scalar) {
         let mut buf = Vec::new();

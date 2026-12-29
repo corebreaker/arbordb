@@ -8,6 +8,12 @@
 //! Such a type writes its bytes as if its vnode were the root of the value, and tells its path from there.
 //! So does a value that an accessor stores: in both cases, what holds the vnode tells the rest of the path.
 
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, LinkedList},
+    rc::Rc,
+    sync::Arc,
+};
+
 use arbordb::{
     access::{self, MemTree, Reader, Writer},
     data::{AIdentifiable, AMut, Leaf, LeafMut, MapMut, OptMut, Scalar, SeqMut, SetMut},
@@ -17,12 +23,6 @@ use arbordb::{
     AdbResult,
     ArborDb,
     Table,
-};
-
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, LinkedList},
-    rc::Rc,
-    sync::Arc,
 };
 
 /// A type written by hand, stored as an object: as it should be, or in a way that is refused.

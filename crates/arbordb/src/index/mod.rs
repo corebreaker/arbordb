@@ -63,14 +63,16 @@
 //! the first ones, or the last ones where it is [`reversed`](crate::txn::IndexQuery::reversed).
 //!
 //! ```
+//! use std::collections::BTreeMap;
+//!
+//! use jiff::civil::{date, Date};
+//!
 //! use arbordb::{
 //!     data::Scalar,
 //!     index::{IndexColumn, IndexDef},
 //!     path::VPath,
 //!     ArborDb,
 //! };
-//! use jiff::civil::{date, Date};
-//! use std::collections::BTreeMap;
 //!
 //! # fn main() -> arbordb::AdbResult<()> {
 //! let table = ArborDb::create_in_memory()?.open_table("album")?;
@@ -140,13 +142,14 @@
 //! - [`count`](crate::txn::IndexQuery::count) returns how many they are.
 //!
 //! ```
+//! use std::collections::BTreeMap;
+//!
 //! use arbordb::{
 //!     data::Scalar,
 //!     index::{IndexColumn, IndexDef},
 //!     path::VPath,
 //!     ArborDb,
 //! };
-//! use std::collections::BTreeMap;
 //!
 //! # fn main() -> arbordb::AdbResult<()> {
 //! let table = ArborDb::create_in_memory()?.open_table("library")?;

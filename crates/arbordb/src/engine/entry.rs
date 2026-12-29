@@ -174,9 +174,9 @@ pub(crate) fn read_head(entry: &[u8]) -> AdbResult<Head> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     #[test]
     fn entry_exposes_its_name_its_kind_and_its_key() {

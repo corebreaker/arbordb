@@ -6,6 +6,10 @@
 //! as the element of a newtype variant has it (`attr::table`),
 //! and `skip_store_if` only on the last element that the variant stores, whose omission shifts no other.
 
+use proc_macro2::TokenStream;
+use quote::{quote, ToTokens};
+use syn::{Error, FieldsUnnamed, Ident, Result as SynResult};
+
 use super::{repr::EnumRepr, tagging::Tagging, variant::binding};
 use crate::{
     attr::{table::FieldSite, FieldAttrs},
@@ -15,10 +19,6 @@ use crate::{
     positions::{load_at, none_shifted, positions},
     refusal,
 };
-
-use proc_macro2::TokenStream;
-use quote::{quote, ToTokens};
-use syn::{Error, FieldsUnnamed, Ident, Result as SynResult};
 
 /// One element of a tuple variant, with its `#[arbor(...)]` attributes parsed.
 pub(super) struct Element<'a> {

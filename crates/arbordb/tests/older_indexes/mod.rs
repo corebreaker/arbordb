@@ -1,7 +1,8 @@
 //! Indexes in the form that ArborDb 1.0 gave them, which a test makes of those that this release writes.
 
-use redb::{Database, ReadableTable, Table, TableDefinition};
 use std::path::Path;
+
+use redb::{Database, ReadableTable, Table, TableDefinition};
 
 /// The shared index table, as the raw engine sees it: the id of an index starts the key of each of its rows.
 const INDEX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("$index");

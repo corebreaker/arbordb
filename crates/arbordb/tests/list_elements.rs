@@ -10,6 +10,11 @@
 
 #![cfg(feature = "derive")]
 
+use std::{
+    fmt::Debug,
+    sync::{Arc, Mutex},
+};
+
 use arbordb::{
     access::{Reader, Writer},
     data::{AIdentifiable, AMut, Seq, SeqMut, Scalar},
@@ -21,11 +26,6 @@ use arbordb::{
     ArborDb,
     NodeKind,
     Value,
-};
-
-use std::{
-    fmt::Debug,
-    sync::{Arc, Mutex},
 };
 
 /// A derived struct that an option holds.

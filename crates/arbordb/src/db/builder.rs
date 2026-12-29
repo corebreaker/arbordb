@@ -1,9 +1,9 @@
 //! [`ArborDbBuilder`]: configures a database before creating or opening it.
 
+use std::path::Path;
+
 use super::{ArborDb, Settings};
 use crate::{engine::EngineDb, error::AdbResult};
-
-use std::path::Path;
 
 /// Configures an [`ArborDb`] before creating or opening it — start from
 /// [`ArborDb::builder`]. Every setting has a default, which [`ArborDb::create`],
@@ -111,8 +111,9 @@ impl ArborDbBuilder {
     /// A `load` that goes further down is refused, and so is a write through an accessor that would rewrite it whole.
     ///
     /// ```
-    /// use arbordb::{data::Scalar, AdbResult, ArborDb, Table, Value};
     /// use std::thread;
+    ///
+    /// use arbordb::{data::Scalar, AdbResult, ArborDb, Table, Value};
     ///
     /// /// Stores a number nested in a thousand lists, and loads it.
     /// fn round_trip(table: &Table) -> AdbResult<()> {

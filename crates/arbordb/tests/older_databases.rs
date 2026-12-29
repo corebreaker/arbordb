@@ -16,6 +16,15 @@
 mod counting;
 mod raw_entries;
 
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use tempfile::TempDir;
+
 use arbordb::{
     data::{Leaf, LeafMut, Scalar},
     entry::EntryKind,
@@ -30,14 +39,6 @@ use arbordb::{
 use arbordb::acl::{AclClass, Rights};
 
 use counting::asked;
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
-use tempfile::TempDir;
-
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
 
 /// A copy of the file `name` of the folder `databases`, in a folder of its own, for a test to write in it.
 fn copy_of(name: &str) -> (TempDir, PathBuf) {
@@ -326,8 +327,9 @@ fn a_read_by_a_key_goes_over_the_table_once() {
 #[cfg(feature = "permissions")]
 #[test]
 fn a_protected_database_of_1_0_0_does_so_under_its_seals() {
-    use arbordb::AdbError;
     use std::assert_matches;
+
+    use arbordb::AdbError;
 
     let open = |path: &Path| ArborDb::open_with_authentication(path, "master", "master-pw").unwrap();
 

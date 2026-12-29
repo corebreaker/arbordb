@@ -8,6 +8,8 @@
 //! it returns what a reader returns, interleaves freely with the transaction's writes,
 //! and sees the entries the transaction holds in its write-back cache.
 
+use std::{assert_matches, collections::BTreeMap};
+
 use arbordb::{
     data::{Leaf, LeafMut, MapMut, Scalar, Seq, SeqMut},
     entry::{Entry, EntryKind},
@@ -18,8 +20,6 @@ use arbordb::{
     Table,
     Value,
 };
-
-use std::{assert_matches, collections::BTreeMap};
 
 fn user(age: i64) -> Value {
     Value::Node(BTreeMap::from([(String::from("age"), Value::Leaf(Scalar::I64(age)))]))

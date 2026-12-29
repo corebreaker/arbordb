@@ -1,6 +1,8 @@
 //! The `#[arbor(...)]` attributes that a field reads, or an element of a tuple variant,
 //! by where it stands ([`FieldSite`]), and by what its other attributes make of it ([`FieldShape`]).
 
+use syn::Error;
+
 use crate::{
     attr::{
         default::FieldDefault,
@@ -8,7 +10,6 @@ use crate::{
     },
     enums::Tagging::{self, Adjacent, External, Internal, Untagged},
 };
-use syn::Error;
 
 /// Where a field stands, which tells how it is stored.
 #[derive(Clone, Copy)]

@@ -11,6 +11,14 @@
 //! What a set leaves of the list that it is stored over is told in `overwritten_vnodes.rs`,
 //! and that a change of one that changes nothing writes nothing, in `timestamps.rs`.
 
+use std::{
+    assert_matches,
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fmt::Debug,
+    hash::{BuildHasherDefault, DefaultHasher},
+    sync::Arc,
+};
+
 use arbordb::{
     access::{MemTree, Writer},
     data::{encodes_as_stored, AIdentifiable, AMut, Leaf, MapMut, Scalar, Set, SetMut},
@@ -22,14 +30,6 @@ use arbordb::{
     ArborDb,
     Table,
     Value,
-};
-
-use std::{
-    assert_matches,
-    collections::{BTreeMap, BTreeSet, HashSet},
-    fmt::Debug,
-    hash::{BuildHasherDefault, DefaultHasher},
-    sync::Arc,
 };
 
 /// An empty table of a new database.

@@ -17,6 +17,11 @@
 mod older_indexes;
 mod raw_entries;
 
+use std::{assert_matches, collections::BTreeMap, iter::zip, path::PathBuf};
+
+use redb::{Database, ReadableTable, TableDefinition};
+use tempfile::TempDir;
+
 use arbordb::{
     acl::{AclClass, Rights},
     data::Scalar,
@@ -31,10 +36,6 @@ use arbordb::{
 };
 
 use raw_entries::is_file;
-use redb::{Database, ReadableTable, TableDefinition};
-use tempfile::TempDir;
-
-use std::{assert_matches, collections::BTreeMap, iter::zip, path::PathBuf};
 
 /// The table `t`: the entry of each a-node, by its key.
 const DATA: TableDefinition<u128, &[u8]> = TableDefinition::new("t");

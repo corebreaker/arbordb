@@ -6,11 +6,12 @@
 //! The rows each step changed are recorded here, so that a refused mutation puts back the index as it found it,
 //! the entries it took out included (see `WriteTxn::reindex_around`).
 
-use super::physical::IndexTable;
-use crate::error::AdbResult;
+use std::collections::HashMap;
 
 use redb::AccessGuard;
-use std::collections::HashMap;
+
+use super::physical::IndexTable;
+use crate::error::AdbResult;
 
 /// The rows of the `$index` table that a mutation changed, each with the value it held before the mutation first
 /// changed it, or `None` when it held none: what taking the mutation back puts in place.
@@ -49,10 +50,10 @@ impl IndexJournal {
 
 #[cfg(test)]
 mod tests {
+    use redb::{Database, ReadableTable, backends::InMemoryBackend};
+
     use super::*;
     use crate::engine::INDEX_TABLE;
-
-    use redb::{Database, ReadableTable, backends::InMemoryBackend};
 
     /// Every `(key, value)` row the table holds, in key order.
     fn rows(index: &IndexTable<'_>) -> Vec<(Vec<u8>, Vec<u8>)> {

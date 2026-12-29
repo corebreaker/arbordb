@@ -3,6 +3,8 @@
 //! cache — reads the engine's page in place, and returns exactly what a warm,
 //! cache-served read does, whatever the blob cache is configured to keep.
 
+use std::collections::BTreeMap;
+
 use arbordb::{
     data::{Scalar, Seq},
     entry::EntryKind,
@@ -11,8 +13,6 @@ use arbordb::{
     Table,
     Value,
 };
-
-use std::collections::BTreeMap;
 
 /// A file holding `id` and a list `xs` of the integers `0..len`. Past about five
 /// thousand elements its entry is too large for the default blob cache, so it is

@@ -24,6 +24,8 @@
 
 #![cfg(feature = "derive")]
 
+use std::assert_matches;
+
 use arbordb::{
     access::{Reader, Writer},
     data::{AFlatten, Scalar},
@@ -35,8 +37,6 @@ use arbordb::{
     ArborDb,
     Value,
 };
-
-use std::assert_matches;
 
 /// A flattened type written by hand, which stores the derived struct it holds as that struct does,
 /// but declares none of its names: the derive of a struct that flattens it checks none at compile time.

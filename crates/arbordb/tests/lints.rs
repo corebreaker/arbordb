@@ -13,8 +13,9 @@
 #![cfg(feature = "derive")]
 #![deny(clippy::type_complexity, deprecated, nonstandard_style, unused)]
 
-use arbordb::{AData, ArborDb, Table};
 use std::fmt::Debug;
+
+use arbordb::{AData, ArborDb, Table};
 
 /// A table whose file `v` holds `value`, which loads back from it.
 #[track_caller]
@@ -557,10 +558,12 @@ fn a_default_that_never_returns_ends_the_load() {
 
 /// Definitions that allow a lint on what they hold, which the code of the derive holds in its turn.
 mod allowed {
+    use std::collections::BTreeMap;
+
+    use arbordb::AData;
+
     #[allow(deprecated)]
     use super::retired::{self, Old};
-    use arbordb::AData;
-    use std::collections::BTreeMap;
 
     #[allow(deprecated)]
     #[derive(AData, Debug, PartialEq)]
@@ -625,8 +628,9 @@ mod allowed {
 /// What the definitions of [`allowed`] still hold, and still call.
 #[allow(deprecated)]
 mod retired {
-    use super::allowed::AsOld;
     use arbordb::AData;
+
+    use super::allowed::AsOld;
 
     #[deprecated]
     #[derive(AData, Clone, Debug, PartialEq)]
@@ -662,9 +666,10 @@ mod retired {
 #[test]
 #[allow(deprecated)]
 fn a_lint_that_a_definition_allows_is_allowed_on_the_code_of_the_derive() {
+    use std::collections::BTreeMap;
+
     use allowed::{snake_case, AsOld, Complex, OnField, OnParameter, OnType, OnVariant};
     use retired::Old;
-    use std::collections::BTreeMap;
 
     let old = |zip| Old {
         zip,

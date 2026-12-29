@@ -1,5 +1,9 @@
 //! The `AData` impl of a struct, around the code that depends on the container of its fields ([`Layout`]).
 
+use proc_macro2::TokenStream;
+use quote::quote;
+use syn::Ident;
+
 use super::layout::Layout;
 use crate::{
     companions::Companions,
@@ -10,9 +14,6 @@ use crate::{
     loading,
     missing::{self, may_all_be_missing, may_not_end},
 };
-use proc_macro2::TokenStream;
-use quote::quote;
-use syn::Ident;
 
 /// Generates `impl AData for Struct`, storing/loading one child vnode per field.
 /// The struct is stored as an object, whatever its fields, or as a list if it is `positional`,

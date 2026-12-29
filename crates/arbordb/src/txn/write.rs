@@ -1,5 +1,12 @@
 //! The opaque write transaction: serialized mutation of one table.
 
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc,
+};
+
+use redb::WriteTransaction;
+
 use super::{
     context::{table, Context, Journal},
     draft::Draft,
@@ -29,11 +36,7 @@ use crate::{
     AKey,
 };
 
-use redb::WriteTransaction;
-use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc,
-};
+use super::context::WriteBuffer;
 
 #[cfg(feature = "entry-timestamps")]
 use crate::{
@@ -46,8 +49,6 @@ use crate::{
     acl::{AclClass, Rights},
     perm::{self, Principal},
 };
-
-use super::context::WriteBuffer;
 
 #[cfg(feature = "permissions")]
 use super::context::CheckMemo;
@@ -1272,6 +1273,10 @@ impl WriteTxn {
 
 #[cfg(test)]
 mod tests {
+    use std::{assert_matches, collections::BTreeMap};
+
+    use redb::ReadableTable; // `index.iter()` in the assertions below
+
     use super::*;
     use crate::{
         codec::{decode, encode_dir},
@@ -1280,9 +1285,6 @@ mod tests {
         data::Scalar,
         ArborDb,
     };
-
-    use redb::ReadableTable; // `index.iter()` in the assertions below
-    use std::{assert_matches, collections::BTreeMap};
 
     fn user(age: i64) -> Value {
         Value::Node(BTreeMap::from([(String::from("age"), Value::Leaf(Scalar::I64(age)))]))

@@ -93,8 +93,9 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::{collections::HashSet, sync::Mutex, time::Duration};
+
+    use super::*;
 
     #[test]
     fn results_come_back_in_item_order_whatever_the_batch_size() {

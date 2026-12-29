@@ -1,7 +1,8 @@
 //! Variant-level `#[arbor(...)]` attributes (on an enum variant).
 
-use super::{given::Given, keys::Keys, text::text};
 use syn::{meta::ParseNestedMeta, Attribute, LitStr, Result as SynResult};
+
+use super::{given::Given, keys::Keys, text::text};
 
 /// A key of the `#[arbor(...)]` of a variant.
 /// The table tells the variants that read it (`table::unused_on_variant`).

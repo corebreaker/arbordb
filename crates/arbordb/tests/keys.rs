@@ -7,6 +7,8 @@
 //! `recorded_parents.rs` compares the path that each key tells with the one where its a-node stands,
 //! whatever change put it there, and `older_databases.rs` does so in a database that ArborDb 1.0 created.
 
+use std::{assert_matches, collections::BTreeMap, fmt::Debug};
+
 use arbordb::{
     data::{Map, MapMut},
     entry::EntryKind,
@@ -19,8 +21,6 @@ use arbordb::{
     ArborDb,
     Table,
 };
-
-use std::{assert_matches, collections::BTreeMap, fmt::Debug};
 
 #[cfg(feature = "permissions")]
 use arbordb::acl::{AclClass, Rights};
@@ -419,11 +419,12 @@ fn code_that_takes_a_path_or_a_key_takes_a_location() {
 /// What each user of a protected database reads by a key: what it may read by the path, and nothing else.
 #[cfg(feature = "permissions")]
 mod protected {
-    use super::*;
-    use crate::raw_entries::{children, directory, entries, file, parent, payload_at, RECORDS_PARENTS, ROOT};
+    use std::path::Path;
 
     use redb::{Database, TableDefinition};
-    use std::path::Path;
+
+    use super::*;
+    use crate::raw_entries::{children, directory, entries, file, parent, payload_at, RECORDS_PARENTS, ROOT};
 
     /// The users, each with the a-nodes of [`protected`] that it may read. The guest gives no name.
     const USERS: [(&str, &[&str]); 3] = [

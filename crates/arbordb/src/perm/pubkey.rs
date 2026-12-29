@@ -21,6 +21,8 @@
 //! a database that never exports its key is still fully write-protected (a guest
 //! cannot write), but its guest reads should be treated as untrusted.
 
+use std::path::Path;
+
 use crate::{
     access::{Reader, Writer},
     crypto::PUBKEY_LEN,
@@ -28,8 +30,6 @@ use crate::{
     error::{AdbError, AdbResult},
     path::VPath,
 };
-
-use std::path::Path;
 
 /// The Ed25519 public verification key of a protected database.
 ///

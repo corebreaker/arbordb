@@ -6,16 +6,16 @@
 //! ArborDb 1.0 wrote the same parts, but took its dates and its times from `chrono`, whose types hold more:
 //! those of a year past 9999 or before -9999, and a leap second (`23:59:60`), are out of range here.
 
-use crate::{
-    codec::Reader,
-    error::{AdbError, AdbResult},
-};
-
 use jiff::{
     civil::{Date, Time},
     tz::Offset,
     SignedDuration,
     Timestamp,
+};
+
+use crate::{
+    codec::Reader,
+    error::{AdbError, AdbResult},
 };
 
 /// The day numbered 0, the eve of the year 1.
@@ -176,9 +176,9 @@ pub(crate) fn timestamp_now() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use jiff::civil::date;
+
+    use super::*;
 
     #[test]
     fn a_day_keeps_its_number() {

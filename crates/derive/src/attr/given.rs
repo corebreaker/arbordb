@@ -1,7 +1,8 @@
 //! [`Given`]: a key that a definition gives to a site of `#[arbor(...)]`, with the place where it writes it.
 
-use proc_macro2::TokenStream;
 use std::fmt::Display;
+
+use proc_macro2::TokenStream;
 use syn::Error;
 
 /// A key given to a site of `#[arbor(...)]`, where the definition writes it.

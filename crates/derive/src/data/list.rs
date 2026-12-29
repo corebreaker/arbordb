@@ -5,6 +5,9 @@
 //! where a name is looked for in an object. Its fields are told apart by their order alone:
 //! a field added to the struct goes at the end, and one moved, inserted or taken out changes what a stored value means.
 
+use proc_macro2::TokenStream;
+use quote::{quote, quote_spanned};
+
 use super::{borrowed::borrowed, layout::Layout};
 use crate::{
     field_code::store_value,
@@ -13,9 +16,6 @@ use crate::{
     positions::{list_checked, load_at},
     stored,
 };
-
-use proc_macro2::TokenStream;
-use quote::{quote, quote_spanned};
 
 /// The layout of a positional struct whose fields are `fields`, each of which is stored into the struct's own list,
 /// at `__at`, and loaded from it. Those of a `packed` struct are read through a copy.

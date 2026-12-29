@@ -1,9 +1,9 @@
 //! [`AIndexed`]: the secondary indexes a type declares.
 
+use std::{any::type_name, collections::BTreeSet};
+
 use super::IndexDef;
 use crate::error::{AdbError, AdbResult};
-
-use std::{any::type_name, collections::BTreeSet};
 
 /// A type that declares secondary indexes, via `#[derive(AData)]`'s
 /// `#[arbor(index(...))]` attributes.

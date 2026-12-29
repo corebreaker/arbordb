@@ -11,6 +11,8 @@
 //! `cargo run -p arbordb --features "permissions" --release --example perm_batch_seal_probe [-- [indexed] SIZE...]`
 //! `cargo run -p arbordb --features "permissions parallel" --release --example perm_batch_seal_probe [-- ...]`
 
+use std::time::Instant;
+
 use arbordb::{
     data::LeafMut,
     index::{IndexColumn, IndexDef},
@@ -18,8 +20,6 @@ use arbordb::{
     ArborDb,
     Table,
 };
-
-use std::time::Instant;
 
 /// The transaction sizes swept.
 const SIZES: [usize; 3] = [256, 1_024, 4_096];

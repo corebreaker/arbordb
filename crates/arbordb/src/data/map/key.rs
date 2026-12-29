@@ -10,9 +10,11 @@
 //! So each key has one name alone: a text that a key reads from, but which is not its name, as `07` for the key 7,
 //! names no key ([`AMapKey::from_stored`]), rather than an entry that a `load` gives, and that no look-up finds.
 
-use crate::{
-    time::{instant_text, time_text},
-    AKey,
+use std::{
+    borrow::{Borrow, Cow},
+    convert::identity,
+    rc::Rc,
+    sync::Arc,
 };
 
 use jiff::{
@@ -21,11 +23,10 @@ use jiff::{
 };
 
 use uuid::Uuid;
-use std::{
-    borrow::{Borrow, Cow},
-    convert::identity,
-    rc::Rc,
-    sync::Arc,
+
+use crate::{
+    time::{instant_text, time_text},
+    AKey,
 };
 
 /// A type whose values are the keys of a map: a `BTreeMap<K, T>` or a `HashMap<K, T>` is stored as an object,
@@ -59,8 +60,9 @@ use std::{
 /// where no look-up finds it, and which a `load` refuses.
 ///
 /// ```
-/// use arbordb::{data::AMapKey, ArborDb};
 /// use std::{borrow::Cow, collections::HashMap};
+///
+/// use arbordb::{data::AMapKey, ArborDb};
 ///
 /// /// The number of a user, which no other number is taken for.
 /// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

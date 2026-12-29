@@ -20,6 +20,11 @@
 //! - the elements of a list each take another index once one before them is removed, or once they make room for one:
 //!   the paths then forget all that they remember of the tree, whose id changes ([`TreeId`]).
 
+use std::{collections::BTreeMap, convert::Infallible, mem};
+
+use smallvec::SmallVec;
+use smol_str::SmolStr;
+
 use super::{unexpected::stopped, Reader};
 use crate::{
     codec::{ArchivedNode, Depth, NodeEncoder, Unread},
@@ -29,10 +34,6 @@ use crate::{
     value::Value,
     vnode::NodeKind,
 };
-
-use smallvec::SmallVec;
-use smol_str::SmolStr;
-use std::{collections::BTreeMap, convert::Infallible, mem};
 
 /// A value in memory that writes edit.
 pub(crate) struct Tree {
@@ -949,13 +950,13 @@ impl Reader for Tree {
 
 #[cfg(test)]
 mod tests {
+    use std::{assert_matches, iter};
+
     use super::*;
     use crate::{
         access::edits::{assert_leads, each_edit, reads, reads_of, told, Edit, Edits},
         codec::{encode, flipped, ArchivedValue},
     };
-
-    use std::{assert_matches, iter};
 
     /// The tree of the value that `blob` stores, which stands at `depth`.
     fn read(blob: &[u8], depth: Depth) -> AdbResult<Tree> {

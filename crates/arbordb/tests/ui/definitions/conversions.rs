@@ -1,8 +1,9 @@
 //! A type stored as another one, which lacks what the derive asks of the two:
 //! each error points at the attribute that names the other type.
 
-use arbordb::AData;
 use std::marker::PhantomData;
+
+use arbordb::AData;
 
 /// What the argument of a `Cell` owes it.
 trait Known {}

@@ -92,10 +92,10 @@ fn pad(out: &mut String, count: usize) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::data::Scalar;
-
-    use std::collections::BTreeMap;
 
     fn obj(pairs: Vec<(&str, Value)>) -> Value {
         Value::Node(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())

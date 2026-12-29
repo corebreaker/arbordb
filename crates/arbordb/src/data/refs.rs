@@ -4,12 +4,12 @@
 //! traits are the contract the generated `ArborXxx` / `ArborXxxMut` types (and the
 //! built-in [`Leaf`](super::Leaf) / [`LeafMut`](super::LeafMut)) implement.
 
+use std::sync::Arc;
+
 use crate::{
     access::{Reader, Writer},
     path::VPath,
 };
-
-use std::sync::Arc;
 
 /// An accessor that knows its own location inside the value.
 pub trait AIdentifiable {

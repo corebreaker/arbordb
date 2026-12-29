@@ -10,6 +10,16 @@
 //! So the allocator of these tests has the thread that registers the index give way to it:
 //! that thread frees memory as it ends its commit, its write lock released, and waits there for the write to end.
 
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    assert_matches,
+    cell::Cell,
+    collections::BTreeMap,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
 use arbordb::{
     data::MapMut,
     index::{AIndexed, IndexColumn, IndexDef},
@@ -19,16 +29,6 @@ use arbordb::{
     AdbResult,
     ArborDb,
     Table,
-};
-
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    assert_matches,
-    cell::Cell,
-    collections::BTreeMap,
-    sync::atomic::{AtomicBool, Ordering},
-    thread,
-    time::{Duration, Instant},
 };
 
 /// The allocator of the system, except that a thread may give way to a write of another one:

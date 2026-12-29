@@ -9,10 +9,11 @@
 //! the type of a field ([`on_type`], [`as_trait`], [`over_type`]), or the path or the type that an attribute gives
 //! ([`on`]). What several of its parts ask of one type is then reported once.
 
-use crate::field_type::FieldType;
 use proc_macro2::{Group, Span, TokenStream, TokenTree};
 use quote::{quote_spanned, ToTokens};
 use syn::{spanned::Spanned, Type};
+
+use crate::field_type::FieldType;
 
 /// The span of the code that the derive writes for what stands at `span` in the definition:
 /// it points there, and keeps the context of the expansion of the derive,

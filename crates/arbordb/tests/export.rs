@@ -1,6 +1,8 @@
 //! Integration tests for JSON and YAML export of stored values and in-memory
 //! [`Value`] subtrees.
 
+use std::assert_matches;
+
 use arbordb::{
     data::Scalar,
     export::{JsonExporter, YamlExporter},
@@ -8,8 +10,6 @@ use arbordb::{
     ArborDb,
     Value,
 };
-
-use std::assert_matches;
 
 fn mem_db() -> ArborDb {
     ArborDb::create_in_memory().expect("create db")

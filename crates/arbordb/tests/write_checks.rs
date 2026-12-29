@@ -11,6 +11,15 @@
 
 #![cfg(feature = "permissions")]
 
+use std::{
+    assert_matches,
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use redb::{Database, ReadableTable, TableDefinition};
+
 use arbordb::{
     access::{self, Reader, Writer},
     acl::{AclClass, Rights},
@@ -19,14 +28,6 @@ use arbordb::{
     AdbError,
     AdbResult,
     ArborDb,
-};
-
-use redb::{Database, ReadableTable, TableDefinition};
-use std::{
-    assert_matches,
-    collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
-    sync::Arc,
 };
 
 /// The data table backing the `"t"` table — an `AKey` (`u128`) to an entry blob.
@@ -510,12 +511,12 @@ fn a_write_through_a_mutable_accessor_follows_its_path_once_it_is_relinked() {
 /// A derived accessor reads through the same cursor as the containers do, and is refused the same reads.
 #[cfg(feature = "derive")]
 mod derived {
-    use super::{assert_denied, create_with_users, open_as, tmp_db};
-
     use arbordb::{
         acl::{AclClass, Rights},
         AData,
     };
+
+    use super::{assert_denied, create_with_users, open_as, tmp_db};
 
     /// A value with a scalar field and a list field.
     #[derive(AData, Debug, PartialEq)]

@@ -40,6 +40,10 @@
 
 mod older_indexes;
 
+use std::{assert_matches, collections::BTreeMap, marker::PhantomData, path::Path};
+
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+
 use arbordb::{
     access::{Reader, Writer},
     data::{Leaf, LeafMut, Scalar},
@@ -53,9 +57,6 @@ use arbordb::{
     Table,
     Value,
 };
-
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
-use std::{assert_matches, collections::BTreeMap, marker::PhantomData, path::Path};
 
 #[derive(AData, Debug, Clone, PartialEq)]
 #[arbor(index(name = "by_age", columns(age)))]
@@ -955,8 +956,6 @@ enum Tier {
 
 /// Stores a tier as its name, and loads it from its name: the module of `with`.
 mod tier_name {
-    use super::Tier;
-
     use arbordb::{
         access::{Reader, Writer},
         path::VPath,
@@ -964,6 +963,8 @@ mod tier_name {
         AdbError,
         AdbResult,
     };
+
+    use super::Tier;
 
     /// Stores the name of `tier`.
     pub fn store<W: Writer>(tier: &Tier, writer: &W, at: &VPath) -> AdbResult<()> {

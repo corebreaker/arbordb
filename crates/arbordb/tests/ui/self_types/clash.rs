@@ -1,9 +1,9 @@
 //! A flattened field whose type names its struct, or its enum, as `Self`, and holds a field stored at the name
 //! of another field of the object: the two clash as they do beside any flattened field.
 
-use arbordb::AData;
-
 use std::marker::PhantomData;
+
+use arbordb::AData;
 
 /// Who created a value of `T`, which flattens it, whatever `T` is.
 #[derive(AData)]

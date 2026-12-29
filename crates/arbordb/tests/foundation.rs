@@ -1,5 +1,7 @@
 //! Foundation storage tests: the virtual-filesystem API and value round-trips.
 
+use std::{assert_matches, collections::BTreeMap};
+
 use arbordb::{
     data::Scalar,
     entry::{Entry, EntryKind},
@@ -7,8 +9,6 @@ use arbordb::{
     ArborDb,
     Value,
 };
-
-use std::{assert_matches, collections::BTreeMap};
 
 /// A small `{ name, age }` document.
 fn user(name: &str, age: u32) -> Value {

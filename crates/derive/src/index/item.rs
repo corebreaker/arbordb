@@ -1,7 +1,6 @@
 //! One comma-separated entry inside `index(...)`: `name = "..."`, `columns(...)`, or
 //! `unique` / `unique(nulls-not-distinct)`.
 
-use crate::index::{column_spec::ColumnSpec, kebab_word::KebabWord};
 use syn::{
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
@@ -12,6 +11,8 @@ use syn::{
     Token,
     Result as SynResult,
 };
+
+use crate::index::{column_spec::ColumnSpec, kebab_word::KebabWord};
 
 /// One item of an `index(...)` declaration, with its key as written, which an `index(...)` takes once.
 pub(super) enum Item {

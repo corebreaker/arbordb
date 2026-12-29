@@ -5,6 +5,10 @@
 //! its accessors open each element without a read, as those of a derived struct open its fields,
 //! and none of them adds an element.
 
+use std::{array, marker::PhantomData, sync::Arc};
+
+use smallvec::SmallVec;
+
 use super::{
     elements::{elements_of, list_for},
     refs::{AIdentifiable, AMut, ARef},
@@ -18,9 +22,6 @@ use crate::{
     error::AdbResult,
     path::VPath,
 };
-
-use smallvec::SmallVec;
-use std::{array, marker::PhantomData, sync::Arc};
 
 impl<T: AData, const N: usize> AData for [T; N] {
     type Mut<'t> = ArrayMut<'t, T, N>;

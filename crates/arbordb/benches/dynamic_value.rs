@@ -11,11 +11,14 @@
 //! Run with: `cargo bench -p arbordb --features derive --bench dynamic_value`.
 
 mod common;
-use common::{begin_write, DATASET, RING};
+
+use std::hint::black_box;
+
+use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 
 use arbordb::{data::Scalar, Value};
-use criterion::{criterion_group, criterion_main, Criterion, Throughput};
-use std::hint::black_box;
+
+use common::{begin_write, DATASET, RING};
 
 fn dynamic_value(c: &mut Criterion) {
     let (_db, table) = common::populated(DATASET, false);

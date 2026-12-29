@@ -89,9 +89,9 @@ fn ended() -> AdbError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     #[test]
     fn reading_past_the_end_is_an_error() {

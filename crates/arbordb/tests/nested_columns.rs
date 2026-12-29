@@ -12,6 +12,8 @@
 
 #![cfg(feature = "derive")]
 
+use std::{assert_matches, borrow::Cow, collections::BTreeMap, fmt::Debug, rc::Rc, slice, sync::Arc};
+
 use arbordb::{
     data::{AIdentifiable, Scalar},
     index::{Direction, IndexColumn, IndexDef},
@@ -23,8 +25,6 @@ use arbordb::{
     Table,
     Value,
 };
-
-use std::{assert_matches, borrow::Cow, collections::BTreeMap, fmt::Debug, rc::Rc, slice, sync::Arc};
 
 /// What a trade buys or sells, and how much of it.
 #[derive(AData, Clone, Debug, PartialEq)]

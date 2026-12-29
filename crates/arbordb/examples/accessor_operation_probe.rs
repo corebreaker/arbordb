@@ -10,16 +10,16 @@
 //! Run with:
 //! `cargo run -p arbordb --release --example accessor_operation_probe`
 
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
 use arbordb::{
     data::{MapMut, OptMut, SeqMut},
     AdbResult,
     ArborDb,
     Table,
-};
-
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
 };
 
 /// The numbers of users measured, in turn.

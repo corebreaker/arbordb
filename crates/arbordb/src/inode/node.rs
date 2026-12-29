@@ -180,13 +180,13 @@ impl Inode {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::{
         codec::{flipped, put_bytes},
         error::AdbError,
     };
-
-    use std::assert_matches;
 
     /// Builds an inode blob of `[count:u8]` then `[tag:u8][len-prefixed body]` sections.
     fn blob(sections: &[(u8, &[u8])]) -> Vec<u8> {

@@ -4,6 +4,10 @@
 //! `#[arbor(...)]` attributes direct: a field of a struct variant as a field of a struct is
 //! ([`store_field`]), an element of a tuple variant at its position ([`Element::store`]).
 
+use proc_macro2::TokenStream;
+use quote::quote;
+use syn::Ident;
+
 use super::{
     element::Element,
     repr::EnumRepr,
@@ -12,9 +16,6 @@ use super::{
 };
 
 use crate::{fields::Field, field_code::store_field};
-use proc_macro2::TokenStream;
-use quote::quote;
-use syn::Ident;
 
 /// The body of `store`, after the checks of the names (`flatten::names_checked`): it vacates the place of the vnode,
 /// gives it the shape that the representation needs ahead of any variant, then stores the variant that `self` is.

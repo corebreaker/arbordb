@@ -9,6 +9,8 @@
 
 #![cfg(feature = "derive")]
 
+use std::{collections::BTreeMap, fmt::Debug, marker::PhantomData};
+
 use arbordb::{
     access::{Reader, Writer},
     data::{AValue, Leaf, LeafMut, Scalar},
@@ -18,8 +20,6 @@ use arbordb::{
     ArborDb,
     Table,
 };
-
-use std::{collections::BTreeMap, fmt::Debug, marker::PhantomData};
 
 /// The id of a value of `T`, stored as a scalar, whatever `T` is: its accessors read and set a `Key<T>`.
 #[derive(Debug, PartialEq)]

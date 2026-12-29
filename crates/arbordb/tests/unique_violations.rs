@@ -12,6 +12,8 @@
 //! So is a value stored with [`access::store`](arbordb::access::store()) through the writer of an accessor
 //! of the caller's own: the index judges the value it lands, never one of the states it goes through.
 
+use std::{assert_matches, collections::BTreeMap, fmt::Debug, sync::Arc};
+
 use arbordb::{
     access::{self, Writer},
     data::{AData, AIdentifiable, AMut, LeafMut, MapMut, OptMut, Scalar, SeqMut},
@@ -23,8 +25,6 @@ use arbordb::{
     ArborDb,
     Table,
 };
-
-use std::{assert_matches, collections::BTreeMap, fmt::Debug, sync::Arc};
 
 /// A user: an id, which tells users apart, and an age, which the index keys.
 type User = BTreeMap<String, i64>;
@@ -602,7 +602,7 @@ fn a_refused_mkdir_leaves_the_times_of_the_directory_it_would_create_in() {
 /// so that her transaction commits, and a guest verifies every value it holds.
 #[cfg(feature = "permissions")]
 mod protected {
-    use super::{by_age, by_first, by_lead_age, by_xy, names, point, team, user, xs, Lists, Point, Team, User};
+    use std::path::Path;
 
     use arbordb::{
         index::{IndexDef, Nulls},
@@ -610,7 +610,7 @@ mod protected {
         Table,
     };
 
-    use std::path::Path;
+    use super::{by_age, by_first, by_lead_age, by_xy, names, point, team, user, xs, Lists, Point, Team, User};
 
     /// Creates a protected database at `path`, whose master registers `indexes` on table `t`,
     /// then runs `operate` on that table as `alice`, a user authenticated by the password `alice-pw`.

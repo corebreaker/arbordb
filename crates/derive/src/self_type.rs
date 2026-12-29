@@ -10,10 +10,8 @@
 //! The paths that the attributes give (`default = "Self::new"`), and the types of `from`, `into` and `try_from`,
 //! keep theirs: the derive writes them in the impls of the type alone.
 
-use crate::{
-    generics::{arguments, Bounds},
-    tokens::map_idents,
-};
+use std::mem;
+
 use proc_macro2::{Span, TokenStream};
 use quote::{quote, ToTokens};
 use syn::{
@@ -25,7 +23,10 @@ use syn::{
     Path,
 };
 
-use std::mem;
+use crate::{
+    generics::{arguments, Bounds},
+    tokens::map_idents,
+};
 
 /// Puts the name of the type that `input` defines, with its parameters, in place of each `Self`
 /// in the types of its fields, in the bounds that it declares, and in `bound`, those that its attribute gives.

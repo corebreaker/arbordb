@@ -1,9 +1,9 @@
 //! A flattened option of a struct generic over its parent, named as `Self`: an option cannot be flattened,
 //! whatever it holds, and the error names the parent, which the derive checks outside its impls.
 
-use arbordb::AData;
-
 use std::marker::PhantomData;
+
+use arbordb::AData;
 
 /// Who created a value of `T`, which flattens it, whatever `T` is.
 #[derive(AData)]

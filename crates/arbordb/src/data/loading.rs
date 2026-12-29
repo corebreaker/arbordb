@@ -26,16 +26,16 @@
 //! A `load` written by hand is not noted. One that comes back to itself through no type of the derive's own,
 //! that reads each time through another reader, or that leaves its vnode for another one, is left to its author.
 
-use crate::{
-    access::Reader,
-    error::{AdbError, AdbResult},
-    path::VPath,
-};
-
 use std::{
     any::{type_name, TypeId},
     cell::RefCell,
     ptr,
+};
+
+use crate::{
+    access::Reader,
+    error::{AdbError, AdbResult},
+    path::VPath,
 };
 
 /// How many of its last segments name a long path in the error of a `load` that comes back.
@@ -162,14 +162,14 @@ fn note(load: Load) -> Option<Loading> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::access::MemTree;
-
     use std::{
         panic::{catch_unwind, AssertUnwindSafe},
         sync::mpsc::{channel, Sender},
         thread,
     };
+
+    use super::*;
+    use crate::access::MemTree;
 
     /// The definition of a type, as the derive declares it.
     struct Definition;

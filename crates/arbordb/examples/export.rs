@@ -3,6 +3,8 @@
 //!
 //! Run with: `cargo run --example export`
 
+use std::collections::BTreeMap;
+
 use arbordb::{
     data::Scalar,
     export::{JsonExporter, YamlExporter},
@@ -10,8 +12,6 @@ use arbordb::{
     ArborDb,
     Value,
 };
-
-use std::collections::BTreeMap;
 
 fn profile() -> Value {
     Value::Node(BTreeMap::from([

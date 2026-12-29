@@ -3,6 +3,8 @@
 //! relinks over absent and existing paths, reads of a table never written,
 //! and index patterns through a file or over a directory.
 
+use std::assert_matches;
+
 use arbordb::{
     data::{Leaf, Scalar},
     entry::EntryKind,
@@ -12,8 +14,6 @@ use arbordb::{
     ArborDb,
     Value,
 };
-
-use std::assert_matches;
 
 #[test]
 fn read_ops_distinguish_files_directories_and_absent_paths() {

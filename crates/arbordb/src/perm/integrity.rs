@@ -21,8 +21,9 @@
 //! cannot detect an attacker that swaps the public key *and* re-signs a value — its
 //! verification covers accidental corruption and naive tampering.
 
-use crate::{crypto, AKey};
 use blake3::Hasher;
+
+use crate::{crypto, AKey};
 
 /// The length of an integrity tag.
 pub(crate) const MAC_LEN: usize = 32;

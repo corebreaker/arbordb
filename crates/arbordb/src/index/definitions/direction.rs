@@ -33,9 +33,9 @@ impl Direction {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     #[test]
     fn byte_roundtrip_and_rejects_unknown() {

@@ -18,6 +18,8 @@
 //! A pointer is [`AFlatten`] where what it holds is. A struct that so flattens itself, which has no value,
 //! fails to compile, since its names are those of the pointer, and the other way round (E0391 again).
 
+use std::{borrow::Cow, rc::Rc, sync::Arc};
+
 use super::{
     leaf::{Leaf, LeafMut},
     seq::{encode_items, load_items, store_items},
@@ -36,8 +38,6 @@ use crate::{
     error::AdbResult,
     path::VPath,
 };
-
-use std::{borrow::Cow, rc::Rc, sync::Arc};
 
 /// Implements `AData` for a pointer to a slice, stored as the list of a `Vec` is:
 /// `$pointer` is made from the `Vec` that loads, by `$own`.

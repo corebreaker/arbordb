@@ -7,10 +7,11 @@
 //! rather than in the code of the derive. It is then read in the edition of the crate of the definition:
 //! one of the edition 2015 looks for `::core` at its own root, where `::std` alone stands, whose macros it so calls.
 
-use crate::tokens::map_idents;
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{quote_spanned, ToTokens};
 use syn::{Error, Result as SynResult};
+
+use crate::tokens::map_idents;
 
 /// The code that has the compiler report each refusal of `refused`, where it points:
 /// that of `syn`, with the `compile_error!` of `::std` in place of that of `::core`.
@@ -87,8 +88,9 @@ pub(crate) fn both<A, B>(first: SynResult<A>, second: SynResult<B>) -> SynResult
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use quote::quote;
+
+    use super::*;
 
     #[test]
     fn a_refusal_calls_the_macros_of_the_crate_that_stands_at_the_root_of_any_edition() {

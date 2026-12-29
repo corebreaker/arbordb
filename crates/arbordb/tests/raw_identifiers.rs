@@ -6,9 +6,9 @@
 
 #![cfg(feature = "derive")]
 
-use arbordb::{data::Scalar, txn::WriteTxn, AData, ArborDb, Value};
-
 use std::fmt::Debug;
+
+use arbordb::{data::Scalar, txn::WriteTxn, AData, ArborDb, Value};
 
 /// A struct whose field is named by a raw identifier, and indexed through it.
 #[derive(AData, Debug, PartialEq)]

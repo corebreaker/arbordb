@@ -11,6 +11,15 @@
 //! So a field may change from one of these types to another of the same shape,
 //! and load the values that were stored before.
 
+use std::{
+    assert_matches,
+    borrow::Cow,
+    collections::{BTreeMap, BinaryHeap, LinkedList, VecDeque},
+    fmt::Debug,
+    rc::Rc,
+    sync::Arc,
+};
+
 use arbordb::{
     data::{encodes_as_stored, AIdentifiable, Leaf, LeafMut, Opt, Scalar, Seq, SeqMut},
     path::VPath,
@@ -20,15 +29,6 @@ use arbordb::{
     ArborDb,
     Table,
     Value,
-};
-
-use std::{
-    assert_matches,
-    borrow::Cow,
-    collections::{BTreeMap, BinaryHeap, LinkedList, VecDeque},
-    fmt::Debug,
-    rc::Rc,
-    sync::Arc,
 };
 
 /// An empty table of a new database.
@@ -368,8 +368,9 @@ fn the_accessors_of_a_pointer_are_those_of_what_it_holds() {
 /// The types that the derive reads, whose fields are of the types of the standard library.
 #[cfg(feature = "derive")]
 mod derived {
-    use super::*;
     use std::collections::{BTreeSet, HashMap, HashSet};
+
+    use super::*;
 
     /// An order, as another struct holds it.
     #[derive(AData, Clone, Debug, PartialEq)]

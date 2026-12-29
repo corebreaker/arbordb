@@ -3,18 +3,19 @@
 //! accessors. Every mutation decodes the whole inode, changes one section, and
 //! re-encodes it, so no operation ever drops another feature's metadata.
 
+#[cfg(feature = "permissions")]
+use std::collections::BTreeMap;
+
+use redb::ReadableTable;
+
 use super::{node::Inode, datetime::NodeTimestamps, underlying_timestamps::UnderlyingTimestamps, InodeTable};
 use crate::{codec::put_bytes, error::AdbResult, AKey};
-use redb::ReadableTable;
 
 #[cfg(feature = "permissions")]
 use super::{acl::Acl, unsealed::read_for_seal};
 
 #[cfg(feature = "permissions")]
 use crate::{codec::Reader, crypto::SIG_LEN, error::AdbError};
-
-#[cfg(feature = "permissions")]
-use std::collections::BTreeMap;
 
 /// Encodes the composite `$inodes` key for a-node `akey` in table `table`
 /// (length-prefixed name, then the 16-byte key). Lookups are point-only, so key

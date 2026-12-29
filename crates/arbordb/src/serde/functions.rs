@@ -1,14 +1,14 @@
 //! The Serde entry points: `to_blob` / `from_blob` go straight to and from the value
 //! codec; `to_value` / `from_value` bridge through an owned [`Value`] on top of them.
 
+use serde::{de::DeserializeOwned, Serialize};
+
 use super::{blob_de, blob_ser};
 use crate::{
     codec::{self, Depth},
     error::AdbResult,
     value::Value,
 };
-
-use serde::{de::DeserializeOwned, Serialize};
 
 /// Serializes `value`, whose root stands at `depth`, straight into a value blob — no intermediate [`Value`] tree.
 pub(crate) fn to_blob<T: Serialize + ?Sized>(value: &T, depth: Depth) -> AdbResult<Vec<u8>> {
@@ -35,11 +35,12 @@ pub(crate) fn from_value<T: DeserializeOwned>(value: &Value) -> AdbResult<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{data::Scalar, value::Value};
+    use std::{assert_matches, collections::BTreeMap};
 
     use serde::{Deserialize, Serialize};
-    use std::{assert_matches, collections::BTreeMap};
+
+    use super::*;
+    use crate::{data::Scalar, value::Value};
 
     #[derive(Serialize, Deserialize, PartialEq, Debug)]
     struct Inner {

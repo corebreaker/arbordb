@@ -12,18 +12,18 @@
 //! Run with:
 //! `cargo run -p arbordb --release --example mut_accessor_probe`
 
+use std::{
+    collections::BTreeMap,
+    hint::black_box,
+    time::{Duration, Instant},
+};
+
 use arbordb::{
     data::{LeafMut, MapMut, Scalar, SeqMut},
     AdbResult,
     ArborDb,
     Table,
     Value,
-};
-
-use std::{
-    collections::BTreeMap,
-    hint::black_box,
-    time::{Duration, Instant},
 };
 
 /// The list sizes measured, in turn.
