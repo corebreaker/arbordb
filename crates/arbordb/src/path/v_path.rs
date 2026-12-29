@@ -1,14 +1,16 @@
 //! [`VPath`]: an intra-value navigation path of field names and list indices.
 
-use super::{functions::read_steps, segment::Segment, steps::Steps, PathTail};
-
-use crate::error::{AdbError, AdbResult};
-use smallvec::SmallVec;
 use std::{
     fmt::{from_fn, Debug, Display, Formatter, Result as FmtResult},
     ops::{Div, DivAssign},
     str::FromStr,
 };
+
+use smallvec::SmallVec;
+
+use super::{functions::read_steps, segment::Segment, steps::Steps, PathTail};
+
+use crate::error::{AdbError, AdbResult};
 
 /// A parsed value-path identifying a vnode inside a stored [`Value`](crate::Value).
 ///
@@ -295,10 +297,10 @@ impl Debug for VPath {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::{data::Scalar, value::Value};
-
-    use std::assert_matches;
 
     fn segs(path: &VPath) -> &[Segment] {
         path.segments()

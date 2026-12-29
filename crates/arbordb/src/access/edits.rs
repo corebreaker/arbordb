@@ -8,6 +8,8 @@
 //! The same edits of a [`Value`] in memory, each of which follows its path from the root,
 //! tell what each edit and each read must answer.
 
+use std::{fmt::Debug, iter};
+
 use super::Reader;
 use crate::{
     codec::Depth,
@@ -17,8 +19,6 @@ use crate::{
     value::Value,
     vnode::NodeKind,
 };
-
-use std::{fmt::Debug, iter};
 
 /// The names of the fields that the edits put, and those of the vnodes that they put whole.
 const NAMES: [&str; 2] = ["a", "b"];

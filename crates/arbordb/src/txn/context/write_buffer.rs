@@ -36,9 +36,6 @@
 //! actually buffered, so a transaction that neither grows a directory nor re-edits a
 //! file (a fresh bulk load, a single overwrite) pays nothing for the cache.
 
-use super::Directory;
-use crate::{txn::lock::lock, AKey};
-
 use std::{
     collections::HashMap,
     sync::{
@@ -50,6 +47,9 @@ use std::{
 
 #[cfg(feature = "permissions")]
 use std::collections::HashSet;
+
+use super::Directory;
+use crate::{txn::lock::lock, AKey};
 
 /// A file's entry bytes (head + value blob), buffered as its edited state and shared with the reads that take them:
 /// an edit replaces them whole, never changes them in place.

@@ -6,10 +6,12 @@
 //! Run with: `cargo bench -p arbordb --features derive --bench deletes`.
 
 mod common;
-use common::{begin_write, User};
+
+use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
-use std::hint::black_box;
+
+use common::{begin_write, User};
 
 fn deletes(c: &mut Criterion) {
     let mut group = c.benchmark_group("deletes");

@@ -8,9 +8,9 @@
 
 #![cfg(feature = "derive")]
 
-use arbordb::{data::Scalar, AData, ArborDb, Table, Value};
-
 use std::assert_matches;
+
+use arbordb::{data::Scalar, AData, ArborDb, Table, Value};
 
 /// A camelCase-renamed struct carrying an adjacently-tagged enum field and a unique
 /// index — several seams at once.
@@ -132,8 +132,9 @@ fn derived_entity_round_trips_through_a_dynamic_value() {
 /// `bignum` family on top of `derive` (so `--all-features`).
 #[cfg(feature = "bignum")]
 mod bignum {
-    use super::*;
     use num_bigint::BigInt;
+
+    use super::*;
 
     #[derive(AData, Debug, PartialEq)]
     #[arbor(index(name = "by_balance", columns(balance)))]
@@ -195,8 +196,9 @@ mod bignum {
 /// `permissions` (so `--all-features`).
 #[cfg(feature = "permissions")]
 mod permissions {
-    use super::*;
     use arbordb::acl::{AclClass, Rights};
+
+    use super::*;
 
     #[derive(AData, Debug, PartialEq)]
     #[arbor(index(name = "by_rank", columns(rank)))]

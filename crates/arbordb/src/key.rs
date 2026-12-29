@@ -1,13 +1,14 @@
 //! The opaque key identifying an arbor-node — a file or directory.
 
-use crate::error::AdbError;
-
-use uuid::Uuid;
 use std::{
     cell::Cell,
     fmt::{Debug, Display, Formatter, Result as FmtResult},
     str::FromStr,
 };
+
+use uuid::Uuid;
+
+use crate::error::AdbError;
 
 thread_local! {
     /// splitmix64 state, seeded once per thread from OS entropy. A dedicated fast
@@ -180,9 +181,9 @@ impl Display for AKey {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     #[test]
     fn generate_yields_distinct_non_root_keys() {

@@ -1,8 +1,9 @@
 //! A `bound` that changes no bound of the impls: on a type with no generic parameter, whatever its shape,
 //! or an empty one on a type with no type parameter, where the derive adds no bound for it to replace.
 
-use arbordb::AData;
 use std::marker::PhantomData;
+
+use arbordb::AData;
 
 /// A struct with no parameter, whose `bound` says what holds without it.
 #[derive(AData)]

@@ -1,5 +1,7 @@
 //! The accessors of a map: [`Map`] (read) and [`MapMut`] (read/write).
 
+use std::{marker::PhantomData, sync::Arc};
+
 use super::key::AMapKey;
 
 use crate::{
@@ -11,8 +13,6 @@ use crate::{
     error::{AdbError, AdbResult},
     path::VPath,
 };
-
-use std::{marker::PhantomData, sync::Arc};
 
 /// The keys of the map at `base`, whose object holds its entries at `names`, in their own order.
 fn keys_of<K: AMapKey>(names: Vec<String>, base: &VPath) -> AdbResult<Vec<K>> {

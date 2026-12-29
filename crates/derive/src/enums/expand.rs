@@ -2,6 +2,10 @@
 //! dispatch + load body per representation), the minimal `variant()`-only
 //! accessors, and the descriptor.
 
+use proc_macro2::TokenStream;
+use quote::quote;
+use syn::{ext::IdentExt, DataEnum, DeriveInput, Error, Ident, LitStr, Result as SynResult, Variant, Visibility};
+
 use super::{
     element::{self, Element},
     shape::Shape,
@@ -29,10 +33,6 @@ use crate::{
     refusal,
     stored,
 };
-
-use proc_macro2::TokenStream;
-use quote::quote;
-use syn::{ext::IdentExt, DataEnum, DeriveInput, Error, Ident, LitStr, Result as SynResult, Variant, Visibility};
 
 /// Expands `#[derive(AData)]` for an enum into its impl, accessors, and descriptor.
 pub(crate) fn expand_enum(

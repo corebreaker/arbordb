@@ -1,8 +1,9 @@
 //! Read access to one value's tree, addressed by an intra-value [`VPath`].
 
+use std::sync::Arc;
+
 use super::unexpected;
 use crate::{codec::DEFAULT_MAX_DEPTH, data::Scalar, error::AdbResult, vnode::NodeKind, path::VPath};
-use std::sync::Arc;
 
 /// Read access to the vnode tree of a single stored value.
 ///

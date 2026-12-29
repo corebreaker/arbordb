@@ -1,5 +1,16 @@
 //! The opaque read transaction: a consistent snapshot of one table.
 
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, OnceLock},
+};
+
+#[cfg(feature = "entry-timestamps")]
+use std::sync::Mutex;
+
+use redb::{ReadOnlyTable, ReadTransaction, ReadableTable};
+use smol_str::SmolStr;
+
 use super::{
     query::{IndexQuery, QueryTxn},
     grab::{self, Grab},
@@ -44,13 +55,6 @@ use crate::{
     AKey,
 };
 
-use redb::{ReadOnlyTable, ReadTransaction, ReadableTable};
-use smol_str::SmolStr;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, OnceLock},
-};
-
 #[cfg(any(feature = "permissions", feature = "entry-timestamps"))]
 use super::lock::lock;
 
@@ -67,9 +71,6 @@ use crate::{
     inode::{read_timestamps, NodeTimestamps, INODES_TABLE},
     time::timestamp_now,
 };
-
-#[cfg(feature = "entry-timestamps")]
-use std::sync::Mutex;
 
 /// A read transaction over one table — a consistent, concurrent snapshot.
 ///
@@ -944,9 +945,9 @@ impl Drop for ReadTxn {
 
 #[cfg(test)]
 mod tests {
-    use crate::{cache::BlobCacheLimits, data::Scalar, entry::EntryKind, path::APath, value::Value, ArborDb};
-
     use std::collections::BTreeMap;
+
+    use crate::{cache::BlobCacheLimits, data::Scalar, entry::EntryKind, path::APath, value::Value, ArborDb};
 
     /// A file holding `id` and a list of `len` integers — too large for the default
     /// blob cache once `len` reaches about five thousand.

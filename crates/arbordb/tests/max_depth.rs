@@ -13,6 +13,10 @@
 //!
 //! What a read answers of corrupted bytes, whatever the limit, is told in `corrupted_entries.rs`.
 
+use std::{assert_matches, collections::BTreeMap, fmt::Debug, mem::ManuallyDrop, path::PathBuf, sync::Arc, thread};
+
+use tempfile::TempDir;
+
 use arbordb::{
     access::{Reader, Writer},
     data::{AIdentifiable, AMut, ARef, Map, MapMut, Scalar, SeqMut},
@@ -28,10 +32,6 @@ use arbordb::{
     Table,
     Value,
 };
-
-use tempfile::TempDir;
-
-use std::{assert_matches, collections::BTreeMap, fmt::Debug, mem::ManuallyDrop, path::PathBuf, sync::Arc, thread};
 
 /// The limits that the tests go by: the lowest one, which takes a leaf or an empty container alone, others lower than
 /// the default one, that one, and a higher one.
@@ -531,9 +531,11 @@ fn every_user_of_a_database_goes_by_its_limit() {
 /// The values of the types that the derive gives how to store and to load.
 #[cfg(feature = "derive")]
 mod typed {
-    use super::*;
-    use arbordb::data::OptMut;
     use std::any::type_name;
+
+    use arbordb::data::OptMut;
+
+    use super::*;
 
     /// A number, or a list or a map of such values.
     #[derive(AData, Clone, Debug, PartialEq)]

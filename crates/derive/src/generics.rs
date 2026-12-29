@@ -1,11 +1,11 @@
 //! Propagation of a type's generics and bounds onto the generated `AData` impl
 //! and accessor types.
 
-use crate::field_type::FieldType;
-
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 use syn::{ext::IdentExt, parse_quote_spanned, punctuated::Punctuated, GenericParam, Token, Type, WherePredicate};
+
+use crate::field_type::FieldType;
 
 /// A parsed `bound = "..."` predicate list (e.g. `T: AData, U: Clone`).
 pub(crate) type Bounds = Punctuated<WherePredicate, Token![,]>;
@@ -248,8 +248,9 @@ pub(crate) fn arguments(generics: &syn::Generics) -> TokenStream {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use syn::parse_quote;
+
+    use super::*;
 
     #[test]
     fn the_impls_leave_the_attributes_of_a_parameter_to_the_definition() {

@@ -21,6 +21,8 @@
 //! A store so takes a time in proportion to what it stores and to what the file holds,
 //! however many writes it makes, and however deep the vnodes that they reach.
 
+use std::sync::Arc;
+
 use super::context::table::patchable;
 use crate::{
     access::{InPlace, Meter, Reader, Tree, Vnode},
@@ -30,8 +32,6 @@ use crate::{
     error::AdbResult,
     path::{TreeIds, VPath},
 };
-
-use std::sync::Arc;
 
 /// A copy of the entry of a file, which the writes of a value stored into it edit in memory.
 ///

@@ -1,10 +1,11 @@
 //! The `#[arbor(...)]` attributes that each variant of an enum reads.
 
+use syn::{Error, Fields};
+
 use crate::{
     attr::variant::{VariantAttrs, VariantKey as Key},
     enums::Tagging::{self, Adjacent, External, Internal, Untagged},
 };
-use syn::{Error, Fields};
 
 /// The refusals of the attributes `attrs` that do nothing on the variant that holds `payload`,
 /// in an enum tagged by `tagging`, each pointing at its key.

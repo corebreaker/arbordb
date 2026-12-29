@@ -6,10 +6,11 @@
 //! So a path that shares the one above it ([`Steps::Below`]) remembers where each vnode on the way stands,
 //! once it was followed through it: the paths that go on from there start from the closest vnode.
 
-use super::{step::Step, steps::Steps, tree_id::TreeId, Segment, VPath};
+use std::slice;
 
 use smallvec::SmallVec;
-use std::slice;
+
+use super::{step::Step, steps::Steps, tree_id::TreeId, Segment, VPath};
 
 /// A tree of vnodes, each of which stands at a place that a number tells: what a path is followed down.
 ///
@@ -129,10 +130,10 @@ fn from_closest<T: Vnodes>(path: &Steps, tree: T, through: bool) -> Result<Arriv
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::RefCell, convert::Infallible};
+
     use super::*;
     use crate::path::TreeIds;
-
-    use std::{cell::RefCell, convert::Infallible};
 
     /// A tree each vnode of which holds one child, at the index 0, and stands one further than the one above it,
     /// down to the vnode at `depth`: it records the vnodes that a path takes a step down from.

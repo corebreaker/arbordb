@@ -5,16 +5,16 @@
 //! stores the tag and the payload in two named fields; `Untagged` stores the
 //! payload bare and, on load, tries each variant in declaration order.
 
+use proc_macro2::TokenStream;
+use quote::quote;
+use syn::{Error, Ident, LitStr};
+
 use super::tagging::Tagging;
 use crate::{
     attr::ContainerAttrs,
     vpath::{child_index, child_name},
     path_name,
 };
-
-use proc_macro2::TokenStream;
-use quote::quote;
-use syn::{Error, Ident, LitStr};
 
 /// How an enum maps onto the tree; `External` is the default.
 pub(super) enum EnumRepr {

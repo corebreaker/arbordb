@@ -1,8 +1,9 @@
 //! [`Companions`]: the names of the items that the derive declares beside a type.
 
-use crate::derived_name::derived;
 use quote::format_ident;
 use syn::Ident;
+
+use crate::derived_name::derived;
 
 /// The names of the types that the derive declares beside a type that it stores field by field, or by its variants:
 /// `ArborXxx`, `ArborXxxMut` and `ArborXxxDesc` for a type `Xxx`, a raw one without its `r#`.

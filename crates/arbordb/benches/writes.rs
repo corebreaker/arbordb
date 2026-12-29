@@ -12,10 +12,12 @@
 //! Run with: `cargo bench -p arbordb --features derive --bench writes`.
 
 mod common;
-use common::{begin_write, ArborUserMut, Ring, User, RING};
+
+use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
-use std::hint::black_box;
+
+use common::{begin_write, ArborUserMut, Ring, User, RING};
 
 fn writes(c: &mut Criterion) {
     let plain = Ring::new(false);

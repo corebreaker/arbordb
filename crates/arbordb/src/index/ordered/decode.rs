@@ -1,13 +1,5 @@
 //! [`KeyReader`] — the scalars that an index key holds, read back from their encoding.
 
-use super::tag;
-use crate::{
-    codec::Reader,
-    data::Scalar,
-    error::{AdbError, AdbResult},
-    time::{decode_date, decode_instant, decode_time, duration_of_nanos},
-};
-
 use uuid::Uuid;
 
 #[cfg(any(feature = "bigint-as-scalar", feature = "rational-as-scalar"))]
@@ -15,6 +7,14 @@ use num_bigint::{BigInt, BigUint, Sign};
 
 #[cfg(feature = "bigfloat-as-scalar")]
 use num_bigfloat::{BigFloat, INF_NEG, INF_POS, NAN, ZERO};
+
+use super::tag;
+use crate::{
+    codec::Reader,
+    data::Scalar,
+    error::{AdbError, AdbResult},
+    time::{decode_date, decode_instant, decode_time, duration_of_nanos},
+};
 
 #[cfg(feature = "rational-as-scalar")]
 use crate::data::rational::BigRational;
@@ -289,8 +289,7 @@ fn unknown(what: &str, byte: u8) -> AdbError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{codec::flipped, index::ordered::encode_scalar};
+    use std::assert_matches;
 
     use jiff::{
         civil::{date, time, Date, Time},
@@ -298,7 +297,8 @@ mod tests {
         Timestamp,
     };
 
-    use std::assert_matches;
+    use super::*;
+    use crate::{codec::flipped, index::ordered::encode_scalar};
 
     /// Scalars of every type, among them the first and the last of each, and those whose encoding takes another form.
     fn samples() -> Vec<Scalar> {

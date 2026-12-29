@@ -45,6 +45,8 @@
 //! Under `entry-timestamps`, each read is recorded as an access of the file, as a `load` is,
 //! and no write is, even a structural one that loads the value to rewrite it.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use super::{
     meter::Meter,
     replacement,
@@ -64,8 +66,6 @@ use crate::{
     txn::{Draft, WriteTxn},
     AKey,
 };
-
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// A read/write cursor over one file, reading it in place and rewriting it per operation.
 pub(crate) struct MutCursor<'t> {
@@ -351,6 +351,8 @@ impl Writer for MutCursor<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::{assert_matches, cell::RefCell, collections::BTreeMap, sync::Arc};
+
     use super::*;
     use crate::{
         access::{
@@ -377,8 +379,6 @@ mod tests {
         value::Value,
         ArborDb,
     };
-
-    use std::{assert_matches, cell::RefCell, collections::BTreeMap, sync::Arc};
 
     /// The paths each test reads at: on fields, on elements, past the ends, and through a vnode of the wrong kind.
     const PATHS: [&str; 19] = [

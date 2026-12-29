@@ -44,6 +44,7 @@
 //!
 //! ```
 //! use std::collections::BTreeMap;
+//!
 //! use arbordb::{data::Scalar, ArborDb, Value};
 //!
 //! # fn main() -> arbordb::AdbResult<()> {

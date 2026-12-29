@@ -25,6 +25,8 @@
 
 #![cfg(feature = "derive")]
 
+use std::{assert_matches, borrow::Cow, collections::BTreeMap, fmt::Debug, rc::Rc, sync::Arc};
+
 use arbordb::{
     access::{Reader, Writer},
     data::{AFlatten, AValue, Leaf, LeafMut, Scalar},
@@ -36,8 +38,6 @@ use arbordb::{
     Table,
     Value,
 };
-
-use std::{assert_matches, borrow::Cow, collections::BTreeMap, fmt::Debug, rc::Rc, sync::Arc};
 
 /// A box around a `T`, written by hand, stored as the `T` is.
 #[derive(Clone, Debug, PartialEq)]

@@ -141,10 +141,10 @@ impl IndexDef {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::path::VPath;
-
-    use std::assert_matches;
 
     fn at(name: &str) -> VPath {
         VPath::root().child_name(name)

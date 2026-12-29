@@ -141,9 +141,9 @@ impl Default for Depth {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     #[test]
     fn a_vnode_stands_as_deep_as_the_limit_and_no_deeper() {

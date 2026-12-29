@@ -2,10 +2,11 @@
 //! shared with a read snapshot's blob cache or a writer's write-back cache, or encoded for the read —
 //! so a read never copies an entry just to navigate it.
 
-use super::functions::EntryBytes;
+use std::{ops::Deref, sync::Arc};
 
 use redb::AccessGuard;
-use std::{ops::Deref, sync::Arc};
+
+use super::functions::EntryBytes;
 
 /// An a-node's entry bytes — its head, then the directory or value blob — held for the span of one read.
 ///
@@ -103,10 +104,10 @@ impl Deref for EntryBlob<'_> {
 
 #[cfg(test)]
 mod tests {
+    use redb::{backends::InMemoryBackend, Database, ReadableDatabase, ReadableTable};
+
     use super::*;
     use crate::engine::data_def;
-
-    use redb::{backends::InMemoryBackend, Database, ReadableDatabase, ReadableTable};
 
     #[test]
     fn every_source_derefs_to_its_bytes_and_shares_them() {

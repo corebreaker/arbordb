@@ -1,9 +1,9 @@
 //! A field whose type takes its struct as `Self`, which breaks a bound of that type: each error names the struct,
 //! that of its accessors included, where `Self` would be the accessor.
 
-use arbordb::AData;
-
 use std::marker::PhantomData;
+
+use arbordb::AData;
 
 /// A type whose values have a label.
 trait Labeled {}

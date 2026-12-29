@@ -1,5 +1,9 @@
 //! Field-level `#[arbor(...)]` attributes: on a field of a struct, or of an enum variant.
 
+use proc_macro2::TokenStream;
+use quote::{quote, quote_spanned};
+use syn::{meta::ParseNestedMeta, parse_quote_spanned, Attribute, LitStr, Path, Result as SynResult, Token};
+
 use super::{
     default::FieldDefault,
     given::Given,
@@ -13,10 +17,6 @@ use crate::{
     place::{on, on_type, over_type},
     refusal,
 };
-
-use proc_macro2::TokenStream;
-use quote::{quote, quote_spanned};
-use syn::{meta::ParseNestedMeta, parse_quote_spanned, Attribute, LitStr, Path, Result as SynResult, Token};
 
 /// A key of the `#[arbor(...)]` of a field, or of an element of a tuple variant.
 /// The table tells the fields that read it (`table::unused_on_field`).

@@ -67,10 +67,10 @@ impl IntoLocation for &Location {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::{super::APath, *};
     use crate::error::AdbError;
-
-    use std::assert_matches;
 
     #[test]
     fn a_path_and_a_string_are_the_location_of_their_path() {

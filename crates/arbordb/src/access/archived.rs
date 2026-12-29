@@ -5,6 +5,8 @@
 //! (just past the head of the entry), and re-wraps that payload as an [`ArchivedValue`] per
 //! call, reading a field straight out of the bytes without materializing the rest.
 
+use std::ops::Deref;
+
 use super::{meter::Meter, InPlace, Reader};
 use crate::{
     codec::{ArchivedNode, ArchivedValue, Depth},
@@ -13,8 +15,6 @@ use crate::{
     vnode::NodeKind,
     path::{TreeIds, VPath},
 };
-
-use std::ops::Deref;
 
 /// A read cursor over one stored file's value blob, held in `B`: the transaction's
 /// own entry bytes for a one-shot read, or a shared buffer for an accessor that
@@ -109,14 +109,14 @@ impl<B: Deref<Target = [u8]>> Reader for ArchivedReader<B> {
 
 #[cfg(test)]
 mod tests {
+    use std::{collections::BTreeMap, sync::Arc};
+
     use super::*;
     use crate::{
         access::edits::{assert_remembers, far_down},
         codec,
         value::Value,
     };
-
-    use std::{collections::BTreeMap, sync::Arc};
 
     fn vp(s: &str) -> VPath {
         VPath::parse(s).unwrap()

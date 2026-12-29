@@ -22,6 +22,8 @@
 
 #![cfg(feature = "derive")]
 
+use std::{any::type_name, assert_matches, collections::BTreeMap, fmt::Debug, sync::Arc};
+
 use arbordb::{
     access::{Reader, Writer},
     data::{AIdentifiable, AMut, AValue, Bytes, Leaf, LeafMut, Map, MapMut, Opt, Scalar},
@@ -33,8 +35,6 @@ use arbordb::{
     Table,
     Value,
 };
-
-use std::{any::type_name, assert_matches, collections::BTreeMap, fmt::Debug, sync::Arc};
 
 /// What a read answers of a vnode.
 #[derive(Clone, Copy)]

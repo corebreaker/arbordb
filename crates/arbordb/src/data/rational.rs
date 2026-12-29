@@ -1,12 +1,12 @@
 //! [`BigRational`], the arbitrary-precision rational, and the reading of a stored one.
 
+use num_bigint::{BigInt, Sign};
+use num_rational::Ratio;
+
 use crate::{
     codec::Reader,
     error::{AdbError, AdbResult},
 };
-
-use num_bigint::{BigInt, Sign};
-use num_rational::Ratio;
 
 pub type BigRational = Ratio<BigInt>;
 

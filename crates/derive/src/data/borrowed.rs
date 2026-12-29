@@ -1,8 +1,9 @@
 //! The value of a field of the struct, as the code that stores it borrows it.
 
-use crate::{derived_name::derived, fields::Field};
 use proc_macro2::TokenStream;
 use quote::quote_spanned;
+
+use crate::{derived_name::derived, fields::Field};
 
 /// The expression that borrows the value of `field` from the struct.
 /// A `packed` struct may hold a field at an address that no reference takes: it is copied out first,

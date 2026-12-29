@@ -5,15 +5,15 @@
 //! so do those of them whose next column stands in a range.
 //! A scan thus reads the rows that a query matches, and no other.
 
+use std::ops::{
+    Bound::{self, Excluded, Included, Unbounded},
+    Range,
+};
+
 use super::{key, ordered, registry::IndexEntry, Direction, IndexId};
 use crate::{
     data::Scalar,
     error::{AdbError, AdbResult},
-};
-
-use std::ops::{
-    Bound::{self, Excluded, Included, Unbounded},
-    Range,
 };
 
 /// The range that a query gives a column: its lower bound, then its upper one, by the order of the values,

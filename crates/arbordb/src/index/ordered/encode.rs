@@ -1,16 +1,16 @@
 //! [`encode_scalar`] — the encoding of a scalar in an index key.
 
-use super::tag;
-use crate::{
-    data::Scalar,
-    time::{day_number, instant_parts, time_parts},
-};
-
 #[cfg(any(feature = "bigint-as-scalar", feature = "rational-as-scalar"))]
 use num_bigint::{BigInt, Sign};
 
 #[cfg(feature = "bigfloat-as-scalar")]
 use num_bigfloat::BigFloat;
+
+use super::tag;
+use crate::{
+    data::Scalar,
+    time::{day_number, instant_parts, time_parts},
+};
 
 #[cfg(feature = "rational-as-scalar")]
 use crate::data::rational::BigRational;
@@ -328,7 +328,7 @@ fn encode_rational(out: &mut Vec<u8>, v: &BigRational) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::cmp::Ordering;
 
     use jiff::{
         civil::{date, time},
@@ -338,7 +338,8 @@ mod tests {
     };
 
     use uuid::Uuid;
-    use std::cmp::Ordering;
+
+    use super::*;
 
     fn asc(scalar: &Scalar) -> Vec<u8> {
         let mut out = Vec::new();

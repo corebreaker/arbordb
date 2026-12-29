@@ -4,6 +4,10 @@
 //! a field of a struct variant as a field of a struct is ([`load_field`]),
 //! an element of a tuple variant from its position ([`Element::load`]).
 
+use proc_macro2::TokenStream;
+use quote::quote;
+use syn::{Ident, LitStr};
+
 use super::{
     element::Element,
     repr::EnumRepr,
@@ -18,10 +22,6 @@ use crate::{
     missing::{may_all_be_missing, may_not_end, object_checked},
     positions::{list_checked, stored},
 };
-
-use proc_macro2::TokenStream;
-use quote::quote;
-use syn::{Ident, LitStr};
 
 /// The `match __tag` load arm for one variant (external, adjacent or internal tagging).
 /// The arm matches the primary tag or any alias, and rebuilds the variant from the payload at `__payload`.

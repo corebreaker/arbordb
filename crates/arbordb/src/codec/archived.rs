@@ -407,13 +407,13 @@ impl<'a> ArchivedNode<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::{
         codec::{encode, flipped, layout::HEADER_LEN, NodeEncoder},
         path::TreeIds,
     };
-
-    use std::assert_matches;
 
     fn roundtrip(value: Value) {
         let blob = encode(&value, Depth::default()).unwrap();

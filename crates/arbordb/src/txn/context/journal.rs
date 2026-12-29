@@ -9,9 +9,9 @@
 //! beside an [`IndexJournal`](crate::index::IndexJournal) of the index rows it changes,
 //! so that a refused mutation leaves the transaction as it found it.
 
-use crate::AKey;
-
 use std::collections::HashMap;
+
+use crate::AKey;
 
 /// What each a-node a mutation wrote or removed held before its first write,
 /// kept so that the mutation can be taken back.

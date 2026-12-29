@@ -8,6 +8,14 @@
 //! a field that was a `Vec`, and becomes a set, loads the lists stored before.
 //! So no look-up may count on the order of the list: the accessors go over its elements, one after the other.
 
+use std::{
+    cmp::Ordering,
+    collections::{BTreeSet, HashSet},
+    hash::{BuildHasher, Hash},
+    marker::PhantomData,
+    sync::Arc,
+};
+
 use super::{
     refs::{AIdentifiable, AMut, ARef},
     seq::{encode_items, load_items, store_anew},
@@ -20,14 +28,6 @@ use crate::{
     access::{in_one_write, make_room, read_many, Reader, Writer},
     error::AdbResult,
     path::VPath,
-};
-
-use std::{
-    cmp::Ordering,
-    collections::{BTreeSet, HashSet},
-    hash::{BuildHasher, Hash},
-    marker::PhantomData,
-    sync::Arc,
 };
 
 impl<T: AData + Ord> AData for BTreeSet<T> {

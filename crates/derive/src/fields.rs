@@ -1,6 +1,9 @@
 //! Extraction of the named fields of a struct, or of a struct variant of an enum,
 //! with their `#[arbor(...)]` naming applied, or, for a positional struct, with their positions.
 
+use proc_macro2::{Span, TokenStream};
+use syn::{ext::IdentExt, Data, DeriveInput, Fields, FieldsNamed, Ident, LitStr, Result as SynResult};
+
 use crate::{
     attr::{table::FieldSite, ContainerAttrs, FieldAttrs, RenameRule},
     derived_name::used,
@@ -11,9 +14,6 @@ use crate::{
     refusal,
     vpath::{child_index, child_name},
 };
-
-use proc_macro2::{Span, TokenStream};
-use syn::{ext::IdentExt, Data, DeriveInput, Fields, FieldsNamed, Ident, LitStr, Result as SynResult};
 
 /// One named field of the derived struct, or of a struct variant of the derived enum.
 pub(crate) struct Field<'a> {

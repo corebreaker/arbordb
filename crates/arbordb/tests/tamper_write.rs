@@ -7,6 +7,13 @@
 
 mod raw_entries;
 
+use std::{
+    assert_matches,
+    path::{Path, PathBuf},
+};
+
+use redb::{Database, ReadableTable, TableDefinition};
+
 use arbordb::{
     data::{Leaf, Scalar},
     export::JsonExporter,
@@ -15,12 +22,6 @@ use arbordb::{
     AdbError,
     ArborDb,
     Value,
-};
-
-use redb::{Database, ReadableTable, TableDefinition};
-use std::{
-    assert_matches,
-    path::{Path, PathBuf},
 };
 
 /// The data table backing the `"t"` table — an `AKey` (`u128`) to an entry blob.

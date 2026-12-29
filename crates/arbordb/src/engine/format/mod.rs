@@ -15,14 +15,14 @@
 mod format_1;
 mod format_2;
 
+use std::fmt::Debug;
+
 use self::{format_1::Format1, format_2::Format2};
 use super::Directories;
 use crate::{
     error::{AdbError, AdbResult},
     AKey,
 };
-
-use std::fmt::Debug;
 
 /// What an on-disk format of a database has of its own (see the module docs).
 pub(crate) trait Format: Debug + Send + Sync {
@@ -61,17 +61,18 @@ pub(super) fn of_version(version: u64) -> AdbResult<&'static dyn Format> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{
-        codec::encode_dir,
-        engine::{dir_entry, file_entry, held_by_entry, name_in_entry, read_head, EntryKind, Head},
-    };
-
-    use smol_str::SmolStr;
     use std::{
         assert_matches,
         cell::Cell,
         collections::{BTreeMap, HashMap, HashSet},
+    };
+
+    use smol_str::SmolStr;
+
+    use super::*;
+    use crate::{
+        codec::encode_dir,
+        engine::{dir_entry, file_entry, held_by_entry, name_in_entry, read_head, EntryKind, Head},
     };
 
     /// A table in memory, each entry of which a test makes as it needs it.

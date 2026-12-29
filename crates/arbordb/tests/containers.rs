@@ -1,12 +1,12 @@
 //! Container `AData` adapters: `Vec`, `Option`, `BTreeMap`, and the `Bytes` newtype.
 
+use std::collections::BTreeMap;
+
 use arbordb::{
     data::{AIdentifiable, Bytes, Leaf, LeafMut, Map, MapMut, Opt, OptMut, Seq, SeqMut},
     entry::EntryKind,
     ArborDb,
 };
-
-use std::collections::BTreeMap;
 
 #[test]
 fn vec_roundtrips_and_navigates() {

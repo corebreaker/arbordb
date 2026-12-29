@@ -12,13 +12,13 @@
 //! Run with:
 //! `cargo run -p arbordb --features permissions --release --example perm_write_read_probe`
 
-use arbordb::{data::Scalar, ArborDb, Table, Value};
-
 use std::{
     collections::BTreeMap,
     hint::black_box,
     time::{Duration, Instant},
 };
+
+use arbordb::{data::Scalar, ArborDb, Table, Value};
 
 /// The list sizes measured, in turn.
 const SIZES: [usize; 5] = [1, 256, 1_024, 10_240, 102_400];

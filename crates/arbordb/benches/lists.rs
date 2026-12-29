@@ -15,9 +15,11 @@
 //!
 //! Run with: `cargo bench -p arbordb --features derive --bench lists`.
 
-use arbordb::{txn::WriteTxn, AData, ArborDb, Durability, Table};
-use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::hint::black_box;
+
+use criterion::{criterion_group, criterion_main, Criterion, Throughput};
+
+use arbordb::{txn::WriteTxn, AData, ArborDb, Durability, Table};
 
 /// Elements in the list — a modest but realistic embedded collection. There is no
 /// shredded store to build element-by-element here, so this is bounded only to keep

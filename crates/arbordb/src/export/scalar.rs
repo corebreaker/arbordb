@@ -7,13 +7,13 @@
 //! hyphenated, raw bytes as Base64, a duration as its (possibly fractional)
 //! seconds count, a rational as `num/den`.
 
+use std::fmt::{Display, Write};
+
 use super::{base64, string::quote};
 use crate::{
     data::Scalar,
     time::{instant_text, seconds_text, time_text},
 };
-
-use std::fmt::{Display, Write};
 
 /// Appends `scalar`'s rendering to `out`.
 pub(super) fn write_scalar(out: &mut String, scalar: &Scalar) {
@@ -78,8 +78,6 @@ fn write_big_float(out: &mut String, v: &num_bigfloat::BigFloat) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use jiff::{
         civil::{date, time},
         SignedDuration,
@@ -87,6 +85,8 @@ mod tests {
     };
 
     use uuid::Uuid;
+
+    use super::*;
 
     fn render(scalar: Scalar) -> String {
         let mut out = String::new();

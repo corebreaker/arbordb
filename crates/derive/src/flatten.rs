@@ -4,10 +4,11 @@
 //! nor one loads from an alias at the name of another:
 //! the object of a struct, or the payload of a struct variant of an enum, and its tag under internal tagging.
 
-use crate::{field_type::FieldType, fields::Field, generics::Generics, refusal::refused_unless};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Ident, LitStr};
+
+use crate::{field_type::FieldType, fields::Field, generics::Generics, refusal::refused_unless};
 
 /// The types of the `#[arbor(flatten)]` fields among `fields`, of a struct or of a struct variant of an enum,
 /// each of which the type's impls require to be `AFlatten`.

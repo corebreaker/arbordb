@@ -1,5 +1,7 @@
 //! Scalar leaf accessors: [`Leaf`] (read) and [`LeafMut`] (read/write).
 
+use std::{marker::PhantomData, sync::Arc};
+
 use super::{
     refs::{AIdentifiable, AMut, ARef},
     AValue,
@@ -10,8 +12,6 @@ use crate::{
     error::AdbResult,
     path::VPath,
 };
-
-use std::{marker::PhantomData, sync::Arc};
 
 /// A read accessor for a single scalar leaf of type `T`.
 pub struct Leaf<'t, T: AValue> {

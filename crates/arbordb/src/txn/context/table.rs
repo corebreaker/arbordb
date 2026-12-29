@@ -1,3 +1,7 @@
+use std::{collections::HashMap, sync::Arc};
+
+use smol_str::SmolStr;
+
 use super::{
     ctx::{missing_entry, Context},
     subtree::{deep_copy, deletable, remove_all},
@@ -13,9 +17,6 @@ use crate::{
     value::Value,
     AKey,
 };
-
-use smol_str::SmolStr;
-use std::{collections::HashMap, sync::Arc};
 
 #[cfg(feature = "permissions")]
 use crate::{acl::Rights, inode::Acl, perm};

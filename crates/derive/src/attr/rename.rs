@@ -6,8 +6,9 @@
 //! characters pass through unchanged, and there is no acronym grouping
 //! (`HTTPServer` snakes to `h_t_t_p_server`).
 
-use super::strings::{capitalize, lower_first, split_pascal};
 use syn::{Error, LitStr, Result as SynResult};
+
+use super::strings::{capitalize, lower_first, split_pascal};
 
 /// A casing rule set by `#[arbor(rename_all = "...")]` on a container and applied
 /// to every field name / variant tag that has no explicit `rename`.

@@ -1,11 +1,11 @@
 //! Container-level `#[arbor(...)]` attributes (on the struct or enum itself).
 
-use super::{given::Given, keys::Keys, rename::RenameRule, text::text};
-use crate::{generics::Bounds, index::IndexAttr};
-
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{meta::ParseNestedMeta, Attribute, LitStr, Type, Result as SynResult};
+
+use super::{given::Given, keys::Keys, rename::RenameRule, text::text};
+use crate::{generics::Bounds, index::IndexAttr};
 
 /// A key of the `#[arbor(...)]` of a type. The table tells the shapes of a type that read it (`table::unused_on_type`).
 #[derive(Clone, Copy, PartialEq, Eq)]

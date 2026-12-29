@@ -1,6 +1,8 @@
 //! [`IndexColumn`] — one column of an index: an intra-value [`VPath`],
 //! the aliases it reads where no vnode stands there, and a sort [`Direction`], with its registry encoding.
 
+use std::iter;
+
 use super::{misc::read_string, Direction};
 use crate::{
     codec::{self, Reader},
@@ -8,8 +10,6 @@ use crate::{
     error::AdbResult,
     path::VPath,
 };
-
-use std::iter;
 
 /// The flag that the direction byte of a column carries in the registry when the column has aliases,
 /// whose paths follow that byte: a `u32` count, then each path.
@@ -206,10 +206,10 @@ impl IndexColumn {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::error::AdbError;
-
-    use std::assert_matches;
 
     fn at(name: &str) -> VPath {
         VPath::root().child_name(name)

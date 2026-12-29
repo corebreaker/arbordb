@@ -16,6 +16,11 @@
 mod older_indexes;
 mod raw_entries;
 
+use std::{assert_matches, collections::BTreeMap, fmt::Debug, path::PathBuf, thread};
+
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use tempfile::TempDir;
+
 use arbordb::{
     data::{Array, Map, MapMut, Scalar, Seq, SeqMut},
     export::{JsonExporter, YamlExporter},
@@ -31,10 +36,6 @@ use arbordb::{
 };
 
 use raw_entries::{directory, file, is_file, payload_at, RECORDS_PARENTS, ROOT};
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
-use tempfile::TempDir;
-
-use std::{assert_matches, collections::BTreeMap, fmt::Debug, path::PathBuf, thread};
 
 /// The table `t`: the entry of each a-node, by its key.
 const DATA: TableDefinition<u128, &'static [u8]> = TableDefinition::new("t");
@@ -1277,8 +1278,9 @@ fn a_count_that_a_record_has_no_room_for_is_corrupt() {
 
 #[cfg(feature = "permissions")]
 mod protected {
-    use super::*;
     use std::path::Path;
+
+    use super::*;
 
     /// A database whose master user has the password `pw`, that `store` fills.
     fn protected(store: impl FnOnce(&ArborDb)) -> Stored {

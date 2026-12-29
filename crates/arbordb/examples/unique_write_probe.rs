@@ -12,6 +12,11 @@
 //! Run with:
 //! `cargo run -p arbordb --release --example unique_write_probe`
 
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
 use arbordb::{
     data::{LeafMut, MapMut, OptMut},
     index::{IndexColumn, IndexDef},
@@ -19,11 +24,6 @@ use arbordb::{
     txn::WriteTxn,
     ArborDb,
     Table,
-};
-
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
 };
 
 /// How many users each table holds, each written once per timed transaction.

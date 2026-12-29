@@ -10,7 +10,6 @@
 //! Only an authenticated user unwraps them, so only an authenticated user can seal
 //! (write) a value; the guest holds neither and is read-only.
 
-use crate::error::{AdbError, AdbResult};
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::{
     aead::{Aead, KeyInit},
@@ -21,6 +20,8 @@ use chacha20poly1305::{
 // The `Signer` trait is brought in anonymously (`as _`) so its `sign` method
 // resolves, without its name colliding with this module's own `Signer` struct.
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
+
+use crate::error::{AdbError, AdbResult};
 
 /// Length of the database integrity key `K`.
 pub(crate) const KEY_LEN: usize = 32;
@@ -194,9 +195,9 @@ pub(crate) fn unwrap_key(password: &str, salt: &[u8], nonce: &[u8], ciphertext: 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     #[test]
     fn wrapping_round_trips_and_rejects_a_wrong_password() {

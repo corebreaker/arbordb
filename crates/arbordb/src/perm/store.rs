@@ -6,6 +6,8 @@
 //! user's password. Authenticating unwraps it; a user with no keyring entry (the
 //! guest) simply cannot authenticate, so it can neither seal a value nor forge one.
 
+use redb::{ReadTransaction, ReadableTable, Table, TableHandle, WriteTransaction};
+
 use super::{
     constants::{GUEST_UID, GUEST_USER, MASTER_GID, MASTER_GROUP, MASTER_UID, MASTER_USER, SUPER_GID, SUPER_GROUP},
     principal::{Principal, Session},
@@ -23,8 +25,6 @@ use crate::{
     inode::{read_for_seal, INODES_TABLE},
     AKey,
 };
-
-use redb::{ReadTransaction, ReadableTable, Table, TableHandle, WriteTransaction};
 
 /// The write handle to the metadata table.
 type MetaTable<'txn> = Table<'txn, &'static str, &'static [u8]>;
@@ -978,13 +978,13 @@ pub(crate) fn forget_user(meta: &mut MetaTable<'_>, key: &[u8], uid: u32) -> Adb
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::{
         codec::flipped,
         engine::{bootstrap_metadata, EngineDb},
     };
-
-    use std::assert_matches;
 
     #[test]
     fn a_read_of_the_users_or_of_the_groups_ends_whichever_bit_of_them_flips() {

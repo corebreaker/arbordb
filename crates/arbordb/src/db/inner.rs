@@ -1,14 +1,5 @@
 //! The database handle and the database-wide shared state behind it.
 
-use super::{Settings, Snapshot};
-use crate::{
-    error::{AdbError, AdbResult},
-    cache::PathCache,
-    codec::Depth,
-    engine::{EngineDb, Format},
-};
-
-use redb::WriteTransaction;
 use std::{
     collections::HashMap,
     sync::{
@@ -19,6 +10,16 @@ use std::{
         RwLockReadGuard,
         RwLockWriteGuard,
     },
+};
+
+use redb::WriteTransaction;
+
+use super::{Settings, Snapshot};
+use crate::{
+    error::{AdbError, AdbResult},
+    cache::PathCache,
+    codec::Depth,
+    engine::{EngineDb, Format},
 };
 
 /// Database-wide shared state, held behind an [`Arc`] so an
@@ -406,13 +407,13 @@ fn merge_times(into: &mut HashMap<crate::AKey, i64>, times: impl IntoIterator<It
 
 #[cfg(test)]
 mod tests {
+    use std::{assert_matches, thread};
+
     use super::*;
     use crate::engine::bootstrap_metadata;
 
     #[cfg(feature = "entry-timestamps")]
     use crate::AKey;
-
-    use std::{assert_matches, thread};
 
     /// The shared state of a fresh in-memory database.
     fn inner() -> DbInner {

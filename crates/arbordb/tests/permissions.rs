@@ -5,6 +5,8 @@
 
 mod raw_entries;
 
+use std::{assert_matches, path::PathBuf};
+
 use arbordb::{
     acl::{AclClass, Rights},
     data::{AValue, LeafMut, Scalar},
@@ -13,8 +15,6 @@ use arbordb::{
     ArborDb,
     Value,
 };
-
-use std::{assert_matches, path::PathBuf};
 
 fn leaf(n: i64) -> Value {
     Value::Leaf(Scalar::I64(n))

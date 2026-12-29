@@ -1,13 +1,14 @@
 //! The payload of an enum variant: none, the elements of a tuple variant, or the fields of a struct variant,
 //! each with its `#[arbor(...)]` attributes parsed.
 
+use syn::{Fields, Result as SynResult};
+
 use super::{
     element::{elements, Element},
     tagging::Tagging,
 };
 
 use crate::fields::{variant_fields, Field};
-use syn::{Fields, Result as SynResult};
 
 /// The payload of a variant, with the `#[arbor(...)]` attributes of its elements or fields parsed.
 pub(super) enum Shape<'a> {

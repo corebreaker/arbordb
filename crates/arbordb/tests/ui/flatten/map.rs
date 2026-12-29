@@ -1,8 +1,9 @@
 //! A map is stored as an object, but it loads every field of the object as one of its entries,
 //! the parent's other fields included.
 
-use arbordb::AData;
 use std::collections::BTreeMap;
+
+use arbordb::AData;
 
 /// A map flattened after another field.
 #[derive(AData)]

@@ -1,5 +1,9 @@
 //! [`Comparison`] — the rows that an index holds, beside the entries that the data implies.
 
+use std::collections::HashMap;
+
+use redb::ReadableTable;
+
 use super::{IndexReport, SharedKey, StaleEntry};
 use crate::{
     engine::EntryBytes,
@@ -15,9 +19,6 @@ use crate::{
     path::APath,
     AKey,
 };
-
-use redb::ReadableTable;
-use std::collections::HashMap;
 
 /// The rows that an index holds, beside the entries that the data implies:
 /// what a check reports of the index, and what a repair changes in it.
@@ -249,6 +250,11 @@ fn shared_keys(implied: &[Implied]) -> Vec<SharedKey> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use redb::{backends::InMemoryBackend, Database, Table};
+    use smol_str::SmolStr;
+
     use super::*;
     use crate::{
         codec::{encode, encode_dir, Depth},
@@ -258,10 +264,6 @@ mod tests {
         path::VPath,
         value::Value,
     };
-
-    use redb::{backends::InMemoryBackend, Database, Table};
-    use smol_str::SmolStr;
-    use std::collections::BTreeMap;
 
     /// Compares the rows of `index` with the entries that `data` implies, for the index `entry`.
     fn compare(

@@ -1,8 +1,8 @@
 //! [`Place`]: where the vnode of a path stands, which the path remembers for those that go on below it.
 
-use super::tree_id::TreeId;
-
 use std::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
+
+use super::tree_id::TreeId;
 
 /// Where the vnode of a path stands in the last tree that a longer path was followed down through it, if any.
 ///
@@ -76,13 +76,13 @@ impl Place {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::path::TreeIds;
-
     use std::{
         sync::atomic::AtomicBool,
         thread::{scope, yield_now},
     };
+
+    use super::*;
+    use crate::path::TreeIds;
 
     #[test]
     fn a_path_remembers_its_vnode_in_the_last_tree_alone_and_in_its_last_state() {

@@ -22,6 +22,8 @@
 //! to its entity. A mutation that changes one of them, the move of a directory above the entity,
 //! affects the entity as any other does, and so has its entry written anew.
 
+use redb::ReadableTable;
+
 use super::{
     IndexJournal,
     definitions::{IndexColumn, IndexDef},
@@ -39,8 +41,6 @@ use crate::{
     path::APath,
     AKey,
 };
-
-use redb::ReadableTable;
 
 /// Whether a unique index among `indexes` may refuse what a mutation lands at `path`:
 /// one whose pattern [reaches](Pattern::reaches) it, and so may select an entity there, above it or below it.
@@ -192,6 +192,15 @@ fn column_scalar(root: ArchivedNode<'_>, column: &IndexColumn) -> AdbResult<Scal
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        assert_matches,
+        collections::BTreeMap,
+        ops::{Bound, ControlFlow},
+    };
+
+    use redb::{Database, backends::InMemoryBackend};
+    use smol_str::SmolStr;
+
     use super::*;
     use crate::codec::{encode, encode_dir};
     use crate::engine::{data_def, dir_entry, file_entry, INDEX_TABLE, META_TABLE};
@@ -199,14 +208,6 @@ mod tests {
     use crate::index::{key, registry, IndexColumn, IndexDef, Span};
     use crate::path::VPath;
     use crate::value::Value;
-
-    use redb::{Database, backends::InMemoryBackend};
-    use smol_str::SmolStr;
-    use std::{
-        assert_matches,
-        collections::BTreeMap,
-        ops::{Bound, ControlFlow},
-    };
 
     fn user(age: i64) -> Value {
         Value::Node(BTreeMap::from([(String::from("age"), Value::Leaf(Scalar::I64(age)))]))

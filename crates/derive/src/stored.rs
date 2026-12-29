@@ -12,10 +12,11 @@
 //! `AData::STORED` takes the same constant of the type of each part, a field or an element,
 //! and `AData::STORED_OR_DELEGATED`, which looks into no type stored as another one, that one of theirs (`convert`).
 
-use crate::{fields::Field, missing::Part};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::ext::IdentExt;
+
+use crate::{fields::Field, missing::Part};
 
 /// The constants of a struct whose fields are `fields`: an object, never a scalar,
 /// whose fields are those in shape, since no value holds any other.

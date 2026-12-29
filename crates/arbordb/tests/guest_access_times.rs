@@ -8,6 +8,17 @@
 
 #![cfg(feature = "permissions")]
 
+use std::{
+    assert_matches,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    thread::sleep,
+    time::Duration,
+};
+
+use jiff::Timestamp;
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+
 use arbordb::{
     data::Map,
     index::{IndexColumn, IndexDef},
@@ -15,16 +26,6 @@ use arbordb::{
     AdbError,
     ArborDb,
     Table,
-};
-
-use jiff::Timestamp;
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
-use std::{
-    assert_matches,
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    thread::sleep,
-    time::Duration,
 };
 
 /// A note: a count, which the reads of the tests take.

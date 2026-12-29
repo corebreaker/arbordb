@@ -2,6 +2,8 @@
 //!
 //! Stored over a list that holds more elements, it clears that list first, so that none past its length survives.
 
+use std::{marker::PhantomData, sync::Arc};
+
 use super::{
     elements::list_for,
     refs::{AIdentifiable, AMut, ARef},
@@ -16,8 +18,6 @@ use crate::{
     error::AdbResult,
     path::VPath,
 };
-
-use std::{marker::PhantomData, sync::Arc};
 
 impl<T: AData> AData for Vec<T> {
     type Mut<'t> = SeqMut<'t, T>;

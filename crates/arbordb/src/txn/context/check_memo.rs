@@ -16,12 +16,12 @@
 //! so stamping one forgets nothing. A fresh transaction starts with an empty memo,
 //! so a blob altered at rest is caught by the first read that reaches it.
 
-use crate::{acl::Rights, txn::lock::lock, AKey};
-
 use std::{
     collections::{HashMap, HashSet},
     sync::Mutex,
 };
+
+use crate::{acl::Rights, txn::lock::lock, AKey};
 
 /// The checks one write transaction has passed so far, each remembered until a write of the a-node invalidates it.
 /// A [`Mutex`] (not a `RefCell`) keeps the enclosing write transaction — and a mutable accessor borrowing it — `Sync`;

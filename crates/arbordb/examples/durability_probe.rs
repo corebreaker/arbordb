@@ -5,8 +5,9 @@
 //! Isolates the commit by overwriting one fixed path, so each transaction does
 //! near-constant work and the commit dominates.
 
-use arbordb::{data::Scalar, ArborDb, Durability, Value};
 use std::{collections::BTreeMap, time::Instant};
+
+use arbordb::{data::Scalar, ArborDb, Durability, Value};
 
 /// The transactions that each run times.
 const COMMITS: i64 = 3_000;

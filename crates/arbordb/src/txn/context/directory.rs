@@ -1,14 +1,15 @@
 //! [`Directory`] — a directory as a write transaction holds it in memory.
 
+use std::collections::BTreeMap;
+
+use smol_str::SmolStr;
+
 use crate::{
     codec::{encode_dir, ArchivedDir},
     engine::{dir_entry, entry_split, read_head, EntryKind},
     error::{AdbError, AdbResult},
     AKey,
 };
-
-use smol_str::SmolStr;
-use std::collections::BTreeMap;
 
 /// What the entry of a directory holds, decoded for a write transaction to edit it.
 ///
@@ -60,10 +61,10 @@ impl Directory {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::engine::file_entry;
-
-    use std::assert_matches;
 
     #[test]
     fn a_directory_is_read_from_its_entry_and_never_from_that_of_a_file() {

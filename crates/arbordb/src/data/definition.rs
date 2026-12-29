@@ -208,6 +208,8 @@ pub trait AData: Sized {
     /// [`encodes_as_stored`](super::encodes_as_stored) checks it, in a test.
     ///
     /// ```
+    /// use std::ops::Range;
+    ///
     /// use arbordb::{
     ///     access::{Reader, Writer},
     ///     data::{encodes_as_stored, Map, MapMut, NodeEncoder},
@@ -215,7 +217,6 @@ pub trait AData: Sized {
     ///     AData,
     ///     AdbResult,
     /// };
-    /// use std::ops::Range;
     ///
     /// /// An interval, stored as an object that holds its two bounds.
     /// struct Interval(Range<i64>);

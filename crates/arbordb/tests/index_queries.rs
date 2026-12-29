@@ -13,6 +13,22 @@
 
 mod older_indexes;
 
+use std::{
+    assert_matches,
+    cmp::Ordering,
+    collections::BTreeMap,
+    iter::zip,
+    mem::discriminant,
+    ops::{
+        Bound::{self, Excluded, Included, Unbounded},
+        RangeBounds,
+    },
+    path::Path,
+};
+
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use tempfile::TempDir;
+
 use arbordb::{
     data::{MapMut, Scalar},
     entry::{Entry, EntryKind},
@@ -26,22 +42,6 @@ use arbordb::{
     Durability,
     Table,
     Value,
-};
-
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
-use tempfile::TempDir;
-
-use std::{
-    assert_matches,
-    cmp::Ordering,
-    collections::BTreeMap,
-    iter::zip,
-    mem::discriminant,
-    ops::{
-        Bound::{self, Excluded, Included, Unbounded},
-        RangeBounds,
-    },
-    path::Path,
 };
 
 /// A value: its integer fields, by their names.

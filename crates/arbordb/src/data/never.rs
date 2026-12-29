@@ -61,9 +61,10 @@ impl AData for ! {
 
 #[cfg(test)]
 mod tests {
+    use std::{assert_matches, convert::Infallible};
+
     use super::*;
     use crate::access::MemTree;
-    use std::{assert_matches, convert::Infallible};
 
     #[test]
     fn no_scalar_is_a_value_of_the_never_type() {

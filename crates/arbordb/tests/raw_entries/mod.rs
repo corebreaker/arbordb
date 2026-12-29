@@ -8,8 +8,9 @@
 
 #![allow(dead_code)] // Each test file takes what it needs of them.
 
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use std::{collections::BTreeMap, path::Path};
+
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 
 /// The key of the root directory, which is its own parent.
 pub const ROOT: u128 = 0;

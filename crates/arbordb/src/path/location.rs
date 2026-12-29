@@ -1,9 +1,9 @@
 //! [`Location`]: where a read finds its a-node, at a path, or wherever the a-node of a key stands.
 
+use std::fmt::{Debug, Display, Formatter, Result as FmtResult};
+
 use super::APath;
 use crate::{error::AdbError, AKey};
-
-use std::fmt::{Debug, Display, Formatter, Result as FmtResult};
 
 /// Where a read finds its a-node: at an access path, or wherever the a-node of a key stands.
 ///
@@ -123,9 +123,9 @@ impl Debug for Location {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     /// The path that `text` tells.
     fn path(text: &str) -> APath {

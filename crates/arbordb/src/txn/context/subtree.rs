@@ -7,6 +7,8 @@
 //! Nor does any of them trust the directories to make a tree: each notes those that it goes down ([`Reached`]),
 //! and fails with [`Corrupt`](crate::error::AdbError::Corrupt) where a corrupted one leads it down one of them again.
 
+use std::mem::replace;
+
 use super::{
     ctx::{missing_entry, Context},
     table::put_dir,
@@ -18,10 +20,9 @@ use crate::{
     AKey,
 };
 
-use std::mem::replace;
-
 #[cfg(feature = "permissions")]
 use super::Owned;
+
 #[cfg(feature = "permissions")]
 use crate::{acl::Rights, path::APath};
 

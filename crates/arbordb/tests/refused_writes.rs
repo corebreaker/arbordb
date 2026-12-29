@@ -11,6 +11,8 @@
 //! Either way, a refused write changes nothing: its transaction goes on, and commits what it wrote besides,
 //! with each value of its indexes still indexed.
 
+use std::{collections::BTreeMap, fmt::Debug};
+
 use arbordb::{
     data::{LeafMut, MapMut, SeqMut},
     AdbError,
@@ -18,8 +20,6 @@ use arbordb::{
     ArborDb,
     Table,
 };
-
-use std::{collections::BTreeMap, fmt::Debug};
 
 /// A value of named integers.
 type Fields = BTreeMap<String, i64>;
@@ -233,7 +233,7 @@ fn a_write_that_a_rewritten_value_has_no_room_for_fails_and_changes_nothing() {
 /// so is a derived value stored through a container accessor, and an indexed value keeps its entries.
 #[cfg(feature = "derive")]
 mod derived {
-    use super::{assert_gone, assert_no_room};
+    use std::collections::BTreeMap;
 
     use arbordb::{
         data::{LeafMut, MapMut, Scalar},
@@ -243,7 +243,7 @@ mod derived {
         ArborDb,
     };
 
-    use std::collections::BTreeMap;
+    use super::{assert_gone, assert_no_room};
 
     /// A value with a scalar field and a list field.
     #[derive(AData, Debug, PartialEq)]
@@ -405,7 +405,7 @@ mod derived {
 /// each of her writes is checked against her right on its file, as each of her reads is.
 #[cfg(feature = "permissions")]
 mod protected {
-    use super::{fields, Fields};
+    use std::{fmt::Debug, path::Path};
 
     use arbordb::{
         data::{LeafMut, MapMut, Scalar},
@@ -417,7 +417,7 @@ mod protected {
         Table,
     };
 
-    use std::{fmt::Debug, path::Path};
+    use super::{fields, Fields};
 
     /// Creates a protected database at `path`, its master authenticated by the password `pw`,
     /// with two users besides it, `alice` and `bob`, each authenticated by the password `{name}-pw`.

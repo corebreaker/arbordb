@@ -10,19 +10,20 @@
 
 #![cfg(feature = "permissions")]
 
+use std::{
+    assert_matches,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+
 use arbordb::{
     index::{AIndexed, IndexColumn, IndexDef, Nulls},
     path::VPath,
     AdbError,
     ArborDb,
     Table,
-};
-
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
-use std::{
-    assert_matches,
-    collections::BTreeMap,
-    path::{Path, PathBuf},
 };
 
 /// A user: an age, which the indexes key.

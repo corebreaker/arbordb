@@ -22,6 +22,8 @@
 //! that may lead back to it ([`AData::MAY_NOT_END`](super::AData::MAY_NOT_END)).
 //! A struct has no other choice: a `load` that goes further down than any value does then fails.
 
+use std::any::type_name;
+
 use crate::{
     access::{unexpected, Reader},
     codec::Depth,
@@ -29,8 +31,6 @@ use crate::{
     path::VPath,
     vnode::NodeKind,
 };
-
-use std::any::type_name;
 
 /// Fails where a vnode that is no object stands at `at`: it passes on an object, and where nothing stands.
 ///

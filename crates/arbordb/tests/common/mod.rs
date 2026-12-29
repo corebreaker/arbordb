@@ -1,9 +1,10 @@
 //! What several test files share.
 
-use arbordb::{AdbError, AdbResult, ArborDb};
+use std::assert_matches;
 
 use redb::DatabaseError;
-use std::assert_matches;
+
+use arbordb::{AdbError, AdbResult, ArborDb};
 
 /// Asserts that `opened`, the answer of an `open` or of a `create`, is the refusal of a database that is open already.
 ///

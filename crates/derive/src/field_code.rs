@@ -10,6 +10,10 @@
 //! The code that asks something of the type of the field, or of a function that an attribute names,
 //! stands at that type, or at the path of that function, where the compiler then reports what it lacks (`place`).
 
+use proc_macro2::TokenStream;
+use quote::{quote, quote_spanned};
+use syn::Path;
+
 use crate::{
     field_type::FieldType,
     fields::Field,
@@ -17,10 +21,6 @@ use crate::{
     place::{moved, on, on_type},
     vpath::child_name,
 };
-
-use proc_macro2::TokenStream;
-use quote::{quote, quote_spanned};
-use syn::Path;
 
 /// The statements that store `field`, whose value `value` borrows, into the object at `object`, a `&VPath`:
 /// at its name, or, flattened, at the object itself, whose fields its own merge into.

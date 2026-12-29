@@ -8,6 +8,12 @@
 //! accessors are those of `Bytes` (`get()` yields the raw `Bytes`; recompose the
 //! typed value with `ReadTxn::load::<T>`).
 
+#[cfg(all(not(feature = "bigint-as-scalar"), feature = "bigint-as-data"))]
+use num_bigint::BigInt;
+
+#[cfg(all(not(feature = "bigfloat-as-scalar"), feature = "bigfloat-as-data"))]
+use num_bigfloat::{BigFloat, INF_NEG, INF_POS, NAN, ZERO};
+
 use super::{
     AData,
     Bytes,
@@ -20,12 +26,6 @@ use crate::{
     error::{AdbError, AdbResult},
     path::VPath,
 };
-
-#[cfg(all(not(feature = "bigint-as-scalar"), feature = "bigint-as-data"))]
-use num_bigint::BigInt;
-
-#[cfg(all(not(feature = "bigfloat-as-scalar"), feature = "bigfloat-as-data"))]
-use num_bigfloat::{BigFloat, INF_NEG, INF_POS, NAN, ZERO};
 
 #[cfg(all(not(feature = "rational-as-scalar"), feature = "rational-as-data"))]
 use super::rational::{decode_rational, BigRational};
@@ -169,10 +169,10 @@ mod bigfloat {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::{access::MemTree, ArborDb};
-
-    use std::assert_matches;
 
     fn store_then_load<T: AData + PartialEq + std::fmt::Debug>(value: T) {
         let db = ArborDb::create_in_memory().unwrap();

@@ -14,6 +14,14 @@
 
 mod raw_entries;
 
+use std::{
+    assert_matches,
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
+
+use tempfile::TempDir;
+
 use arbordb::{
     data::{MapMut, SetMut},
     entry::EntryKind,
@@ -28,13 +36,6 @@ use arbordb::{
 };
 
 use raw_entries::{assert_tree, entries, RECORDS_PARENTS};
-use tempfile::TempDir;
-
-use std::{
-    assert_matches,
-    collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
-};
 
 /// A value of named integers.
 type Fields = BTreeMap<String, i64>;

@@ -1,8 +1,9 @@
 //! The reserved `$inodes` table handle and the section tags that identify each
 //! kind of per-a-node metadata inside an inode blob.
 
-use crate::constants::INODES_TABLE_NAME;
 use redb::TableDefinition;
+
+use crate::constants::INODES_TABLE_NAME;
 
 /// The reserved per-a-node metadata table: composite `(table, AKey)` key → a
 /// section-tagged blob.

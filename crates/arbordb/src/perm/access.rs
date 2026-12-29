@@ -90,9 +90,9 @@ fn denied(needed: Rights) -> AdbError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     #[test]
     fn a_refusal_names_the_right_that_the_operation_needs() {

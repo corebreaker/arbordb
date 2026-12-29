@@ -1,6 +1,9 @@
 //! The layout of a struct as an object, which holds each field at its name,
 //! or, flattened, the fields of its type beside those of the struct.
 
+use proc_macro2::TokenStream;
+use quote::{quote, quote_spanned};
+
 use super::{borrowed::borrowed, layout::Layout};
 use crate::{
     field_code::{load_field, store_field, store_unless},
@@ -9,9 +12,6 @@ use crate::{
     place::on_type,
     stored,
 };
-
-use proc_macro2::TokenStream;
-use quote::{quote, quote_spanned};
 
 /// The layout of a struct whose fields are `fields`, each of which is stored into the struct's own object,
 /// at `__at`, and loaded from it. Those of a `packed` struct are read through a copy.

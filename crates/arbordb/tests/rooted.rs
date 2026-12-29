@@ -1,5 +1,7 @@
 //! Rooted transaction views: paths relative to a fixed root, and root-scoped queries.
 
+use std::collections::BTreeMap;
+
 use arbordb::{
     data::Scalar,
     index::{IndexColumn, IndexDef},
@@ -8,7 +10,6 @@ use arbordb::{
     ArborDb,
     Value,
 };
-use std::collections::BTreeMap;
 
 fn user(age: i64) -> Value {
     Value::Node(BTreeMap::from([(String::from("age"), Value::Leaf(Scalar::I64(age)))]))

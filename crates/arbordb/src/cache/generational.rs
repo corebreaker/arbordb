@@ -11,8 +11,9 @@
 //! - an insert from an older snapshot is refused, so a stale reader never fills the cache with an outdated version;
 //! - an insert or a [`retire`](Generational::retire) under a newer generation first retires every held entry.
 
-use lru::LruCache;
 use std::{borrow::Borrow, hash::Hash};
+
+use lru::LruCache;
 
 /// The entries a newer generation retired, handed back so that the caller drops them
 /// only after releasing the lock it holds the cache under.

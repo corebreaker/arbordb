@@ -1,13 +1,13 @@
 //! [`UnderlyingTimestamps`] — the on-disk form of an a-node's three timestamps (Unix-epoch milliseconds),
 //! and its conversion to the public [`NodeTimestamps`].
 
+use jiff::Timestamp;
+
 use super::NodeTimestamps;
 use crate::{
     codec::Reader,
     error::{AdbError, AdbResult},
 };
-
-use jiff::Timestamp;
 
 /// An a-node's three timestamps in on-disk form (Unix-epoch milliseconds).
 #[derive(Clone, Copy)]

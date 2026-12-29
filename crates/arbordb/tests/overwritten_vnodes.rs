@@ -19,6 +19,11 @@
 
 #![cfg(feature = "derive")]
 
+use std::{
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque},
+    sync::{Arc, Mutex},
+};
+
 use arbordb::{
     access::{Reader, Writer},
     data::{AFlatten, AIdentifiable, AMut, Scalar},
@@ -30,11 +35,6 @@ use arbordb::{
     ArborDb,
     NodeKind,
     Value,
-};
-
-use std::{
-    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque},
-    sync::{Arc, Mutex},
 };
 
 /// A derived struct of two fields.

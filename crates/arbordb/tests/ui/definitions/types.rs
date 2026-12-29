@@ -1,7 +1,8 @@
 //! Fields and elements whose types lack what the derive asks of them: each error points at the type.
 
-use arbordb::AData;
 use std::marker::PhantomData;
+
+use arbordb::AData;
 
 /// What the argument of a `Cell` owes it.
 trait Known {}

@@ -1,62 +1,62 @@
 error[E0277]: `Option<History<Doc>>` cannot be flattened: it is not stored as an object that merges into its parent's
-  --> tests/ui/flatten/recursive.rs:18:14
+  --> tests/ui/flatten/recursive.rs:19:14
    |
-18 |     history: Option<History<Doc>>,
+19 |     history: Option<History<Doc>>,
    |              ^^^^^^^^^^^^^^^^^^^^ flattened here
    |
    = help: the trait `AFlatten` is not implemented for `Option<History<Doc>>`
    = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores as an object, unless it is `positional`
 help: the following other types implement trait `AFlatten`
-  --> tests/ui/flatten/recursive.rs:8:10
+  --> tests/ui/flatten/recursive.rs:9:10
    |
- 8 | #[derive(AData)]
+ 9 | #[derive(AData)]
    |          ^^^^^ `History<T>`
 ...
-14 | #[derive(AData)]
+15 | #[derive(AData)]
    |          ^^^^^ `Doc`
 ...
-22 | #[derive(AData)]
+23 | #[derive(AData)]
    |          ^^^^^ `Page<T>`
    = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `Vec<Page<T>>` cannot be flattened: it is not stored as an object that merges into its parent's
-  --> tests/ui/flatten/recursive.rs:26:15
+  --> tests/ui/flatten/recursive.rs:27:15
    |
-26 |     previous: Vec<Page<T>>,
+27 |     previous: Vec<Page<T>>,
    |               ^^^^^^^^^^^^ flattened here
    |
    = help: the trait `AFlatten` is not implemented for `Vec<Page<T>>`
    = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores as an object, unless it is `positional`
 help: the following other types implement trait `AFlatten`
-  --> tests/ui/flatten/recursive.rs:8:10
+  --> tests/ui/flatten/recursive.rs:9:10
    |
- 8 | #[derive(AData)]
+ 9 | #[derive(AData)]
    |          ^^^^^ `History<T>`
 ...
-14 | #[derive(AData)]
+15 | #[derive(AData)]
    |          ^^^^^ `Doc`
 ...
-22 | #[derive(AData)]
+23 | #[derive(AData)]
    |          ^^^^^ `Page<T>`
    = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `BTreeMap<String, Event>` cannot be flattened: it is not stored as an object that merges into its parent's
-  --> tests/ui/flatten/recursive.rs:35:16
+  --> tests/ui/flatten/recursive.rs:36:16
    |
-35 |         links: BTreeMap<String, Event>,
+36 |         links: BTreeMap<String, Event>,
    |                ^^^^^^^^^^^^^^^^^^^^^^^ flattened here
    |
    = help: the trait `AFlatten` is not implemented for `BTreeMap<String, Event>`
    = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores as an object, unless it is `positional`
 help: the following other types implement trait `AFlatten`
-  --> tests/ui/flatten/recursive.rs:8:10
+  --> tests/ui/flatten/recursive.rs:9:10
    |
- 8 | #[derive(AData)]
+ 9 | #[derive(AData)]
    |          ^^^^^ `History<T>`
 ...
-14 | #[derive(AData)]
+15 | #[derive(AData)]
    |          ^^^^^ `Doc`
 ...
-22 | #[derive(AData)]
+23 | #[derive(AData)]
    |          ^^^^^ `Page<T>`
    = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)

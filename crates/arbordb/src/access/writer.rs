@@ -1,8 +1,9 @@
 //! Read/write access to one value's tree, addressed by an intra-value [`VPath`].
 
+use std::sync::Arc;
+
 use super::Reader;
 use crate::{data::Scalar, error::AdbResult, vnode::NodeKind, path::VPath};
-use std::sync::Arc;
 
 /// Read/write access to the vnode tree of a single value being built or edited.
 ///

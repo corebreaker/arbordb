@@ -24,9 +24,9 @@
 
 #![cfg(feature = "derive")]
 
-use arbordb::{data::Scalar, txn::WriteTxn, AData, AdbError, ArborDb, Value};
-
 use std::{assert_matches, fmt::Debug};
+
+use arbordb::{data::Scalar, txn::WriteTxn, AData, AdbError, ArborDb, Value};
 
 /// A type that is not `AData`, which a skipped field or element may hold all the same.
 #[derive(Debug, Default, PartialEq)]

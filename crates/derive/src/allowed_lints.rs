@@ -9,11 +9,11 @@
 //! The derive allows nothing by itself: an `#[allow(...)]` fails to compile in a crate that forbids the lint,
 //! where the definition holds none.
 
-use crate::parameters::attributes;
-
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Attribute, Data, DeriveInput, Field, File, Meta, Result as SynResult};
+
+use crate::parameters::attributes;
 
 /// The attributes that allow, on an item of the derive, what the definition allows.
 pub(crate) struct AllowedLints {

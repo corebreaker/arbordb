@@ -5,6 +5,17 @@
 //! and, under `permissions`, the writer's access and integrity checks,
 //! each remembered for the rest of the transaction in its `CheckMemo`.
 
+use std::collections::{HashMap, HashSet};
+
+#[cfg(feature = "permissions")]
+use std::cell::RefCell;
+
+#[cfg(feature = "entry-timestamps")]
+use std::cell::OnceCell;
+
+use redb::{ReadableTable, Table};
+use smol_str::SmolStr;
+
 use super::{context::Directory, grab::Grab, WriteTxn};
 
 use crate::{
@@ -40,10 +51,6 @@ use crate::{
     AKey,
 };
 
-use redb::{ReadableTable, Table};
-use smol_str::SmolStr;
-use std::collections::{HashMap, HashSet};
-
 #[cfg(feature = "entry-timestamps")]
 use crate::inode::{read_timestamps, InodeTable, NodeTimestamps, INODES_TABLE};
 
@@ -56,12 +63,6 @@ use crate::{
     inode::{read_acl, read_meta, Acl},
     perm::{self, Principal},
 };
-
-#[cfg(feature = "permissions")]
-use std::cell::RefCell;
-
-#[cfg(feature = "entry-timestamps")]
-use std::cell::OnceCell;
 
 /// One read over a write transaction's own uncommitted state:
 /// the [`Grab`] primitives every read through a [`WriteTxn`] runs on.

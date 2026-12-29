@@ -30,7 +30,14 @@
 //! (and `--features "derive permissions parallel"` to seal across threads).
 
 mod common;
-use common::{begin_write, ArborUserMut, User, RING};
+
+use std::{
+    collections::BTreeMap,
+    hint::black_box,
+    time::{Duration, Instant},
+};
+
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 
 use arbordb::{
     data::{LeafMut, Scalar},
@@ -38,12 +45,8 @@ use arbordb::{
     Table,
     Value,
 };
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use std::{
-    collections::BTreeMap,
-    hint::black_box,
-    time::{Duration, Instant},
-};
+
+use common::{begin_write, ArborUserMut, User, RING};
 
 /// How many fresh entities one bulk-store transaction writes.
 const BULK: usize = 1_024;

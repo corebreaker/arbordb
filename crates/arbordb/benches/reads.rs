@@ -32,14 +32,17 @@
 //! Run with: `cargo bench -p arbordb --features derive --bench reads`.
 
 mod common;
-use common::{begin_write, ArborUser, User, DATASET};
 
-use arbordb::{txn::ReadTxn, Table};
-use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::{
     hint::black_box,
     time::{Duration, Instant},
 };
+
+use criterion::{criterion_group, criterion_main, Criterion, Throughput};
+
+use arbordb::{txn::ReadTxn, Table};
+
+use common::{begin_write, ArborUser, User, DATASET};
 
 /// The time `read` takes over `iters` new snapshots of `table`, each opened right after a commit.
 /// The commit — an unrelated write, untimed — retires the table's caches, so every read is cold.

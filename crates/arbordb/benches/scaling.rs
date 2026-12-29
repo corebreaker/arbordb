@@ -28,6 +28,14 @@
 //!
 //! Run with: `cargo bench -p arbordb --bench scaling`.
 
+use std::{
+    collections::BTreeMap,
+    hint::black_box,
+    time::{Duration, Instant},
+};
+
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+
 use arbordb::{
     data::{LeafMut, MapMut, Scalar, SeqMut},
     txn::{ReadTxn, WriteTxn},
@@ -35,12 +43,6 @@ use arbordb::{
     Durability,
     Table,
     Value,
-};
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use std::{
-    collections::BTreeMap,
-    hint::black_box,
-    time::{Duration, Instant},
 };
 
 /// Field counts for the object sweep — up to a deliberately wide struct.

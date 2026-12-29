@@ -3,6 +3,14 @@
 
 #![cfg(feature = "entry-timestamps")]
 
+use std::{
+    assert_matches,
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    thread::sleep,
+    time::Duration,
+};
+
 use arbordb::{
     access::{self, Reader, Writer},
     data::{AIdentifiable, AMut, Leaf, LeafMut, MapMut, Scalar, SetMut},
@@ -18,13 +26,6 @@ use arbordb::{
     NodeKind,
     Table,
     Value,
-};
-use std::{
-    assert_matches,
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-    thread::sleep,
-    time::Duration,
 };
 
 fn leaf(n: i64) -> Value {
@@ -1132,11 +1133,12 @@ fn a_copy_records_an_access_of_each_file_and_directory_of_its_source() {
 #[cfg(feature = "permissions")]
 #[test]
 fn a_copy_refused_midway_records_an_access_of_each_a_node_it_read_before_the_refusal() {
+    use std::assert_matches;
+
     use arbordb::{
         acl::{AclClass, Rights},
         AdbError,
     };
-    use std::assert_matches;
 
     let master = ArborDb::create_in_memory().unwrap().change_password("pw").unwrap();
     master.add_user("alice", "a", false).unwrap();

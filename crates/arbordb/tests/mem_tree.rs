@@ -6,6 +6,13 @@
 //! Such a test proves something of a type only if a tree answers as a database does:
 //! each answer here is compared with that of one.
 
+use std::{
+    assert_matches,
+    collections::{BTreeMap, HashMap},
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::Arc,
+};
+
 use arbordb::{
     access::{self, MemTree, Reader, Writer},
     data::{encodes_as_stored, AIdentifiable, AMut, ARef, Map, MapMut, NodeEncoder, Scalar, SeqMut},
@@ -17,13 +24,6 @@ use arbordb::{
     NodeKind,
     Table,
     Value,
-};
-
-use std::{
-    assert_matches,
-    collections::{BTreeMap, HashMap},
-    panic::{catch_unwind, AssertUnwindSafe},
-    sync::Arc,
 };
 
 /// A `HashMap`, stored as an object with one entry per player: its own iteration follows no order.

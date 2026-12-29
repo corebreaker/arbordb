@@ -1,10 +1,10 @@
 //! Bounded random-access reads over a byte blob, shared by the value and
 //! directory codecs.
 
+use std::cmp::Ordering;
+
 use super::bounds::{room, Unread};
 use crate::error::{AdbError, AdbResult};
-
-use std::cmp::Ordering;
 
 /// Borrows `len` bytes of `blob` at `off`, or a [`Corrupt`](AdbError::Corrupt)
 /// error if that range runs past the end.
@@ -91,9 +91,9 @@ pub(super) fn find<'a, const N: usize>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     #[test]
     fn a_table_has_as_many_entries_as_its_count_or_is_corrupt() {

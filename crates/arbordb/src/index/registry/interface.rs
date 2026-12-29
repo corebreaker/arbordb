@@ -1,6 +1,8 @@
 //! The registry's free-function facade: thin wrappers that forward to
 //! [`RegistryRepository`] so the rest of the crate never names the repository type.
 
+use redb::ReadableTable;
+
 use super::{
     super::IndexDef,
     IndexEntry,
@@ -8,7 +10,6 @@ use super::{
 };
 
 use crate::error::AdbResult;
-use redb::ReadableTable;
 
 /// Registers `def` for `table`, returning whether a new index was created.
 /// Idempotent (`Ok(false)`) when an identical definition is already registered

@@ -12,10 +12,10 @@
 //!
 //! A read looks for the kind of what it found only once it failed: one that passes pays nothing for the answer.
 
+use std::iter;
+
 use super::Reader;
 use crate::{error::AdbError, path::VPath, vnode::NodeKind};
-
-use std::iter;
 
 /// The error of a read through `reader` that needs, at `at`, a vnode of the kind that `expected` names, and found none:
 /// it looks for the vnode at `at`, then for the last one on the way there.
@@ -55,6 +55,8 @@ pub(super) fn stopped(at: &VPath, steps: usize, found: NodeKind, expected: &'sta
 
 #[cfg(test)]
 mod tests {
+    use std::{array, assert_matches, fmt::Debug, mem};
+
     use super::*;
     use crate::{
         access::{ArchivedReader, MemTree, Writer},
@@ -62,8 +64,6 @@ mod tests {
         data::Scalar,
         error::AdbResult,
     };
-
-    use std::{array, assert_matches, fmt::Debug, mem};
 
     /// A reader of a caller's own, which answers what the one that it holds does, but for `leaf_at`,
     /// whose default it keeps, and which holds nothing without one.

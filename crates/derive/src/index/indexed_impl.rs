@@ -1,5 +1,9 @@
 //! Codegen for the `AIndexed` impl from the `#[arbor(index(...))]` attributes.
 
+use proc_macro2::TokenStream;
+use quote::quote;
+use syn::{ext::IdentExt, Error, Ident, Result as SynResult};
+
 use crate::{
     fields::Field,
     flatten::flattened_types,
@@ -7,9 +11,6 @@ use crate::{
     index::{column_spec::ColumnSpec, IndexAttr},
     refusal::{self, refused_unless},
 };
-use proc_macro2::TokenStream;
-use quote::quote;
-use syn::{ext::IdentExt, Error, Ident, Result as SynResult};
 
 /// Generates `impl AIndexed for #name`, turning each `index(...)` declaration into
 /// an `IndexDef` scoped to the caller-supplied `pattern`. A struct with no index

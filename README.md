@@ -167,6 +167,7 @@ and how deep a value may be nested (see [The data model](#the-data-model)).
 
 ```rust
 use std::collections::BTreeMap;
+
 use arbordb::{data::Scalar, ArborDb, Value};
 
 fn main() -> arbordb::AdbResult<()> {
@@ -235,11 +236,12 @@ A field, or a whole value, may be of any of these types, where the `T` that they
 | `()`                                      | a `Null` leaf                                | `Leaf`, `LeafMut`      |
 
 ```rust
-use arbordb::{AData, ArborDb};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
 };
+
+use arbordb::{AData, ArborDb};
 
 #[derive(AData, Debug, PartialEq)]
 struct Post {
@@ -531,6 +533,8 @@ The derive reads the definition of a type. For a type that another crate defines
 write the `AData` of a wrapper: the accessors of a type stored alike, a `store` and a `load`.
 
 ```rust
+use std::ops::Range;
+
 use arbordb::{
     access::{Reader, Writer},
     data::{Map, MapMut},
@@ -538,7 +542,6 @@ use arbordb::{
     AData,
     AdbResult,
 };
-use std::ops::Range;
 
 /// An interval, stored as an object that holds its two bounds.
 #[derive(Debug, PartialEq)]
@@ -1062,6 +1065,7 @@ textual one — Base64 for raw bytes, ISO 8601 / RFC 3339 for dates and times, d
 
 ```rust
 use std::collections::BTreeMap;
+
 use arbordb::{data::Scalar, export::{JsonExporter, YamlExporter}, ArborDb, Value};
 
 fn main() -> arbordb::AdbResult<()> {

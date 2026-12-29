@@ -2,6 +2,10 @@
 //! (stored tag, load-only aliases, and the `other` catch-all flag),
 //! and its payload, with the attributes of its elements or fields parsed.
 
+use proc_macro2::TokenStream;
+use quote::format_ident;
+use syn::{Ident, LitStr, Variant};
+
 use super::{element::Element, repr::EnumRepr, shape::Shape};
 use crate::{
     derived_name::used,
@@ -9,9 +13,6 @@ use crate::{
     fields::Field,
     flatten::{alias_checks, flattened_types, shadowing_checks, tag_checks},
 };
-use proc_macro2::TokenStream;
-use quote::format_ident;
-use syn::{Ident, LitStr, Variant};
 
 /// One variant with its `#[arbor(...)]` naming resolved.
 pub(super) struct VariantInfo<'a> {

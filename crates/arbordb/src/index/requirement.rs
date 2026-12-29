@@ -12,6 +12,8 @@
 //!   one is now, or an older one is repaired into it: 1.0.0 would read the flag that marks such an index as a part of
 //!   its id, and so find none of its rows, and write others.
 
+use redb::{Table, WriteTransaction};
+
 use super::{IndexDef, Nulls};
 use crate::{
     constants::{
@@ -24,8 +26,6 @@ use crate::{
     engine::{META_TABLE, require_feature},
     error::AdbResult,
 };
-
-use redb::{Table, WriteTransaction};
 
 /// Records in `txn`'s `$metadata` that the database requires the
 /// `unique-nulls-distinct` feature, unless `inner` knows the file does already.

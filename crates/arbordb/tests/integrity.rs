@@ -1,5 +1,9 @@
 #![cfg(feature = "permissions")]
 
+use std::{assert_matches, error::Error, path::Path};
+
+use redb::{Database, ReadableTable, TableDefinition, TableHandle};
+
 use arbordb::{
     ArborDb,
     AdbResult,
@@ -8,9 +12,6 @@ use arbordb::{
     data::Scalar,
     acl::{AclClass, Rights},
 };
-
-use redb::{Database, ReadableTable, TableDefinition, TableHandle};
-use std::{assert_matches, error::Error, path::Path};
 
 const PASSWORD_MASTER: &str = "Master-Pass1";
 const PASSWORD_USER1: &str = "User1:Pass2";

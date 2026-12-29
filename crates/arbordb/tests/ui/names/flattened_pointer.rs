@@ -1,9 +1,9 @@
 //! A field stored at the name of a field of a struct that is flattened behind a pointer, whatever the pointer,
 //! and two flattened fields that hold a field stored at one name, one of them behind a pointer.
 
-use arbordb::AData;
-
 use std::{borrow::Cow, rc::Rc, sync::Arc};
+
+use arbordb::AData;
 
 /// A struct with a scalar field `created`, which others flatten.
 #[derive(AData, Clone)]

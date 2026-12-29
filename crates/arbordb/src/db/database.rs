@@ -1,5 +1,20 @@
 //! The database handle and the database-wide shared state behind it.
 
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, AtomicU64},
+        Arc,
+        Mutex,
+    },
+};
+
+use redb::TableHandle;
+
+#[cfg(feature = "permissions")]
+use redb::{ReadOnlyTable, WriteTransaction};
+
 use super::{ArborDbBuilder, DbInner, Settings};
 use crate::{
     constants::{is_reserved_table_name, UNIQUE_NULLS_DISTINCT_FEATURE},
@@ -16,20 +31,6 @@ use crate::perm::{
     PublicKey,
     Session,
     self,
-};
-
-#[cfg(feature = "permissions")]
-use redb::{ReadOnlyTable, WriteTransaction};
-
-use redb::TableHandle;
-use std::{
-    collections::HashMap,
-    path::Path,
-    sync::{
-        atomic::{AtomicBool, AtomicU64},
-        Arc,
-        Mutex,
-    },
 };
 
 /// An ArborDb database: one file (or an in-memory store) holding any number of
@@ -716,6 +717,15 @@ impl ArborDb {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        assert_matches,
+        collections::BTreeMap,
+        io::{self, ErrorKind},
+        sync::{atomic::Ordering, OnceLock, Weak},
+    };
+
+    use redb::{backends::InMemoryBackend, BackendError, Database, StorageBackend};
+
     use super::*;
     use crate::{
         data::Scalar,
@@ -723,14 +733,6 @@ mod tests {
         path::VPath,
         Durability,
         Value,
-    };
-
-    use redb::{backends::InMemoryBackend, BackendError, Database, StorageBackend};
-    use std::{
-        assert_matches,
-        collections::BTreeMap,
-        io::{self, ErrorKind},
-        sync::{atomic::Ordering, OnceLock, Weak},
     };
 
     /// A storage in memory that notes, each time a commit syncs it,

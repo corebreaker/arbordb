@@ -10,11 +10,11 @@
 //! (`arbordb::data::elements_at`): nothing would tell of one more. Where it holds fewer, each part that it lacks takes
 //! its `default`, or loads as its type does where nothing stands.
 
-use crate::{attr::FieldAttrs, field_code::load_value, field_type::FieldType, missing::Part, refusal};
-
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Error, Result as SynResult};
+
+use crate::{attr::FieldAttrs, field_code::load_value, field_type::FieldType, missing::Part, refusal};
 
 /// The position in the list of each part, whose attributes are `attrs`, or `None` for one that is never stored.
 pub(crate) fn positions<'a>(attrs: impl IntoIterator<Item = &'a FieldAttrs>) -> Vec<Option<usize>> {

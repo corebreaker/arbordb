@@ -54,10 +54,10 @@ pub fn encodes_as_stored<T: AData>(value: &T) -> AdbResult<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::data::Bytes;
-
-    use std::collections::BTreeMap;
 
     /// Asserts that the direct encoder writes `value` as the default would, through its `store`.
     #[track_caller]

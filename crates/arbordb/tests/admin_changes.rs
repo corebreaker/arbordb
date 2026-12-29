@@ -11,6 +11,14 @@
 
 #![cfg(feature = "permissions")]
 
+use std::{
+    assert_matches,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+
 use arbordb::{
     acl::{AclClass, Rights},
     data::Scalar,
@@ -20,13 +28,6 @@ use arbordb::{
     AdbResult,
     ArborDb,
     Value,
-};
-
-use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
-use std::{
-    assert_matches,
-    collections::BTreeMap,
-    path::{Path, PathBuf},
 };
 
 /// An account: its fields, which the indexes key.

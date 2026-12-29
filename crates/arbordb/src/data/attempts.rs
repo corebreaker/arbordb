@@ -95,13 +95,13 @@ fn tells_of_the_read(error: &AdbError) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::{
         access::{MemTree, Writer},
         data::Scalar,
     };
-
-    use std::assert_matches;
 
     /// The error of an enum loaded from `path` in `{ amount: 5 }`, whose variants failed by each of `errors` in turn.
     fn error_at(path: &str, errors: impl IntoIterator<Item = AdbError>, expecting: Option<&'static str>) -> AdbError {

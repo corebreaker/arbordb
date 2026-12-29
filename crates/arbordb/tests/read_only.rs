@@ -11,6 +11,13 @@
 //! The system lets a privileged user write a read-only file all the same:
 //! there, the database opens to be written, and the tests check that instead.
 
+use std::{
+    assert_matches,
+    collections::BTreeMap,
+    fs::{self, OpenOptions, Permissions},
+    path::{Path, PathBuf},
+};
+
 use arbordb::{
     index::{AIndexed, IndexColumn, IndexDef},
     path::VPath,
@@ -18,13 +25,6 @@ use arbordb::{
     AdbResult,
     ArborDb,
     Table,
-};
-
-use std::{
-    assert_matches,
-    collections::BTreeMap,
-    fs::{self, OpenOptions, Permissions},
-    path::{Path, PathBuf},
 };
 
 /// A note: a count, which an index keys.

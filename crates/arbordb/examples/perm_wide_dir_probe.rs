@@ -10,9 +10,9 @@
 //! Run with (the size is optional, 16 384 by default):
 //! `cargo run -p arbordb --features "permissions parallel" --release --example perm_wide_dir_probe [-- SIZE]`
 
-use arbordb::{data::LeafMut, ArborDb, Table};
-
 use std::time::Instant;
+
+use arbordb::{data::LeafMut, ArborDb, Table};
 
 /// How many values each transaction edits, overwrites or reads, unless the command line says otherwise.
 const SIZE: usize = 16_384;

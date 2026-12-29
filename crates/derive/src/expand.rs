@@ -2,6 +2,8 @@
 //! assemble a struct's `AData` impl, accessors, descriptor, `AFlatten` and `AIndexed` impls.
 //! Enums are handed off to [`enums`]; delegated conversions to [`convert`].
 
+use syn::{ext::IdentExt, Data, DeriveInput, Result as SynResult};
+
 use crate::{
     allowed_lints::AllowedLints,
     attr::{
@@ -24,8 +26,6 @@ use crate::{
     parameters,
     refusal,
 };
-
-use syn::{ext::IdentExt, Data, DeriveInput, Result as SynResult};
 
 /// Expands the input into code that the compiler and clippy do not report in the crate of its user,
 /// since the user did not write it: they report the definition itself, where it breaks a lint that it does not allow.

@@ -1,12 +1,12 @@
 //! Error and result types for the public API.
 
+use std::error::Error;
+
 use crate::{
     index::{IndexReport, SharedKey},
     path::{APath, VPath},
     AKey,
 };
-
-use std::error::Error;
 
 /// Result type used throughout the public API.
 pub type AdbResult<T> = Result<T, AdbError>;
@@ -330,13 +330,13 @@ impl serde::de::Error for AdbError {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::{
         index::{IndexColumn, IndexDef},
         ArborDb,
     };
-
-    use std::assert_matches;
 
     #[test]
     fn engine_wraps_a_source_error_opaquely() {

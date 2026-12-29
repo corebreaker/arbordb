@@ -8,6 +8,8 @@
 //!
 //! Run with: `cargo run --example permissions --features permissions`
 
+use std::collections::BTreeMap;
+
 use arbordb::{
     acl::{AclClass, Rights},
     data::Scalar,
@@ -16,8 +18,6 @@ use arbordb::{
     ArborDb,
     Value,
 };
-
-use std::collections::BTreeMap;
 
 /// A one-field object, so `get_as(path, "n")` reads its scalar.
 fn note(n: i64) -> Value {

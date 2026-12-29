@@ -11,6 +11,8 @@
 
 #![cfg(feature = "derive")]
 
+use std::{fmt::Debug, marker::PhantomData};
+
 use arbordb::{
     access::{Reader, Writer},
     data::{encodes_as_stored, AFlatten, FieldNames, Scalar},
@@ -22,8 +24,6 @@ use arbordb::{
     Table,
     Value,
 };
-
-use std::{fmt::Debug, marker::PhantomData};
 
 /// A table whose file `v` holds `value`, which loads back from it,
 /// and is stored as the same bytes, whether through its `store` or straight away.
@@ -413,8 +413,9 @@ fn a_type_or_a_parameter_has_the_name_of_a_primitive_type() {
 /// A module where no name of the prelude stands: neither a type, as `Option`, nor a trait, as `Clone`.
 #[no_implicit_prelude]
 mod bare {
-    use ::arbordb::AData;
     use ::std::{cmp::PartialEq, fmt::Debug, string::String, vec::Vec};
+
+    use ::arbordb::AData;
 
     #[derive(AData, Debug, PartialEq)]
     #[arbor(index(name = "by_id", columns(id, place.name)))]

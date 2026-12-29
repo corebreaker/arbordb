@@ -1,9 +1,9 @@
 //! A field stored at the name of a field of a struct flattened beside it, whatever the kinds of the two,
 //! whichever is written first: the value holds one vnode per name, so the two would share it.
 
-use arbordb::AData;
-
 use std::collections::BTreeMap;
+
+use arbordb::AData;
 
 /// A struct with a scalar field `a`, which others flatten.
 #[derive(AData)]

@@ -1,7 +1,8 @@
 //! [`refusals`]: the generic parameters that the derive refuses, since its code could not name what they hide.
 
-use crate::companions::Companions;
 use syn::{Attribute, DeriveInput, Error, GenericParam};
+
+use crate::companions::Companions;
 
 /// The refusals of the parameters of `input`, each pointing at what it refuses:
 ///

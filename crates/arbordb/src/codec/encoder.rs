@@ -271,10 +271,10 @@ impl NodeEncoder {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::{codec::decode, path::VPath};
-
-    use std::assert_matches;
 
     /// What `emit` writes, in `steps` lists, one in the other.
     fn below(

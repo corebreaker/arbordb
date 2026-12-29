@@ -1,9 +1,9 @@
 //! [`Layout`]: what the `AData` impl of a struct does as the container of its fields has it.
 
+use proc_macro2::TokenStream;
+
 use super::{list, object};
 use crate::fields::Field;
-
-use proc_macro2::TokenStream;
 
 /// The code of the `AData` impl of a struct that depends on the container that holds its fields.
 pub(super) struct Layout {

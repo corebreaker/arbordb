@@ -12,10 +12,11 @@
 //! the type of a field means what it means in the edition of its crate.
 //! What the definition allows on it is allowed on the code of the derive instead (`allowed_lints`).
 
-use crate::{place::placed, tokens::map_idents};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::ToTokens;
 use syn::Visibility;
+
+use crate::{place::placed, tokens::map_idents};
 
 /// `ident`, a name of the definition, as a name that the derive writes at the same place, where an error then points:
 /// that of the type, one that the derive declares, of an accessor or of a getter,
@@ -82,8 +83,9 @@ pub(crate) fn derived_everywhere(code: TokenStream, name: &Ident) -> TokenStream
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use quote::format_ident;
+
+    use super::*;
 
     #[test]
     fn a_name_stays_the_same_but_one_that_the_edition_of_the_derive_reserves() {

@@ -6,6 +6,8 @@
 //! are stored as the same bytes, whatever was pushed first.
 //! It loads from a list in any order: an accessor pushes a new element at the end, whatever it is.
 
+use std::collections::{BinaryHeap, LinkedList, VecDeque};
+
 use super::{
     seq::{encode_items, load_items, store_anew, store_items},
     AData,
@@ -20,8 +22,6 @@ use crate::{
     error::AdbResult,
     path::VPath,
 };
-
-use std::collections::{BinaryHeap, LinkedList, VecDeque};
 
 impl<T: AData> AData for VecDeque<T> {
     type Mut<'t> = SeqMut<'t, T>;

@@ -9,8 +9,9 @@
 //! integrity tags bind the encoded ACL, and a nondeterministic order would break them.
 //! Changing an ACL needs `Modify` on the a-node — there is no separate admin right.
 
-use crate::{acl::Rights, codec::Reader, error::AdbResult};
 use std::collections::BTreeMap;
+
+use crate::{acl::Rights, codec::Reader, error::AdbResult};
 
 /// A group identifier, as stored in an a-node's ACL and the group store.
 pub(crate) type GroupId = u32;

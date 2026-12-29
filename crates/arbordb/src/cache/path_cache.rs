@@ -2,17 +2,6 @@
 //! on a protected database, inode bytes and MAC verifications —
 //! each holding a single database generation (see [`Generational`]).
 
-use super::{
-    generational::{Generational, Retired},
-    BlobCacheLimits,
-};
-use crate::{
-    entry::EntryKind,
-    error::{AdbError, AdbResult},
-    path::APath,
-    AKey,
-};
-
 use std::{
     borrow::Borrow,
     hash::Hash,
@@ -22,6 +11,17 @@ use std::{
         Mutex,
         PoisonError,
     },
+};
+
+use super::{
+    generational::{Generational, Retired},
+    BlobCacheLimits,
+};
+use crate::{
+    entry::EntryKind,
+    error::{AdbError, AdbResult},
+    path::APath,
+    AKey,
 };
 
 /// Capacity of the path-resolution cache, in entries.

@@ -21,6 +21,11 @@
 //! through a view, which finds what stands in it alone, and for a principal that some directory may be closed to.
 //! The directories that lead to the a-node are then found from its entry ([`follow`]).
 
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
 use crate::{
     access::{ArchivedReader, Reader},
     codec::{decode, ArchivedDir, ArchivedValue, Depth},
@@ -32,11 +37,6 @@ use crate::{
     path::{APath, At, IntoArborPath, IntoLocation, IntoValuePath, Location, VPath},
     value::Value,
     AKey,
-};
-
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
 };
 
 #[cfg(feature = "permissions")]

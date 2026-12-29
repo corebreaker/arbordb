@@ -11,20 +11,20 @@
 //! So does one on a type stored as an untagged enum that holds bare, in its turn, a type stored as another one,
 //! and one on a pointer to a pointer: the derive looks no further.
 
-use arbordb::{
-    access::{Reader, Writer},
-    data::{Leaf, LeafMut},
-    path::VPath,
-    AData,
-    AdbResult,
-};
-
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque},
     marker::PhantomData,
     rc::Rc,
     sync::Arc,
+};
+
+use arbordb::{
+    access::{Reader, Writer},
+    data::{Leaf, LeafMut},
+    path::VPath,
+    AData,
+    AdbResult,
 };
 
 /// A struct, stored as an object.
@@ -253,14 +253,14 @@ impl TryFrom<String> for Level {
 
 /// Stores a tier as its name: the module of `with`.
 mod tier_name {
-    use super::Tier;
-
     use arbordb::{
         access::{Reader, Writer},
         path::VPath,
         AData,
         AdbResult,
     };
+
+    use super::Tier;
 
     /// Stores the name of `tier`.
     pub fn store<W: Writer>(tier: &Tier, writer: &W, at: &VPath) -> AdbResult<()> {

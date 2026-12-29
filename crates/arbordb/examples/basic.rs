@@ -3,8 +3,9 @@
 //!
 //! Run with: `cargo run --example basic`
 
-use arbordb::{data::Scalar, AdbResult, ArborDb, Value};
 use std::collections::BTreeMap;
+
+use arbordb::{data::Scalar, AdbResult, ArborDb, Value};
 
 fn user(name: &str, age: i64) -> Value {
     Value::Node(BTreeMap::from([

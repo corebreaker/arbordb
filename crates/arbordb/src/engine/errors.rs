@@ -4,8 +4,9 @@
 //! API — every engine error surfaces as an opaque [`AdbError::Engine`],
 //! but the one that a caller mends by itself: a transaction that keeps a compaction from running.
 
-use crate::error::AdbError;
 use redb::{CommitError, CompactionError, DatabaseError, SetDurabilityError, StorageError, TableError, TransactionError};
+
+use crate::error::AdbError;
 
 macro_rules! from_engine_error {
     ($($err:ty),+ $(,)?) => {
@@ -40,9 +41,9 @@ impl From<CompactionError> for AdbError {
 
 #[cfg(test)]
 mod tests {
-    use crate::{error::AdbError, ArborDb};
-
     use std::assert_matches;
+
+    use crate::{error::AdbError, ArborDb};
 
     #[test]
     fn an_engine_failure_surfaces_as_an_opaque_engine_error() {

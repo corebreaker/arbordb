@@ -1,11 +1,12 @@
 //! [`distinct_tags`]: two variants of an enum may not take one tag, as the tag that one stores or as an alias:
 //! the tag that a value holds loads one variant alone. Nor may one variant take it twice, which changes nothing.
 
+use std::{iter::once, ptr};
+
+use syn::{Error, LitStr, Result as SynResult};
+
 use super::{repr::EnumRepr, variant::VariantInfo};
 use crate::refusal;
-
-use std::{iter::once, ptr};
-use syn::{Error, LitStr, Result as SynResult};
 
 /// A tag that a variant takes: a value that holds it loads as the variant, unless another variant takes it too.
 struct Claim<'a> {

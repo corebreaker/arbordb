@@ -10,6 +10,14 @@
 
 #![cfg(feature = "permissions")]
 
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Debug,
+    path::{Path, PathBuf},
+};
+
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle};
+
 use arbordb::{
     acl::{AclClass, Rights},
     data::Scalar,
@@ -20,13 +28,6 @@ use arbordb::{
     ArborDb,
     Table,
     Value,
-};
-
-use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle};
-use std::{
-    collections::{BTreeMap, HashMap},
-    fmt::Debug,
-    path::{Path, PathBuf},
 };
 
 /// A value of named integers.

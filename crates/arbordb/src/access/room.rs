@@ -11,13 +11,13 @@
 //! Either way, an element moves with all that it holds:
 //! were it loaded, then stored, it would lose the fields that its type does not know.
 
+use std::sync::Arc;
+
 use super::{
     store::{send, Errand},
     Writer,
 };
 use crate::{data::Scalar, error::AdbResult, path::VPath, vnode::NodeKind};
-
-use std::sync::Arc;
 
 /// Has the element at `index` of the list at `list`, and those after it, take one place further, through `writer`,
 /// and returns the path of the place that they leave, where a `Null` leaf stands for another element to replace.

@@ -6,12 +6,12 @@
 //! So a path longer than a few segments holds the last one alone, beside the path above it,
 //! which it shares with every other one that goes on from there ([`Step`]).
 
-use super::{segment::Segment, step::Step};
-
 use std::{
     hash::{Hash, Hasher},
     mem,
 };
+
+use super::{segment::Segment, step::Step};
 
 /// How many segments a path that grows one step at a time holds itself, before it shares those above the last one:
 /// up to there, they are copied, and followed, faster than they are shared.
@@ -262,13 +262,13 @@ impl<'a> Iterator for Upward<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::{
         collections::{HashSet, VecDeque},
         hash::{BuildHasher, RandomState},
         iter,
     };
+
+    use super::*;
 
     /// The segments of a path of `len` steps, names and indices in turn, no two of which are equal.
     fn segments(len: usize) -> Vec<Segment> {

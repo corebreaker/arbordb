@@ -1,8 +1,8 @@
 //! [`Names`] — the names that lead to an entity of an index, as its row holds them.
 
-use crate::error::{AdbError, AdbResult};
-
 use smallvec::SmallVec;
+
+use crate::error::{AdbError, AdbResult};
 
 /// The byte that ends each name, which no text in UTF-8 holds.
 const END: u8 = 0xFF;
@@ -58,9 +58,9 @@ pub(super) fn next_name<'n>(left: &mut &'n [u8]) -> AdbResult<&'n str> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::assert_matches;
+
+    use super::*;
 
     #[test]
     fn the_names_of_a_directory_begin_those_of_what_it_holds_alone() {

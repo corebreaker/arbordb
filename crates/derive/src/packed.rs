@@ -19,8 +19,9 @@ pub(crate) fn is_packed(attrs: &[Attribute]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use syn::parse_quote;
+
+    use super::*;
 
     #[test]
     fn a_struct_is_packed_by_any_of_the_hints_of_its_repr() {
