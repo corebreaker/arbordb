@@ -92,8 +92,12 @@ Rules rustfmt alone does not enforce:
 - **Statement groups:** separate logical groups with a blank line — after a guard/early-return,
   before a trailing `Ok(…)` or a final expression inside a long match arm,
   between a "header" block and a following loop.
-- **Import order:** `use crate::…` block first, then a blank line, then third-party/std.
-  Order within a block is semantic, not alphabetical.
+- **Import order:** four groups, with a blank line between two of them:
+  the standard library (`std`, `core`, `alloc`, `proc_macro`), the external crates,
+  the crates of the project (`arbordb`, `arbordb_derive`),
+  then what is local (`crate::…`, `super::…`, a module that the file declares).
+  Order within a group is semantic, not alphabetical. An import behind a `#[cfg(…)]` ends its group, after a blank line,
+  and a `pub use` stays where it is. rustfmt cannot hold these groups: `tests/imports.rs` does.
 - **One concept per file.** Large modules become a directory + `mod.rs` that only declares sub-mods and re-exports.
 - **Doc-comments:** `//!` on every file; `///` on every public item and every enum/struct field.
   Comments in code only when the *why* is non-obvious.
