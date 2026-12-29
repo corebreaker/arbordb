@@ -61,12 +61,9 @@ where
 
     let parts = thread::scope(|scope| {
         let mut helpers = Vec::with_capacity(threads - 1);
-        for _ in 1..threads {
-            // Stop spawning once every item is claimed: a thread started now would find nothing left to do.
-            if next.load(Ordering::Relaxed) >= items.len() {
-                break;
-            }
-
+        // Stop spawning once every item is claimed: a thread started now would find nothing left to do.
+        // Whether that happens is a race: a `break` on its own line would be covered in some runs of the tests alone.
+        for _ in (1..threads).take_while(|_| next.load(Ordering::Relaxed) < items.len()) {
             // Hands this helper a copy of `work`: see why it must stay `Copy` where it is defined.
             // One the system refuses to start leaves its share to the others.
             helpers.extend(thread::Builder::new().spawn_scoped(scope, work).ok());
