@@ -171,7 +171,7 @@ impl<'de> Deserializer<'de> for BlobDeserializer<'_, '_> {
 }
 
 /// Dispatches a leaf scalar to the matching visitor method. The non-serde-native
-/// scalars (uuid, date/time, big numbers) have no Serde primitive, so they are
+/// scalars (uuid, date/time, address, big numbers) have no Serde primitive, so they are
 /// rejected rather than silently coerced.
 fn scalar_into<'de, V: Visitor<'de>>(scalar: Scalar, visitor: V) -> Result<V::Value, AdbError> {
     match scalar {

@@ -1,5 +1,10 @@
 //! Scalar leaf values: the [`Scalar`] enum and its storage encoding.
 
+use std::{
+    net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6},
+    time::Duration,
+};
+
 use uuid::Uuid;
 use jiff::{
     civil::{Date, Time},
@@ -13,9 +18,20 @@ use num_bigint::BigInt;
 #[cfg(feature = "bigfloat-as-scalar")]
 use num_bigfloat::{BigFloat, INF_NEG, INF_POS, NAN as FLOAT_NAN, ZERO as FLOAT_ZERO};
 
+use super::needs::Needs;
 use crate::{
     codec::{self, Reader},
-    time::{day_number, decode_date, decode_duration, decode_instant, decode_time, instant_parts, time_parts},
+    net::{decode_socket_addr_v4, decode_socket_addr_v6, put_socket_addr_v4, put_socket_addr_v6},
+    time::{
+        day_number,
+        decode_date,
+        decode_duration,
+        decode_instant,
+        decode_std_duration,
+        decode_time,
+        instant_parts,
+        time_parts,
+    },
     error::{AdbError, AdbResult},
     FKey,
 };
@@ -62,6 +78,12 @@ mod tag {
     #[cfg(feature = "rational-as-scalar")]
     pub(super) const BIG_RATIONAL: u8 = 28;
     pub(super) const FKEY: u8 = 29;
+    pub(super) const STD_DURATION: u8 = 30;
+    pub(super) const SYSTEM_TIME: u8 = 31;
+    pub(super) const IPV4_ADDR: u8 = 32;
+    pub(super) const IPV6_ADDR: u8 = 33;
+    pub(super) const SOCKET_ADDR_V4: u8 = 34;
+    pub(super) const SOCKET_ADDR_V6: u8 = 35;
 }
 
 /// A persisted scalar value: the content of a leaf vnode.
@@ -113,6 +135,32 @@ pub enum Scalar {
 
     /// A 64-bit floating point number.
     F64(f64),
+
+    /// A duration of the standard library, which is never negative.
+    /// One of `jiff` is a [`Duration`](Self::Duration), and neither loads as the other.
+    StdDuration(Duration),
+
+    /// A [`SystemTime`](std::time::SystemTime) of the standard library: its nanoseconds since the Unix epoch,
+    /// negative before it. An instant of `jiff` is a [`DateTime`](Self::DateTime), and neither loads as the other.
+    ///
+    /// It keeps the time that was stored, whatever its year is, and whichever platform reads it:
+    /// one that does not hold that time refuses to load it.
+    SystemTime(i128),
+
+    /// An IPv4 address.
+    Ipv4Addr(Ipv4Addr),
+
+    /// An IPv6 address.
+    Ipv6Addr(Ipv6Addr),
+
+    /// The IPv4 address of a socket, with its port.
+    SocketAddrV4(SocketAddrV4),
+
+    /// The IPv6 address of a socket, with its port, its flow information and its scope.
+    //
+    // Behind a pointer: were its 28 bytes held in place, a list of integers, or of UUIDs,
+    // would take 13 to 16 % longer to load.
+    SocketAddrV6(Box<SocketAddrV6>),
 
     /// A link to another value of the database.
     //
@@ -180,6 +228,12 @@ impl Scalar {
             Scalar::Time(_) => "time",
             Scalar::DateTime(_) => "datetime",
             Scalar::Duration(_) => "duration",
+            Scalar::StdDuration(_) => "std_duration",
+            Scalar::SystemTime(_) => "system_time",
+            Scalar::Ipv4Addr(_) => "ipv4_addr",
+            Scalar::Ipv6Addr(_) => "ipv6_addr",
+            Scalar::SocketAddrV4(_) => "socket_addr_v4",
+            Scalar::SocketAddrV6(_) => "socket_addr_v6",
             Scalar::FKey(_) => "fkey",
             #[cfg(feature = "bigint-as-scalar")]
             Scalar::BigInt(_) => "bigint",
@@ -190,10 +244,18 @@ impl Scalar {
         }
     }
 
-    /// Whether it is a link, which a database that stores it must tell that it requires
-    /// (see [`DbInner::foreign_keys`](crate::db::DbInner::foreign_keys)).
-    pub(crate) fn is_link(&self) -> bool {
-        matches!(self, Scalar::FKey(_))
+    /// What a database that stores it must require of the releases that read it.
+    pub(crate) fn needs(&self) -> Needs {
+        match self {
+            Scalar::FKey(_) => Needs::FOREIGN_KEYS,
+            Scalar::StdDuration(_)
+            | Scalar::SystemTime(_)
+            | Scalar::Ipv4Addr(_)
+            | Scalar::Ipv6Addr(_)
+            | Scalar::SocketAddrV4(_)
+            | Scalar::SocketAddrV6(_) => Needs::STANDARD_SCALARS,
+            _ => Needs::NONE,
+        }
     }
 
     /// Appends the storage encoding of the [`Str`](Scalar::Str) that would hold `text`.
@@ -294,6 +356,31 @@ impl Scalar {
                 buf.extend_from_slice(&v.as_secs().to_be_bytes());
                 buf.extend_from_slice(&v.subsec_nanos().to_be_bytes());
             }
+            Scalar::StdDuration(v) => {
+                buf.push(tag::STD_DURATION);
+                buf.extend_from_slice(&v.as_secs().to_be_bytes());
+                buf.extend_from_slice(&v.subsec_nanos().to_be_bytes());
+            }
+            Scalar::SystemTime(v) => {
+                buf.push(tag::SYSTEM_TIME);
+                buf.extend_from_slice(&v.to_be_bytes());
+            }
+            Scalar::Ipv4Addr(v) => {
+                buf.push(tag::IPV4_ADDR);
+                buf.extend_from_slice(&v.octets());
+            }
+            Scalar::Ipv6Addr(v) => {
+                buf.push(tag::IPV6_ADDR);
+                buf.extend_from_slice(&v.octets());
+            }
+            Scalar::SocketAddrV4(v) => {
+                buf.push(tag::SOCKET_ADDR_V4);
+                put_socket_addr_v4(buf, *v);
+            }
+            Scalar::SocketAddrV6(v) => {
+                buf.push(tag::SOCKET_ADDR_V6);
+                put_socket_addr_v6(buf, v);
+            }
             Scalar::FKey(v) => {
                 buf.push(tag::FKEY);
                 v.encode(buf);
@@ -354,6 +441,12 @@ impl Scalar {
             tag::DATETIME => Scalar::DateTime(decode_instant(r)?),
             tag::DURATION => Scalar::Duration(decode_duration(r)?),
             tag::FKEY => Scalar::FKey(FKey::decode(r)?),
+            tag::STD_DURATION => Scalar::StdDuration(decode_std_duration(r)?),
+            tag::SYSTEM_TIME => Scalar::SystemTime(i128::from_be_bytes(r.array()?)),
+            tag::IPV4_ADDR => Scalar::Ipv4Addr(Ipv4Addr::from(r.array::<4>()?)),
+            tag::IPV6_ADDR => Scalar::Ipv6Addr(Ipv6Addr::from(r.array::<16>()?)),
+            tag::SOCKET_ADDR_V4 => Scalar::SocketAddrV4(decode_socket_addr_v4(r)?),
+            tag::SOCKET_ADDR_V6 => return Self::decode_boxed_addr(r),
             #[cfg(feature = "bigint-as-scalar")]
             tag::BIG_INT => Scalar::BigInt(BigInt::from_signed_bytes_be(r.bytes()?)),
             #[cfg(feature = "bigfloat-as-scalar")]
@@ -384,6 +477,15 @@ impl Scalar {
         };
 
         Ok(scalar)
+    }
+
+    /// Decodes a [`SocketAddrV6`](Scalar::SocketAddrV6), past its tag.
+    ///
+    /// It stands apart from [`decode`](Self::decode), which would make room for a box, and tell that it may drop one,
+    /// on the way to every other scalar.
+    #[inline(never)]
+    fn decode_boxed_addr(r: &mut Reader<'_>) -> AdbResult<Scalar> {
+        decode_socket_addr_v6(r).map(|addr| Scalar::SocketAddrV6(Box::new(addr)))
     }
 }
 
@@ -432,7 +534,7 @@ fn encode_float(buf: &mut Vec<u8>, v: &BigFloat) {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
+    use std::{assert_matches, collections::BTreeSet};
 
     use jiff::civil::{date, time};
 
@@ -477,6 +579,70 @@ mod tests {
         roundtrip(Scalar::Duration(SignedDuration::from_nanos(1)));
         roundtrip(Scalar::FKey(link("users")));
         roundtrip(Scalar::FKey(link("$table-12")));
+
+        for (scalar, _) in of_the_standard_library() {
+            roundtrip(scalar);
+        }
+    }
+
+    /// Scalars of each type of the standard library that has one of its own, with the bytes that store them.
+    fn of_the_standard_library() -> Vec<(Scalar, Vec<u8>)> {
+        let ipv6 = Ipv6Addr::new(0xFE80, 0, 0, 0, 0, 0, 0, 1);
+        let ipv6_bytes = [0xFE, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+
+        vec![
+            (Scalar::StdDuration(Duration::ZERO), encoded(30, &[&[0; 12]])),
+            (
+                Scalar::StdDuration(Duration::from_millis(90_500)),
+                encoded(30, &[&[0, 0, 0, 0, 0, 0, 0, 90], &[29, 205, 101, 0]]),
+            ),
+            (
+                Scalar::StdDuration(Duration::MAX),
+                encoded(30, &[&[255; 8], &999_999_999_u32.to_be_bytes()]),
+            ),
+            (Scalar::SystemTime(0), encoded(31, &[&[0; 16]])),
+            (Scalar::SystemTime(-1), encoded(31, &[&[255; 16]])),
+            (
+                Scalar::SystemTime(1_782_045_015_000_000_001),
+                encoded(31, &[&[0; 8], &[24, 187, 24, 127, 220, 212, 166, 1]]),
+            ),
+            (Scalar::SystemTime(i128::MAX), encoded(31, &[&[127], &[255; 15]])),
+            (Scalar::SystemTime(i128::MIN), encoded(31, &[&[128], &[0; 15]])),
+            (
+                Scalar::Ipv4Addr(Ipv4Addr::new(192, 168, 0, 1)),
+                encoded(32, &[&[192, 168, 0, 1]]),
+            ),
+            (Scalar::Ipv6Addr(ipv6), encoded(33, &[&ipv6_bytes])),
+            (
+                Scalar::SocketAddrV4(SocketAddrV4::new(Ipv4Addr::new(192, 168, 0, 1), 8080)),
+                encoded(34, &[&[192, 168, 0, 1], &[31, 144]]),
+            ),
+            (
+                Scalar::SocketAddrV6(Box::new(SocketAddrV6::new(ipv6, 8080, 7, 3))),
+                encoded(35, &[&ipv6_bytes, &[31, 144], &[0, 0, 0, 7], &[0, 0, 0, 3]]),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_scalar_of_the_standard_library_is_stored_under_a_tag_of_its_type() {
+        for (scalar, bytes) in of_the_standard_library() {
+            let mut buf = Vec::new();
+            scalar.encode(&mut buf);
+
+            assert_eq!(buf, bytes, "{scalar:?}");
+            assert_eq!(scalar.needs(), Needs::STANDARD_SCALARS, "{scalar:?}");
+
+            // One that is cut short is none.
+            for len in 0..bytes.len() {
+                let refused = Scalar::decode(&mut Reader::new(&bytes[..len]));
+
+                assert_matches!(refused, Err(AdbError::Corrupt(_)), "{len} bytes of {scalar:?}");
+            }
+        }
+
+        assert_eq!(Scalar::FKey(link("users")).needs(), Needs::FOREIGN_KEYS);
+        assert_eq!(Scalar::Duration(SignedDuration::ZERO).needs(), Needs::NONE);
     }
 
     /// The link to what has the key 7 in `table`.
@@ -565,6 +731,22 @@ mod tests {
         assert_eq!(Scalar::DateTime(Timestamp::UNIX_EPOCH).type_str(), "datetime");
         assert_eq!(Scalar::Duration(SignedDuration::ZERO).type_str(), "duration");
         assert_eq!(Scalar::FKey(link("users")).type_str(), "fkey");
+
+        let names = of_the_standard_library()
+            .iter()
+            .map(|(scalar, _)| scalar.type_str())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            Vec::from_iter(names),
+            [
+                "ipv4_addr",
+                "ipv6_addr",
+                "socket_addr_v4",
+                "socket_addr_v6",
+                "std_duration",
+                "system_time",
+            ]
+        );
     }
 
     #[test]
@@ -638,6 +820,9 @@ mod tests {
                 tag::DURATION,
                 &[&i64::MIN.to_be_bytes(), &(-1_000_000_000_i32).to_be_bytes()],
             ),
+            // One of the standard library never holds the nanoseconds of a second more, wherever its seconds stand.
+            encoded(tag::STD_DURATION, &[&[0; 8], &1_000_000_000_u32.to_be_bytes()]),
+            encoded(tag::STD_DURATION, &[&[255; 8], &[255; 4]]),
         ];
 
         for bytes in cases {

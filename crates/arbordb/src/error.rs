@@ -242,7 +242,9 @@ pub enum AdbError {
     #[error("impossible access: {0}")]
     CannotAccess(String),
 
-    /// A `try_from` conversion (`#[arbor(try_from = ...)]`) rejected a loaded value.
+    /// What was loaded converts to no value of the type asked for: its conversion rejects it
+    /// (`#[arbor(try_from = ...)]`), or the platform has no [`SystemTime`](std::time::SystemTime) for it,
+    /// as for a time before the year 1601 on Windows.
     #[error("conversion failed: {0}")]
     Conversion(String),
 

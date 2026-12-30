@@ -54,8 +54,26 @@ impl AValue for Scalar {
     }
 }
 
+/// The refusal to read the type that `expected` names from `found`, a scalar of another one.
+pub(super) fn mismatch(expected: &'static str, found: &Scalar) -> AdbError {
+    AdbError::TypeMismatch {
+        expected,
+        found: found.type_str(),
+    }
+}
+
+/// [`mismatch`], which drops the scalar itself, out of the way of a read that finds the type that it expects.
+#[cold]
+pub(super) fn mismatch_owned(expected: &'static str, found: Scalar) -> AdbError {
+    mismatch(expected, &found)
+}
+
+/// Implements [`AValue`] for a type that one variant of [`Scalar`] holds, and that errors name `$name`.
+///
+/// A `Copy` type goes with `forget`: once its value is read out of the scalar, nothing is left there to drop.
+/// The compiler does not see it by itself wherever it inlines a load, and has the variant looked at again for it.
 macro_rules! scalar_value {
-    ($t:ty, $variant:ident, $name:literal) => {
+    ($t:ty, $variant:ident, $name:literal $(, $forget:ident)?) => {
         impl AValue for $t {
             fn to_scalar(&self) -> Scalar {
                 Scalar::$variant(self.clone())
@@ -64,10 +82,7 @@ macro_rules! scalar_value {
             fn from_scalar(scalar: &Scalar) -> AdbResult<Self> {
                 match scalar {
                     Scalar::$variant(v) => Ok(v.clone()),
-                    other => Err(AdbError::TypeMismatch {
-                        expected: $name,
-                        found:    other.type_str(),
-                    }),
+                    other => Err(mismatch($name, other)),
                 }
             }
 
@@ -76,37 +91,40 @@ macro_rules! scalar_value {
             // than the clone for the `Copy` ones.
             fn from_scalar_owned(scalar: Scalar) -> AdbResult<Self> {
                 match scalar {
-                    Scalar::$variant(v) => Ok(v),
-                    other => Err(AdbError::TypeMismatch {
-                        expected: $name,
-                        found:    other.type_str(),
-                    }),
+                    Scalar::$variant(v) => {
+                        $(std::mem::$forget(scalar);)?
+
+                        Ok(v)
+                    }
+                    other => Err(mismatch_owned($name, other)),
                 }
             }
         }
     };
 }
 
-scalar_value!(bool, Bool, "bool");
-scalar_value!(i8, I8, "i8");
-scalar_value!(i16, I16, "i16");
-scalar_value!(i32, I32, "i32");
-scalar_value!(i64, I64, "i64");
-scalar_value!(i128, I128, "i128");
-scalar_value!(u8, U8, "u8");
-scalar_value!(u16, U16, "u16");
-scalar_value!(u32, U32, "u32");
-scalar_value!(u64, U64, "u64");
-scalar_value!(u128, U128, "u128");
-scalar_value!(f32, F32, "f32");
-scalar_value!(f64, F64, "f64");
+pub(super) use scalar_value;
+
+scalar_value!(bool, Bool, "bool", forget);
+scalar_value!(i8, I8, "i8", forget);
+scalar_value!(i16, I16, "i16", forget);
+scalar_value!(i32, I32, "i32", forget);
+scalar_value!(i64, I64, "i64", forget);
+scalar_value!(i128, I128, "i128", forget);
+scalar_value!(u8, U8, "u8", forget);
+scalar_value!(u16, U16, "u16", forget);
+scalar_value!(u32, U32, "u32", forget);
+scalar_value!(u64, U64, "u64", forget);
+scalar_value!(u128, U128, "u128", forget);
+scalar_value!(f32, F32, "f32", forget);
+scalar_value!(f64, F64, "f64", forget);
 scalar_value!(String, Str, "str");
 scalar_value!(Vec<u8>, Bytes, "bytes");
-scalar_value!(Uuid, Uuid, "uuid");
-scalar_value!(Date, Date, "date");
-scalar_value!(Time, Time, "time");
-scalar_value!(Timestamp, DateTime, "datetime");
-scalar_value!(SignedDuration, Duration, "duration");
+scalar_value!(Uuid, Uuid, "uuid", forget);
+scalar_value!(Date, Date, "date", forget);
+scalar_value!(Time, Time, "time", forget);
+scalar_value!(Timestamp, DateTime, "datetime", forget);
+scalar_value!(SignedDuration, Duration, "duration", forget);
 
 #[cfg(feature = "bigint-as-scalar")]
 scalar_value!(num_bigint::BigInt, BigInt, "bigint");

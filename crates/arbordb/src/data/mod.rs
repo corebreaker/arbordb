@@ -18,6 +18,7 @@ mod lists;
 mod loading;
 mod map;
 mod missing;
+mod needs;
 mod never;
 mod nonzero;
 mod opt;
@@ -26,6 +27,7 @@ mod refs;
 mod scalar;
 mod seq;
 mod set;
+mod standard;
 mod stored;
 mod text;
 mod tuple;
@@ -44,7 +46,10 @@ mod bignum;
 #[cfg(any(feature = "rational-as-scalar", feature = "rational-as-data"))]
 pub mod rational;
 
-pub(crate) use self::encode::encode_data;
+pub(crate) use self::{
+    encode::encode_data,
+    needs::{Needs, NotedNeeds},
+};
 
 pub use crate::codec::NodeEncoder;
 

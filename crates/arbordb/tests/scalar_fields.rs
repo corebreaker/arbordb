@@ -7,7 +7,13 @@
 //!
 //! What it answers of a list, of an object and of nothing is told in `unexpected_vnodes.rs`.
 
-use std::{assert_matches, collections::BTreeMap, fmt::Debug};
+use std::{
+    assert_matches,
+    collections::BTreeMap,
+    fmt::Debug,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6},
+    time::Duration,
+};
 
 use jiff::{
     civil::{date, time},
@@ -60,6 +66,12 @@ fn scalars() -> Vec<Scalar> {
         Scalar::Time(time(23, 59, 59, 250_000_000)),
         Scalar::DateTime(Timestamp::constant(1_798_502_400, 5)),
         Scalar::Duration(SignedDuration::from_millis(-90_500)),
+        Scalar::StdDuration(Duration::from_millis(90_500)),
+        Scalar::SystemTime(i128::MIN),
+        Scalar::Ipv4Addr(Ipv4Addr::LOCALHOST),
+        Scalar::Ipv6Addr(Ipv6Addr::LOCALHOST),
+        Scalar::SocketAddrV4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 80)),
+        Scalar::SocketAddrV6(Box::new(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 80, 7, 3))),
         Scalar::FKey("fkey:users:00000000-0000-0000-0000-000000001234".parse().unwrap()),
         #[cfg(feature = "bigint-as-scalar")]
         Scalar::BigInt(num_bigint::BigInt::from(u128::MAX) * -3),

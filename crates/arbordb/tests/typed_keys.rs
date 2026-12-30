@@ -16,6 +16,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fmt::Debug,
     hash::{BuildHasherDefault, DefaultHasher, Hash},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     num::{NonZero, Saturating, Wrapping},
     rc::Rc,
     sync::Arc,
@@ -30,7 +31,8 @@ use uuid::{uuid, Uuid};
 
 use arbordb::{
     access::MemTree,
-    data::{encodes_as_stored, AIdentifiable, AMapKey, AMut, Map, MapMut, Scalar},
+    data::{encodes_as_stored, AIdentifiable, AMapKey, AMut, AValue, Map, MapMut, Scalar},
+    export::JsonExporter,
     path::VPath,
     txn::WriteTxn,
     AData,
@@ -359,10 +361,90 @@ fn a_date_or_a_time_is_named_by_the_text_of_its_export() {
     let map: Map<'_, i64> = w.fetch("noons").unwrap().unwrap();
     assert_eq!(
         map.keys().unwrap(),
-        [arbordb::export::JsonExporter::export_to_json(&noon, "", None)
-            .unwrap()
-            .trim_matches('"')]
+        [JsonExporter::export_to_json(&noon, "", None).unwrap().trim_matches('"')]
     );
+}
+
+#[test]
+fn an_address_is_named_by_the_text_that_it_prints_and_by_its_flow_information() {
+    let table = table();
+    let w = table.write().unwrap();
+
+    let ipv4 = [
+        (Ipv4Addr::LOCALHOST, "127.0.0.1"),
+        (Ipv4Addr::BROADCAST, "255.255.255.255"),
+    ];
+    assert_named(&w, &ipv4);
+    assert_named(&w, &ipv4.map(|(ip, name)| (IpAddr::V4(ip), name)));
+    let not_ipv4 = ["", "127.1", "127.0.0.01", "127.0.0.256", " 127.0.0.1", "127.0.0.1:80"];
+    assert_unnamed::<Ipv4Addr>(&w, &not_ipv4);
+    assert_unnamed::<Ipv4Addr>(&w, &["::1", "::ffff:127.0.0.1"]);
+
+    let ipv6 = [
+        (Ipv6Addr::LOCALHOST, "::1"),
+        // Which the address of IPv4 is not.
+        (Ipv4Addr::LOCALHOST.to_ipv6_mapped(), "::ffff:127.0.0.1"),
+        (Ipv6Addr::new(0xFE80, 0, 0, 1, 0, 0, 0, 0xA), "fe80:0:0:1::a"),
+    ];
+    assert_named(&w, &ipv6);
+    assert_named(&w, &ipv6.map(|(ip, name)| (IpAddr::V6(ip), name)));
+    let not_ipv6 = [
+        "",
+        "0:0:0:0:0:0:0:1",
+        "::0001",
+        "FE80::1",
+        "[::1]",
+        "::1%3",
+        "::ffff:7f00:1",
+    ];
+    assert_unnamed::<Ipv6Addr>(&w, &not_ipv6);
+    assert_unnamed::<Ipv6Addr>(&w, &["127.0.0.1"]);
+    assert_unnamed::<IpAddr>(&w, &[&not_ipv4[..], &not_ipv6].concat());
+
+    let socket_v4 = [
+        (SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0), "127.0.0.1:0"),
+        (SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8080), "127.0.0.1:8080"),
+    ];
+    assert_named(&w, &socket_v4);
+    assert_named(&w, &socket_v4.map(|(addr, name)| (SocketAddr::V4(addr), name)));
+    let not_v4 = [
+        "",
+        "127.0.0.1",
+        "127.0.0.1:",
+        "127.0.0.1:080",
+        "127.0.0.1:65536",
+        "localhost:80",
+    ];
+    assert_unnamed::<SocketAddrV4>(&w, &not_v4);
+    assert_unnamed::<SocketAddrV4>(&w, &["[::1]:80"]);
+
+    // Two of them may differ by their flow information alone, which neither prints.
+    let socket_v6 = |port, flowinfo, scope| SocketAddrV6::new(Ipv6Addr::LOCALHOST, port, flowinfo, scope);
+    let socket_v6 = [
+        (socket_v6(80, 0, 0), "[::1]:80"),
+        (socket_v6(80, 0, 3), "[::1%3]:80"),
+        (socket_v6(80, 7, 0), "[::1]:80?flowinfo=7"),
+        (socket_v6(80, 7, 3), "[::1%3]:80?flowinfo=7"),
+    ];
+    assert_named(&w, &socket_v6);
+    assert_named(&w, &socket_v6.map(|(addr, name)| (SocketAddr::V6(addr), name)));
+    let not_v6 = [
+        "",
+        "::1",
+        "[::1]",
+        "::1:80",
+        "[::1%0]:80",
+        "[::1]:80?flowinfo=0",
+        "[::1]:80?flowinfo=07",
+    ];
+    assert_unnamed::<SocketAddrV6>(&w, &not_v6);
+    assert_unnamed::<SocketAddrV6>(&w, &["127.0.0.1:80"]);
+    assert_unnamed::<SocketAddr>(&w, &[&not_v4[..], &not_v6].concat());
+
+    // What an export writes for the scalar is that name.
+    let (addr, name) = socket_v6[3];
+    let exported = JsonExporter::export_to_json(&Value::Leaf(addr.to_scalar()), "", None).unwrap();
+    assert_eq!(exported.trim_matches('"'), name);
 }
 
 #[test]
@@ -745,5 +827,17 @@ mod serde {
         assert_same(&w, true);
         assert_same(&w, 'é');
         assert_same(&w, String::from("a/b"));
+        assert_same(&w, NonZero::new(-7_i64).unwrap());
+
+        assert_same(&w, Ipv4Addr::LOCALHOST);
+        assert_same(&w, Ipv6Addr::LOCALHOST);
+        assert_same(&w, IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()));
+        assert_same(&w, SocketAddrV4::new(Ipv4Addr::LOCALHOST, 80));
+        assert_same(&w, SocketAddrV6::new(Ipv6Addr::LOCALHOST, 80, 0, 3));
+        assert_same(&w, SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 80));
+
+        assert_same(&w, Reverse(7_u8));
+        assert_same(&w, Wrapping(-7_i64));
+        assert_same(&w, Saturating(7_u8));
     }
 }

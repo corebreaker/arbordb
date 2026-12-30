@@ -18,7 +18,7 @@ use crate::{
 /// Implemented automatically by `#[derive(AData)]`. Scalars implement it too (as a
 /// single leaf), so decomposition is uniform: every field is stored and loaded
 /// through this same trait, at a [`VPath`] relative to the value's root.
-/// So do these types of the standard library, which hold values of any type of this trait:
+/// So do these types of the standard library, where `T` is any type of this trait:
 ///
 /// | Type                                         | Stored as                                                        |
 /// |----------------------------------------------|------------------------------------------------------------------|
@@ -31,6 +31,9 @@ use crate::{
 /// | `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`    | what it holds: a value, a slice `[T]`, or a `str`                |
 /// | `Reverse<T>`, `Wrapping<T>`, `Saturating<T>` | what it holds                                                    |
 /// | `NonZero<T>`, of an integer                  | that integer, and loads from any but 0                           |
+/// | `Duration`, `SystemTime`                     | one scalar, which no type of `jiff` loads from                   |
+/// | `IpAddr`, `Ipv4Addr`, `Ipv6Addr`             | one scalar, of the type of its version                           |
+/// | `SocketAddr`, `SocketAddrV4`, `SocketAddrV6` | one scalar, of the type of its version                           |
 /// | `char`                                       | a text of one character                                          |
 /// | `()`                                         | a `Null` leaf                                                    |
 /// | `!`, the never type                          | nothing, since it has no value                                   |

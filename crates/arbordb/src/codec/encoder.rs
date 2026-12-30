@@ -17,7 +17,7 @@ use super::{
 };
 
 use crate::{
-    data::Scalar,
+    data::{Needs, Scalar},
     error::{AdbError, AdbResult},
     path::Segment,
     value::Value,
@@ -48,13 +48,13 @@ pub(crate) fn encode(value: &Value, depth: Depth) -> AdbResult<ValueBlob> {
 /// otherwise the store panics, once the whole value is written at the latest.
 pub struct NodeEncoder {
     /// The blob being built.
-    buf:        Vec<u8>,
+    buf:     Vec<u8>,
     /// Where the next vnode stands: one step further down for each container that has begun and not ended yet.
-    depth:      Depth,
-    /// Whether a leaf written so far is a link to another value ([`FKey`](crate::FKey)).
-    holds_link: bool,
+    depth:   Depth,
+    /// What the leaves written so far need of a release that reads them.
+    needs:   Needs,
     /// The first vnode that could not be written, if any, for which the value is refused.
-    refused:    Option<Box<Refused>>,
+    refused: Option<Box<Refused>>,
 }
 
 impl NodeEncoder {
@@ -69,7 +69,7 @@ impl NodeEncoder {
         let mut enc = Self {
             buf,
             depth,
-            holds_link: false,
+            needs: Needs::NONE,
             refused: None,
         };
 
@@ -96,7 +96,7 @@ impl NodeEncoder {
 
         self.buf[1..HEADER_LEN].copy_from_slice(&root.to_be_bytes());
 
-        Ok(ValueBlob::new(self.buf, self.holds_link))
+        Ok(ValueBlob::new(self.buf, self.needs))
     }
 
     /// Where the next vnode stands.
@@ -109,7 +109,7 @@ impl NodeEncoder {
     /// Fails with [`TooDeep`](crate::AdbError::TooDeep) where it would stand deeper than the database takes a value.
     pub fn leaf(&mut self, scalar: &Scalar) -> AdbResult<u32> {
         let off = self.leaf_of(|buf| scalar.encode(buf))?;
-        self.holds_link |= scalar.is_link();
+        self.needs |= scalar.needs();
 
         Ok(off)
     }

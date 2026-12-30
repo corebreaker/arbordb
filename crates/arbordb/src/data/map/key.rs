@@ -2,8 +2,8 @@
 //!
 //! An object names each of its fields by a text. A key that is a text is its own name.
 //! Any other key has one that it reads back from, which ArborDb writes itself for the types below:
-//! that of a date or a time is the text that an export writes for it,
-//! and those of the integers, of `bool` and of `char` are the ones that Serde has,
+//! that of a date or a time is the text that an export writes for it, as is that of an address,
+//! and those of the integers, of `bool`, of `char` and of the IP addresses are the ones that Serde has,
 //! so that a map stored through the one loads through the other.
 //!
 //! A map looks for the entry of a key at the name of that key, and nowhere else.
@@ -14,6 +14,7 @@ use std::{
     borrow::{Borrow, Cow},
     cmp::Reverse,
     convert::identity,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     num::{NonZero, Saturating, Wrapping},
     rc::Rc,
     sync::Arc,
@@ -27,6 +28,7 @@ use jiff::{
 use uuid::Uuid;
 
 use crate::{
+    net::{parse_socket_addr_v6, socket_addr_v6_text},
     time::{instant_text, time_text},
     AKey,
     FKey,
@@ -37,18 +39,23 @@ use crate::{
 ///
 /// These types have an impl:
 ///
-/// | Key                                                          | Name                                       |
-/// |--------------------------------------------------------------|--------------------------------------------|
-/// | `String`, `Box<str>`, `Rc<str>`, `Arc<str>`, `Cow<'_, str>`  | the text itself, whatever it is            |
-/// | an integer, or a `NonZero` of one                            | its decimal digits: `42`, `-7`             |
-/// | `bool`                                                       | `true` or `false`                          |
-/// | `char`                                                       | the character                              |
-/// | `Uuid`, [`AKey`]                                             | `67e55044-10b1-426f-9247-bb680e5fe0c8`     |
-/// | [`Date`]                                                     | `2026-06-28`                               |
-/// | [`Time`]                                                     | `08:30:00`, `08:30:00.250`                 |
-/// | [`Timestamp`]                                                | `2026-06-28T08:30:00+00:00`, always in UTC |
-/// | [`FKey<T>`](FKey)                                            | `fkey:<table>:<UUID>`, as it prints        |
-/// | `Reverse<K>`, `Wrapping<K>`, `Saturating<K>`                 | that of the key that it holds              |
+/// | Key                                                         | Name                                          |
+/// |-------------------------------------------------------------|-----------------------------------------------|
+/// | `String`, `Box<str>`, `Rc<str>`, `Arc<str>`, `Cow<'_, str>` | the text itself, whatever it is               |
+/// | an integer, or a `NonZero` of one                           | its decimal digits: `42`, `-7`                |
+/// | `bool`                                                      | `true` or `false`                             |
+/// | `char`                                                      | the character                                 |
+/// | `Uuid`, [`AKey`]                                            | `67e55044-10b1-426f-9247-bb680e5fe0c8`        |
+/// | [`Date`]                                                    | `2026-06-28`                                  |
+/// | [`Time`]                                                    | `08:30:00`, `08:30:00.250`                    |
+/// | [`Timestamp`]                                               | `2026-06-28T08:30:00+00:00`, always in UTC    |
+/// | `Ipv4Addr`, `Ipv6Addr`, `IpAddr`                            | the address: `192.168.0.1`, `fe80::1`         |
+/// | `SocketAddrV4`, `SocketAddrV6`, `SocketAddr`                | the address: `192.168.0.1:80`, `[fe80::1]:80` |
+/// | [`FKey<T>`](FKey)                                           | `fkey:<table>:<UUID>`, as it prints           |
+/// | `Reverse<K>`, `Wrapping<K>`, `Saturating<K>`                | that of the key that it holds                 |
+///
+/// The name of a `SocketAddrV6` tells its flow information too, where it has one: `[fe80::1]:80?flowinfo=7`.
+/// Two of them may differ by it alone, and the standard library prints none.
 ///
 /// The object holds its entries in the order of their names, and so does an export: `10` comes before `2`.
 /// A `BTreeMap` has them in the order of its keys again once it is loaded, as have the keys that
@@ -102,8 +109,8 @@ use crate::{
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be the key of a map: no name stands for it in the object that the map is stored as",
     label = "the key `{Self}` has no name",
-    note = "a string, an integer, a `bool`, a `char`, a `Uuid`, an `AKey`, an `FKey`, a date or a time may be one, \
-            and so may a type of your own that implements `AMapKey`"
+    note = "a string, an integer, a `bool`, a `char`, a `Uuid`, an `AKey`, an `FKey`, a date, a time or an address \
+            may be one, and so may a type of your own that implements `AMapKey`"
 )]
 pub trait AMapKey: Borrow<<Self as AMapKey>::Borrowed> + Ord + Sized {
     /// How to borrow the text that a key is, where it is one, and so its own name:
@@ -197,6 +204,7 @@ macro_rules! printed_keys {
 }
 
 printed_keys!(bool, char, Uuid, Date);
+printed_keys!(IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4);
 
 /// Implements [`AMapKey`] for each `$integer`, and for its `NonZero`.
 macro_rules! integer_keys {
@@ -258,6 +266,36 @@ macro_rules! wrapped_keys {
 }
 
 wrapped_keys!(Reverse, Wrapping, Saturating);
+
+// The address of a socket prints no flow information, which its name tells: no other address has it.
+impl AMapKey for SocketAddrV6 {
+    type Borrowed = Self;
+
+    fn name(key: &Self) -> Cow<'_, str> {
+        Cow::Owned(socket_addr_v6_text(key))
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        parse_socket_addr_v6(name)
+    }
+}
+
+impl AMapKey for SocketAddr {
+    type Borrowed = Self;
+
+    fn name(key: &Self) -> Cow<'_, str> {
+        match key {
+            Self::V4(addr) => SocketAddrV4::name(addr),
+            Self::V6(addr) => SocketAddrV6::name(addr),
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        SocketAddrV4::from_name(name)
+            .map(Self::V4)
+            .or_else(|| SocketAddrV6::from_name(name).map(Self::V6))
+    }
+}
 
 // A time, and an instant, are written with the digits of an export, rather than with those that `jiff` prints.
 impl AMapKey for Time {

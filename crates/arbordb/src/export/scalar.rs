@@ -5,14 +5,16 @@
 //! non-finite floats (which neither format can spell as a number); everything
 //! else is double-quoted — dates and times as ISO 8601 / RFC 3339, a UUID
 //! hyphenated, raw bytes as Base64, a duration as its (possibly fractional)
-//! seconds count, a link as `fkey:<table>:<UUID>`, a rational as `num/den`.
+//! seconds count, an address as it prints (`[::1]:80`), a link as `fkey:<table>:<UUID>`,
+//! a rational as `num/den`.
 
 use std::fmt::{Display, Write};
 
 use super::{base64, string::quote};
 use crate::{
     data::Scalar,
-    time::{instant_text, seconds_text, time_text},
+    net::socket_addr_v6_text,
+    time::{instant_text, seconds_text, std_seconds_text, system_time_text, time_text},
 };
 
 /// Appends `scalar`'s rendering to `out`.
@@ -47,6 +49,12 @@ pub(super) fn write_scalar(out: &mut String, scalar: &Scalar) {
         Scalar::Time(v) => quote(out, &time_text(*v)),
         Scalar::DateTime(v) => quote(out, &instant_text(*v)),
         Scalar::Duration(v) => out.push_str(&seconds_text(*v)),
+        Scalar::StdDuration(v) => out.push_str(&std_seconds_text(*v)),
+        Scalar::SystemTime(v) => quote(out, &system_time_text(*v)),
+        Scalar::Ipv4Addr(v) => quote(out, &v.to_string()),
+        Scalar::Ipv6Addr(v) => quote(out, &v.to_string()),
+        Scalar::SocketAddrV4(v) => quote(out, &v.to_string()),
+        Scalar::SocketAddrV6(v) => quote(out, &socket_addr_v6_text(v)),
         Scalar::FKey(v) => quote(out, &v.to_string()),
 
         #[cfg(feature = "bigint-as-scalar")]
@@ -79,6 +87,11 @@ fn write_big_float(out: &mut String, v: &num_bigfloat::BigFloat) {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6},
+        time::Duration,
+    };
+
     use jiff::{
         civil::{date, time},
         SignedDuration,
@@ -175,6 +188,37 @@ mod tests {
         assert_eq!(render(Scalar::Duration(SignedDuration::from_millis(1500))), "1.5");
         assert_eq!(render(Scalar::Duration(SignedDuration::from_millis(-500))), "-0.5");
         assert_eq!(render(Scalar::Duration(SignedDuration::from_millis(-90_500))), "-90.5");
+        assert_eq!(render(Scalar::StdDuration(Duration::from_secs(90))), "90");
+        assert_eq!(render(Scalar::StdDuration(Duration::from_millis(1500))), "1.5");
+    }
+
+    #[test]
+    fn a_time_of_the_standard_library_is_the_text_of_an_instant() {
+        assert_eq!(render(Scalar::SystemTime(0)), "\"1970-01-01T00:00:00+00:00\"");
+        assert_eq!(
+            render(Scalar::SystemTime(400_000_000_000 * 1_000_000_000)),
+            "\"+014645-06-30T15:06:40+00:00\""
+        );
+    }
+
+    #[test]
+    fn an_address_is_the_quoted_text_that_it_prints() {
+        let (ipv4, ipv6) = (Ipv4Addr::LOCALHOST, Ipv6Addr::LOCALHOST);
+
+        assert_eq!(render(Scalar::Ipv4Addr(ipv4)), "\"127.0.0.1\"");
+        assert_eq!(render(Scalar::Ipv6Addr(ipv6)), "\"::1\"");
+        assert_eq!(
+            render(Scalar::SocketAddrV4(SocketAddrV4::new(ipv4, 80))),
+            "\"127.0.0.1:80\""
+        );
+        assert_eq!(
+            render(Scalar::SocketAddrV6(Box::new(SocketAddrV6::new(ipv6, 80, 0, 3)))),
+            "\"[::1%3]:80\""
+        );
+        assert_eq!(
+            render(Scalar::SocketAddrV6(Box::new(SocketAddrV6::new(ipv6, 80, 7, 0)))),
+            "\"[::1]:80?flowinfo=7\""
+        );
     }
 
     #[cfg(feature = "bigint-as-scalar")]

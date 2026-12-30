@@ -46,6 +46,7 @@ arbordb-derive = { workspace = true }
 
 [dev-dependencies]
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+jiff = { version = "1.1", default-features = false, features = ["serde"] }  # a time of `jiff` stored through Serde
 num-bigint = { workspace = true }  # the bignum cross-feature test constructs `BigInt`s directly
 redb = { workspace = true }        # the tamper tests edit the raw file the way an attacker with redb alone would
 serde_json = "~1.0"                # exercises the `serde` impls (e.g. `PublicKey`) under the `serde` feature

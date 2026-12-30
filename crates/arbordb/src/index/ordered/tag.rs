@@ -45,6 +45,14 @@ pub(super) const BIG_FLOAT_NAN: u8 = 27;
 #[cfg(feature = "rational-as-scalar")]
 pub(super) const BIG_RATIONAL: u8 = 28;
 pub(super) const FKEY: u8 = 29;
+pub(super) const STD_DURATION: u8 = 30;
+pub(super) const SYSTEM_TIME: u8 = 31;
+// An `IpAddr` is an address of either version, and so is a `SocketAddr`, which orders those of IPv4 first:
+// the two tags of each follow one another, in that order.
+pub(super) const IPV4_ADDR: u8 = 32;
+pub(super) const IPV6_ADDR: u8 = 33;
+pub(super) const SOCKET_ADDR_V4: u8 = 34;
+pub(super) const SOCKET_ADDR_V6: u8 = 35;
 
 /// The byte that begins a signed big integer: the class of its sign, in ascending value order.
 #[cfg(any(feature = "bigint-as-scalar", feature = "rational-as-scalar"))]

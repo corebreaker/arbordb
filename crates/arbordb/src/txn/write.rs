@@ -22,7 +22,7 @@ use super::{
 use crate::{
     access::{MutCursor, Writer},
     codec::{encode, ArchivedNode, ArchivedValue, Depth, ValueBlob},
-    data::{AData, AMut, ARef, AValue, Scalar},
+    data::{AData, AMut, ARef, AValue, Needs, NotedNeeds, Scalar},
     db::DbInner,
     durability::Durability,
     engine::{entry_split, Entry, EntryBlob, EntryKind, Format, INDEX_TABLE, META_TABLE},
@@ -157,10 +157,10 @@ pub struct WriteTxn {
     /// `unique-nulls-distinct` feature.
     keeps_null_distinct: AtomicBool,
 
-    /// Whether this transaction stored a value that holds a link to another one ([`FKey`]),
-    /// so its commit must record that the database requires the `foreign-keys` feature.
-    /// Set once a write has succeeded ([`note_link`](Self::note_link)): one that was refused stored none.
-    stored_link: AtomicBool,
+    /// What the scalars of the values that this transaction stored need, a link ([`FKey`]) or an address, say,
+    /// so its commit must record the features that the database requires for them.
+    /// Noted once a write has succeeded ([`note_needs`](Self::note_needs)): one that was refused stored none.
+    needs: NotedNeeds,
 
     /// How many mutations this transaction has begun, one that failed included (see [`mutations`](Self::mutations)).
     mutations: AtomicU64,
@@ -195,7 +195,7 @@ impl WriteTxn {
             dirs,
             durability: Durability::Immediate,
             keeps_null_distinct: AtomicBool::new(false),
-            stored_link: AtomicBool::new(false),
+            needs: NotedNeeds::default(),
             mutations: AtomicU64::new(0),
             #[cfg(feature = "permissions")]
             principal,
@@ -395,22 +395,20 @@ impl WriteTxn {
             table::store_blob_into(ctx, path, value_blob)
         })?;
 
-        self.note_link(value_blob.holds_link());
+        self.note_needs(value_blob.needs());
 
         Ok(())
     }
 
-    /// Notes that a write which has succeeded may have stored a link to another value, where `holds_link` tells so,
-    /// for the commit to record that the database requires what reads one.
+    /// Notes what the scalars that a write may have stored need, once it has succeeded:
+    /// the commit records that the database requires it.
     /// Each write that puts a scalar in a value ends here. A copy does not:
-    /// a link that it copies was stored before, by this transaction or by one that recorded it.
+    /// a scalar that it copies was stored before, by this transaction or by one that recorded what it needs.
     ///
-    /// Nothing takes a note back: a link that is replaced, or removed, before the commit is recorded for nothing.
-    /// ArborDb 1.0.0 then refuses a file that it could read, and nothing else tells the difference.
-    fn note_link(&self, holds_link: bool) {
-        if holds_link {
-            self.stored_link.store(true, Ordering::Relaxed);
-        }
+    /// Nothing takes a note back: that of a link which is replaced, or removed, before the commit is recorded
+    /// for nothing. ArborDb 1.0.0 then refuses a file that it could read, and nothing else tells the difference.
+    fn note_needs(&self, needs: Needs) {
+        self.needs.note(needs);
     }
 
     /// Sets the scalar at `at` inside the file at `path`. When the new scalar encodes
@@ -440,7 +438,7 @@ impl WriteTxn {
             table::put_scalar_into(ctx, path, hint, at, &scalar, depth)
         })?;
 
-        self.note_link(scalar.is_link());
+        self.note_needs(scalar.needs());
 
         Ok(())
     }
@@ -503,7 +501,7 @@ impl WriteTxn {
             table::put_edited_file_into(ctx, path, hint, &change.original, change.edited)
         })?;
 
-        self.note_link(change.holds_link);
+        self.note_needs(change.needs);
 
         Ok(())
     }
@@ -1318,7 +1316,7 @@ impl WriteTxn {
             dirs,
             durability,
             keeps_null_distinct,
-            stored_link,
+            needs,
             mutations: _,
             #[cfg(feature = "permissions")]
             principal,
@@ -1384,8 +1382,10 @@ impl WriteTxn {
         // those entries, that a reader must understand them (once per database).
         let nulls = keeps_null_distinct.into_inner() && inner.unique_nulls_distinct().record(&txn)?;
 
-        // So does one that stored a link to another value.
-        let links = stored_link.into_inner() && inner.foreign_keys().record(&txn)?;
+        // So does one that stored a link to another value, or a scalar of the standard library.
+        let needs = needs.into_inner();
+        let links = needs.include(Needs::FOREIGN_KEYS) && inner.foreign_keys().record(&txn)?;
+        let standard = needs.include(Needs::STANDARD_SCALARS) && inner.standard_scalars().record(&txn)?;
 
         // One that creates its table records the name of it, in a database that records those of its tables.
         target.record(
@@ -1406,6 +1406,10 @@ impl WriteTxn {
 
         if links {
             inner.foreign_keys().mark();
+        }
+
+        if standard {
+            inner.standard_scalars().mark();
         }
 
         Ok(())

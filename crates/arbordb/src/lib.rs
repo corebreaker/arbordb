@@ -82,6 +82,7 @@ mod engine;
 mod error;
 mod fkey;
 mod key;
+mod net;
 mod table;
 mod tables;
 mod time;

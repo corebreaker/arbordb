@@ -4,7 +4,7 @@
 //! would be unsafe — for example `permissions`, which access-controls the file, or
 //! `unique-nulls-distinct`, `unique-nulls-not-distinct`, `index-column-aliases` and `index-entry-names`,
 //! index formats ArborDb 1.0.0 cannot maintain, or `table-names`, the names of tables that it would not follow,
-//! or `foreign-keys`, the links that values hold, which it cannot read.
+//! or `foreign-keys` and `standard-scalars`, the scalars that values hold, a link or an address, which it cannot read.
 //! Features that degrade gracefully (a reader can simply ignore their data, as
 //! with `entry-timestamps`) are never recorded, so an unaware binary opens the
 //! file and quietly ignores them.
@@ -21,6 +21,7 @@ use crate::{
         INDEX_COLUMN_ALIASES_FEATURE,
         INDEX_ENTRY_NAMES_FEATURE,
         META_REQUIRED_FEATURES_KEY,
+        STANDARD_SCALARS_FEATURE,
         TABLE_NAMES_FEATURE,
         UNIQUE_NULLS_DISTINCT_FEATURE,
         UNIQUE_NULLS_NOT_DISTINCT_FEATURE,
@@ -43,7 +44,8 @@ fn is_supported(name: &str) -> bool {
         | INDEX_COLUMN_ALIASES_FEATURE
         | INDEX_ENTRY_NAMES_FEATURE
         | TABLE_NAMES_FEATURE
-        | FOREIGN_KEYS_FEATURE => true,
+        | FOREIGN_KEYS_FEATURE
+        | STANDARD_SCALARS_FEATURE => true,
         _ => false,
     }
 }
@@ -144,6 +146,7 @@ mod tests {
         assert!(is_supported(INDEX_ENTRY_NAMES_FEATURE));
         assert!(is_supported(TABLE_NAMES_FEATURE));
         assert!(is_supported(FOREIGN_KEYS_FEATURE));
+        assert!(is_supported(STANDARD_SCALARS_FEATURE));
         assert!(!is_supported("some-unknown-feature"));
     }
 

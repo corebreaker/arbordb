@@ -7,20 +7,20 @@
 //!   and records nothing before.
 
 mod raw_tables;
+mod scalar_stores;
 
 use std::{
     assert_matches,
     collections::{BTreeMap, BTreeSet},
     fmt::Debug,
-    path::{Path, PathBuf},
-    sync::Arc,
+    path::Path,
 };
 
 use uuid::Uuid;
 
 use arbordb::{
-    access::{self, Writer},
-    data::{encodes_as_stored, AIdentifiable, AMut, AValue, DocumentMut, Leaf, OptMut, Scalar, SetMut},
+    access,
+    data::{encodes_as_stored, AValue, DocumentMut, Leaf, Scalar},
     export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef},
     path::VPath,
@@ -34,7 +34,8 @@ use arbordb::{
     Value,
 };
 
-use raw_tables::{contents, required_features};
+use raw_tables::required_features;
+use scalar_stores::{assert_required_once_stored, at, commit, object, readable, text, tmp_db, writer, Raw};
 
 /// The feature that a database which holds a link requires.
 const FOREIGN_KEYS: &str = "foreign-keys";
@@ -52,16 +53,6 @@ fn link<T>(table: &str, key: u128) -> FKey<T> {
 /// The leaf that stores a link.
 fn leaf<T>(link: &FKey<T>) -> Value {
     Value::Leaf(link.to_scalar())
-}
-
-/// A leaf that holds a text.
-fn text(value: &str) -> Value {
-    Value::Leaf(Scalar::Str(String::from(value)))
-}
-
-/// An object that holds the given fields.
-fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
-    Value::Node(BTreeMap::from(fields.map(|(name, value)| (String::from(name), value))))
 }
 
 /// Asserts that `typed` is stored as `value`, by its `store` and by the bytes that it writes straight away,
@@ -247,182 +238,16 @@ fn an_index_finds_the_values_that_link_to_one() {
     assert!(table.check_index("by_owner").unwrap().is_sound());
 }
 
-/// A database in a file of its own, in the table `t` of which nothing was ever stored.
-fn tmp_db() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("db.redb");
-
-    (dir, path)
-}
-
-/// Commits what `write` does in the table `t` of the database at `path`, created where there is none,
-/// then closes it.
-fn commit(path: &Path, write: impl FnOnce(&WriteTxn)) {
-    let table = ArborDb::create(path).unwrap().open_table("t").unwrap();
-    let w = table.write().unwrap();
-
-    write(&w);
-    w.commit().unwrap();
-}
-
 /// Whether the database at `path` requires what reads a link.
 fn requires_links(path: &Path) -> bool {
     required_features(path).iter().any(|feature| feature == FOREIGN_KEYS)
 }
 
-/// A value whose parts each take a link in another way, and which holds none:
-/// the text `wide` takes as many bytes as a link to a value of the table `users` does.
-fn linkless() -> Value {
-    object([
-        ("narrow", text("x")),
-        ("wide", text(&"x".repeat(21))),
-        ("none", Value::Leaf(Scalar::Null)),
-        ("list", Value::List(Vec::new())),
-    ])
-}
-
-/// The part `name` of the value at `v`, for `w` to change in place.
-fn part<'t>(w: &'t WriteTxn, name: &str) -> DocumentMut<'t> {
-    let value: DocumentMut<'t> = w.fetch_mut("v").unwrap().unwrap();
-
-    value.map().get(name).unwrap().unwrap()
-}
-
-/// An accessor that hands out the writer that it was given, for a type written by hand to store through.
-struct Raw<'t> {
-    writer: Arc<dyn Writer + 't>,
-    base:   VPath,
-}
-
-impl AIdentifiable for Raw<'_> {
-    fn path(&self) -> &VPath {
-        &self.base
-    }
-}
-
-impl<'t> AMut<'t> for Raw<'t> {
-    fn open(writer: Arc<dyn Writer + 't>, base: VPath) -> Self {
-        Self {
-            writer,
-            base,
-        }
-    }
-}
-
-/// The writer of the value at `v`.
-fn writer(w: &WriteTxn) -> Arc<dyn Writer + '_> {
-    w.fetch_mut::<Raw<'_>>("v").unwrap().unwrap().writer
-}
-
-/// The path of the part `name` of a value.
-fn at(name: &str) -> VPath {
-    VPath::root().child_name(name)
-}
-
-/// A call that stores a link to `bob` in the value at `v`, which [`linkless`] is before.
-type Store = fn(&WriteTxn, bob: &FKey);
-
-/// Each way to store a link, by the name of its case.
-const STORES: &[(&str, Store)] = &[
-    ("a value", |w, bob| w.store("v", bob).unwrap()),
-    ("in an option", |w, bob| w.store("v", &Some(bob.clone())).unwrap()),
-    ("in a list", |w, bob| w.store("v", &vec![(1_i64, bob.clone())]).unwrap()),
-    ("in a new file", |w, bob| w.store("new/v", bob).unwrap()),
-    ("a dynamic value", |w, bob| {
-        w.store_value("v", &object([("owner", leaf(bob))])).unwrap();
-    }),
-    ("through a view", |w, bob| {
-        w.rooted("new").unwrap().store("v", bob).unwrap();
-    }),
-    ("over a leaf of its width", |w, bob| {
-        part(w, "wide").leaf().set(&bob.to_scalar()).unwrap();
-    }),
-    ("over a leaf of another width", |w, bob| {
-        part(w, "narrow").leaf().set(&bob.to_scalar()).unwrap();
-    }),
-    ("over a leaf, whatever it held", |w, bob| {
-        part(w, "narrow").set(&leaf(bob)).unwrap();
-    }),
-    ("in a container over a leaf", |w, bob| {
-        part(w, "narrow").set(&Value::List(vec![leaf(bob)])).unwrap();
-    }),
-    ("in an option through its accessor", |w, bob| {
-        let value: DocumentMut<'_> = w.fetch_mut("v").unwrap().unwrap();
-        let none: OptMut<'_, FKey> = OptMut::open(writer(w), value.path().child_name("none"));
-        none.set(Some(bob)).unwrap();
-    }),
-    ("in a new entry of a map", |w, bob| {
-        let value: DocumentMut<'_> = w.fetch_mut("v").unwrap().unwrap();
-        value.map().insert("owner", &leaf(bob)).unwrap();
-    }),
-    ("pushed on a list", |w, bob| {
-        part(w, "list").list().push(&leaf(bob)).unwrap();
-    }),
-    ("inserted in a set", |w, bob| {
-        let set: SetMut<'_, FKey> = SetMut::open(writer(w), at("list"));
-        assert!(set.insert(bob).unwrap());
-    }),
-    ("a value stored through a writer, write by write", |w, bob| {
-        bob.store(&writer(w), &at("narrow")).unwrap();
-    }),
-    (
-        "a value stored through a writer in one write, over a leaf of its width",
-        |w, bob| {
-            access::store(&writer(w), &at("wide"), bob).unwrap();
-        },
-    ),
-    (
-        "a value stored through a writer in one write, over a leaf of another width",
-        |w, bob| {
-            access::store(&writer(w), &at("narrow"), bob).unwrap();
-        },
-    ),
-    (
-        "a value stored through a writer in one write, in a container",
-        |w, bob| {
-            access::store(&writer(w), &at("list"), &vec![Some(bob.clone())]).unwrap();
-        },
-    ),
-];
-
 #[test]
 fn a_database_requires_foreign_keys_from_the_first_commit_that_stores_a_link() {
-    let bob = link("users", 7);
+    let [bob, other]: [FKey; 2] = [link("users", 7), link("users", 8)];
 
-    // Whatever the call, and whatever the indexes of the table, which has the call take another way.
-    for index in [None, Some(false), Some(true)] {
-        for (case, store) in STORES {
-            let case = format!("{case}, index: {index:?}");
-            let (_dir, path) = tmp_db();
-            commit(&path, |w| w.store_value("v", &linkless()).unwrap());
-
-            if let Some(unique) = index {
-                let table = ArborDb::open(&path).unwrap().open_table("t").unwrap();
-                table.create_index(&by_owner("**", unique)).unwrap();
-            }
-            let before = required_features(&path);
-            assert!(!requires_links(&path), "{case}");
-
-            // A transaction that stores one, and never commits, leaves no trace of it.
-            {
-                let table = ArborDb::open(&path).unwrap().open_table("t").unwrap();
-                store(&table.write().unwrap(), &bob);
-            }
-            assert_eq!(required_features(&path), before, "{case}");
-
-            commit(&path, |w| store(w, &bob));
-            assert_eq!(
-                required_features(&path),
-                [before, vec![String::from(FOREIGN_KEYS)]].concat(),
-                "{case}"
-            );
-
-            // This release opens the file all the same, and records the feature once.
-            let recorded = contents(&path);
-            commit(&path, |w| w.store("other", &link::<Value>("users", 8)).unwrap());
-            assert_eq!(contents(&path)["$metadata"], recorded["$metadata"], "{case}");
-        }
-    }
+    assert_required_once_stored(FOREIGN_KEYS, &bob, 25, &other);
 }
 
 #[test]
@@ -431,7 +256,7 @@ fn a_database_that_stores_no_link_requires_nothing_for_them() {
     let (_dir, path) = tmp_db();
 
     commit(&path, |w| {
-        w.store_value("v", &linkless()).unwrap();
+        w.store_value("v", &readable(25)).unwrap();
 
         // The text of a link is a text, as a value or as the key of a map.
         w.store("text", &bob.to_string()).unwrap();

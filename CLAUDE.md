@@ -340,6 +340,15 @@ What `chrono` held and `jiff` does not (a year past 9999, a leap second) fails t
 and is never rounded to what `jiff` holds: a write would then take out the index entry of the rounded value,
 and leave that of the stored one behind.
 
+A `Duration`, a `SystemTime` and the addresses of the standard library have scalars of their own
+(`data/standard.rs`), since `jiff` does not hold each of these times: no store refuses one.
+So no type of `jiff` loads from them, nor they from a scalar of `jiff`, whatever it holds (`TypeMismatch`).
+A `SystemTime` is stored as its nanoseconds since 1970, which hold that of any platform.
+One that the platform of a reader lacks fails to load there (`Conversion`), and stays in the file as it is.
+Windows counts by 100 nanoseconds: a load drops the last two digits there,
+where the index holds them, since it reads the scalar.
+An `IpAddr` and a `SocketAddr` are stored as the address that they hold, and load from either version of it.
+
 **Index model (later phase).** Named, composite (ordered columns), per-column ASC/DESC, optional uniqueness,
 order-preserving key encoding, pattern scope, query builder, back-fill — as in StratoDb,
 but a scope is a pattern over APaths, a column is a `VPath` into each value,
@@ -440,7 +449,8 @@ even where it tells the key alone, and reads the columns in the value, once veri
 **Ranges and limits.** A query reads one block of the rows of its index (`index/span.rs`),
 in the order of its results, and stops at its limit.
 A range keeps to the type of its bounds, even on a side that it leaves open:
-`ordered::reach` tells which tags begin the encodings of a type, so a scalar that takes several tags goes there.
+`ordered::reach` tells which tags begin the encodings of a type, so a scalar that takes several tags goes there,
+and so do several scalars that one type holds, as an address of either version, which one range goes through.
 A limit counts what the query returns alone, and nothing that it leaves out:
 a directory, an entity out of its scope, closed to its principal, or gone.
 So a new way to run a query tells `Search::each_match` how many entities it took so far.
@@ -452,7 +462,8 @@ are implemented for `ReadTxn` and `RootedRead` — which render the `Value` stor
 (a directory is refused, since it has no value of its own) —
 and for `Value`, which renders the in-memory subtree at a `VPath`.
 It is export-only and one-directional; scalars with no native JSON/YAML form take a textual one
-(Base64 for bytes, ISO 8601 / RFC 3339 for dates, decimal seconds for a duration, `null` for a non-finite float).
+(Base64 for bytes, ISO 8601 / RFC 3339 for dates, decimal seconds for a duration, its text for an address,
+`null` for a non-finite float).
 
 **Deferred (do not implement until requested):** the benchmark-comparison tool.
 
@@ -534,12 +545,15 @@ Deferred to the end: the benchmark-comparison tool.
   once a link led to a table, `DbInner::linked_table` tells it to an older snapshot too, which may not hold it.
   So a link leads to what has an entry alone, and not to the root of a table where nothing was stored,
   which a path or a key finds there all the same (`At::is_root`).
-- **The commit that stores the first link of a database records that it requires `foreign-keys`.**
+- **The commit that stores the first scalar of a kind that ArborDb 1.0.0 lacks records what the database requires.**
+  That is `foreign-keys` for a link, and `standard-scalars` for a time or an address of the standard library:
   ArborDb 1.0.0 would take a sound value for a damaged one there.
-  Each write that puts a scalar in a value notes a link once it has succeeded (`WriteTxn::note_link`):
-  the encoder tells whether a blob holds one (`codec::ValueBlob`), and a `Draft` whether it patched one in place.
+  `Scalar::needs` tells which one a scalar needs, if any (`data/needs.rs`): a new kind of scalar goes there.
+  Each write that puts a scalar in a value notes it once it has succeeded (`WriteTxn::note_needs`):
+  the encoder tells what the scalars of a blob need (`codec::ValueBlob`), and a `Draft` those that it patched in place.
   A copy notes none, since what it copies was stored before.
-  A new way to store a scalar goes there, and into `STORES` of `tests/foreign_keys.rs`.
+  A new way to store a scalar goes there, and into `stores` of `tests/scalar_stores/mod.rs`,
+  which the tests of each of these features go through.
 - **A transaction keeps its database open for as long as it lives, and lets it go last.**
   The engine closes a database once its last `Arc<DbInner>` is dropped. It waits for a live writer, but for no snapshot:
   each read that one then asks of the engine fails (`DatabaseClosed`),
@@ -772,7 +786,8 @@ Deferred to the end: the benchmark-comparison tool.
   and `unexpected` for any other.
   A type that one scalar holds loads through `leaf_at`, never through `scalar_at`,
   whose `None` does not tell a container from nothing.
-  So does a sound scalar that the type asked for does not hold: a 0 loads as no `NonZero` (`TypeMismatch`).
+  So does a sound scalar that the type asked for does not hold: a 0 loads as no `NonZero` (`TypeMismatch`),
+  nor a time that the platform lacks as a `SystemTime` (`Conversion`).
   An enum none of whose variants takes the value fails with `VariantNotFound`.
   An untagged one hands the error of each variant that it tries to `data::Attempts` (hidden),
   which keeps the first that tells that the value cannot be read, whatever its type (`tells_of_the_read`):

@@ -1,5 +1,7 @@
 //! [`KeyReader`] — the scalars that an index key holds, read back from their encoding.
 
+use std::net::{Ipv4Addr, Ipv6Addr};
+
 use uuid::Uuid;
 
 #[cfg(any(feature = "bigint-as-scalar", feature = "rational-as-scalar"))]
@@ -13,7 +15,8 @@ use crate::{
     codec::Reader,
     data::Scalar,
     error::{AdbError, AdbResult},
-    time::{decode_date, decode_instant, decode_time, duration_of_nanos},
+    net::{decode_socket_addr_v4, decode_socket_addr_v6, SOCKET_ADDR_V4_LEN, SOCKET_ADDR_V6_LEN},
+    time::{decode_date, decode_instant, decode_std_duration, decode_time, duration_of_nanos},
     AKey,
     FKey,
 };
@@ -75,6 +78,20 @@ impl<'k> KeyReader<'k> {
             tag::DATETIME => Scalar::DateTime(decode_instant(&mut Reader::new(&self.signed::<12>()?))?),
             tag::DURATION => Scalar::Duration(duration_of_nanos(i128::from_be_bytes(self.signed()?))?),
             tag::FKEY => Scalar::FKey(FKey::recorded(&self.text()?, AKey::from_bytes(self.array()?))?),
+            tag::STD_DURATION => Scalar::StdDuration(decode_std_duration(&mut Reader::new(&self.array::<12>()?))?),
+            tag::SYSTEM_TIME => Scalar::SystemTime(i128::from_be_bytes(self.signed()?)),
+            tag::IPV4_ADDR => Scalar::Ipv4Addr(Ipv4Addr::from(self.array::<4>()?)),
+            tag::IPV6_ADDR => Scalar::Ipv6Addr(Ipv6Addr::from(self.array::<16>()?)),
+            tag::SOCKET_ADDR_V4 => {
+                let parts = self.array::<SOCKET_ADDR_V4_LEN>()?;
+
+                Scalar::SocketAddrV4(decode_socket_addr_v4(&mut Reader::new(&parts))?)
+            }
+            tag::SOCKET_ADDR_V6 => {
+                let parts = self.array::<SOCKET_ADDR_V6_LEN>()?;
+
+                Scalar::SocketAddrV6(Box::new(decode_socket_addr_v6(&mut Reader::new(&parts))?))
+            }
             #[cfg(feature = "bigint-as-scalar")]
             tag::BIG_INT => Scalar::BigInt(self.big_int()?),
             #[cfg(feature = "bigfloat-as-scalar")]
@@ -292,7 +309,11 @@ fn unknown(what: &str, byte: u8) -> AdbError {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
+    use std::{
+        assert_matches,
+        net::{SocketAddrV4, SocketAddrV6},
+        time::Duration,
+    };
 
     use jiff::{
         civil::{date, time, Date, Time},
@@ -339,6 +360,18 @@ mod tests {
             Scalar::Duration(SignedDuration::from_millis(-90_500)),
             Scalar::Duration(SignedDuration::ZERO),
             Scalar::Duration(SignedDuration::MAX),
+            Scalar::StdDuration(Duration::ZERO),
+            Scalar::StdDuration(Duration::from_millis(90_500)),
+            Scalar::StdDuration(Duration::MAX),
+            Scalar::SystemTime(i128::MIN),
+            Scalar::SystemTime(-1),
+            Scalar::SystemTime(1_782_045_015_000_000_001),
+            Scalar::SystemTime(i128::MAX),
+            Scalar::Ipv4Addr(Ipv4Addr::UNSPECIFIED),
+            Scalar::Ipv4Addr(Ipv4Addr::BROADCAST),
+            Scalar::Ipv6Addr(Ipv6Addr::LOCALHOST),
+            Scalar::SocketAddrV4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8080)),
+            Scalar::SocketAddrV6(Box::new(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 8080, 7, u32::MAX))),
         ];
 
         for number in [

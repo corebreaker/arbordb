@@ -241,6 +241,9 @@ A field, or a whole value, may be of any of these types, where the `T` that they
 | `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`    | what it holds: a value, a `[T]` or a `str`   | those of what it holds |
 | `Reverse<T>`, `Wrapping<T>`, `Saturating<T>` | what it holds                                | those of what it holds |
 | `NonZero<T>`, of an integer                  | that integer, and loads from any but 0       | `Leaf`, `LeafMut`      |
+| `Duration`, `SystemTime`                     | one scalar, which no type of `jiff` takes    | `Leaf`, `LeafMut`      |
+| `IpAddr`, `Ipv4Addr`, `Ipv6Addr`             | one scalar, of the type of its version       | `Leaf`, `LeafMut`      |
+| `SocketAddr`, `SocketAddrV4`, `SocketAddrV6` | one scalar, of the type of its version       | `Leaf`, `LeafMut`      |
 | `char`                                       | a text of one character                      | `Leaf`, `LeafMut`      |
 | `()`                                         | a `Null` leaf                                | `Leaf`, `LeafMut`      |
 
@@ -290,8 +293,8 @@ fn main() -> arbordb::AdbResult<()> {
   from a `String` to an `Arc<str>`, from a `T` to a `Box<T>`, from a `BTreeMap` to a `HashMap`.
 - **The keys of a map** are of any type that gives each key a name of its own, by the trait `AMapKey`:
   a `String` or a pointer to a `str`, an integer (`42`) or its `NonZero`, a `bool`, a `char`, a `Uuid`, an `AKey`,
-  a [link](#links),
-  a date or a time (`2026-06-28`), a `Reverse`, a `Wrapping` or a `Saturating` of one of these, or a type of yours.
+  a [link](#links), a date or a time (`2026-06-28`), an address (`192.168.0.1`),
+  a `Reverse`, a `Wrapping` or a `Saturating` of one of these, or a type of yours.
   A map that holds an entry at any other name fails to load (`AdbError::UnexpectedKey`), rather than lose it:
   `abc` where the keys are integers, or `07`, since the key 7 is named `7`.
 - **An order that no hasher changes.** Two maps, two sets or two heaps that hold the same are stored as the same bytes.
@@ -301,10 +304,19 @@ fn main() -> arbordb::AdbResult<()> {
 - **The accessors of a set** go through its list to find an element, since another type may have stored it unsorted.
   To look for many, or to change many, load the set.
 - **An option** loads as `None` from a `Null` leaf, whatever it holds: so do a `Some(())` and a `Some(None)`.
+- **An address** is stored by its version: an `IpAddr` loads what an `Ipv4Addr` or an `Ipv6Addr` stored,
+  and a `SocketAddr` what a `SocketAddrV4` or a `SocketAddrV6` did. An index orders those of IPv4 first, as Rust does.
+- **A `Duration` and a `SystemTime`** stand apart from the times of `jiff`: see [Dates and times](#dates-and-times).
+- **The Serde API** stores an address as its text, and a `Duration` or a `SystemTime` as an object of two numbers
+  (`store_serde_value`): `load_serde_value` alone loads them from there.
 - **A pointer leaves no trace.** An `Rc` that two fields share is stored in both, and loads as two pointers.
   A `Cow` stores what it borrows, and owns what it loads.
   Nor does a `Reverse`, a `Wrapping` or a `Saturating` leave one:
   an index orders a `Reverse<T>` by the `T` that it holds, in the direction of its column.
+
+The first commit that stores a `Duration`, a `SystemTime` or an address
+records that the database requires the `standard-scalars` feature:
+ArborDb 1.0, which would take it for damage, refuses to open it from then on (`AdbError::FeatureRequired`).
 
 ### Tuples and arrays
 
@@ -912,6 +924,7 @@ unless it begins or ends at `Null`, which is below the scalars of every type:
 `(Bound::Excluded(Scalar::Null), Bound::Unbounded)` finds every value but those.
 A range between two types fails (`AdbError::TypeMismatch`),
 as does one that finds no column left to bound (`AdbError::IndexArity`).
+An address is of one type, whatever its version: a range goes from those of IPv4 on to those of IPv6.
 
 What a query costs depends on how many values it finds, never on how many the index covers,
 nor on how large the others are. It still goes over the entries of those that it leaves out on its way,
@@ -1286,7 +1299,7 @@ which render the `Value` stored at an `APath`, that of an `AKey`, or the one tha
 and for `Value`, which renders the in-memory subtree at a `VPath`. Object fields come out in sorted order;
 JSON takes an optional indent (`None` compact, `Some(n)` pretty). Scalars with no native JSON/YAML form take a
 textual one — Base64 for raw bytes, ISO 8601 / RFC 3339 for dates and times, decimal seconds for a duration,
-`fkey:<table>:<UUID>` for a [link](#links), `null` for a non-finite float.
+what an address prints (`[::1]:80`), `fkey:<table>:<UUID>` for a [link](#links), `null` for a non-finite float.
 
 ```rust
 use std::collections::BTreeMap;
@@ -1469,7 +1482,7 @@ and its error tells what stands there:
 | `AdbError::PathNotFound`    | nothing: an object lacks the field, or a list ends before the element                    |
 | `AdbError::UnexpectedKey`   | an entry of a map whose name is that of no key: `abc`, where the keys are integers       |
 | `AdbError::VariantNotFound` | a value that no variant of the enum takes, told with its tag, if it has one              |
-| `AdbError::Conversion`      | a value that the `try_from` of the type refuses                                          |
+| `AdbError::Conversion`      | a value that the `try_from` of the type refuses, or a time that the platform lacks       |
 
 All but `TypeMismatch` and `Conversion` name the path at which the value parts from the type, as in
 `unexpected vnode at 'pages[1]/size': expected object, found list`.
@@ -1514,17 +1527,25 @@ This holds for the entries of ArborDb. The pages in which the storage engine kee
 
 ## Dates and times
 
-A value holds the dates and the times of [`jiff`](https://crates.io/crates/jiff), to the nanosecond.
-Each is one scalar, which the indexes order as time does:
+A value holds the dates and the times of [`jiff`](https://crates.io/crates/jiff), and those of the standard library,
+to the nanosecond. Each is one scalar, which the indexes order as time does:
 
-| Type                   | `Scalar`   | What it is                                                               |
-|------------------------|------------|--------------------------------------------------------------------------|
-| `jiff::civil::Date`    | `Date`     | a calendar date, with no time zone, from the year -9999 to the year 9999 |
-| `jiff::civil::Time`    | `Time`     | a time of the day, with no time zone                                     |
-| `jiff::Timestamp`      | `DateTime` | an instant, up to 30 December 9999, 22:00 UTC                            |
-| `jiff::SignedDuration` | `Duration` | a length of time, which may be negative                                  |
+| Type                    | `Scalar`      | What it is                                                               |
+|-------------------------|---------------|--------------------------------------------------------------------------|
+| `jiff::civil::Date`     | `Date`        | a calendar date, with no time zone, from the year -9999 to the year 9999 |
+| `jiff::civil::Time`     | `Time`        | a time of the day, with no time zone                                     |
+| `jiff::Timestamp`       | `DateTime`    | an instant, up to 30 December 9999, 22:00 UTC                            |
+| `std::time::SystemTime` | `SystemTime`  | an instant, of any year that the platform holds                          |
+| `jiff::SignedDuration`  | `Duration`    | a length of time, which may be negative                                  |
+| `std::time::Duration`   | `StdDuration` | a length of time, which is never negative                                |
 
-To name them, depend on `jiff` 1.x yourself.
+To name those of `jiff`, depend on `jiff` 1.x yourself.
+
+**Those of the standard library stand apart,** since each holds times that `jiff` does not:
+a `SystemTime` never loads as a `Timestamp`, nor a `Duration` as a `SignedDuration`, nor the other way round
+(`AdbError::TypeMismatch`).
+A store takes any of them, but a load of a `SystemTime` needs a platform that holds it (`AdbError::Conversion`):
+those of Windows begin in 1601, and count by 100 nanoseconds, where the last two digits of a finer one are lost.
 
 ArborDb 1.0 took its dates and its times from `chrono`, which is no longer maintained, and stored them in the same form:
 a value that it stored loads as the types above, but for what `jiff` does not hold.
@@ -1549,7 +1570,8 @@ This release opens a database that ArborDb 1.0 created, and reads and writes the
 but for two kinds of values: a few [dates](#dates-and-times) that 1.0 stored no longer read,
 and a value that it nested past the limit of your database reads [down to that limit](#the-data-model) alone.
 The database keeps its format, so that 1.0 may open it again, unless it comes to hold what 1.0 would not keep right,
-such as a new index, a [renamed table](#tables) or a [link](#links):
+such as a new index, a [renamed table](#tables), a [link](#links),
+or a duration, a time or an address [of the standard library](#types-of-the-standard-library):
 it then records what it requires, and 1.0 refuses it (`AdbError::FeatureRequired`).
 
 A new database is of a later format, where the entry of each file, and of each directory, records which one holds it,
