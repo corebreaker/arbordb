@@ -14,6 +14,7 @@
 use std::{
     assert_matches,
     collections::{BTreeMap, BTreeSet},
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -23,7 +24,7 @@ use redb::{Database, ReadableTable, TableDefinition};
 use arbordb::{
     access::{self, Reader, Writer},
     acl::{AclClass, Rights},
-    data::{AData, AIdentifiable, AMut, DocumentMut, LeafMut, Map, MapMut, SeqMut, SetMut},
+    data::{AData, AIdentifiable, AMut, DocumentMut, IntervalMut, LeafMut, Map, MapMut, SeqMut, SetMut},
     path::VPath,
     AdbError,
     AdbResult,
@@ -301,9 +302,10 @@ fn a_read_through_a_mutable_accessor_is_refused_on_a_value_whose_own_acl_denies_
         w.store("shared/map", &BTreeMap::from([(String::from("key"), 1i64)]))
             .unwrap();
         w.store("shared/set", &BTreeSet::from([1i64, 2])).unwrap();
+        w.store("shared/range", &(1i64..2)).unwrap();
         w.store("shared/open", &9i64).unwrap();
 
-        for hidden in ["shared/leaf", "shared/seq", "shared/map", "shared/set"] {
+        for hidden in ["shared/leaf", "shared/seq", "shared/map", "shared/set", "shared/range"] {
             w.set_acl(hidden, AclClass::Other, Rights::None).unwrap();
         }
 
@@ -332,6 +334,12 @@ fn a_read_through_a_mutable_accessor_is_refused_on_a_value_whose_own_acl_denies_
     assert_denied(set.contains(&1));
     assert_denied(set.insert(&1));
     assert_denied(set.remove(&3));
+
+    // Nor does a range, whose bounds are read together.
+    let range: IntervalMut<'_, Range<i64>> = w.fetch_mut("shared/range").unwrap().unwrap();
+    assert_denied(range.get());
+    assert_denied(range.start().get());
+    assert_denied(range.set(&(1..2)));
 
     // Nor does a document tell him so much as the kind of the value.
     let document: DocumentMut<'_> = w.fetch_mut("shared/map").unwrap().unwrap();
@@ -428,6 +436,7 @@ fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_needs_no_r
         w.store("shared/map", &BTreeMap::from([(String::from("key"), vec![1i64])]))
             .unwrap();
         w.store("shared/set", &BTreeSet::from([1i64, 3])).unwrap();
+        w.store("shared/range", &(1i64..3)).unwrap();
         w.commit().unwrap();
     }
 
@@ -457,6 +466,12 @@ fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_needs_no_r
         [1, 2, 3].map(|value| set.contains(&value).unwrap()),
         [true, false, true]
     );
+
+    // And for a range, set to its own bounds.
+    let range: IntervalMut<'_, Range<i64>> = w.fetch_mut("shared/range").unwrap().unwrap();
+    range.set(&(1..3)).unwrap();
+    assert_denied(range.set(&(1..4)));
+    assert_eq!(range.get().unwrap(), 1..3);
 }
 
 #[test]

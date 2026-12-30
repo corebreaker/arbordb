@@ -22,7 +22,14 @@
 
 #![cfg(feature = "derive")]
 
-use std::{any::type_name, assert_matches, collections::BTreeMap, fmt::Debug, sync::Arc};
+use std::{
+    any::type_name,
+    assert_matches,
+    collections::BTreeMap,
+    fmt::Debug,
+    ops::{Range, RangeFrom, RangeInclusive, RangeTo},
+    sync::Arc,
+};
 
 use arbordb::{
     access::{Reader, Writer},
@@ -532,6 +539,12 @@ const OPTIONAL_LIST: Answers = [Needs("list"), Reads, Needs("list"), Reads];
 /// What a read that needs the fields of a [`Point`] answers.
 const POINT: Answers = [Needs("object"), Needs("object"), Reads, Lacks("/x")];
 
+/// What a read that needs the end of a range answers: the object of [`vnodes`] lacks it.
+const END: Answers = [Needs("object"), Needs("object"), Lacks("/end"), Lacks("/end")];
+
+/// What a read that needs the start of a range answers.
+const START: Answers = [Needs("object"), Needs("object"), Lacks("/start"), Lacks("/start")];
+
 /// What a read of the first element of a list answers.
 const FIRST: Answers = [Needs("list"), Reads, Needs("list"), Lacks("[0]")];
 
@@ -566,6 +579,16 @@ fn a_load_tells_the_vnode_that_stands_in_place_of_the_one_that_its_type_needs() 
     // So does a positional struct, but for its last fields where each may be missing.
     assert_loads::<Tick>(PAIR);
     assert_loads::<Extended>(LIST);
+
+    // A range needs its object, then each of its bounds, but for those that may be missing.
+    assert_loads::<Range<i64>>(END);
+    assert_loads::<RangeInclusive<i64>>(END);
+    assert_loads::<RangeTo<i64>>(END);
+    assert_loads::<RangeFrom<i64>>(START);
+    assert_loads::<Range<Option<i64>>>(OPTIONAL);
+    assert_loads::<RangeInclusive<Optional>>(OPTIONAL);
+    assert_loads::<Held<RangeFrom<Delegated>>>(OPTIONAL);
+    assert_loads::<RangeTo<Boxed<Optional>>>(OPTIONAL);
 
     // An option is `None` where nothing stands, and needs what the value that it may hold does.
     assert_loads::<Option<i64>>([Reads, Needs("leaf"), Needs("leaf"), Reads]);
@@ -764,6 +787,8 @@ fn an_accessor_tells_the_vnode_that_stands_in_place_of_the_one_that_it_reads() {
     assert_reads::<(i64, i64), _>(|pair| pair.elements().0.get(), FIRST);
     assert_reads::<[i64; 2], _>(|pair| pair.elements()[0].get(), FIRST);
     assert_reads::<Tick, _>(|tick| tick.at().get(), FIRST);
+    assert_reads::<Range<i64>, _>(|range| range.get(), END);
+    assert_reads::<Range<i64>, _>(|range| range.start().get(), START);
     assert_reads::<External, _>(|variant| variant.variant(), OBJECT);
     assert_reads::<Internal, _>(|variant| variant.variant(), TAGGED);
     assert_reads::<Adjacent, _>(|variant| variant.variant(), TAGGED);
@@ -784,6 +809,8 @@ fn an_accessor_tells_the_vnode_that_stands_in_place_of_the_one_that_it_reads() {
     assert_mut_reads::<(i64, i64), _>(|pair| pair.elements().0.get(), FIRST);
     assert_mut_reads::<[i64; 2], _>(|pair| pair.elements()[0].get(), FIRST);
     assert_mut_reads::<Tick, _>(|tick| tick.at_mut().get(), FIRST);
+    assert_mut_reads::<Range<i64>, _>(|range| range.get(), END);
+    assert_mut_reads::<Range<i64>, _>(|range| range.start().get(), START);
     assert_mut_reads::<External, _>(|variant| variant.variant(), OBJECT);
     assert_mut_reads::<Internal, _>(|variant| variant.variant(), TAGGED);
     assert_mut_reads::<Adjacent, _>(|variant| variant.variant(), TAGGED);

@@ -231,22 +231,24 @@ fn main() -> arbordb::AdbResult<()> {
 
 A field, or a whole value, may be of any of these types, where the `T` that they hold is `AData` as well:
 
-| Type                                         | Stored as                                    | Accessors              |
-|----------------------------------------------|----------------------------------------------|------------------------|
-| `Vec<T>`, `VecDeque<T>`, `LinkedList<T>`     | the list of its elements                     | `Seq`, `SeqMut`        |
-| `BinaryHeap<T>`                              | the list of its elements, the greatest first | `Seq`, `SeqMut`        |
-| `BTreeSet<T>`, `HashSet<T>`                  | the list of its elements, the least first    | `Set`, `SetMut`        |
-| `BTreeMap<K, T>`, `HashMap<K, T>`            | an object, each value at the name of its key | `Map`, `MapMut`        |
-| `Option<T>`                                  | the value that it holds, or a `Null` leaf    | `Opt`, `OptMut`        |
-| `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`    | what it holds: a value, a `[T]` or a `str`   | those of what it holds |
-| `Reverse<T>`, `Wrapping<T>`, `Saturating<T>` | what it holds                                | those of what it holds |
-| `NonZero<T>`, of an integer                  | that integer, and loads from any but 0       | `Leaf`, `LeafMut`      |
-| `Duration`, `SystemTime`                     | one scalar, which no type of `jiff` takes    | `Leaf`, `LeafMut`      |
-| `IpAddr`, `Ipv4Addr`, `Ipv6Addr`             | one scalar, of the type of its version       | `Leaf`, `LeafMut`      |
-| `SocketAddr`, `SocketAddrV4`, `SocketAddrV6` | one scalar, of the type of its version       | `Leaf`, `LeafMut`      |
-| `PathBuf`, or a pointer to a `Path`          | its text, which must be UTF-8                | `Leaf`, `LeafMut`      |
-| `char`                                       | a text of one character                      | `Leaf`, `LeafMut`      |
-| `()`                                         | a `Null` leaf                                | `Leaf`, `LeafMut`      |
+| Type                                         | Stored as                                 | Accessors                 |
+|----------------------------------------------|-------------------------------------------|---------------------------|
+| `Vec<T>`, `VecDeque<T>`, `LinkedList<T>`     | the list of its elements                  | `Seq`, `SeqMut`           |
+| `BinaryHeap<T>`                              | the list of its elements, greatest first  | `Seq`, `SeqMut`           |
+| `BTreeSet<T>`, `HashSet<T>`                  | the list of its elements, least first     | `Set`, `SetMut`           |
+| `BTreeMap<K, T>`, `HashMap<K, T>`            | an object, each value at its key's name   | `Map`, `MapMut`           |
+| `Option<T>`                                  | the value that it holds, or a `Null` leaf | `Opt`, `OptMut`           |
+| `Range<T>`, `RangeInclusive<T>`              | an object of its `start` and its `end`    | `Interval`, `IntervalMut` |
+| `RangeFrom<T>`, `RangeTo<T>`                 | an object of the bound that it has        | `Interval`, `IntervalMut` |
+| `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`    | what it holds: a `T`, a `[T]` or a `str`  | those of what it holds    |
+| `Reverse<T>`, `Wrapping<T>`, `Saturating<T>` | what it holds                             | those of what it holds    |
+| `NonZero<T>`, of an integer                  | that integer, and loads from any but 0    | `Leaf`, `LeafMut`         |
+| `Duration`, `SystemTime`                     | one scalar, which no type of `jiff` takes | `Leaf`, `LeafMut`         |
+| `IpAddr`, `Ipv4Addr`, `Ipv6Addr`             | one scalar, of the type of its version    | `Leaf`, `LeafMut`         |
+| `SocketAddr`, `SocketAddrV4`, `SocketAddrV6` | one scalar, of the type of its version    | `Leaf`, `LeafMut`         |
+| `PathBuf`, or a pointer to a `Path`          | its text, which must be UTF-8             | `Leaf`, `LeafMut`         |
+| `char`                                       | a text of one character                   | `Leaf`, `LeafMut`         |
+| `()`                                         | a `Null` leaf                             | `Leaf`, `LeafMut`         |
 
 ```rust
 use std::{
@@ -305,6 +307,12 @@ fn main() -> arbordb::AdbResult<()> {
 - **The accessors of a set** go through its list to find an element, since another type may have stored it unsorted.
   To look for many, or to change many, load the set.
 - **An option** loads as `None` from a `Null` leaf, whatever it holds: so do a `Some(())` and a `Some(None)`.
+- **A range** does what a derived struct with its bounds for fields does.
+  An index column goes to one of them (`columns(period.start)`),
+  and [`flatten`](#attributes) puts them among the fields of the type that holds the range.
+  Its accessors open each of them (`start()`, `end()`), and `set` changes them all in one write.
+  Nothing stored tells a `Range` from a `RangeInclusive`: a field that goes from one to the other
+  loads the values stored before, and takes their `end` in, or leaves it out.
 - **An address** is stored by its version: an `IpAddr` loads what an `Ipv4Addr` or an `Ipv6Addr` stored,
   and a `SocketAddr` what a `SocketAddrV4` or a `SocketAddrV6` did. An index orders those of IPv4 first, as Rust does.
 - **A `Duration` and a `SystemTime`** stand apart from the times of `jiff`: see [Dates and times](#dates-and-times).
@@ -554,7 +562,7 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   An item that an attribute names (`default = "path"`, `from = "T"`) is one that the definition uses:
   a deprecated one is reported there, unless the definition allows it.
 - **Flatten:** `flatten` merges the fields of a struct that the derive stores as an object into that of its parent,
-  whether the field holds the struct or a pointer to it (`Box<Meta>`).
+  whether the field holds the struct or a pointer to it (`Box<Meta>`), and so the bounds of a range (`Range<T>`).
   A field of any other type — a scalar, a list, an option, a map, an enum, a `Value` — fails to compile,
   as it is not `AFlatten`.
   The struct may hold values of the type that flattens it, through a list, a map or an option:
@@ -619,11 +627,12 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 
 ### `AData` by hand
 
-The derive reads the definition of a type. For a type that another crate defines, such as `std::ops::Range`,
+The derive reads the definition of a type. For a type that another crate defines,
+such as a struct `Size` of a crate `geometry`, whose fields are `width` and `height`,
 write the `AData` of a wrapper: the accessors of a type stored alike, a `store` and a `load`.
 
 ```rust
-use std::ops::Range;
+use geometry::Size;
 
 use arbordb::{
     access::{Reader, Writer},
@@ -633,25 +642,25 @@ use arbordb::{
     AdbResult,
 };
 
-/// An interval, stored as an object that holds its two bounds.
+/// A frame, stored as an object that holds its two dimensions.
 #[derive(Debug, PartialEq)]
-struct Interval(Range<i64>);
+struct Frame(Size);
 
-impl AData for Interval {
-    type Mut<'t> = MapMut<'t, i64>;
-    type Ref<'t> = Map<'t, i64>;
+impl AData for Frame {
+    type Mut<'t> = MapMut<'t, u32>;
+    type Ref<'t> = Map<'t, u32>;
 
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
         writer.ensure_container(at, false)?; // an object: `true` is for a list
-        self.0.start.store(writer, &at.child_name("start"))?;
-        self.0.end.store(writer, &at.child_name("end"))
+        self.0.width.store(writer, &at.child_name("width"))?;
+        self.0.height.store(writer, &at.child_name("height"))
     }
 
     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
-        let start = i64::load(reader, &at.child_name("start"))?;
-        let end = i64::load(reader, &at.child_name("end"))?;
+        let width = u32::load(reader, &at.child_name("width"))?;
+        let height = u32::load(reader, &at.child_name("height"))?;
 
-        Ok(Self(start..end))
+        Ok(Self(Size { width, height }))
     }
 }
 ```
@@ -662,16 +671,18 @@ Its tests need no database: a `MemTree` holds a value in memory, for `store` to 
 use arbordb::{access::MemTree, data::Scalar, Value};
 
 #[test]
-fn an_interval_is_stored_as_its_two_bounds() -> AdbResult<()> {
+fn a_frame_is_stored_as_its_two_dimensions() -> AdbResult<()> {
+    let frame = Frame(Size { width: 640, height: 480 });
+
     let tree = MemTree::new();
-    Interval(2..5).store(&tree, &VPath::root())?;
+    frame.store(&tree, &VPath::root())?;
 
     let stored = tree.into_value();
-    assert_eq!(stored.get_value("start"), Some(Value::Leaf(Scalar::I64(2))));
-    assert_eq!(stored.get_value("end"), Some(Value::Leaf(Scalar::I64(5))));
+    assert_eq!(stored.get_value("width"), Some(Value::Leaf(Scalar::U32(640))));
+    assert_eq!(stored.get_value("height"), Some(Value::Leaf(Scalar::U32(480))));
 
     let tree = MemTree::from(stored);
-    assert_eq!(Interval::load(&tree, &VPath::root())?, Interval(2..5));
+    assert_eq!(Frame::load(&tree, &VPath::root())?, frame);
 
     Ok(())
 }
@@ -808,8 +819,9 @@ Such a column reads the vnode that the accessor of the type reaches through the 
 It reads each field on the way as `load` does, at its name, else at the first of its aliases present,
 and goes through a flattened one, whose fields it finds in the object of the type.
 It reads `Null` where the value misses one of them, or holds `None` there.
-Each field on the way holds a derived struct, an `Option` or a `Cow` of one, or, once in a column,
-a type stored as one (`into`) or a pointer to one (`Box`, `Rc`, `Arc`): the derive knows the fields of no other type.
+Each field on the way holds a derived struct or a range (`columns(period.start)`), an `Option` or a `Cow` of one,
+or, once in a column, a type stored as one (`into`) or a pointer to one (`Box`, `Rc`, `Arc`):
+the derive knows the fields of no other type.
 So a column that goes through a scalar, a list, a tuple, an array, a map, an enum, a `Value`,
 a type whose `AData` impl is written by hand, or a field that a function of its own stores, fails to compile,
 and so does one that names no field that the struct there stores.
@@ -1645,8 +1657,8 @@ so each release of `arbordb` requires the derive at its own version, and at no o
   One that a unique index refuses once applied — a `store`, a `cp`, a `mv` or a write through a mutable accessor —
   is taken back whole, with the entries it took out: it writes nothing, and fails with `AdbError::UniqueViolation`.
   Each operation of a mutable accessor is one mutation, whatever the shape of the value it stores:
-  a `MapMut::insert`, a `SetMut::insert`, an `OptMut::set`, a `DocumentMut::set` or a `SeqMut::push`
-  puts the whole value in place, in one write, so that a refused one leaves the value as it was,
+  a `MapMut::insert`, a `SetMut::insert`, an `OptMut::set`, a `DocumentMut::set`, an `IntervalMut::set`
+  or a `SeqMut::push` puts the whole value in place, in one write, so that a refused one leaves the value as it was,
   and the index sees no state halfway through it.
   So does `access::store`, which stores a value through the writer of an accessor of the caller's own:
   `AData::store` through that writer makes one mutation per vnode it writes, each judged alone.

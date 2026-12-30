@@ -1,0 +1,23 @@
+error[E0080]: evaluation panicked: field `start` is stored at the name "start", as a field of the flattened field `period` is: a value holds one vnode per name
+  --> tests/ui/names/flattened_range.rs:12:5
+   |
+12 |     start:  i64,
+   |     ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `closed` is stored at the name "end", as a field of the flattened field `period` is: a value holds one vnode per name
+  --> tests/ui/names/flattened_range.rs:21:5
+   |
+21 |     closed: i64,
+   |     ^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: field `closed` has the alias "end", at which a field of the flattened field `period` is stored: where `closed` is missing, it would load that field's value
+  --> tests/ui/names/flattened_range.rs:29:21
+   |
+29 |     #[arbor(alias = "end")]
+   |                     ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: flattened fields `first` and `second` both hold a field stored at one name: a value holds one vnode per name
+  --> tests/ui/names/flattened_range.rs:41:5
+   |
+41 |     second: RangeTo<i64>,
+   |     ^^^^^^ evaluation of `_` failed here

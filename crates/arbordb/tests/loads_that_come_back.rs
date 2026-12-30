@@ -26,7 +26,16 @@
 
 #![cfg(feature = "derive")]
 
-use std::{assert_matches, borrow::Cow, cmp::Reverse, collections::BTreeMap, fmt::Debug, rc::Rc, sync::Arc};
+use std::{
+    assert_matches,
+    borrow::Cow,
+    cmp::Reverse,
+    collections::BTreeMap,
+    fmt::Debug,
+    ops::{Range, RangeFrom},
+    rc::Rc,
+    sync::Arc,
+};
 
 use arbordb::{
     access::{Reader, Writer},
@@ -840,10 +849,49 @@ fn an_untagged_enum_ends_whatever_leads_back_to_it_where_nothing_stands() {
     assert_no_variant::<_, Operand>(&numbers([]));
 }
 
+/// A number, or what goes from one value of this type to another, or on from one.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(untagged)]
+enum Span {
+    Within(Boxed<Range<Span>>),
+    Since(Boxed<RangeFrom<Span>>),
+    At(i64),
+}
+
+#[test]
+fn an_untagged_enum_ends_where_a_range_that_holds_it_lacks_a_bound() {
+    let within = |start, end| Span::Within(boxed(start..end));
+    let since = |start| Span::Since(boxed(start..));
+
+    assert_loads_back(Span::At(1));
+    assert_loads_back(within(Span::At(1), since(within(Span::At(2), Span::At(3)))));
+    assert_loads_back((0..128).fold(Span::At(1), |span, _| since(span)));
+    assert_no_variant::<_, Span>(&numbers([]));
+    assert_no_variant::<_, Span>(&numbers([("end", 1)]));
+    assert_no_variant::<_, Span>(&true);
+}
+
 /// A struct that holds itself, whatever its value, and so has none.
 #[derive(AData, Debug)]
 struct Ring {
     next: Boxed<Ring>,
+}
+
+/// A type written by hand that holds itself at the bounds of a range, and so has no value either.
+#[derive(Debug)]
+struct Endless(Box<Range<Endless>>);
+
+impl AData for Endless {
+    type Mut<'t> = LeafMut<'t, i64>;
+    type Ref<'t> = Leaf<'t, i64>;
+
+    fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+        self.0.store(writer, at)
+    }
+
+    fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
+        Range::load(reader, at).map(|range| Self(Box::new(range)))
+    }
 }
 
 /// The same, with a field that must be there after it.
@@ -904,6 +952,7 @@ fn a_struct_that_leads_back_to_itself_where_nothing_stands_fails_to_load() {
     endless("NamedRing", load_from::<_, NamedRing>(&numbers([])).unwrap_err());
     endless("NamedRing", load_from::<_, NamedRing>(&1_i64).unwrap_err());
     endless("Chosen", load_from::<_, Choice>(&numbers([])).unwrap_err());
+    endless("Endless>", load_from::<_, Endless>(&numbers([])).unwrap_err());
 
     // A value that ends does so before, the deepest one included.
     let chosen = |choice| {

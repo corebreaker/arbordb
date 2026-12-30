@@ -24,6 +24,7 @@ mod nonzero;
 mod opt;
 mod paths;
 mod pointers;
+mod ranges;
 mod refs;
 mod scalar;
 mod seq;
@@ -69,6 +70,7 @@ pub use self::{
     map::{AMapKey, Map, MapMut},
     missing::{object_or_nothing, within_reach},
     opt::{Opt, OptMut},
+    ranges::{Interval, IntervalMut},
     refs::{AIdentifiable, AMut, ARef},
     scalar::Scalar,
     seq::{Seq, SeqMut},

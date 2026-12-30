@@ -1,0 +1,71 @@
+error: index column `period` names a flattened field, stored in the object of `Flattened` rather than at its name: the index would hold every entity under `Null`
+  --> tests/ui/index/ranges.rs:26:46
+   |
+26 | #[arbor(index(name = "by_flattened", columns(period)))]
+   |                                              ^^^^^^
+
+error[E0080]: evaluation panicked: index column `both` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/ranges.rs:13:42
+   |
+13 | #[arbor(index(name = "by_range", columns(both, inclusive, from, to)))]
+   |                                          ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `inclusive` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/ranges.rs:13:48
+   |
+13 | #[arbor(index(name = "by_range", columns(both, inclusive, from, to)))]
+   |                                                ^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `from` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/ranges.rs:13:59
+   |
+13 | #[arbor(index(name = "by_range", columns(both, inclusive, from, to)))]
+   |                                                           ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `to` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/ranges.rs:13:65
+   |
+13 | #[arbor(index(name = "by_range", columns(both, inclusive, from, to)))]
+   |                                                                 ^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `maybe` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/ranges.rs:14:41
+   |
+14 | #[arbor(index(name = "by_held", columns(maybe, boxed)))]
+   |                                         ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `boxed` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/ranges.rs:14:48
+   |
+14 | #[arbor(index(name = "by_held", columns(maybe, boxed)))]
+   |                                                ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `period.length`: the struct that `period` holds stores no field `length`
+  --> tests/ui/index/ranges.rs:35:50
+   |
+35 | #[arbor(index(name = "by_length", columns(period.length)))]
+   |                                                  ^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `since.end`: the struct that `since` holds stores no field `end`
+  --> tests/ui/index/ranges.rs:36:46
+   |
+36 | #[arbor(index(name = "by_end", columns(since.end)))]
+   |                                              ^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `until.start`: the struct that `until` holds stores no field `start`
+  --> tests/ui/index/ranges.rs:37:48
+   |
+37 | #[arbor(index(name = "by_start", columns(until.start)))]
+   |                                                ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `period.start.year` goes through `period.start`, of which the derive knows no field: it knows those of a derived struct or of a range, of an option of one, and, once in a column, of a type stored as one (`into`) or of a pointer to one (`Box`)
+  --> tests/ui/index/ranges.rs:38:48
+   |
+38 | #[arbor(index(name = "by_year", columns(period.start.year)))]
+   |                                                ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: index column `pages.start` names a field whose type is never stored as a scalar other than `Null`: the index would hold every entity under `Null`
+  --> tests/ui/index/ranges.rs:39:47
+   |
+39 | #[arbor(index(name = "by_page", columns(pages.start)))]
+   |                                               ^^^^^ evaluation of `_` failed here

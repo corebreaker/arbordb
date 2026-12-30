@@ -47,7 +47,7 @@ use crate::{
 /// they see what its `store` writes, and what its `load` makes of a value built by hand.
 ///
 /// ```
-/// use std::{collections::BTreeMap, ops::Range};
+/// use std::collections::BTreeMap;
 ///
 /// use arbordb::{
 ///     access::{MemTree, Reader, Writer},
@@ -58,42 +58,53 @@ use crate::{
 ///     Value,
 /// };
 ///
-/// /// An interval, stored as an object that holds its two bounds.
-/// #[derive(Debug, PartialEq)]
-/// struct Interval(Range<i64>);
+/// use geometry::Size;
 ///
-/// impl AData for Interval {
-///     type Mut<'t> = MapMut<'t, i64>;
-///     type Ref<'t> = Map<'t, i64>;
+/// # mod geometry {
+/// #     #[derive(Debug, PartialEq)]
+/// #     pub struct Size {
+/// #         pub width:  u32,
+/// #         pub height: u32,
+/// #     }
+/// # }
+/// #
+/// /// A frame, whose `Size` another crate defines, stored as an object that holds its two dimensions.
+/// #[derive(Debug, PartialEq)]
+/// struct Frame(Size);
+///
+/// impl AData for Frame {
+///     type Mut<'t> = MapMut<'t, u32>;
+///     type Ref<'t> = Map<'t, u32>;
 ///
 ///     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
 ///         writer.ensure_container(at, false)?;
-///         self.0.start.store(writer, &at.child_name("start"))?;
-///         self.0.end.store(writer, &at.child_name("end"))
+///         self.0.width.store(writer, &at.child_name("width"))?;
+///         self.0.height.store(writer, &at.child_name("height"))
 ///     }
 ///
 ///     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
-///         let start = i64::load(reader, &at.child_name("start"))?;
-///         let end = i64::load(reader, &at.child_name("end"))?;
+///         let width = u32::load(reader, &at.child_name("width"))?;
+///         let height = u32::load(reader, &at.child_name("height"))?;
 ///
-///         Ok(Self(start..end))
+///         Ok(Self(Size { width, height }))
 ///     }
 /// }
 ///
 /// # fn main() -> AdbResult<()> {
+/// let frame = Frame(Size { width: 640, height: 480 });
 /// let stored = Value::Node(BTreeMap::from([
-///     (String::from("start"), Value::Leaf(Scalar::I64(2))),
-///     (String::from("end"), Value::Leaf(Scalar::I64(5))),
+///     (String::from("width"), Value::Leaf(Scalar::U32(640))),
+///     (String::from("height"), Value::Leaf(Scalar::U32(480))),
 /// ]));
 ///
 /// // What `store` writes.
 /// let tree = MemTree::new();
-/// Interval(2..5).store(&tree, &VPath::root())?;
+/// frame.store(&tree, &VPath::root())?;
 /// assert_eq!(tree.into_value(), stored);
 ///
 /// // What `load` makes of a value built by hand.
 /// let tree = MemTree::from(stored);
-/// assert_eq!(Interval::load(&tree, &VPath::root())?, Interval(2..5));
+/// assert_eq!(Frame::load(&tree, &VPath::root())?, frame);
 /// # Ok(())
 /// # }
 /// ```

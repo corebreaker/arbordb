@@ -15,7 +15,15 @@
 
 #![cfg(feature = "derive")]
 
-use std::{any::type_name, assert_matches, cell::Cell, collections::BTreeMap, fmt::Debug, sync::Arc};
+use std::{
+    any::type_name,
+    assert_matches,
+    cell::Cell,
+    collections::BTreeMap,
+    fmt::Debug,
+    ops::{Range, RangeFrom},
+    sync::Arc,
+};
 
 use arbordb::{
     access::{Reader, Writer},
@@ -246,6 +254,8 @@ fn an_untagged_enum_keeps_its_values_whatever_the_reason_why_none_of_the_parts_o
         left:  Some(1_i64),
         right: None,
     }]);
+    assert_keeps([Some(1_i64)..None, None..None]);
+    assert_keeps([options().., no_options()..]);
 
     // A choice may be tried within another one.
     assert_loads_back(Choice::<Choice<Options>>::First(Choice::Number(5)));
@@ -310,6 +320,8 @@ struct Profile {
     stored:    Stored,
     boxed:     Boxed<Options>,
     pair:      Pair<Options>,
+    range:     Range<Options>,
+    from:      RangeFrom<Option<i64>>,
     choice:    Choice<Options>,
 }
 
@@ -344,6 +356,8 @@ fn a_field_whose_parts_may_all_be_missing_loads_by_default_from_a_value_stored_b
                 left:  no_options(),
                 right: no_options(),
             },
+            range: no_options()..no_options(),
+            from: None..,
             choice: Choice::First(no_options()),
         }
     );

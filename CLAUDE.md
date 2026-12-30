@@ -314,6 +314,9 @@ The accessor exposes the `VPath` of its vnode (`AIdentifiable`), and no `AKey`: 
 a pointer or a wrapper (`Reverse`, `Wrapping`, `Saturating`) as what it holds, a `NonZero` as its integer,
 a path as its text, `()` as a `Null` leaf.
 So a field may take another type of the same shape, and load the values stored before.
+A range is stored as the derive stores a struct whose fields are its bounds, and does all that such a struct does:
+`tests/ranges.rs` compares the two, to the byte. So a change of what the derive makes of a struct
+goes into `data/ranges.rs` as well.
 A path that is not UTF-8 has no text, and its store is refused (`NotUtf8`), with nothing written:
 so a path is no `AValue`, whose `to_scalar` never fails.
 Two that hold the same are stored as the same bytes, whatever their hashers: a set from its least element,
@@ -378,7 +381,8 @@ the derive refuses one that `skip` or `skip_store` never stores, and one that en
 since the index would hold every entity under `Null`.
 It refuses as well one whose type is never stored as a scalar other than `Null`, which the index would read as `Null`.
 It asks each `AData` type how its `store` writes a value (`AData::STORED`, hidden, a `data::Stored`):
-a derived struct tells its fields, and where it stores each, so that a column goes through no other type;
+a derived struct tells its fields, and where it stores each, as a range does its bounds (`period.start`),
+so that a column goes through no other type;
 a list, a tuple, an array, a map and a derived enum, but an untagged one whose newtype variant may be a scalar,
 tell `Container`, as a new container type must, or a column on it would compile, and read `Null` alone;
 a scalar, a `Value`, and a type written by hand, tell nothing (`Any`, the default), and may so end a column.
@@ -645,12 +649,15 @@ Deferred to the end: the benchmark-comparison tool.
   A `MutCursor` takes it there and grafts it into the value of its file (`Tree::graft`), in one write,
   refused or failed whole; any other writer leaves it, makes that write, and has the value stored through it.
   A new accessor operation that makes several writes must go through `replace`,
-  or through `in_one_write` where it has no single vnode to put in place, as `SetMut::insert`:
+  or through `in_one_write` where it has no single vnode to put in place, as `SetMut::insert`,
+  or as the `set` of an `IntervalMut`, which leaves the other fields of its object:
   a refusal would keep the earlier ones otherwise;
   `Writer` stays as it is: a crate-only channel is no change of the public API.
   It looks there for what to write, too, and one that makes many reads alone goes through `read_many`,
-  as `SetMut::contains`: with no draft open, each read of a cursor opens the data table again,
+  as `SetMut::contains` or `IntervalMut::get`: with no draft open, each read of a cursor opens the data table again,
   which takes thirty times as long as the read.
+  These reads are an access of the file, as any read is, where those of `in_one_write`, for what to write, are none:
+  so each of the two opens its draft by an errand of its own (`Errand::OpenToRead`, `OpenToSearch`).
   The public `access::store` does as much for a caller's own accessor, but writes into what is there,
   as `AData::store` does: it sends the writer errands on a read (`exists_at` at the root),
   for a `MutCursor` to open a `Draft` of its file's entry (`txn/draft.rs`), then to write it, or to drop it.
@@ -668,8 +675,9 @@ Deferred to the end: the benchmark-comparison tool.
 - **A flattened field's type is `AFlatten`: an object whose fields merge into its parent's.**
   `#[arbor(flatten)]` stores and loads the field at its parent's vnode, so its type must write its fields
   into the object there, without clearing or replacing it, and read back only its own.
-  The derive implements `AFlatten` for the structs that it stores as objects alone, and its `AData` impl requires it
-  of each flattened type, so a misuse fails to compile. A scalar, a list, an `Option` (`None` is a `Null` leaf),
+  The derive implements `AFlatten` for the structs that it stores as objects alone, as ArborDb does for the ranges,
+  and its `AData` impl requires it of each flattened type, so a misuse fails to compile.
+  A scalar, a list, an `Option` (`None` is a `Null` leaf),
   an enum (its store clears the vnode) or a map (its load takes every field) given `AFlatten`
   would let `store` drop the parent's other fields again.
   The derived impl declares the names at which the struct stores its fields, and the aliases from which they load,
@@ -800,7 +808,7 @@ Deferred to the end: the benchmark-comparison tool.
     and a file read as a directory, or a directory as a file (`CannotAccess`);
   - a tag that the object lacks, and the export of a `Value` at a path that goes through a leaf (`PathNotFound`).
 - **A type whose parts may all be missing needs a vnode of its own kind, and loads by default where nothing stands.**
-  Its parts are the fields of a struct or of a struct variant, or the elements of a tuple one.
+  Its parts are the fields of a struct or of a struct variant, the elements of a tuple one, or the bounds of a range.
   None of them would tell of a leaf or of a list in place of what holds them, below which each is merely missing:
   the type would load by default there, and an untagged enum that tries it first would lose its other values.
   So its `load`, and that of a tagged variant, looks at its vnode first (`data::object_or_nothing`).
@@ -855,7 +863,8 @@ Deferred to the end: the benchmark-comparison tool.
   then each again below it, until the stack overflowed.
   The derive does not see through what holds such a struct behind a pointer: a `Box`, a type written by hand,
   one stored as another one (`from`), or a function of the user's own.
-  `AData::MAY_NOT_END` (hidden) is `true` for them, and for a struct that loads one of them with no `default`.
+  `AData::MAY_NOT_END` (hidden) is `true` for them, and for a struct that loads one of them with no `default`,
+  or a range whose bounds are of such a type.
   So, where nothing stands, an untagged enum tries no variant whose element has it:
   it looks there once, before the first of them (`data::Attempts::on_nothing`),
   and a missing field of such an enum is an error, unless it has a `default`.
@@ -978,7 +987,7 @@ Deferred to the end: the benchmark-comparison tool.
   `ensure_container` keeps a container of their kind, with what it holds,
   so one that holds more than they store — elements past their length, fields they do not hold — is cleared first
   (`data/clear.rs`: a `Null` leaf, then an empty container), which the builder refuses where an earlier write placed it.
-  Any other derived struct writes its fields into the object there, and leaves the others,
+  Any other derived struct writes its fields into the object there, and leaves the others, as a range does its bounds,
   since the fields of a flattened struct merge into its parent's object.
   A new container type's `store` must clear what it would not write over; only an `AFlatten` type may merge.
   A set and a heap clear any list that they find (`store_anew`),

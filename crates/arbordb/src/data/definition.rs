@@ -28,6 +28,8 @@ use crate::{
 /// | `BTreeSet<T>`, `HashSet<T>`                  | the list of its elements, the least one first                    |
 /// | `BTreeMap<K, T>`, `HashMap<K, T>`            | an object, which holds each value at the name of its key         |
 /// | `Option<T>`                                  | the value that it holds, or a `Null` leaf                        |
+/// | `Range<T>`, `RangeInclusive<T>`              | an object, which holds its bounds at the names `start` and `end` |
+/// | `RangeFrom<T>`, `RangeTo<T>`                 | an object, which holds the bound that it has                     |
 /// | `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`    | what it holds: a value, a slice `[T]`, or a `str`                |
 /// | `Reverse<T>`, `Wrapping<T>`, `Saturating<T>` | what it holds                                                    |
 /// | `NonZero<T>`, of an integer                  | that integer, and loads from any but 0                           |
@@ -43,6 +45,11 @@ use crate::{
 /// ([`AMapKey`](super::AMapKey)). The elements of a set and those of a heap are `Ord`, those of a `HashSet` too:
 /// two maps, two sets or two heaps that hold the same are so stored as the same bytes, whatever their hashers,
 /// each of which must have a default.
+///
+/// A range is stored as a derived struct whose fields are its bounds would be: an index column goes to one of them,
+/// and [`AFlatten`](super::AFlatten) lets them stand among the fields of the type that holds the range.
+/// Nothing stored tells a `Range` from a `RangeInclusive`, each of which loads what the other stored.
+/// A `RangeInclusive` that an iteration went through to its end loads as one that still holds its last element.
 ///
 /// Where the type of a part is known only once the program runs, two types of ArborDb stand for it,
 /// beside others in a struct as anywhere else: a [`Scalar`](super::Scalar), for a leaf that holds one of any type,
@@ -71,14 +78,14 @@ pub trait AData: Sized {
 
     /// The fields that a derived struct stores, with the names of each, or none in a positional one ([`StoredField`]):
     /// both [`STORED`](Self::STORED) and [`STORED_OR_DELEGATED`](Self::STORED_OR_DELEGATED) tell them.
-    /// Any other type has none.
+    /// Those of a range are its bounds. Any other type has none.
     /// Public only so that the code the derive generates can declare and read it from the user's crate;
     /// it is **not** part of the stable API.
     #[doc(hidden)]
     const FIELDS: &'static [StoredField] = &[];
 
     /// How [`store`](Self::store) stores a value ([`Stored`]): what an index column finds at its vnode.
-    /// It is [`Stored::Struct`] for a derived struct, or [`Stored::Positional`] for a positional one,
+    /// It is [`Stored::Struct`] for a derived struct, as for a range, or [`Stored::Positional`] for a positional one,
     /// each of which tells its fields,
     /// and [`Stored::Container`] for any other type stored as a container, or as a `Null` leaf, whatever its value:
     /// a list, a map, and a derived enum, but for an untagged one,
@@ -113,8 +120,9 @@ pub trait AData: Sized {
     /// through another type that it loads there: the derive then notes it, so that it fails rather than never end
     /// ([`Loading`](super::Loading)).
     /// It is `false` for a type that reads a leaf, or that goes down into the value:
-    /// a scalar, a list, a map, a `Value`, and a derived struct or enum, but for what they load at their own vnode,
-    /// whose constant they take: a flattened field, and the element of a newtype variant of an untagged enum.
+    /// a scalar, a list, a map, a range, a `Value`,
+    /// and a derived struct or enum, but for what they load at their own vnode, whose constant they take:
+    /// a flattened field, and the element of a newtype variant of an untagged enum.
     /// An `Option` takes that of the type it holds.
     /// A type stored as another one (`from`) keeps the default, `true`, whatever that other type is:
     /// the other may hold it in turn, and two constants that read each other fail to compile (E0391).
@@ -135,6 +143,7 @@ pub trait AData: Sized {
     /// A derived struct has it `true` where it is for each of its fields, but for those that need no vnode,
     /// whatever their types: one that is never loaded, one with a `default`,
     /// and one that a function of the user's own loads (`load_with`), which may need none.
+    /// So has a range, where it is for the type of its bounds.
     /// An untagged enum has it `true` where the element of one newtype variant does, by the same rule:
     /// it loads that element from its own vnode, unless it does not try it there ([`MAY_NOT_END`](Self::MAY_NOT_END)).
     /// A type stored as another one takes that of the type it is loaded from, and so does a pointer
@@ -164,6 +173,7 @@ pub trait AData: Sized {
     /// and one stored as another one (`from`).
     /// A derived struct has it `true` where it is for one of the fields that it loads there: not one with a `default`,
     /// and one that a function of the user's own loads (`load_with`) counts as a type written by hand.
+    /// So has a range, where it is for the type of its bounds.
     /// Its `load` then fails below the depth that a value reaches ([`within_reach`](super::within_reach)).
     /// It is `false` for any other type: a scalar, a list, a map, a `Value` and a tagged enum fail there,
     /// an `Option` is `None`, and an untagged enum tries no newtype variant whose element's type has it `true`.
@@ -183,6 +193,7 @@ pub trait AData: Sized {
     /// Any other derived struct writes its fields into the object there, and leaves the others,
     /// as the fields of a flattened struct merge into the object of its parent ([`AFlatten`](super::AFlatten)):
     /// a field of another name keeps its vnode, and so does a field that the struct skips (`skip_store_if`).
+    /// So does a range, whose fields are its bounds.
     /// To put a struct in place of a vnode whole, vacate the place first: remove the vnode,
     /// or put a `Null` leaf in place of an element of a list, which keeps its index,
     /// as [`OptMut::set`](super::OptMut::set) and [`MapMut::insert`](super::MapMut::insert) do.
@@ -225,8 +236,6 @@ pub trait AData: Sized {
     /// [`encodes_as_stored`](super::encodes_as_stored) checks it, in a test.
     ///
     /// ```
-    /// use std::ops::Range;
-    ///
     /// use arbordb::{
     ///     access::{Reader, Writer},
     ///     data::{encodes_as_stored, Map, MapMut, NodeEncoder},
@@ -235,39 +244,48 @@ pub trait AData: Sized {
     ///     AdbResult,
     /// };
     ///
-    /// /// An interval, stored as an object that holds its two bounds.
-    /// struct Interval(Range<i64>);
+    /// use geometry::Size;
     ///
-    /// impl AData for Interval {
-    ///     type Mut<'t> = MapMut<'t, i64>;
-    ///     type Ref<'t> = Map<'t, i64>;
+    /// # mod geometry {
+    /// #     pub struct Size {
+    /// #         pub width:  u32,
+    /// #         pub height: u32,
+    /// #     }
+    /// # }
+    /// #
+    /// /// A frame, whose `Size` another crate defines, stored as an object that holds its two dimensions.
+    /// struct Frame(Size);
+    ///
+    /// impl AData for Frame {
+    ///     type Mut<'t> = MapMut<'t, u32>;
+    ///     type Ref<'t> = Map<'t, u32>;
     ///
     ///     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
     ///         writer.ensure_container(at, false)?;
-    ///         self.0.start.store(writer, &at.child_name("start"))?;
-    ///         self.0.end.store(writer, &at.child_name("end"))
+    ///         self.0.width.store(writer, &at.child_name("width"))?;
+    ///         self.0.height.store(writer, &at.child_name("height"))
     ///     }
     ///
     ///     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
-    ///         let start = i64::load(reader, &at.child_name("start"))?;
-    ///         let end = i64::load(reader, &at.child_name("end"))?;
+    ///         let width = u32::load(reader, &at.child_name("width"))?;
+    ///         let height = u32::load(reader, &at.child_name("height"))?;
     ///
-    ///         Ok(Self(start..end))
+    ///         Ok(Self(Size { width, height }))
     ///     }
     ///
     ///     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
     ///         enc.begin()?;
     ///
     ///         // In the order of their names, whatever that of `store`.
-    ///         let end = self.0.end.encode_node(enc)?;
-    ///         let start = self.0.start.encode_node(enc)?;
+    ///         let height = self.0.height.encode_node(enc)?;
+    ///         let width = self.0.width.encode_node(enc)?;
     ///
-    ///         Ok(enc.object(&[("end", end), ("start", start)]))
+    ///         Ok(enc.object(&[("height", height), ("width", width)]))
     ///     }
     /// }
     ///
     /// # fn main() -> AdbResult<()> {
-    /// assert!(encodes_as_stored(&Interval(2..5))?);
+    /// assert!(encodes_as_stored(&Frame(Size { width: 640, height: 480 }))?);
     /// # Ok(())
     /// # }
     /// ```

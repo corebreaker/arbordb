@@ -47,8 +47,11 @@ pub(crate) enum Errand {
     /// a value stored inside another one, through the same cursor, is part of it.
     /// It needs the right to change the file.
     Open,
-    /// Open one for an operation that may find nothing to write, unless the entry holds more bytes than this:
+    /// Open one for an operation that looks there for what to write, and may find nothing:
     /// it needs the right to read the file, and that to change it only once the draft is written with a change.
+    OpenToSearch,
+    /// Open one for an operation that writes nothing, unless the entry holds more bytes than this:
+    /// it is an access of the file, as any read is.
     OpenToRead(usize),
     /// Have the element of a list at this path, if any, and those after it take one place further in the draft
     /// (see [`room`](super::room)).
@@ -130,7 +133,7 @@ pub fn store<D: AData>(writer: &Arc<dyn Writer + '_>, at: &VPath, data: &D) -> A
 /// The reads of `operation`, by which it finds what to write, are no access of the file, as for any other write.
 /// Where it finds nothing to write, it needs the right to read the file alone.
 pub(crate) fn in_one_write<R>(writer: &Arc<dyn Writer + '_>, operation: impl FnOnce() -> AdbResult<R>) -> AdbResult<R> {
-    in_a_draft(writer, Errand::OpenToRead(usize::MAX), operation)
+    in_a_draft(writer, Errand::OpenToSearch, operation)
 }
 
 /// Has `operation`, one of a mutable accessor that makes `count` reads or more, and no write,
@@ -138,7 +141,7 @@ pub(crate) fn in_one_write<R>(writer: &Arc<dyn Writer + '_>, operation: impl FnO
 /// in a draft where that is the cursor of `fetch_mut`, unless they take less time than a copy of its file.
 /// It returns what `operation` answers.
 ///
-/// Those of a draft are no access of the file: the accessor makes one of its own first, by which it knows `count`.
+/// They are an access of the file, as any read is, whether they go to a draft or not.
 pub(crate) fn read_many<R>(
     writer: &Arc<dyn Writer + '_>,
     count: usize,
@@ -584,7 +587,8 @@ mod tests {
         assert!(!runs(room()));
 
         // It opens none over another, for a write neither.
-        assert!(runs(Errand::OpenToRead(usize::MAX)));
+        assert!(runs(Errand::OpenToSearch));
+        assert!(!runs(Errand::OpenToSearch));
         assert!(!runs(Errand::OpenToRead(usize::MAX)));
         assert!(!runs(Errand::Open));
 

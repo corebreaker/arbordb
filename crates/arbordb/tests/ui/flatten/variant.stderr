@@ -5,4 +5,23 @@ error[E0277]: `i64` cannot be flattened: it is not stored as an object that merg
    |               ^^^ flattened here
    |
    = help: the trait `AFlatten` is not implemented for `i64`
-   = note: `#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores as an object, unless it is `positional`
+   = note: `#[arbor(flatten)]` takes a range, or a struct with named fields, which `#[derive(AData)]` stores as an object, unless it is `positional`
+help: the following other types implement trait `AFlatten`
+  --> src/data/ranges.rs
+   |
+   |           impl<T: AData> AFlatten for $range<T> {
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |           |
+   |           `RangeTo<T>`
+   |           `std::ops::Range<T>`
+   |           `std::ops::RangeFrom<T>`
+   |           `std::ops::RangeInclusive<T>`
+...
+   | / ranges! {
+   | |     Range: |range| { end: &range.end, start: &range.start } => start..end;
+   | |     RangeInclusive: |range| { end: range.end(), start: range.start() } => start..=end;
+   | |     RangeFrom: |range| { start: &range.start } => start..;
+   | |     RangeTo: |range| { end: &range.end } => ..end;
+   | | }
+   | |_- in this macro invocation
+   = note: this error originates in the macro `ranges` (in Nightly builds, run with -Z macro-backtrace for more info)

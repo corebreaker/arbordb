@@ -465,10 +465,23 @@ impl WriteTxn {
     }
 
     /// Takes a [`Draft`] as [`open_draft_at`](Self::open_draft_at) does, for an operation of a mutable accessor
-    /// that looks in the value for what to write, and may find nothing, or that only reads:
-    /// it takes none, and answers `None`, where the entry holds more than `most` bytes.
+    /// that looks in the value for what to write, and may find nothing.
     /// Under `permissions`, the principal must be allowed to read the file,
     /// and [`put_draft_at`](Self::put_draft_at) refuses the write, if there is one, where it may not change it.
+    pub(crate) fn open_draft_to_search_at(&self, path: &APath, hint: Option<(AKey, u64)>) -> AdbResult<Draft> {
+        let state = self.own_state()?;
+        let akey = self.accessor_target(&state, path, hint)?;
+
+        Self::accessor_entry(&state, path, akey, |entry| {
+            Ok(Draft::new(entry.into_edit(), state.root_depth()))
+        })
+    }
+
+    /// Takes a [`Draft`] as [`open_draft_at`](Self::open_draft_at) does, for an operation of a mutable accessor
+    /// that reads the value, and writes nothing: it takes none, and answers `None`,
+    /// where the entry holds more than `most` bytes.
+    /// It stands for the reads that go to the draft: it checks the file, and records an access of it,
+    /// as [`read_value_at`](Self::read_value_at) does.
     pub(crate) fn open_draft_to_read_at(
         &self,
         path: &APath,
@@ -479,9 +492,14 @@ impl WriteTxn {
         let akey = self.accessor_target(&state, path, hint)?;
 
         Self::accessor_entry(&state, path, akey, |entry| {
-            let taken = entry.len() <= most;
+            if entry.len() > most {
+                return Ok(None);
+            }
 
-            Ok(taken.then(|| Draft::new(entry.into_edit(), state.root_depth())))
+            #[cfg(feature = "entry-timestamps")]
+            state.record_access(akey);
+
+            Ok(Some(Draft::new(entry.into_edit(), state.root_depth())))
         })
     }
 
@@ -548,8 +566,8 @@ impl WriteTxn {
     /// A write that a unique index refuses fails with [`AdbError::UniqueViolation`], and writes nothing either.
     /// Each operation of the accessor is one mutation of the transaction, whatever the shape of the value it stores:
     /// [`MapMut::insert`](crate::data::MapMut::insert), [`SetMut::insert`](crate::data::SetMut::insert),
-    /// [`OptMut::set`](crate::data::OptMut::set), [`DocumentMut::set`](crate::data::DocumentMut::set)
-    /// and [`SeqMut::push`](crate::data::SeqMut::push)
+    /// [`OptMut::set`](crate::data::OptMut::set), [`DocumentMut::set`](crate::data::DocumentMut::set),
+    /// the `set` of an [`IntervalMut`](crate::data::IntervalMut) and [`SeqMut::push`](crate::data::SeqMut::push)
     /// put the whole value in place in one write, so that a refusal, or any failure, leaves the file as it was.
     /// So does [`access::store`](crate::access::store()) through the writer that [`AMut::open`] hands an accessor
     /// of the caller's own, whereas [`AData::store`] through it makes one mutation per write — a container,

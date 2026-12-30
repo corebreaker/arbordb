@@ -11,6 +11,7 @@ use crate::path::VPath;
 /// the one at which it is stored, then each of its aliases.
 /// A flattened field has no name: the object of the struct holds the fields of its type.
 /// Nor has a field of a positional struct, which stands at its position in the list of the struct.
+/// The bounds of a range are such fields, each at its own name.
 /// Public only so that the code the derive generates can tell them from the user's crate;
 /// it is **not** part of the stable API.
 #[doc(hidden)]
@@ -38,8 +39,8 @@ pub enum Stored {
     /// that of a scalar, of a type whose impl is written by hand, or of a field that a function of its own stores.
     Any,
 
-    /// The object of a derived struct: the fields that it stores there, then how the type of each stores its values,
-    /// in the same order.
+    /// The object of a derived struct, or that of a range, whose fields are its bounds:
+    /// the fields that it stores there, then how the type of each stores its values, in the same order.
     Struct(&'static [StoredField], &'static [Stored]),
 
     /// The list of a derived struct that is positional: the fields that it stores there, each at its index in the list,
@@ -77,7 +78,8 @@ impl Stored {
         Self::Container
     }
 
-    /// Whether the last of `fields` holds a derived struct, or an option of one: a column may go through it.
+    /// Whether the last of `fields` holds a derived struct or a range, or an option of one:
+    /// a column may go through it.
     pub const fn is_struct_at(self, fields: &[&str]) -> bool {
         matches!(self.at(fields), Some(Self::Struct(..) | Self::Positional(..)))
     }

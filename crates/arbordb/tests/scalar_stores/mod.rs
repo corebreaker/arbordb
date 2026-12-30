@@ -2,13 +2,14 @@
 //! one that ArborDb 1.0.0 cannot read.
 
 use std::{
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use arbordb::{
     access::{self, Writer},
-    data::{AIdentifiable, AMut, AValue, DocumentMut, OptMut, Scalar, SetMut},
+    data::{AIdentifiable, AMut, AValue, DocumentMut, IntervalMut, OptMut, Scalar, SetMut},
     index::{IndexColumn, IndexDef},
     path::VPath,
     txn::WriteTxn,
@@ -139,6 +140,10 @@ fn stores<T: AData + AValue + Clone + Ord>() -> Vec<(&'static str, Store<T>)> {
             let value: DocumentMut<'_> = w.fetch_mut("v").unwrap().unwrap();
             let none: OptMut<'_, T> = OptMut::open(writer(w), value.path().child_name("none"));
             none.set(Some(scalar)).unwrap();
+        }),
+        ("at the bounds of a range through its accessor", |w, scalar| {
+            let range: IntervalMut<'_, Range<T>> = IntervalMut::open(writer(w), at("none"));
+            range.set(&(scalar.clone()..scalar.clone())).unwrap();
         }),
         ("in a new entry of a map", |w, scalar| {
             let value: DocumentMut<'_> = w.fetch_mut("v").unwrap().unwrap();
