@@ -196,6 +196,18 @@ impl Scalar {
         matches!(self, Scalar::FKey(_))
     }
 
+    /// Appends the storage encoding of the [`Str`](Scalar::Str) that would hold `text`.
+    pub(crate) fn encode_text(buf: &mut Vec<u8>, text: &str) {
+        buf.push(tag::STR);
+        codec::put_bytes(buf, text.as_bytes());
+    }
+
+    /// Appends the storage encoding of the [`Bytes`](Scalar::Bytes) that would hold `bytes`.
+    pub(crate) fn encode_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
+        buf.push(tag::BYTES);
+        codec::put_bytes(buf, bytes);
+    }
+
     /// Appends the exact (round-trippable) storage encoding of this scalar.
     pub(crate) fn encode(&self, buf: &mut Vec<u8>) {
         match self {
@@ -252,14 +264,8 @@ impl Scalar {
                 buf.push(tag::F64);
                 buf.extend_from_slice(&v.to_be_bytes());
             }
-            Scalar::Str(v) => {
-                buf.push(tag::STR);
-                codec::put_bytes(buf, v.as_bytes());
-            }
-            Scalar::Bytes(v) => {
-                buf.push(tag::BYTES);
-                codec::put_bytes(buf, v);
-            }
+            Scalar::Str(v) => Self::encode_text(buf, v),
+            Scalar::Bytes(v) => Self::encode_bytes(buf, v),
             Scalar::Uuid(v) => {
                 buf.push(tag::UUID);
                 buf.extend_from_slice(v.as_bytes());

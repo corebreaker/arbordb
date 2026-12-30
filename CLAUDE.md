@@ -241,6 +241,8 @@ no alignment requirement (all reads are explicit `from_be_bytes` over unaligned 
 Every blob is written through one `NodeEncoder`, whatever it comes from (a `Value`, a `Tree`, a typed value,
 a Serde one): the children of a container before it, the root last, and no vnode deeper than the database takes a value,
 where no read of it would go (see the invariant on the depth of a value below).
+A text, or bytes, of a typed value or of a Serde one goes there from where it stands
+(`NodeEncoder::text`, `bytes`): a `Scalar` would take a copy of it first.
 
 **Flows.** *Read:* APath → (walk dirs, cache-amortized) `AKey` →
 borrowed file blob (the redb page, or the cached copy of a small entry) → `ArchivedValue` →

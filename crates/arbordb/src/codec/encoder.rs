@@ -108,12 +108,32 @@ impl NodeEncoder {
     ///
     /// Fails with [`TooDeep`](crate::AdbError::TooDeep) where it would stand deeper than the database takes a value.
     pub fn leaf(&mut self, scalar: &Scalar) -> AdbResult<u32> {
+        let off = self.leaf_of(|buf| scalar.encode(buf))?;
+        self.holds_link |= scalar.is_link();
+
+        Ok(off)
+    }
+
+    /// Writes a leaf that holds `text`, as [`leaf`](Self::leaf) writes a [`Scalar::Str`],
+    /// which would take a copy of it first.
+    pub(crate) fn text(&mut self, text: &str) -> AdbResult<u32> {
+        self.leaf_of(|buf| Scalar::encode_text(buf, text))
+    }
+
+    /// Writes a leaf that holds `bytes`, as [`leaf`](Self::leaf) writes a [`Scalar::Bytes`],
+    /// which would take a copy of them first.
+    pub(crate) fn bytes(&mut self, bytes: &[u8]) -> AdbResult<u32> {
+        self.leaf_of(|buf| Scalar::encode_bytes(buf, bytes))
+    }
+
+    /// Writes a leaf, whose scalar `encode` appends to the blob, and returns its offset.
+    #[inline]
+    fn leaf_of(&mut self, encode: impl FnOnce(&mut Vec<u8>)) -> AdbResult<u32> {
         self.depth.check()?;
 
         let off = self.offset();
         self.buf.push(LEAF);
-        scalar.encode(&mut self.buf);
-        self.holds_link |= scalar.is_link();
+        encode(&mut self.buf);
 
         Ok(off)
     }
@@ -298,8 +318,10 @@ mod tests {
 
     #[test]
     fn a_vnode_is_written_as_deep_as_the_database_takes_a_value_and_no_deeper() {
-        let vnodes: [fn(&mut NodeEncoder) -> AdbResult<u32>; 2] = [
+        let vnodes: [fn(&mut NodeEncoder) -> AdbResult<u32>; 4] = [
             |enc| enc.leaf(&Scalar::Null),
+            |enc| enc.text("deep"),
+            |enc| enc.bytes(b"deep"),
             |enc| {
                 enc.begin()?;
 

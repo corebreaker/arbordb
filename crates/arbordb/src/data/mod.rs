@@ -26,6 +26,7 @@ mod scalar;
 mod seq;
 mod set;
 mod stored;
+mod text;
 mod tuple;
 mod unit;
 mod value;

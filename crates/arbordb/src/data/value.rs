@@ -236,6 +236,7 @@ impl<T: AValue> AValue for Option<T> {
 // Every scalar type is also `AData`: it stores as a single leaf, so a scalar field
 // and a composite field decompose through the same trait. The impls are concrete
 // (not a blanket over `AValue`) to stay coherent with the container and derived impls.
+// That of `String` stands beside those of the other texts (`text`).
 //
 // An `AKey` is the exception, on purpose. It reads a `Null` leaf as `AKey::ROOT`:
 // a field of that type would load a `None` stored before as the key of the root, with no error.
@@ -283,7 +284,6 @@ scalar_adata!(f32);
 scalar_adata!(f64);
 scalar_adata!(usize);
 scalar_adata!(isize);
-scalar_adata!(String);
 scalar_adata!(Uuid);
 scalar_adata!(Date);
 scalar_adata!(Time);
