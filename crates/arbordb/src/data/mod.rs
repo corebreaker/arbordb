@@ -22,6 +22,7 @@ mod needs;
 mod never;
 mod nonzero;
 mod opt;
+mod paths;
 mod pointers;
 mod refs;
 mod scalar;

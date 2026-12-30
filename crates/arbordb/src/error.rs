@@ -109,6 +109,11 @@ pub enum AdbError {
     #[error("vnode '{0}' is written twice: a value stores one vnode at each path")]
     NodeWrittenTwice(VPath),
 
+    /// A value to store holds a [`Path`](std::path::Path) that is not UTF-8, and so has no text to store.
+    /// Nothing is written. The place told is that of the path in the value.
+    #[error("the path at '{0}' is not UTF-8: a value stores the text of a path")]
+    NotUtf8(VPath),
+
     /// A byte slice or string could not be converted into a valid [`AKey`], or a string into an [`FKey`](crate::FKey).
     #[error("invalid key: {0}")]
     BadKey(String),
@@ -308,6 +313,7 @@ impl AdbError {
     pub(crate) fn below(mut self, base: &VPath) -> Self {
         if let Self::PathNotFound(path)
         | Self::NodeWrittenTwice(path)
+        | Self::NotUtf8(path)
         | Self::UnexpectedKey(path)
         | Self::UnexpectedNode {
             path,
@@ -398,6 +404,7 @@ mod tests {
         let errors = [
             AdbError::PathNotFound(at()),
             AdbError::NodeWrittenTwice(at()),
+            AdbError::NotUtf8(at()),
             AdbError::UnexpectedKey(at()),
             AdbError::UnexpectedNode {
                 path:     at(),

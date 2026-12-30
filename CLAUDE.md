@@ -312,8 +312,10 @@ The accessor exposes the `VPath` of its vnode (`AIdentifiable`), and no `AKey`: 
 
 **Types of the standard library.** Each is stored as its shape alone: a collection as a list, a map as an object,
 a pointer or a wrapper (`Reverse`, `Wrapping`, `Saturating`) as what it holds, a `NonZero` as its integer,
-`()` as a `Null` leaf.
+a path as its text, `()` as a `Null` leaf.
 So a field may take another type of the same shape, and load the values stored before.
+A path that is not UTF-8 has no text, and its store is refused (`NotUtf8`), with nothing written:
+so a path is no `AValue`, whose `to_scalar` never fails.
 Two that hold the same are stored as the same bytes, whatever their hashers: a set from its least element,
 a heap from its greatest, a map in the order of the names of its keys.
 A key has one name (`AMapKey`), where alone a look-up finds its entry:

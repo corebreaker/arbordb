@@ -5,8 +5,8 @@
 //! and its accessors are those of what it holds. An `Rc` or an `Arc` that several fields share is stored in each,
 //! and loads as one pointer for each of them.
 //!
-//! A pointer may also hold a slice (`Box<[T]>`), stored as a `Vec<T>` is, or a text (`Arc<str>`), as a `String` is
-//! (`text`).
+//! A pointer may also hold a slice (`Box<[T]>`), stored as a `Vec<T>` is, a text (`Arc<str>`), as a `String` is
+//! (`text`), or a path (`Arc<Path>`), as a `PathBuf` is (`paths`).
 //!
 //! A type may hold itself behind a pointer: a `Node`, whose field `next` is an `Option<Box<Node>>`.
 //! The constants of `AData` tell the derive how a type is stored, and what its `load` does.

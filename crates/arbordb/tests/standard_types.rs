@@ -7,7 +7,7 @@
 //! - a map as an object, which holds each value at the name of its key (`typed_keys.rs`);
 //! - a pointer as what it holds: a `Box`, an `Rc`, an `Arc` or a `Cow`, of a value, of a slice or of a `str`;
 //! - a `Reverse`, a `Wrapping` and a `Saturating` as what they hold too, and a `NonZero` as its integer;
-//! - a `char` as a text, and `()` as a `Null` leaf.
+//! - a path as its text, a `char` as a text too, and `()` as a `Null` leaf.
 //!
 //! So a field may change from one of these types to another of the same shape,
 //! and load the values that were stored before.
@@ -17,14 +17,16 @@ use std::{
     borrow::Cow,
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap, LinkedList, VecDeque},
+    ffi::OsString,
     fmt::Debug,
     num::{NonZero, Saturating, Wrapping},
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
 };
 
 use arbordb::{
-    data::{encodes_as_stored, AIdentifiable, Leaf, LeafMut, Opt, Scalar, Seq, SeqMut},
+    data::{encodes_as_stored, AIdentifiable, Leaf, LeafMut, MapMut, Opt, Scalar, Seq, SeqMut},
     path::VPath,
     txn::WriteTxn,
     AData,
@@ -226,6 +228,119 @@ fn a_nonzero_is_stored_as_its_integer_and_loads_from_any_but_0() {
 
     assert_eq!(w.load("v").unwrap(), Some(6_i64));
     assert_eq!(w.get_as::<NonZero<i64>>("v", "").unwrap(), Some(nonzero(6)));
+}
+
+#[test]
+fn a_path_is_stored_as_its_text_whatever_holds_it() {
+    let table = table();
+    let w = table.write().unwrap();
+
+    // The separators stay as they are, whichever platform reads them.
+    for stored in ["", "a", "a/b.txt", r"C:\a\..\b", "/", "a//b/", "\u{E9}/[0]"] {
+        let (path, value) = (Path::new(stored), text(stored));
+
+        assert_round_trips(&w, path.to_path_buf(), &value);
+        assert_round_trips::<Box<Path>>(&w, Box::from(path), &value);
+        assert_round_trips::<Rc<Path>>(&w, Rc::from(path), &value);
+        assert_round_trips::<Arc<Path>>(&w, Arc::from(path), &value);
+        assert_round_trips::<Cow<'_, Path>>(&w, Cow::Borrowed(path), &value);
+
+        let loaded = w.load::<PathBuf>("v").unwrap().unwrap();
+        assert_eq!(loaded.to_str(), Some(stored));
+        assert_loads(&w, &value, String::from(stored));
+    }
+
+    assert_eq!(
+        refusal::<PathBuf>(&w, &int(5)),
+        "type mismatch: expected str, found i64"
+    );
+
+    // Its accessors read the text, and write another one.
+    w.store("v", &PathBuf::from("a/b")).unwrap();
+    {
+        let leaf: LeafMut<'_, String> = w.fetch_mut::<<PathBuf as AData>::Mut<'_>>("v").unwrap().unwrap();
+        assert_eq!(leaf.get().unwrap(), "a/b");
+        leaf.set(&String::from("c")).unwrap();
+    }
+
+    let leaf: Leaf<'_, String> = w.fetch::<<Arc<Path> as AData>::Ref<'_>>("v").unwrap().unwrap();
+    assert_eq!(leaf.get().unwrap(), "c");
+}
+
+/// A path that is not UTF-8.
+fn not_utf8() -> PathBuf {
+    let name: OsString = cfg_select! {
+        windows => std::os::windows::ffi::OsStringExt::from_wide(&[0x61, 0xD800]),
+        _ => std::os::unix::ffi::OsStringExt::from_vec(vec![b'a', 0xFF]),
+    };
+
+    PathBuf::from(name)
+}
+
+#[test]
+fn a_path_that_is_not_utf8_is_refused_at_its_place_in_the_value() {
+    let table = table();
+    let w = table.write().unwrap();
+    let path = not_utf8();
+
+    let before = BTreeMap::from([(String::from("home"), PathBuf::from("a"))]);
+    w.store("v", &before).unwrap();
+
+    // Whether the value writes its bytes straight away, or goes through a tree in memory.
+    let as_list = (1_i64, vec![Cow::Borrowed(path.as_path())]);
+    for refused in [
+        w.store("v", &as_list),
+        encodes_as_stored(&as_list).map(drop),
+        w.store("v", &(1_i64, [Some(Box::<Path>::from(path.as_path()))])),
+    ] {
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "the path at '[1][0]' is not UTF-8: a value stores the text of a path"
+        );
+    }
+    assert_matches!(w.store("v", &path), Err(AdbError::NotUtf8(at)) if at == VPath::root());
+
+    {
+        let map: MapMut<'_, PathBuf> = w.fetch_mut("v").unwrap().unwrap();
+        for key in ["home", "work"] {
+            assert_matches!(map.insert(key, &path), Err(AdbError::NotUtf8(at)) if at.to_string() == key);
+        }
+    }
+
+    // Nothing is written.
+    assert_eq!(w.load("v").unwrap(), Some(before));
+}
+
+/// What `AData` stores for these types is what Serde does: each API loads the values of the other.
+#[cfg(feature = "serde")]
+#[test]
+fn a_wrapper_an_integer_or_a_path_is_stored_alike_through_adata_and_through_serde() {
+    let table = table();
+    let w = table.write().unwrap();
+
+    macro_rules! assert_alike {
+        ($($typed:expr),+ $(,)?) => {$({
+            let typed = $typed;
+            w.store("typed", &typed).unwrap();
+            w.store_serde_value("serde", &typed).unwrap();
+
+            assert_eq!(w.load_value("typed").unwrap(), w.load_value("serde").unwrap());
+            assert_eq!(w.load("serde").unwrap().as_ref(), Some(&typed));
+            assert_eq!(w.load_serde_value("typed").unwrap().as_ref(), Some(&typed));
+        })+};
+    }
+
+    assert_alike!(
+        Reverse(vec![5_i64]),
+        Wrapping(5_u8),
+        Saturating(-5_i32),
+        NonZero::new(5_i64).unwrap(),
+        PathBuf::from("a/b"),
+        Box::<Path>::from(Path::new("a/b")),
+    );
+
+    // Serde refuses what `AData` does.
+    assert_matches!(w.store_serde_value("v", &not_utf8()), Err(AdbError::Serde(_)));
 }
 
 #[test]
@@ -704,6 +819,7 @@ mod derived {
     #[arbor(index(name = "by_rank", columns(rank)))]
     #[arbor(index(name = "by_rank_down", columns(rank desc)))]
     #[arbor(index(name = "by_lots", columns(lots)))]
+    #[arbor(index(name = "by_file", columns(file)))]
     struct Indexed {
         id:     Rc<i64>,
         symbol: Arc<str>,
@@ -711,6 +827,7 @@ mod derived {
         limit:  Option<Box<i64>>,
         rank:   Reverse<i64>,
         lots:   NonZero<i64>,
+        file:   PathBuf,
     }
 
     #[test]
@@ -719,10 +836,10 @@ mod derived {
         table.create_indexes::<Indexed>("*").unwrap();
 
         let w = table.write().unwrap();
-        for (path, id, symbol, side, limit) in [
-            ("a", 1, "x", 's', None),
-            ("b", 2, "x", 'b', Some(5)),
-            ("c", 3, "w", 'b', Some(4)),
+        for (path, id, symbol, side, limit, file) in [
+            ("a", 1, "x", 's', None, "a/b"),
+            ("b", 2, "x", 'b', Some(5), "a-b"),
+            ("c", 3, "w", 'b', Some(4), "a"),
         ] {
             let trade = Indexed {
                 id: Rc::new(id),
@@ -731,6 +848,7 @@ mod derived {
                 limit: limit.map(Box::new),
                 rank: Reverse(id),
                 lots: NonZero::new(id - 4).unwrap(),
+                file: PathBuf::from(file),
             };
 
             w.store(path, &trade).unwrap();
@@ -749,6 +867,8 @@ mod derived {
         // The order of an index is that of the scalars, whatever that of the type: its column tells the direction.
         assert_eq!(ids("by_rank"), [1, 2, 3]);
         assert_eq!(ids("by_rank_down"), [3, 2, 1]);
+        assert_eq!(ids("by_file"), [3, 2, 1]);
+        assert!(Path::new("a/b") < Path::new("a-b"));
     }
 
     /// A struct whose field of each type of the standard library is a later addition.
@@ -798,6 +918,8 @@ mod derived {
             w.load::<Held<Cow<'_, str>>>("v").map(drop),
             w.load::<Held<Reverse<i64>>>("v").map(drop),
             w.load::<Held<NonZero<u8>>>("v").map(drop),
+            w.load::<Held<PathBuf>>("v").map(drop),
+            w.load::<Held<Arc<Path>>>("v").map(drop),
             w.load::<Held<char>>("v").map(drop),
             w.load::<Held<()>>("v").map(drop),
         ];

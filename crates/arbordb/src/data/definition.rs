@@ -34,6 +34,7 @@ use crate::{
 /// | `Duration`, `SystemTime`                     | one scalar, which no type of `jiff` loads from                   |
 /// | `IpAddr`, `Ipv4Addr`, `Ipv6Addr`             | one scalar, of the type of its version                           |
 /// | `SocketAddr`, `SocketAddrV4`, `SocketAddrV6` | one scalar, of the type of its version                           |
+/// | `PathBuf`, or a pointer to a `Path`          | its text: a path that is not UTF-8 has none, and is refused      |
 /// | `char`                                       | a text of one character                                          |
 /// | `()`                                         | a `Null` leaf                                                    |
 /// | `!`, the never type                          | nothing, since it has no value                                   |

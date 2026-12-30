@@ -244,6 +244,7 @@ A field, or a whole value, may be of any of these types, where the `T` that they
 | `Duration`, `SystemTime`                     | one scalar, which no type of `jiff` takes    | `Leaf`, `LeafMut`      |
 | `IpAddr`, `Ipv4Addr`, `Ipv6Addr`             | one scalar, of the type of its version       | `Leaf`, `LeafMut`      |
 | `SocketAddr`, `SocketAddrV4`, `SocketAddrV6` | one scalar, of the type of its version       | `Leaf`, `LeafMut`      |
+| `PathBuf`, or a pointer to a `Path`          | its text, which must be UTF-8                | `Leaf`, `LeafMut`      |
 | `char`                                       | a text of one character                      | `Leaf`, `LeafMut`      |
 | `()`                                         | a `Null` leaf                                | `Leaf`, `LeafMut`      |
 
@@ -307,6 +308,9 @@ fn main() -> arbordb::AdbResult<()> {
 - **An address** is stored by its version: an `IpAddr` loads what an `Ipv4Addr` or an `Ipv6Addr` stored,
   and a `SocketAddr` what a `SocketAddrV4` or a `SocketAddrV6` did. An index orders those of IPv4 first, as Rust does.
 - **A `Duration` and a `SystemTime`** stand apart from the times of `jiff`: see [Dates and times](#dates-and-times).
+- **A path** is stored as its text, with the separators of the platform that wrote it.
+  Its accessors read a `String`, and an index orders it as one. No text tells a path that is not UTF-8:
+  a store refuses it (`AdbError::NotUtf8`), and no path is the key of a map.
 - **The Serde API** stores an address as its text, and a `Duration` or a `SystemTime` as an object of two numbers
   (`store_serde_value`): `load_serde_value` alone loads them from there.
 - **A pointer leaves no trace.** An `Rc` that two fields share is stored in both, and loads as two pointers.
