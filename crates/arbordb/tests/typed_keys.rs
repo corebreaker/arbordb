@@ -16,7 +16,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fmt::Debug,
     hash::{BuildHasherDefault, DefaultHasher, Hash},
-    num::{Saturating, Wrapping},
+    num::{NonZero, Saturating, Wrapping},
     rc::Rc,
     sync::Arc,
 };
@@ -171,6 +171,36 @@ fn an_integer_is_named_by_its_decimal_digits() {
         ],
     );
     assert_unnamed::<i64>(&w, &["", "-", "-0", "-07", "+7", "--7", "9223372036854775808"]);
+}
+
+#[test]
+fn a_nonzero_is_named_as_its_integer() {
+    let table = table();
+    let w = table.write().unwrap();
+
+    macro_rules! assert_nonzero {
+        ($($integer:ident: [$($name:literal),+];)+) => {$({
+            let keys = [$(($name.parse::<NonZero<$integer>>().unwrap(), $name)),+];
+
+            assert_named(&w, &keys);
+            assert_unnamed::<NonZero<$integer>>(&w, &["", "0", "-0", "07", "+7", "7.0"]);
+        })+};
+    }
+
+    assert_nonzero! {
+        i8: ["-128", "7", "127"];
+        i16: ["-32768", "7"];
+        i32: ["-2147483648", "7"];
+        i64: ["-9223372036854775808", "7"];
+        i128: ["-170141183460469231731687303715884105728", "7"];
+        isize: ["-7", "7"];
+        u8: ["10", "255", "7"];
+        u16: ["65535", "7"];
+        u32: ["4294967295", "7"];
+        u64: ["18446744073709551615", "7"];
+        u128: ["340282366920938463463374607431768211455", "7"];
+        usize: ["10", "7"];
+    }
 }
 
 #[test]

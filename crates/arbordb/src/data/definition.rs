@@ -30,6 +30,7 @@ use crate::{
 /// | `Option<T>`                                  | the value that it holds, or a `Null` leaf                        |
 /// | `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`    | what it holds: a value, a slice `[T]`, or a `str`                |
 /// | `Reverse<T>`, `Wrapping<T>`, `Saturating<T>` | what it holds                                                    |
+/// | `NonZero<T>`, of an integer                  | that integer, and loads from any but 0                           |
 /// | `char`                                       | a text of one character                                          |
 /// | `()`                                         | a `Null` leaf                                                    |
 /// | `!`, the never type                          | nothing, since it has no value                                   |

@@ -17,6 +17,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque},
     marker::PhantomData,
+    num::NonZero,
     rc::Rc,
     sync::Arc,
 };
@@ -312,7 +313,7 @@ impl From<Trip> for Spot {
 /// Columns on fields that may hold a scalar, or that the derive takes for such: none is refused,
 /// though the type of `rank` is never stored as one, since a function of its own stores it, as a string.
 #[derive(AData)]
-#[arbor(index(name = "by_scalars", columns(nick, handle, level, rank, trip)))]
+#[arbor(index(name = "by_scalars", columns(nick, handle, level, rank, trip, count)))]
 #[arbor(index(name = "by_pointers", columns(boxed, counted, shared, borrowed, optional, reversed, twice)))]
 struct Accepted {
     nick:     Option<String>,
@@ -321,6 +322,7 @@ struct Accepted {
     #[arbor(with = "tier_name")]
     rank:     Tier,
     trip:     Trip,
+    count:    NonZero<u32>,
     boxed:    Box<Handle>,
     counted:  Rc<char>,
     shared:   Arc<str>,

@@ -14,7 +14,7 @@ use std::{
     borrow::{Borrow, Cow},
     cmp::Reverse,
     convert::identity,
-    num::{Saturating, Wrapping},
+    num::{NonZero, Saturating, Wrapping},
     rc::Rc,
     sync::Arc,
 };
@@ -40,7 +40,7 @@ use crate::{
 /// | Key                                                          | Name                                       |
 /// |--------------------------------------------------------------|--------------------------------------------|
 /// | `String`, `Box<str>`, `Rc<str>`, `Arc<str>`, `Cow<'_, str>`  | the text itself, whatever it is            |
-/// | an integer                                                   | its decimal digits: `42`, `-7`             |
+/// | an integer, or a `NonZero` of one                            | its decimal digits: `42`, `-7`             |
 /// | `bool`                                                       | `true` or `false`                          |
 /// | `char`                                                       | the character                              |
 /// | `Uuid`, [`AKey`]                                             | `67e55044-10b1-426f-9247-bb680e5fe0c8`     |
@@ -196,8 +196,16 @@ macro_rules! printed_keys {
     )+};
 }
 
-printed_keys!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
 printed_keys!(bool, char, Uuid, Date);
+
+/// Implements [`AMapKey`] for each `$integer`, and for its `NonZero`.
+macro_rules! integer_keys {
+    ($($integer:ident),+) => {
+        printed_keys!($($integer, NonZero<$integer>),+);
+    };
+}
+
+integer_keys!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
 
 // Its scalar is a `Uuid`, whose text is its name too: the one that it prints, `key:` first, is for a message.
 impl AMapKey for AKey {

@@ -19,6 +19,7 @@ mod loading;
 mod map;
 mod missing;
 mod never;
+mod nonzero;
 mod opt;
 mod pointers;
 mod refs;

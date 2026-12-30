@@ -6,7 +6,7 @@
 //!   (`sets.rs`);
 //! - a map as an object, which holds each value at the name of its key (`typed_keys.rs`);
 //! - a pointer as what it holds: a `Box`, an `Rc`, an `Arc` or a `Cow`, of a value, of a slice or of a `str`;
-//! - a `Reverse`, a `Wrapping` and a `Saturating` as what they hold too;
+//! - a `Reverse`, a `Wrapping` and a `Saturating` as what they hold too, and a `NonZero` as its integer;
 //! - a `char` as a text, and `()` as a `Null` leaf.
 //!
 //! So a field may change from one of these types to another of the same shape,
@@ -18,7 +18,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap, LinkedList, VecDeque},
     fmt::Debug,
-    num::{Saturating, Wrapping},
+    num::{NonZero, Saturating, Wrapping},
     rc::Rc,
     sync::Arc,
 };
@@ -196,6 +196,36 @@ fn the_accessors_of_a_collection_stored_as_a_list_are_those_of_a_vec() {
 
     let slice: <Arc<[i64]> as AData>::Ref<'_> = r.fetch("queue").unwrap().unwrap();
     assert!(slice.get(3).unwrap().is_none());
+}
+
+#[test]
+fn a_nonzero_is_stored_as_its_integer_and_loads_from_any_but_0() {
+    let table = table();
+    let w = table.write().unwrap();
+    let nonzero = |integer: i64| NonZero::new(integer).unwrap();
+
+    assert_round_trips(&w, nonzero(-5), &int(-5));
+    assert_round_trips(&w, vec![nonzero(1), nonzero(2)], &integers([1, 2]));
+    assert_round_trips(&w, Some(nonzero(5)), &int(5));
+    assert_loads(&w, &Value::Leaf(Scalar::Null), None::<NonZero<i64>>);
+
+    // An integer that is 0 is none, even in an option, nor is one of another type.
+    for (found, scalar) in [("zero", int(0)), ("u8", Value::Leaf(Scalar::U8(5))), ("str", text("5"))] {
+        let expected = format!("type mismatch: expected nonzero_i64, found {found}");
+
+        assert_eq!(refusal::<NonZero<i64>>(&w, &scalar), expected);
+        assert_eq!(refusal::<Option<NonZero<i64>>>(&w, &scalar), expected);
+    }
+
+    w.store("v", &5_i64).unwrap();
+    {
+        let leaf: LeafMut<'_, NonZero<i64>> = w.fetch_mut("v").unwrap().unwrap();
+        assert_eq!(leaf.get().unwrap(), nonzero(5));
+        leaf.set(&nonzero(6)).unwrap();
+    }
+
+    assert_eq!(w.load("v").unwrap(), Some(6_i64));
+    assert_eq!(w.get_as::<NonZero<i64>>("v", "").unwrap(), Some(nonzero(6)));
 }
 
 #[test]
@@ -673,12 +703,14 @@ mod derived {
     #[arbor(index(name = "by_limit", columns(limit)))]
     #[arbor(index(name = "by_rank", columns(rank)))]
     #[arbor(index(name = "by_rank_down", columns(rank desc)))]
+    #[arbor(index(name = "by_lots", columns(lots)))]
     struct Indexed {
         id:     Rc<i64>,
         symbol: Arc<str>,
         side:   char,
         limit:  Option<Box<i64>>,
         rank:   Reverse<i64>,
+        lots:   NonZero<i64>,
     }
 
     #[test]
@@ -698,6 +730,7 @@ mod derived {
                 side,
                 limit: limit.map(Box::new),
                 rank: Reverse(id),
+                lots: NonZero::new(id - 4).unwrap(),
             };
 
             w.store(path, &trade).unwrap();
@@ -711,6 +744,7 @@ mod derived {
 
         assert_eq!(ids("by_symbol"), [3, 2, 1]);
         assert_eq!(ids("by_limit"), [1, 3, 2]);
+        assert_eq!(ids("by_lots"), [1, 2, 3]);
 
         // The order of an index is that of the scalars, whatever that of the type: its column tells the direction.
         assert_eq!(ids("by_rank"), [1, 2, 3]);
@@ -763,6 +797,7 @@ mod derived {
             w.load::<Held<Arc<str>>>("v").map(drop),
             w.load::<Held<Cow<'_, str>>>("v").map(drop),
             w.load::<Held<Reverse<i64>>>("v").map(drop),
+            w.load::<Held<NonZero<u8>>>("v").map(drop),
             w.load::<Held<char>>("v").map(drop),
             w.load::<Held<()>>("v").map(drop),
         ];

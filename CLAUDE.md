@@ -311,7 +311,8 @@ since an `AKey` does not address a scalar.
 The accessor exposes the `VPath` of its vnode (`AIdentifiable`), and no `AKey`: `key_of` tells that of its file.
 
 **Types of the standard library.** Each is stored as its shape alone: a collection as a list, a map as an object,
-a pointer or a wrapper (`Reverse`, `Wrapping`, `Saturating`) as what it holds, `()` as a `Null` leaf.
+a pointer or a wrapper (`Reverse`, `Wrapping`, `Saturating`) as what it holds, a `NonZero` as its integer,
+`()` as a `Null` leaf.
 So a field may take another type of the same shape, and load the values stored before.
 Two that hold the same are stored as the same bytes, whatever their hashers: a set from its least element,
 a heap from its greatest, a map in the order of the names of its keys.
@@ -771,6 +772,7 @@ Deferred to the end: the benchmark-comparison tool.
   and `unexpected` for any other.
   A type that one scalar holds loads through `leaf_at`, never through `scalar_at`,
   whose `None` does not tell a container from nothing.
+  So does a sound scalar that the type asked for does not hold: a 0 loads as no `NonZero` (`TypeMismatch`).
   An enum none of whose variants takes the value fails with `VariantNotFound`.
   An untagged one hands the error of each variant that it tries to `data::Attempts` (hidden),
   which keeps the first that tells that the value cannot be read, whatever its type (`tells_of_the_read`):

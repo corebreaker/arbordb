@@ -240,6 +240,7 @@ A field, or a whole value, may be of any of these types, where the `T` that they
 | `Option<T>`                                  | the value that it holds, or a `Null` leaf    | `Opt`, `OptMut`        |
 | `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`    | what it holds: a value, a `[T]` or a `str`   | those of what it holds |
 | `Reverse<T>`, `Wrapping<T>`, `Saturating<T>` | what it holds                                | those of what it holds |
+| `NonZero<T>`, of an integer                  | that integer, and loads from any but 0       | `Leaf`, `LeafMut`      |
 | `char`                                       | a text of one character                      | `Leaf`, `LeafMut`      |
 | `()`                                         | a `Null` leaf                                | `Leaf`, `LeafMut`      |
 
@@ -288,7 +289,7 @@ fn main() -> arbordb::AdbResult<()> {
   from a `Vec` to a `VecDeque`, or to a set, which holds once the elements that are equal,
   from a `String` to an `Arc<str>`, from a `T` to a `Box<T>`, from a `BTreeMap` to a `HashMap`.
 - **The keys of a map** are of any type that gives each key a name of its own, by the trait `AMapKey`:
-  a `String` or a pointer to a `str`, an integer (`42`), a `bool`, a `char`, a `Uuid`, an `AKey`,
+  a `String` or a pointer to a `str`, an integer (`42`) or its `NonZero`, a `bool`, a `char`, a `Uuid`, an `AKey`,
   a [link](#links),
   a date or a time (`2026-06-28`), a `Reverse`, a `Wrapping` or a `Saturating` of one of these, or a type of yours.
   A map that holds an entry at any other name fails to load (`AdbError::UnexpectedKey`), rather than lose it:

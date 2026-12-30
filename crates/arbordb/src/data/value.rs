@@ -268,6 +268,8 @@ macro_rules! scalar_adata {
     };
 }
 
+pub(super) use scalar_adata;
+
 scalar_adata!(bool);
 scalar_adata!(char);
 scalar_adata!(i8);
