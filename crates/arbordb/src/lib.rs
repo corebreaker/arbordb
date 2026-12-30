@@ -78,6 +78,7 @@ mod db;
 mod durability;
 mod engine;
 mod error;
+mod fkey;
 mod key;
 mod table;
 mod tables;
@@ -123,6 +124,7 @@ pub use self::{
     db::{ArborDb, ArborDbBuilder},
     durability::Durability,
     error::{AdbError, AdbResult},
+    fkey::FKey,
     key::AKey,
     vnode::NodeKind,
     table::Table,

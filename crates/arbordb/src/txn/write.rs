@@ -19,7 +19,7 @@ use super::{
 
 use crate::{
     access::{MutCursor, Writer},
-    codec::{encode, ArchivedNode, ArchivedValue, Depth},
+    codec::{encode, ArchivedNode, ArchivedValue, Depth, ValueBlob},
     data::{AData, AMut, ARef, AValue, Scalar},
     db::DbInner,
     durability::Durability,
@@ -28,7 +28,6 @@ use crate::{
     index::{
         maintenance,
         registry::{self, IndexEntry},
-        requirement,
         IndexJournal,
     },
     path::{APath, IntoArborPath, IntoLocation, IntoValuePath, VPath},
@@ -148,6 +147,11 @@ pub struct WriteTxn {
     /// `unique-nulls-distinct` feature.
     keeps_null_distinct: AtomicBool,
 
+    /// Whether this transaction stored a value that holds a link to another one ([`FKey`](crate::FKey)),
+    /// so its commit must record that the database requires the `foreign-keys` feature.
+    /// Set once a write has succeeded ([`note_link`](Self::note_link)): one that was refused stored none.
+    stored_link: AtomicBool,
+
     /// How many mutations this transaction has begun, one that failed included (see [`mutations`](Self::mutations)).
     mutations: AtomicU64,
 
@@ -180,6 +184,7 @@ impl WriteTxn {
             dirs,
             durability: Durability::Immediate,
             keeps_null_distinct: AtomicBool::new(false),
+            stored_link: AtomicBool::new(false),
             mutations: AtomicU64::new(0),
             #[cfg(feature = "permissions")]
             principal,
@@ -319,14 +324,31 @@ impl WriteTxn {
     /// Stores an already-encoded value blob at an already-parsed access path — the
     /// shared tail of every store: a dynamic one, and those of the typed direct encoder ([`store`](Self::store))
     /// and of Serde, both of which skip the intermediate [`Value`].
-    pub(crate) fn store_blob_at(&self, path: &APath, value_blob: &[u8]) -> AdbResult<()> {
+    pub(crate) fn store_blob_at(&self, path: &APath, value_blob: &ValueBlob) -> AdbResult<()> {
         if path.is_root() {
             return Err(AdbError::CannotAccess(String::from("cannot store a file at the root")));
         }
 
         self.reindex_around(std::slice::from_ref(path), Some(path), |ctx| {
             table::store_blob_into(ctx, path, value_blob)
-        })
+        })?;
+
+        self.note_link(value_blob.holds_link());
+
+        Ok(())
+    }
+
+    /// Notes that a write which has succeeded may have stored a link to another value, where `holds_link` tells so,
+    /// for the commit to record that the database requires what reads one.
+    /// Each write that puts a scalar in a value ends here. A copy does not:
+    /// a link that it copies was stored before, by this transaction or by one that recorded it.
+    ///
+    /// Nothing takes a note back: a link that is replaced, or removed, before the commit is recorded for nothing.
+    /// ArborDb 1.0.0 then refuses a file that it could read, and nothing else tells the difference.
+    fn note_link(&self, holds_link: bool) {
+        if holds_link {
+            self.stored_link.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Sets the scalar at `at` inside the file at `path`. When the new scalar encodes
@@ -354,7 +376,11 @@ impl WriteTxn {
 
         self.reindex_around(std::slice::from_ref(path), Some(path), |ctx| {
             table::put_scalar_into(ctx, path, hint, at, &scalar, depth)
-        })
+        })?;
+
+        self.note_link(scalar.is_link());
+
+        Ok(())
     }
 
     /// Takes a [`Draft`] of the entry of the file at `path`, for `access::store` to store a value into it
@@ -413,7 +439,11 @@ impl WriteTxn {
 
         self.reindex_around(std::slice::from_ref(path), Some(path), |ctx| {
             table::put_edited_file_into(ctx, path, hint, &change.original, change.edited)
-        })
+        })?;
+
+        self.note_link(change.holds_link);
+
+        Ok(())
     }
 
     /// The transaction's resolution epoch — every `name → child` relink bumps it, and under `permissions`
@@ -1205,6 +1235,7 @@ impl WriteTxn {
             dirs,
             durability,
             keeps_null_distinct,
+            stored_link,
             mutations: _,
             #[cfg(feature = "permissions")]
             principal,
@@ -1264,7 +1295,10 @@ impl WriteTxn {
 
         // A transaction that kept a `Null` distinct in a unique index records, with
         // those entries, that a reader must understand them (once per database).
-        let recorded = keeps_null_distinct.into_inner() && requirement::require_unique_nulls_distinct(&txn, &inner)?;
+        let nulls = keeps_null_distinct.into_inner() && inner.unique_nulls_distinct().record(&txn)?;
+
+        // So does one that stored a link to another value.
+        let links = stored_link.into_inner() && inner.foreign_keys().record(&txn)?;
 
         // One that creates its table records the name of it, in a database that records those of its tables.
         target.record(
@@ -1279,8 +1313,12 @@ impl WriteTxn {
 
         inner.commit(txn, &target)?;
 
-        if recorded {
-            inner.mark_requires_unique_nulls_distinct();
+        if nulls {
+            inner.unique_nulls_distinct().mark();
+        }
+
+        if links {
+            inner.foreign_keys().mark();
         }
 
         Ok(())

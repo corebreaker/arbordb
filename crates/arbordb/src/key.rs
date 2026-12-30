@@ -43,6 +43,7 @@ fn seed() -> u64 {
 ///
 /// A key is that of one a-node, in one table, and of no other once that one is removed:
 /// [`ROOT`](Self::ROOT) alone is found in each table.
+/// A value that leads to another one holds a link, rather than its key: an [`FKey`](crate::FKey) tells the table too.
 ///
 /// A fresh key is 128 random bits drawn from a fast per-thread generator (see [`generate`](Self::generate)):
 /// unique, fixed 16-byte size, and cheap to mint. Keys are only ever compared for

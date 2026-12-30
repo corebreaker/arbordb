@@ -27,7 +27,7 @@ use smol_str::SmolStr;
 
 use super::{unexpected::stopped, Reader};
 use crate::{
-    codec::{ArchivedNode, Depth, NodeEncoder, Unread},
+    codec::{ArchivedNode, Depth, NodeEncoder, Unread, ValueBlob},
     data::Scalar,
     error::{AdbError, AdbResult},
     path::{Arrival, Segment, TreeId, TreeIds, VPath, Vnodes},
@@ -609,7 +609,7 @@ impl Tree {
     }
 
     /// The bytes that store the value.
-    pub(crate) fn blob(&self) -> AdbResult<Vec<u8>> {
+    pub(crate) fn blob(&self) -> AdbResult<ValueBlob> {
         NodeEncoder::blob(self.depth, |enc| self.encode(enc))
     }
 
@@ -1064,7 +1064,7 @@ mod tests {
         // Whichever bit of the bytes flips, and wherever the database stops.
         let depths = [Depth::default(), Depth::root(3)];
         for (blob, depth) in flipped(&sound)
-            .chain([sound.clone()])
+            .chain([sound.to_vec()])
             .flat_map(|blob| depths.map(|depth| (blob.clone(), depth)))
         {
             let decoded = ArchivedValue::new(&blob, depth).and_then(|view| view.root().to_value());

@@ -60,6 +60,7 @@ fn scalars() -> Vec<Scalar> {
         Scalar::Time(time(23, 59, 59, 250_000_000)),
         Scalar::DateTime(Timestamp::constant(1_798_502_400, 5)),
         Scalar::Duration(SignedDuration::from_millis(-90_500)),
+        Scalar::FKey("fkey:users:00000000-0000-0000-0000-000000001234".parse().unwrap()),
         #[cfg(feature = "bigint-as-scalar")]
         Scalar::BigInt(num_bigint::BigInt::from(u128::MAX) * -3),
         #[cfg(feature = "bigfloat-as-scalar")]

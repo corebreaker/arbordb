@@ -43,6 +43,9 @@ use crate::{
 /// and a [`Value`](crate::Value), for a vnode of any shape. A `Value` is stored as what it holds,
 /// and loads from what a value of any other type is stored as: a [`Document`](super::Document) reads it in place.
 ///
+/// A part that is another value of the database, stored for itself, takes a link to it, an [`FKey`](crate::FKey):
+/// it is stored as one scalar, whatever the type of that value, which may be the one that holds the link.
+///
 /// An option stores its `None` as a `Null` leaf.
 /// So a value that is stored as one itself loads as `None` from an option, as a `Some(())` does, or a `Some(None)`,
 /// or a `Some` of a `Scalar` or of a `Value` that is null.

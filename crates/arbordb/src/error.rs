@@ -92,7 +92,7 @@ pub enum AdbError {
     #[error("vnode '{0}' is written twice: a value stores one vnode at each path")]
     NodeWrittenTwice(VPath),
 
-    /// A byte slice or string could not be converted into a valid [`AKey`].
+    /// A byte slice or string could not be converted into a valid [`AKey`], or a string into an [`FKey`](crate::FKey).
     #[error("invalid key: {0}")]
     BadKey(String),
 

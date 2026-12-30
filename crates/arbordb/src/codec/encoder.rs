@@ -13,6 +13,7 @@ use super::{
     put_u32,
     refused::Refused,
     Depth,
+    ValueBlob,
 };
 
 use crate::{
@@ -23,7 +24,7 @@ use crate::{
 };
 
 /// Serialises `value`, whose root stands at `depth`, into a self-contained value blob.
-pub(crate) fn encode(value: &Value, depth: Depth) -> AdbResult<Vec<u8>> {
+pub(crate) fn encode(value: &Value, depth: Depth) -> AdbResult<ValueBlob> {
     NodeEncoder::blob(depth, |enc| enc.value(value))
 }
 
@@ -47,17 +48,19 @@ pub(crate) fn encode(value: &Value, depth: Depth) -> AdbResult<Vec<u8>> {
 /// otherwise the store panics, once the whole value is written at the latest.
 pub struct NodeEncoder {
     /// The blob being built.
-    buf:     Vec<u8>,
+    buf:        Vec<u8>,
     /// Where the next vnode stands: one step further down for each container that has begun and not ended yet.
-    depth:   Depth,
+    depth:      Depth,
+    /// Whether a leaf written so far is a link to another value ([`FKey`](crate::FKey)).
+    holds_link: bool,
     /// The first vnode that could not be written, if any, for which the value is refused.
-    refused: Option<Box<Refused>>,
+    refused:    Option<Box<Refused>>,
 }
 
 impl NodeEncoder {
     /// Builds a value blob: `emit` writes the vnodes of the value, its root last, and returns the offset of the root,
     /// which stands at `depth`.
-    pub(crate) fn blob(depth: Depth, emit: impl FnOnce(&mut Self) -> AdbResult<u32>) -> AdbResult<Vec<u8>> {
+    pub(crate) fn blob(depth: Depth, emit: impl FnOnce(&mut Self) -> AdbResult<u32>) -> AdbResult<ValueBlob> {
         // The header holds the offset of the root, known only once the root is written.
         let mut buf = Vec::with_capacity(HEADER_LEN);
         buf.push(FORMAT_VERSION);
@@ -66,6 +69,7 @@ impl NodeEncoder {
         let mut enc = Self {
             buf,
             depth,
+            holds_link: false,
             refused: None,
         };
 
@@ -77,7 +81,7 @@ impl NodeEncoder {
     /// Ends the blob of a value whose root stands at the offset `root`, unless it failed, and at `depth`.
     ///
     /// It is no part of [`blob`](Self::blob), which is compiled anew for each type that a crate stores.
-    fn end(mut self, root: AdbResult<u32>, depth: Depth) -> AdbResult<Vec<u8>> {
+    fn end(mut self, root: AdbResult<u32>, depth: Depth) -> AdbResult<ValueBlob> {
         let root = root?;
 
         // A container left open has each vnode after it stand one step too deep: past the limit, in a long list.
@@ -92,7 +96,7 @@ impl NodeEncoder {
 
         self.buf[1..HEADER_LEN].copy_from_slice(&root.to_be_bytes());
 
-        Ok(self.buf)
+        Ok(ValueBlob::new(self.buf, self.holds_link))
     }
 
     /// Where the next vnode stands.
@@ -109,6 +113,7 @@ impl NodeEncoder {
         let off = self.offset();
         self.buf.push(LEAF);
         scalar.encode(&mut self.buf);
+        self.holds_link |= scalar.is_link();
 
         Ok(off)
     }

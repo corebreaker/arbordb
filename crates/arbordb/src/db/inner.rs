@@ -13,9 +13,10 @@ use std::{collections::HashMap, sync::Mutex};
 
 use redb::WriteTransaction;
 
-use super::{Settings, Snapshot};
+use super::{Requirement, Settings, Snapshot};
 use crate::{
     codec::Depth,
+    constants::{FOREIGN_KEYS_FEATURE, UNIQUE_NULLS_DISTINCT_FEATURE},
     engine::{EngineDb, Format, META_TABLE},
     error::{AdbError, AdbResult},
     tables::{self, Binding, TableMap, TableNames, TableState, Target},
@@ -36,30 +37,28 @@ pub(crate) struct DbInner {
     /// None of its holders waits for a transaction to end, whose commit would wait for the lock in turn:
     /// a writer that waits for another one keeps the [`Arc`], and lets the lock go
     /// (see [`begin_write`](Self::begin_write)).
-    db:                             RwLock<Arc<EngineDb>>,
+    db:                    RwLock<Arc<EngineDb>>,
     /// Whether the database is opened read-only, where the system refuses to let this process write the file:
     /// told without the version lock, since it never changes.
-    read_only:                      bool,
+    read_only:             bool,
     /// The on-disk format of the database, which it keeps for life: what a write puts in the entry of an a-node.
-    format:                         &'static dyn Format,
+    format:                &'static dyn Format,
     /// The database-wide version counter, bumped on every committed write.
-    generation:                     AtomicU64,
+    generation:            AtomicU64,
     /// What the names of the tables lead to, each one from the first handle opened on it on.
-    tables:                         TableMap,
+    tables:                TableMap,
     /// What the application chose when it opened the database.
-    settings:                       Settings,
+    settings:              Settings,
     /// Whether any secondary index exists anywhere in the database. Primed at open,
     /// and set by each registration of an index, before it commits ([`mark_has_index`](Self::mark_has_index));
     /// lets a mutation on an index-free database skip the registry read entirely.
     /// Only ever set (never cleared), so it is a conservative hint —
     /// a stale `true` merely takes the slower, still-correct path.
-    has_indexes:                    AtomicBool,
-    /// Whether the file records the `unique-nulls-distinct` requirement. Primed at
-    /// open and set once a commit records it, so only the first commit writing a
-    /// unique-index entry that keeps its `Null` distinct updates `$metadata`. Only ever
-    /// set (never cleared): a `true` is exact, while a stale `false` merely records the
-    /// requirement again, which is idempotent.
-    requires_unique_nulls_distinct: AtomicBool,
+    has_indexes:           AtomicBool,
+    /// The requirement of `unique-nulls-distinct`, once a unique index holds an entry that keeps its `Null` distinct.
+    unique_nulls_distinct: Requirement,
+    /// The requirement of `foreign-keys`, once a value holds a link ([`FKey`](crate::FKey)).
+    foreign_keys:          Requirement,
 
     /// Buffered a-node access times awaiting a flush to `$inodes`: reads record here
     /// (cheap, in memory) and a committed write or an explicit flush persists them.
@@ -81,14 +80,15 @@ pub(crate) struct DbInner {
 pub(crate) type AccessLog = HashMap<String, HashMap<crate::AKey, i64>>;
 
 impl DbInner {
-    /// Bundles a fresh engine handle with its shared coordination state.
+    /// Bundles a fresh engine handle with its shared coordination state:
+    /// `features` are those that the file records as required.
     pub(super) fn new(
         db: EngineDb,
         format: &'static dyn Format,
         generation: AtomicU64,
         settings: Settings,
         has_indexes: AtomicBool,
-        requires_unique_nulls_distinct: AtomicBool,
+        features: &[String],
     ) -> Self {
         Self {
             read_only: db.is_read_only(),
@@ -98,7 +98,8 @@ impl DbInner {
             tables: TableMap::new(settings.blob_cache),
             settings,
             has_indexes,
-            requires_unique_nulls_distinct,
+            unique_nulls_distinct: Requirement::new(UNIQUE_NULLS_DISTINCT_FEATURE, features),
+            foreign_keys: Requirement::new(FOREIGN_KEYS_FEATURE, features),
             #[cfg(feature = "entry-timestamps")]
             access_log: Mutex::new(HashMap::new()),
             #[cfg(feature = "permissions")]
@@ -373,16 +374,16 @@ impl DbInner {
         self.has_indexes.store(true, Ordering::Release);
     }
 
-    /// Whether the file is known to record the `unique-nulls-distinct` requirement
-    /// (a `true` is exact; a `false` may be stale).
-    pub(crate) fn requires_unique_nulls_distinct(&self) -> bool {
-        self.requires_unique_nulls_distinct.load(Ordering::Acquire)
+    /// The requirement of `unique-nulls-distinct`, for the commit of a transaction that wrote an entry
+    /// of a unique index which keeps its `Null` distinct: ArborDb 1.0.0 would leave it stale once its entity changed.
+    pub(crate) fn unique_nulls_distinct(&self) -> &Requirement {
+        &self.unique_nulls_distinct
     }
 
-    /// Records that a committed transaction recorded the `unique-nulls-distinct`
-    /// requirement, so later commits skip the `$metadata` update.
-    pub(crate) fn mark_requires_unique_nulls_distinct(&self) {
-        self.requires_unique_nulls_distinct.store(true, Ordering::Release);
+    /// The requirement of `foreign-keys`, for the commit of a transaction that stored a value which holds a link:
+    /// ArborDb 1.0.0 would find a scalar of an unknown type there, and take the value for a damaged one.
+    pub(crate) fn foreign_keys(&self) -> &Requirement {
+        &self.foreign_keys
     }
 
     /// Buffers the access times that a read snapshot recorded in the table whose identifier is `table`,
@@ -551,7 +552,7 @@ mod tests {
             AtomicU64::new(0),
             Settings::default(),
             AtomicBool::new(false),
-            AtomicBool::new(false),
+            &[],
         )
     }
 

@@ -26,13 +26,15 @@
 //!
 //! Separately, [`dynamic`] implements [`Serialize`](serde::Serialize) /
 //! [`Deserialize`](serde::Deserialize) for [`Value`] and [`Scalar`](crate::data::Scalar)
-//! themselves, so a `Value` can be exported to any Serde format (JSON, …).
+//! themselves, so a `Value` can be exported to any Serde format (JSON, …),
+//! and `fkey` does for a link, as its text ([`FKey`](crate::FKey)).
 //!
 //! [`Value`]: crate::Value
 
 mod blob_de;
 mod blob_ser;
 mod dynamic;
+mod fkey;
 mod functions;
 
 pub(crate) use functions::{from_blob, from_value, to_blob, to_value};

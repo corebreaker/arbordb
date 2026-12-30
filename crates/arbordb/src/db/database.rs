@@ -13,7 +13,6 @@ use redb::{ReadOnlyTable, WriteTransaction};
 
 use super::{ArborDbBuilder, DbInner, Settings};
 use crate::{
-    constants::UNIQUE_NULLS_DISTINCT_FEATURE,
     engine::{self, EngineDb},
     error::{AdbError, AdbResult},
     table::Table,
@@ -142,19 +141,14 @@ impl ArborDb {
     pub(super) fn wrap(db: EngineDb, settings: Settings) -> AdbResult<Self> {
         let format = engine::bootstrap_metadata(&db)?;
 
-        // Prime the write-path flags from `$metadata`: whether any index exists, so an
-        // index-free database never touches the registry on a mutation, and whether the
-        // file already requires `unique-nulls-distinct`, so no commit records it again.
-        let (has_indexes, requires_unique_nulls_distinct) = {
+        // Prime what the write path knows of `$metadata`: whether any index exists, so an
+        // index-free database never touches the registry on a mutation, and the features
+        // that the file already requires, so no commit records one of them again.
+        let (has_indexes, features) = {
             let txn = db.begin_read()?;
             let meta = txn.open_table(engine::META_TABLE)?;
 
-            let required = engine::required_features(&meta)?;
-
-            (
-                crate::index::registry::any(&meta)?,
-                required.iter().any(|feature| feature == UNIQUE_NULLS_DISTINCT_FEATURE),
-            )
+            (crate::index::registry::any(&meta)?, engine::required_features(&meta)?)
         };
 
         // Current at the first epoch of the principals, from which the database starts.
@@ -179,7 +173,7 @@ impl ArborDb {
                 AtomicU64::new(0),
                 settings,
                 AtomicBool::new(has_indexes),
-                AtomicBool::new(requires_unique_nulls_distinct),
+                &features,
             )),
             #[cfg(feature = "permissions")]
             principal,

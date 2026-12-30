@@ -63,6 +63,11 @@ pub(crate) const INDEX_ENTRY_NAMES_FEATURE: &str = "index-entry-names";
 /// and would list no table created since: the file must be refused by it.
 pub(crate) const TABLE_NAMES_FEATURE: &str = "table-names";
 
+/// The required feature recording that a value holds a link to another one ([`FKey`](crate::FKey)).
+/// ArborDb 1.0.0 would find a scalar of an unknown type there, and take a sound value for a damaged one:
+/// the file must be refused by it.
+pub(crate) const FOREIGN_KEYS_FEATURE: &str = "foreign-keys";
+
 /// The metadata key holding the serialized user + keyring store (protected DBs).
 #[cfg(feature = "permissions")]
 pub(crate) const META_USERS_KEY: &str = "users";

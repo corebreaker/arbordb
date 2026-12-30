@@ -35,8 +35,9 @@ pub(crate) fn check_name(name: &str) -> AdbResult<()> {
 }
 
 /// Whether `id`, the name by which the engine holds a table, is the identifier of one of the application:
-/// a number, or a name that the application gave. Any other one is that of a table of the engine's own.
-pub(super) fn is_table_id(id: &str) -> bool {
+/// a number, or a name that the application gave. Any other one is that of a table of the engine's own,
+/// or, where it is empty, of none.
+pub(crate) fn is_table_id(id: &str) -> bool {
     id.starts_with(TABLE_ID_PREFIX) || check_name(id).is_ok()
 }
 

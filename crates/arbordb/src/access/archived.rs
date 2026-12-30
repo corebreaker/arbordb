@@ -126,8 +126,13 @@ mod tests {
         VPath::parse(s).unwrap()
     }
 
+    /// The bytes that store `value`.
+    fn entry(value: &Value) -> Vec<u8> {
+        codec::encode(value, Depth::default()).unwrap().to_vec()
+    }
+
     fn reader(value: &Value) -> ArchivedReader<Vec<u8>> {
-        ArchivedReader::new(codec::encode(value, Depth::default()).unwrap(), 0, Depth::default()).unwrap()
+        ArchivedReader::new(entry(value), 0, Depth::default()).unwrap()
     }
 
     #[test]
@@ -164,7 +169,7 @@ mod tests {
         assert!(r.keys_at(&missing).is_err());
 
         // A truncated offset past the entry is rejected at construction.
-        assert!(ArchivedReader::new(codec::encode(&value, Depth::default()).unwrap(), 9999, Depth::default()).is_err());
+        assert!(ArchivedReader::new(entry(&value), 9999, Depth::default()).is_err());
     }
 
     #[test]
@@ -175,7 +180,7 @@ mod tests {
     #[test]
     fn archived_reader_reads_borrowed_and_shared_bytes_alike() {
         let value = Value::Node(BTreeMap::from([(String::from("n"), Value::Leaf(Scalar::I64(5)))]));
-        let entry = codec::encode(&value, Depth::default()).unwrap();
+        let entry = entry(&value);
 
         let borrowed = ArchivedReader::new(entry.as_slice(), 0, Depth::default()).unwrap();
         let shared = ArchivedReader::new(Arc::<[u8]>::from(entry.as_slice()), 0, Depth::default()).unwrap();

@@ -20,6 +20,7 @@ use crate::{
     error::{AdbError, AdbResult},
     path::VPath,
     AKey,
+    FKey,
 };
 
 /// A Rust type that maps to and from a single persisted [`Scalar`] (leaf) value.
@@ -188,6 +189,27 @@ impl AValue for AKey {
     }
 }
 
+// Its scalar is one link, whatever the type that the value it leads to loads as: that type is told nowhere in storage.
+impl<T> AValue for FKey<T> {
+    fn to_scalar(&self) -> Scalar {
+        Scalar::FKey(self.cast())
+    }
+
+    fn from_scalar(scalar: &Scalar) -> AdbResult<Self> {
+        Self::from_scalar_owned(scalar.clone())
+    }
+
+    fn from_scalar_owned(scalar: Scalar) -> AdbResult<Self> {
+        match scalar {
+            Scalar::FKey(link) => Ok(link.into_cast()),
+            other => Err(AdbError::TypeMismatch {
+                expected: "fkey",
+                found:    other.type_str(),
+            }),
+        }
+    }
+}
+
 impl<T: AValue> AValue for Option<T> {
     fn to_scalar(&self) -> Scalar {
         match self {
@@ -217,9 +239,12 @@ impl<T: AValue> AValue for Option<T> {
 //
 // An `AKey` is the exception, on purpose. It reads a `Null` leaf as `AKey::ROOT`:
 // a field of that type would load a `None` stored before as the key of the root, with no error.
+// Nor does it tell which table holds what has it: an `FKey` does.
+//
+// `$param` is the parameter of a type that takes one, whatever it is.
 macro_rules! scalar_adata {
-    ($t:ty) => {
-        impl AData for $t {
+    ($t:ty $(, $param:ident)?) => {
+        impl$(<$param>)? AData for $t {
             type Mut<'t> = LeafMut<'t, $t>;
             type Ref<'t> = Leaf<'t, $t>;
 
@@ -264,6 +289,7 @@ scalar_adata!(Date);
 scalar_adata!(Time);
 scalar_adata!(Timestamp);
 scalar_adata!(SignedDuration);
+scalar_adata!(FKey<T>, T);
 
 // One whose type is known only once the program runs: it loads from a leaf of any type.
 scalar_adata!(Scalar);
@@ -320,6 +346,32 @@ mod tests {
             AKey::from_scalar(&Scalar::Bool(true)),
             Err(AdbError::TypeMismatch { .. })
         );
+    }
+
+    #[test]
+    fn a_link_reads_from_a_link_alone_whatever_the_type_that_it_leads_to() {
+        /// A type that is no `AData`, nor anything else.
+        struct Nothing;
+
+        let link = FKey::<Nothing>::recorded("users", AKey::from(7_u128)).unwrap();
+        let scalar = link.to_scalar();
+
+        assert_eq!(scalar, Scalar::FKey(link.cast()));
+        assert!(FKey::from_scalar(&scalar).unwrap() == link);
+        assert!(FKey::<u8>::from_scalar_owned(scalar).unwrap() == link.cast());
+
+        // A `None` stored before is no link, nor is the key of what it leads to.
+        for other in [Scalar::Null, link.key().to_scalar(), Scalar::Str(link.to_string())] {
+            let refused = FKey::<Nothing>::from_scalar(&other);
+
+            assert_matches!(
+                refused,
+                Err(AdbError::TypeMismatch {
+                    expected: "fkey",
+                    ..
+                })
+            );
+        }
     }
 
     #[test]

@@ -607,7 +607,7 @@ mod tests {
 
     #[test]
     fn a_bad_version_is_rejected() {
-        let mut blob = encode(&Value::Leaf(Scalar::Null), Depth::default()).unwrap();
+        let mut blob = encode(&Value::Leaf(Scalar::Null), Depth::default()).unwrap().to_vec();
         blob[0] = 0xFF;
 
         assert_matches!(

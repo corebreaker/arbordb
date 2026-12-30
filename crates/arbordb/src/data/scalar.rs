@@ -17,6 +17,7 @@ use crate::{
     codec::{self, Reader},
     time::{day_number, decode_date, decode_duration, decode_instant, decode_time, instant_parts, time_parts},
     error::{AdbError, AdbResult},
+    FKey,
 };
 
 #[cfg(feature = "rational-as-scalar")]
@@ -60,6 +61,7 @@ mod tag {
     pub(super) const BIG_FLOAT_INF_NEG: u8 = 27;
     #[cfg(feature = "rational-as-scalar")]
     pub(super) const BIG_RATIONAL: u8 = 28;
+    pub(super) const FKEY: u8 = 29;
 }
 
 /// A persisted scalar value: the content of a leaf vnode.
@@ -133,6 +135,9 @@ pub enum Scalar {
     /// A signed duration.
     Duration(SignedDuration),
 
+    /// A link to another value of the database.
+    FKey(FKey),
+
     /// An arbitrary-precision signed integer.
     #[cfg(feature = "bigint-as-scalar")]
     BigInt(BigInt),
@@ -171,6 +176,7 @@ impl Scalar {
             Scalar::Time(_) => "time",
             Scalar::DateTime(_) => "datetime",
             Scalar::Duration(_) => "duration",
+            Scalar::FKey(_) => "fkey",
             #[cfg(feature = "bigint-as-scalar")]
             Scalar::BigInt(_) => "bigint",
             #[cfg(feature = "bigfloat-as-scalar")]
@@ -178,6 +184,12 @@ impl Scalar {
             #[cfg(feature = "rational-as-scalar")]
             Scalar::Rational(_) => "rational",
         }
+    }
+
+    /// Whether it is a link, which a database that stores it must tell that it requires
+    /// (see [`DbInner::foreign_keys`](crate::db::DbInner::foreign_keys)).
+    pub(crate) fn is_link(&self) -> bool {
+        matches!(self, Scalar::FKey(_))
     }
 
     /// Appends the exact (round-trippable) storage encoding of this scalar.
@@ -272,6 +284,10 @@ impl Scalar {
                 buf.extend_from_slice(&v.as_secs().to_be_bytes());
                 buf.extend_from_slice(&v.subsec_nanos().to_be_bytes());
             }
+            Scalar::FKey(v) => {
+                buf.push(tag::FKEY);
+                v.encode(buf);
+            }
             #[cfg(feature = "bigint-as-scalar")]
             Scalar::BigInt(v) => {
                 buf.push(tag::BIG_INT);
@@ -327,6 +343,7 @@ impl Scalar {
             tag::TIME => Scalar::Time(decode_time(r)?),
             tag::DATETIME => Scalar::DateTime(decode_instant(r)?),
             tag::DURATION => Scalar::Duration(decode_duration(r)?),
+            tag::FKEY => Scalar::FKey(FKey::decode(r)?),
             #[cfg(feature = "bigint-as-scalar")]
             tag::BIG_INT => Scalar::BigInt(BigInt::from_signed_bytes_be(r.bytes()?)),
             #[cfg(feature = "bigfloat-as-scalar")]
@@ -410,6 +427,7 @@ mod tests {
     use jiff::civil::{date, time};
 
     use super::*;
+    use crate::AKey;
 
     fn roundtrip(scalar: Scalar) {
         let mut buf = Vec::new();
@@ -447,6 +465,13 @@ mod tests {
         roundtrip(Scalar::DateTime(Timestamp::UNIX_EPOCH));
         roundtrip(Scalar::Duration(SignedDuration::from_millis(-90_500)));
         roundtrip(Scalar::Duration(SignedDuration::from_nanos(1)));
+        roundtrip(Scalar::FKey(link("users")));
+        roundtrip(Scalar::FKey(link("$table-12")));
+    }
+
+    /// The link to what has the key 7 in `table`.
+    fn link(table: &str) -> FKey {
+        FKey::recorded(table, AKey::from(7_u128)).unwrap()
     }
 
     /// The bytes that ArborDb 1.0 wrote, which took its dates and its times from `chrono`.
@@ -529,6 +554,7 @@ mod tests {
         assert_eq!(Scalar::Time(Time::midnight()).type_str(), "time");
         assert_eq!(Scalar::DateTime(Timestamp::UNIX_EPOCH).type_str(), "datetime");
         assert_eq!(Scalar::Duration(SignedDuration::ZERO).type_str(), "duration");
+        assert_eq!(Scalar::FKey(link("users")).type_str(), "fkey");
     }
 
     #[test]
@@ -546,6 +572,27 @@ mod tests {
 
         let err = Scalar::decode(&mut Reader::new(&buf)).unwrap_err();
         assert_matches!(err, AdbError::Corrupt(_));
+    }
+
+    #[test]
+    fn decode_rejects_a_link_to_no_table_of_the_application() {
+        let mut stored = Vec::new();
+        Scalar::FKey(link("users")).encode(&mut stored);
+        assert_eq!(stored, encoded(tag::FKEY, &[&[0, 0, 0, 5], b"users", &[0; 15], &[7]]));
+
+        for table in [&b""[..], b"$metadata", b"\xFF\xFE"] {
+            let bytes = encoded(tag::FKEY, &[&(table.len() as u32).to_be_bytes(), table, &[0; 16]]);
+            let refused = Scalar::decode(&mut Reader::new(&bytes));
+
+            assert_matches!(refused, Err(AdbError::Corrupt(_)), "{table:?}");
+        }
+
+        // One that is cut short, or whose table is longer than the bytes left.
+        for len in 0..stored.len() {
+            let refused = Scalar::decode(&mut Reader::new(&stored[..len]));
+
+            assert_matches!(refused, Err(AdbError::Corrupt(_)), "{len} bytes");
+        }
     }
 
     /// The encoding of a scalar, from its tag and the parts of its body.

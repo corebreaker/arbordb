@@ -14,6 +14,8 @@ use crate::{
     data::Scalar,
     error::{AdbError, AdbResult},
     time::{decode_date, decode_instant, decode_time, duration_of_nanos},
+    AKey,
+    FKey,
 };
 
 #[cfg(feature = "rational-as-scalar")]
@@ -72,6 +74,7 @@ impl<'k> KeyReader<'k> {
             tag::TIME => Scalar::Time(decode_time(&mut Reader::new(&self.array::<8>()?))?),
             tag::DATETIME => Scalar::DateTime(decode_instant(&mut Reader::new(&self.signed::<12>()?))?),
             tag::DURATION => Scalar::Duration(duration_of_nanos(i128::from_be_bytes(self.signed()?))?),
+            tag::FKEY => Scalar::FKey(FKey::recorded(&self.text()?, AKey::from_bytes(self.array()?))?),
             #[cfg(feature = "bigint-as-scalar")]
             tag::BIG_INT => Scalar::BigInt(self.big_int()?),
             #[cfg(feature = "bigfloat-as-scalar")]
@@ -370,6 +373,13 @@ mod tests {
 
         for bytes in [&[0xFF][..], &[0x00, 0xFF], &[0xFF, 0x00], &[0xFE, 0x01, 0x00]] {
             samples.push(Scalar::Bytes(bytes.to_vec()));
+        }
+
+        // So may the name of the table that a link leads to, and the key past it any bytes.
+        for table in ["users", "$table-12", "\0", "a\0b"] {
+            for key in [0, 1, u128::MAX] {
+                samples.push(Scalar::FKey(FKey::recorded(table, AKey::from(key)).unwrap()));
+            }
         }
 
         #[cfg(feature = "bigint-as-scalar")]

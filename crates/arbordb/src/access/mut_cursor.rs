@@ -954,7 +954,7 @@ mod tests {
         w.store_value(&path, &sample()).unwrap();
         w.store_blob_at(&path, &shared).unwrap();
 
-        let snapshot = || ArchivedReader::new(shared.as_slice(), 0, Depth::default()).unwrap();
+        let snapshot = || ArchivedReader::new(&*shared, 0, Depth::default()).unwrap();
         let raw: Raw<'_> = w.fetch_mut(&path).unwrap().unwrap();
 
         let boxed_reader: Box<dyn Reader + '_> = Box::new(snapshot());
