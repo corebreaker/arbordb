@@ -60,6 +60,11 @@ impl Target {
         self.table.id()
     }
 
+    /// The name of the table.
+    pub(crate) fn name(&self) -> &str {
+        self.table.name()
+    }
+
     /// The table, as what writes it takes it.
     #[cfg(feature = "entry-timestamps")]
     pub(crate) fn table_ref(&self) -> TableRef<'_> {

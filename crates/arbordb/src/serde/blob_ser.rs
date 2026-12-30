@@ -29,13 +29,13 @@ use serde::{
 };
 
 use crate::{
-    codec::{Depth, NodeEncoder},
+    codec::{Depth, NodeEncoder, ValueBlob},
     data::Scalar,
     error::{AdbError, AdbResult},
 };
 
 /// Serializes `value`, whose root stands at `depth`, straight into a value blob (header included).
-pub(super) fn to_blob<T: Serialize + ?Sized>(value: &T, depth: Depth) -> AdbResult<Vec<u8>> {
+pub(super) fn to_blob<T: Serialize + ?Sized>(value: &T, depth: Depth) -> AdbResult<ValueBlob> {
     NodeEncoder::blob(depth, |enc| {
         value.serialize(BlobSerializer {
             enc,

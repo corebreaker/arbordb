@@ -3,7 +3,8 @@
 //! A file records a feature name here only when opening it *without* that feature
 //! would be unsafe — for example `permissions`, which access-controls the file, or
 //! `unique-nulls-distinct`, `unique-nulls-not-distinct`, `index-column-aliases` and `index-entry-names`,
-//! index formats ArborDb 1.0.0 cannot maintain, or `table-names`, the names of tables that it would not follow.
+//! index formats ArborDb 1.0.0 cannot maintain, or `table-names`, the names of tables that it would not follow,
+//! or `foreign-keys`, the links that values hold, which it cannot read.
 //! Features that degrade gracefully (a reader can simply ignore their data, as
 //! with `entry-timestamps`) are never recorded, so an unaware binary opens the
 //! file and quietly ignores them.
@@ -16,6 +17,7 @@ use redb::{ReadableTable, Table};
 use crate::{
     codec::{self, Reader},
     constants::{
+        FOREIGN_KEYS_FEATURE,
         INDEX_COLUMN_ALIASES_FEATURE,
         INDEX_ENTRY_NAMES_FEATURE,
         META_REQUIRED_FEATURES_KEY,
@@ -40,7 +42,8 @@ fn is_supported(name: &str) -> bool {
         | UNIQUE_NULLS_NOT_DISTINCT_FEATURE
         | INDEX_COLUMN_ALIASES_FEATURE
         | INDEX_ENTRY_NAMES_FEATURE
-        | TABLE_NAMES_FEATURE => true,
+        | TABLE_NAMES_FEATURE
+        | FOREIGN_KEYS_FEATURE => true,
         _ => false,
     }
 }
@@ -140,6 +143,7 @@ mod tests {
         assert!(is_supported(INDEX_COLUMN_ALIASES_FEATURE));
         assert!(is_supported(INDEX_ENTRY_NAMES_FEATURE));
         assert!(is_supported(TABLE_NAMES_FEATURE));
+        assert!(is_supported(FOREIGN_KEYS_FEATURE));
         assert!(!is_supported("some-unknown-feature"));
     }
 

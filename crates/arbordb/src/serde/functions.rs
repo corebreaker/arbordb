@@ -5,13 +5,13 @@ use serde::{de::DeserializeOwned, Serialize};
 
 use super::{blob_de, blob_ser};
 use crate::{
-    codec::{self, Depth},
+    codec::{self, Depth, ValueBlob},
     error::AdbResult,
     value::Value,
 };
 
 /// Serializes `value`, whose root stands at `depth`, straight into a value blob — no intermediate [`Value`] tree.
-pub(crate) fn to_blob<T: Serialize + ?Sized>(value: &T, depth: Depth) -> AdbResult<Vec<u8>> {
+pub(crate) fn to_blob<T: Serialize + ?Sized>(value: &T, depth: Depth) -> AdbResult<ValueBlob> {
     blob_ser::to_blob(value, depth)
 }
 

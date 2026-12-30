@@ -35,6 +35,7 @@ use arbordb::{
     AKey,
     AdbError,
     ArborDb,
+    FKey,
     Table,
     Value,
 };
@@ -215,6 +216,30 @@ fn a_uuid_and_the_key_of_an_a_node_are_named_by_the_hyphenated_uuid() {
     // An `AKey` prints a prefix, which no name holds.
     assert_named(&w, &[(AKey::from(id), named)]);
     assert_unnamed::<AKey>(&w, &["", &AKey::from(id).to_string()]);
+}
+
+#[test]
+fn a_link_is_named_by_the_text_that_it_prints() {
+    let table = table();
+    let w = table.write().unwrap();
+    let names = [
+        "fkey:$table-12:67e55044-10b1-426f-9247-bb680e5fe0c8",
+        "fkey:a/b[0]:00000000-0000-0000-0000-000000000000",
+        "fkey:users:67e55044-10b1-426f-9247-bb680e5fe0c8",
+    ];
+
+    assert_named(&w, &names.map(|name| (name.parse::<FKey>().unwrap(), name)));
+    assert_unnamed::<FKey>(
+        &w,
+        &[
+            "",
+            "67e55044-10b1-426f-9247-bb680e5fe0c8",
+            "users:67e55044-10b1-426f-9247-bb680e5fe0c8",
+            "fkey::67e55044-10b1-426f-9247-bb680e5fe0c8",
+            "fkey:users:67E55044-10B1-426F-9247-BB680E5FE0C8",
+            "fkey:users:67e5504410b1426f9247bb680e5fe0c8",
+        ],
+    );
 }
 
 #[test]

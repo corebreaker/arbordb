@@ -13,6 +13,7 @@ use crate::{
     export::{JsonExporter, YamlExporter},
     path::{APath, IntoArborPath, IntoLocation, IntoValuePath},
     AKey,
+    FKey,
     Value,
 };
 
@@ -62,7 +63,14 @@ impl<'a> RootedRead<'a> {
     /// The path, relative to the root, of the file or the directory that has `key`,
     /// or `None` if nothing at or under the root has.
     pub fn path_of(&self, key: AKey) -> AdbResult<Option<APath>> {
-        grab::path_of(self.txn, key, &self.root)
+        grab::path_of(&self.txn.own_table(), key, &self.root)
+    }
+
+    /// The link to the value of the file at `location` (relative to the root), or `None` if nothing is there.
+    ///
+    /// It leads out of the view as well as anywhere else, so the transaction alone [follows](ReadTxn::follow) it.
+    pub fn link<T>(&self, location: impl IntoLocation) -> AdbResult<Option<FKey<T>>> {
+        self.txn.link(self.located(location))
     }
 
     /// Loads a typed value from the file at `location` (relative to the root).

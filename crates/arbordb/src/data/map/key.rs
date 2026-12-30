@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::{
     time::{instant_text, time_text},
     AKey,
+    FKey,
 };
 
 /// A type whose values are the keys of a map: a `BTreeMap<K, T>` or a `HashMap<K, T>` is stored as an object,
@@ -44,6 +45,7 @@ use crate::{
 /// | [`Date`]                                                     | `2026-06-28`                               |
 /// | [`Time`]                                                     | `08:30:00`, `08:30:00.250`                 |
 /// | [`Timestamp`]                                                | `2026-06-28T08:30:00+00:00`, always in UTC |
+/// | [`FKey<T>`](FKey)                                            | `fkey:<table>:<UUID>`, as it prints        |
 ///
 /// The object holds its entries in the order of their names, and so does an export: `10` comes before `2`.
 /// A `BTreeMap` has them in the order of its keys again once it is loaded, as have the keys that
@@ -97,7 +99,7 @@ use crate::{
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be the key of a map: no name stands for it in the object that the map is stored as",
     label = "the key `{Self}` has no name",
-    note = "a string, an integer, a `bool`, a `char`, a `Uuid`, an `AKey`, a date or a time may be one, \
+    note = "a string, an integer, a `bool`, a `char`, a `Uuid`, an `AKey`, an `FKey`, a date or a time may be one, \
             and so may a type of your own that implements `AMapKey`"
 )]
 pub trait AMapKey: Borrow<<Self as AMapKey>::Borrowed> + Ord + Sized {
@@ -200,6 +202,19 @@ impl AMapKey for AKey {
 
     fn name(key: &Self) -> Cow<'_, str> {
         Cow::Owned(Uuid::from(*key).to_string())
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        name.parse().ok()
+    }
+}
+
+// As in an export, its name is the text that it prints, which tells the table.
+impl<T> AMapKey for FKey<T> {
+    type Borrowed = Self;
+
+    fn name(key: &Self) -> Cow<'_, str> {
+        Cow::Owned(key.to_string())
     }
 
     fn from_name(name: &str) -> Option<Self> {

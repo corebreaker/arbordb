@@ -10,7 +10,7 @@
 //! the scalars a self-describing format cannot distinguish are normalized on the way
 //! back — a JSON integer returns as [`U64`](Scalar::U64) or [`I64`](Scalar::I64),
 //! a float as [`F64`](Scalar::F64) — and the scalar types with no Serde primitive
-//! (uuid, date/time, duration, big numbers) serialize as strings and return as
+//! (uuid, date/time, duration, link, big numbers) serialize as strings and return as
 //! [`Str`](Scalar::Str). Width-preserving self-describing formats (CBOR, MessagePack)
 //! keep the exact integer width.
 
@@ -58,6 +58,7 @@ impl Serialize for Scalar {
             Scalar::Time(v) => serializer.serialize_str(&time_text(*v)),
             Scalar::DateTime(v) => serializer.serialize_str(&instant_text(*v)),
             Scalar::Duration(v) => serializer.serialize_str(&duration_text(*v)),
+            Scalar::FKey(v) => v.serialize(serializer),
 
             #[cfg(feature = "bigint-as-scalar")]
             Scalar::BigInt(v) => serializer.serialize_str(&v.to_string()),
@@ -272,6 +273,10 @@ mod tests {
                 "1970-01-01T00:00:00+00:00",
             ),
             (Scalar::Duration(jiff::SignedDuration::from_millis(-90_500)), "-PT90.5S"),
+            (
+                Scalar::FKey("fkey:users:00000000-0000-0000-0000-000000000007".parse().unwrap()),
+                "fkey:users:00000000-0000-0000-0000-000000000007",
+            ),
         ];
 
         for (scalar, text) in cases {

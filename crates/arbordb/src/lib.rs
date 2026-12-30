@@ -24,6 +24,7 @@
 //!   durable-on-commit writes.
 //! - Tables [renamed](ArborDb::rename_table) at the cost of one short record, however large they are, and
 //!   [deleted](ArborDb::delete_table) with all that they hold.
+//! - [Links](FKey) from a value to another one, of its table or of any other, which find it wherever it was moved.
 //! - A [compaction](ArborDb::compact) of the database file, which gives its free space back to the system.
 //! - The dynamic [`Value`] document type, and the typed [`AData`] trait, with `#[derive(AData)]` (behind the `derive`
 //!   feature) and its Serde-style `#[arbor(...)]` attributes. The scalars, the collections and the pointers of the
@@ -78,6 +79,7 @@ mod db;
 mod durability;
 mod engine;
 mod error;
+mod fkey;
 mod key;
 mod table;
 mod tables;
@@ -123,6 +125,7 @@ pub use self::{
     db::{ArborDb, ArborDbBuilder},
     durability::Durability,
     error::{AdbError, AdbResult},
+    fkey::FKey,
     key::AKey,
     vnode::NodeKind,
     table::Table,

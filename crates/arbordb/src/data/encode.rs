@@ -14,7 +14,7 @@
 
 use crate::{
     access::MemTree,
-    codec::{Depth, NodeEncoder},
+    codec::{Depth, NodeEncoder, ValueBlob},
     data::AData,
     error::AdbResult,
     path::VPath,
@@ -22,7 +22,7 @@ use crate::{
 
 /// Encodes `value`, whose root stands at `depth`, straight into a value blob, bypassing the intermediate
 /// [`Value`](crate::Value) tree — the fast path behind `WriteTxn::store`.
-pub(crate) fn encode_data<T: AData>(value: &T, depth: Depth) -> AdbResult<Vec<u8>> {
+pub(crate) fn encode_data<T: AData>(value: &T, depth: Depth) -> AdbResult<ValueBlob> {
     NodeEncoder::blob(depth, |enc| value.encode_node(enc))
 }
 

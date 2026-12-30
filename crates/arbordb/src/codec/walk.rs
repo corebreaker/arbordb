@@ -291,6 +291,7 @@ mod tests {
             Ok((0..depth).fold(innermost, |child, _| enc.list(&[child])))
         })
         .unwrap()
+        .to_vec()
     }
 
     #[test]
@@ -350,7 +351,7 @@ mod tests {
 
         // The leaf stands first, past the header: a vnode of no kind, a scalar of no type, a boolean that is neither.
         for (at, byte) in [(5, 9), (6, 99)] {
-            let mut blob = blob.clone();
+            let mut blob = blob.to_vec();
             blob[at] = byte;
 
             assert_walks(&blob, false);

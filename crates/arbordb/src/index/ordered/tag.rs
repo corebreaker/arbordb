@@ -44,6 +44,7 @@ pub(super) const BIG_FLOAT_POS_INF: u8 = 26;
 pub(super) const BIG_FLOAT_NAN: u8 = 27;
 #[cfg(feature = "rational-as-scalar")]
 pub(super) const BIG_RATIONAL: u8 = 28;
+pub(super) const FKEY: u8 = 29;
 
 /// The byte that begins a signed big integer: the class of its sign, in ascending value order.
 #[cfg(any(feature = "bigint-as-scalar", feature = "rational-as-scalar"))]

@@ -30,7 +30,7 @@ mod target;
 
 pub(crate) use self::{
     binding::Binding,
-    functions::{check_name, delete, find, list, record},
+    functions::{check_name, delete, find, is_table_id, list, record},
     map::TableMap,
     names::TableNames,
     state::TableState,

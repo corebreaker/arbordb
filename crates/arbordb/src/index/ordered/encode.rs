@@ -102,6 +102,12 @@ fn encode_ascending(out: &mut Vec<u8>, scalar: &Scalar) {
         }
         // Its total number of nanoseconds, which any duration has within 128 bits, has the order of the durations.
         Scalar::Duration(v) => signed(out, tag::DURATION, &v.as_nanos().to_be_bytes()),
+        // The links to one table stand together, in the order of the keys.
+        Scalar::FKey(v) => {
+            out.push(tag::FKEY);
+            ordered_bytes(out, v.table_id().as_bytes());
+            out.extend_from_slice(v.key().as_bytes());
+        }
         #[cfg(feature = "bigint-as-scalar")]
         Scalar::BigInt(v) => {
             out.push(tag::BIG_INT);
@@ -340,6 +346,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::{AKey, FKey, Value};
 
     fn asc(scalar: &Scalar) -> Vec<u8> {
         let mut out = Vec::new();
@@ -445,6 +452,22 @@ mod tests {
             Scalar::Uuid(Uuid::from_u128(0)),
             Scalar::Uuid(Uuid::from_u128(1)),
             Scalar::Uuid(Uuid::from_u128(u128::MAX)),
+        ]);
+    }
+
+    #[test]
+    fn links_order_by_table_then_by_key() {
+        let link = |table: &str, key: u128| Scalar::FKey(FKey::recorded(table, AKey::from(key)).unwrap());
+
+        assert_ordered(&[
+            link("$table-3", u128::MAX),
+            link("people", u128::MAX),
+            link("user", 9),
+            link("users", 0),
+            link("users", 1),
+            link("users", u128::MAX),
+            link("users\0", 0),
+            link("users2", 0),
         ]);
     }
 
@@ -621,6 +644,17 @@ mod tests {
             Ord::cmp,
         );
         assert_order_kept(|draw| Uuid::from_u128(draw.number()), |&v| Scalar::Uuid(v), Ord::cmp);
+
+        // The order of an index is that of the links themselves.
+        assert_order_kept(
+            |draw| {
+                let table = format!("t{}", String::from_utf8(bytes(draw)).unwrap());
+
+                FKey::<Value>::recorded(&table, AKey::from(draw.number())).unwrap()
+            },
+            |v| Scalar::FKey(v.clone()),
+            Ord::cmp,
+        );
     }
 
     #[test]

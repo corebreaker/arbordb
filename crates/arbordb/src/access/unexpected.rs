@@ -206,7 +206,9 @@ mod tests {
     #[test]
     fn a_read_that_finds_a_vnode_which_cannot_be_decoded_tells_so() {
         let at = VPath::root().child_name("n");
-        let mut blob = codec::encode(&sample().into_value(), Depth::default()).unwrap();
+        let mut blob = codec::encode(&sample().into_value(), Depth::default())
+            .unwrap()
+            .to_vec();
 
         // The leaf at `n` comes first, past the 5 bytes of the header:
         // its first byte, 0, takes a value that tells no kind.

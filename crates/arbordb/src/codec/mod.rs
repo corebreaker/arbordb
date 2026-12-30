@@ -7,6 +7,7 @@
 //! Whatever the bytes that it is given, a read ends with a value or an error (see [`bounds`]).
 
 mod archived;
+mod blob;
 mod bounds;
 mod depth;
 mod dir;
@@ -23,6 +24,7 @@ mod flipped;
 
 pub(crate) use self::{
     archived::{ArchivedNode, ArchivedValue, decode},
+    blob::ValueBlob,
     bounds::{capacity, Unread},
     depth::{Depth, DEFAULT_MAX_DEPTH},
     dir::{ArchivedDir, encode_dir},

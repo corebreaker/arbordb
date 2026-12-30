@@ -39,6 +39,8 @@ rather than shredding every scalar into its own keyed node.
   `mv` relinks a name, and the key is unchanged, as is everything that a directory holds.
   Each read takes a path or a key, which finds a value wherever it was moved. See [Keys](#keys).
   Access paths are resolved by walking the directory tree, amortized by a per-table cache.
+- **Links between values.** A field may hold a foreign key, `FKey<T>`, to a value of its table or of any other.
+  Each transaction follows it, wherever that value was moved, and whatever name its table took. See [Links](#links).
 - **Two path kinds.** An `APath` (names only) addresses a whole value in the filesystem;
   a `VPath` (names plus list indices) navigates *inside* a value down to a scalar leaf.
 - **Typed access.** Implement `AData` [by hand](#adata-by-hand),
@@ -284,7 +286,7 @@ fn main() -> arbordb::AdbResult<()> {
   from a `Vec` to a `VecDeque`, or to a set, which holds once the elements that are equal,
   from a `String` to an `Arc<str>`, from a `T` to a `Box<T>`, from a `BTreeMap` to a `HashMap`.
 - **The keys of a map** are of any type that gives each key a name of its own, by the trait `AMapKey`:
-  a `String` or a pointer to a `str`, an integer (`42`), a `bool`, a `char`, a `Uuid`, an `AKey`,
+  a `String` or a pointer to a `str`, an integer (`42`), a `bool`, a `char`, a `Uuid`, an `AKey`, a [link](#links),
   a date or a time (`2026-06-28`), or a type of yours.
   A map that holds an entry at any other name fails to load (`AdbError::UnexpectedKey`), rather than lose it:
   `abc` where the keys are integers, or `07`, since the key 7 is named `7`.
@@ -1078,9 +1080,10 @@ fn main() -> arbordb::AdbResult<()> {
   A copy has a key of its own, and so has a value stored where another one was removed, or in place of a directory.
 - **A key that nothing has** is as a path where nothing stands: the read answers `None`,
   or fails (`AdbError::KeyNotFound`) where it needs something there, as an `ls` or an export does.
-- **It means something in its table alone.** Where your application has several, keep the name of the table beside it,
-  and change that name where the table is [renamed](#tables).
-- **A value may hold one** as a `Uuid`, which an `AKey` turns into (`Uuid::from(key)`), and comes from (`AKey::from`).
+- **It means something in its table alone.** Where your application has several, keep a [link](#links) instead,
+  which tells the table too, whatever name that one takes.
+- **A value may hold one** in a link, or alone, as a `Uuid`,
+  which an `AKey` turns into (`Uuid::from(key)`), and comes from (`AKey::from`).
 - **Its text** is `key:` and its UUID: a key prints so, and `AKey::from_str` reads that text, or the UUID alone.
 - **It is no secret, and gives no right:** whoever knows a key may compute others.
   On a [protected database](#permissions--integrity), a read by a key asks for the rights that the path asks for,
@@ -1127,8 +1130,8 @@ fn main() -> arbordb::AdbResult<()> {
 }
 ```
 
-- **A rename writes one short record,** however large the table:
-  the values, their keys, their times and their rights stay as they are, and so do the indexes.
+- **A rename writes one short record,** however large the table: the values, their keys, their times and their rights
+  stay as they are, and so do the indexes, and the [links](#links) that lead to these values.
   It fails where no table has the first name (`AdbError::TableNotFound`),
   or where one has the second (`AdbError::TableExists`).
 - **A deletion takes all that the file holds of the table,** its indexes included, in one transaction,
@@ -1149,12 +1152,93 @@ and ArborDb 1.0, which would follow neither, refuses to open it (`AdbError::Feat
 
 ---
 
+## Links
+
+A value may hold a link to another one, of its table or of any other: a foreign key, `FKey<T>`,
+where `T` is the type of the value that it leads to.
+The link finds that value wherever it was moved, and whatever name its table took:
+
+```rust
+use arbordb::{data::AValue, AData, ArborDb, FKey};
+
+#[derive(AData)]
+struct User {
+    name: String,
+}
+
+#[derive(AData)]
+#[arbor(index(name = "by_owner", columns(owner)))]
+struct Dog {
+    name:  String,
+    owner: FKey<User>,
+    vet:   Option<FKey<User>>,
+}
+
+fn main() -> arbordb::AdbResult<()> {
+    let db = ArborDb::create_in_memory()?;
+    let users = db.open_table("users")?;
+    let dogs = db.open_table("dogs")?;
+    dogs.create_indexes::<Dog>("*")?;
+
+    let w = users.write()?;
+    w.store("bob", &User { name: String::from("Bob") })?;
+    let bob = w.link("bob")?.expect("the user was just stored");
+    w.commit()?;
+
+    let w = dogs.write()?;
+    w.store("rex", &Dog { name: String::from("Rex"), owner: bob.clone(), vet: None })?;
+    w.commit()?;
+
+    // From one value to the other, whatever the table of the transaction.
+    let r = dogs.read()?;
+    let rex: Dog = r.load("rex")?.expect("the dog was just stored");
+    assert_eq!(r.follow(&rex.owner)?.name, "Bob");
+
+    // And back: an index finds the values that hold a link.
+    for dog in r.find::<Dog>("by_owner", &[bob.to_scalar()])? {
+        println!("{}", dog.name);
+    }
+
+    Ok(())
+}
+```
+
+- **Where a link comes from.** `link` makes one of the file at a path, or of that of a [key](#keys):
+  it answers `None` where nothing is there, and fails for a directory, which holds no value (`AdbError::CannotAccess`).
+  The type of the link is that of the field which takes it, or the one that you write: `let bob: FKey<User>`.
+- **It lasts as long as its value,** through a move, a `store` over that value, or a [rename](#tables) of its table.
+  Once the value is removed, or its table deleted, the link is dead for good:
+  it never leads to what takes the place of either.
+- **A dead link fails once it is followed** (`AdbError::LinkedValueNotFound`), and not before:
+  neither the write that stores a link, nor the removal of a value, checks anything.
+  To know whether a value is still linked to before you remove it, ask an index such as `by_owner`.
+- **To follow a link is to load its value.** On a [protected database](#permissions--integrity),
+  it asks for the same rights, and under [`entry-timestamps`](#entry-timestamps), it makes the same access.
+  It loads that value alone: each link that this one holds is for you to follow in turn.
+- **A link may load another type:** `rex.owner.cast::<Named>()` is the same link to a struct `Named`,
+  which has only some of the fields of a `User`. An `FKey` with no type loads a `Value`, whatever stands there.
+- **Each transaction follows a link in the version that it reads.** A snapshot finds each table as it stood
+  when the snapshot began. A write transaction finds its own table as it has left it so far,
+  and any other as the last commit left it.
+- **A copy holds the links of what it was made of:** they lead to the same values,
+  even where the `cp` of a directory copies these values too.
+- **Its text** is `fkey:<table>:<UUID>`: a link prints so, `FKey::from_str` reads it,
+  and [an export](#json--yaml-export) shows it. What stands there for the table never changes: it is the name
+  that the table was created under, or a number (`$table-3`) where another one had been renamed or deleted before.
+  `store_serde_value` stores a link as this text, which an index finds as a `Scalar::Str`, and not by the link.
+
+The first commit that stores a link records that the database requires the `foreign-keys` feature:
+ArborDb 1.0, which would take the link for damage, refuses to open it from then on (`AdbError::FeatureRequired`).
+
+---
+
 ## Rooted views
 
 `txn.rooted(root)` returns a view that interprets every path relative to a fixed root,
 and scopes index queries to that subtree: the scope given to one (`under`), and the paths that it returns,
 are relative to the root too. So is a path that starts with a `/`: none leads out of the view. Views nest.
 By a [key](#keys), a view finds what stands at its root, or below it, and nothing else.
+It makes [links](#links) to what it finds, and follows none, since a link may lead out of it: its transaction does.
 
 ```rust
 # use arbordb::ArborDb;
@@ -1183,7 +1267,7 @@ which render the `Value` stored at an `APath`, or that of an `AKey`
 and for `Value`, which renders the in-memory subtree at a `VPath`. Object fields come out in sorted order;
 JSON takes an optional indent (`None` compact, `Some(n)` pretty). Scalars with no native JSON/YAML form take a
 textual one — Base64 for raw bytes, ISO 8601 / RFC 3339 for dates and times, decimal seconds for a duration,
-`null` for a non-finite float.
+`fkey:<table>:<UUID>` for a [link](#links), `null` for a non-finite float.
 
 ```rust
 use std::collections::BTreeMap;
@@ -1231,12 +1315,12 @@ so the data-table format is unchanged — a binary built *without* the feature o
 and simply ignores them. Access times are **deferred**: a read buffers the time in memory,
 and it becomes durable on the next committed write or an explicit `flush_access_times()`,
 so a read burst never turns into a write burst.
-A read of a file's value or of a directory's listing is an access, by its path or by its key,
+A read of a file's value or of a directory's listing is an access, by its path, by its key or by a [link](#links),
 even through `cp`, which reads its source:
 the copy records one of each file and directory it reads, those it read before a failure included.
 An index query records one of each value that it loads, or whose columns it returns (`run_entries`).
 A write records none, nor does a read of a kind, of the times or of an ACL,
-nor a query of keys, of paths, or of their number, nor `key_of` or `path_of`.
+nor a query of keys, of paths, or of their number, nor `key_of`, `path_of` or `link`.
 A read-only handle — on a database opened read-only, or, under `permissions`, the guest of a protected database —
 records no access time on a read, and `flush_access_times` refuses it (`AdbError::PermissionDenied`),
 as `Table::write` does: it leaves no trace of its reads in the file.
@@ -1272,7 +1356,7 @@ a random database integrity key, and an Ed25519 signing keypair — and authenti
 - **Access control.** Every a-node has an owner, any number of groups, and a single *graded* right —
   `None` ⊂ `Access` ⊂ `Modify` ⊂ `Delete` — for its owner, for each of its groups, and for everyone else.
   `Access` reads a file / lists a directory / traverses a directory (there is no separate `walk` right),
-  whether the read takes a path or a [key](#keys);
+  whether the read takes a path, a [key](#keys) or a [link](#links);
   `Modify` adds overwriting a value or an ACL and adding/removing/renaming directory children;
   `Delete` adds removing the a-node (a cascade needs `Delete` on every descendant). A caller in several of an a-node's
   groups gets the strongest grade any of them is granted. Read a class's grade with `get_acl(path, class)`
@@ -1446,7 +1530,7 @@ This release opens a database that ArborDb 1.0 created, and reads and writes the
 but for two kinds of values: a few [dates](#dates-and-times) that 1.0 stored no longer read,
 and a value that it nested past the limit of your database reads [down to that limit](#the-data-model) alone.
 The database keeps its format, so that 1.0 may open it again, unless it comes to hold what 1.0 would not keep right,
-such as a new index, or a [renamed table](#tables):
+such as a new index, a [renamed table](#tables) or a [link](#links):
 it then records what it requires, and 1.0 refuses it (`AdbError::FeatureRequired`).
 
 A new database is of a later format, where the entry of each file, and of each directory, records which one holds it,
@@ -1739,6 +1823,7 @@ ArborDb **matches native_db** on all three (within ~6 %), and beats StratoDb by 
 | `AData` trait, accessors, container types                                   |   ✅   |
 | `#[derive(AData)]` + the full `#[arbor(...)]` attribute set                 |   ✅   |
 | Secondary indexes (composite, unique, ordered, back-filled, queryable)      |   ✅   |
+| Links between values, across tables (`FKey`)                                |   ✅   |
 | Big-number scalar/data feature matrix (`bignum`)                            |   ✅   |
 | Rooted views                                                                |   ✅   |
 | Dynamic `Value` document type                                               |   ✅   |

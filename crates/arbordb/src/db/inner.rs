@@ -11,12 +11,13 @@ use std::sync::{
 #[cfg(feature = "entry-timestamps")]
 use std::{collections::HashMap, sync::Mutex};
 
-use redb::WriteTransaction;
+use redb::{ReadTransaction, WriteTransaction};
 
-use super::{Settings, Snapshot};
+use super::{Requirement, Settings, Snapshot};
 use crate::{
     codec::Depth,
-    engine::{EngineDb, Format, META_TABLE},
+    constants::{FOREIGN_KEYS_FEATURE, UNIQUE_NULLS_DISTINCT_FEATURE},
+    engine::{data_def, open_existing, EngineDb, Format, META_TABLE},
     error::{AdbError, AdbResult},
     tables::{self, Binding, TableMap, TableNames, TableState, Target},
 };
@@ -36,30 +37,28 @@ pub(crate) struct DbInner {
     /// None of its holders waits for a transaction to end, whose commit would wait for the lock in turn:
     /// a writer that waits for another one keeps the [`Arc`], and lets the lock go
     /// (see [`begin_write`](Self::begin_write)).
-    db:                             RwLock<Arc<EngineDb>>,
+    db:                    RwLock<Arc<EngineDb>>,
     /// Whether the database is opened read-only, where the system refuses to let this process write the file:
     /// told without the version lock, since it never changes.
-    read_only:                      bool,
+    read_only:             bool,
     /// The on-disk format of the database, which it keeps for life: what a write puts in the entry of an a-node.
-    format:                         &'static dyn Format,
+    format:                &'static dyn Format,
     /// The database-wide version counter, bumped on every committed write.
-    generation:                     AtomicU64,
+    generation:            AtomicU64,
     /// What the names of the tables lead to, each one from the first handle opened on it on.
-    tables:                         TableMap,
+    tables:                TableMap,
     /// What the application chose when it opened the database.
-    settings:                       Settings,
+    settings:              Settings,
     /// Whether any secondary index exists anywhere in the database. Primed at open,
     /// and set by each registration of an index, before it commits ([`mark_has_index`](Self::mark_has_index));
     /// lets a mutation on an index-free database skip the registry read entirely.
     /// Only ever set (never cleared), so it is a conservative hint —
     /// a stale `true` merely takes the slower, still-correct path.
-    has_indexes:                    AtomicBool,
-    /// Whether the file records the `unique-nulls-distinct` requirement. Primed at
-    /// open and set once a commit records it, so only the first commit writing a
-    /// unique-index entry that keeps its `Null` distinct updates `$metadata`. Only ever
-    /// set (never cleared): a `true` is exact, while a stale `false` merely records the
-    /// requirement again, which is idempotent.
-    requires_unique_nulls_distinct: AtomicBool,
+    has_indexes:           AtomicBool,
+    /// The requirement of `unique-nulls-distinct`, once a unique index holds an entry that keeps its `Null` distinct.
+    unique_nulls_distinct: Requirement,
+    /// The requirement of `foreign-keys`, once a value holds a link ([`FKey`](crate::FKey)).
+    foreign_keys:          Requirement,
 
     /// Buffered a-node access times awaiting a flush to `$inodes`: reads record here
     /// (cheap, in memory) and a committed write or an explicit flush persists them.
@@ -81,14 +80,15 @@ pub(crate) struct DbInner {
 pub(crate) type AccessLog = HashMap<String, HashMap<crate::AKey, i64>>;
 
 impl DbInner {
-    /// Bundles a fresh engine handle with its shared coordination state.
+    /// Bundles a fresh engine handle with its shared coordination state:
+    /// `features` are those that the file records as required.
     pub(super) fn new(
         db: EngineDb,
         format: &'static dyn Format,
         generation: AtomicU64,
         settings: Settings,
         has_indexes: AtomicBool,
-        requires_unique_nulls_distinct: AtomicBool,
+        features: &[String],
     ) -> Self {
         Self {
             read_only: db.is_read_only(),
@@ -98,7 +98,8 @@ impl DbInner {
             tables: TableMap::new(settings.blob_cache),
             settings,
             has_indexes,
-            requires_unique_nulls_distinct,
+            unique_nulls_distinct: Requirement::new(UNIQUE_NULLS_DISTINCT_FEATURE, features),
+            foreign_keys: Requirement::new(FOREIGN_KEYS_FEATURE, features),
             #[cfg(feature = "entry-timestamps")]
             access_log: Mutex::new(HashMap::new()),
             #[cfg(feature = "permissions")]
@@ -225,6 +226,30 @@ impl DbInner {
         self.tables.add(name, id.as_deref())
     }
 
+    /// The table whose identifier is `id`, for a link that leads there to be followed in `txn`,
+    /// a snapshot of the latest version of the database, or of an older one: `None` where that version holds none.
+    ///
+    /// The links to a table share its caches with the handles opened on it.
+    /// A snapshot older than a rename of the table, or than its deletion, may read it with caches of its own:
+    /// it has no use for the others, which hold the entries of a later version.
+    pub(crate) fn linked_table(&self, txn: &ReadTransaction, id: &str) -> AdbResult<Option<Arc<TableState>>> {
+        if let Some(table) = self.tables.linked(id)? {
+            return Ok(Some(table));
+        }
+
+        if open_existing(txn, data_def(id))?.is_none() {
+            return Ok(None);
+        }
+
+        let names = TableNames::load(&txn.open_table(META_TABLE)?)?;
+        let name = names.name_of_held(id)?;
+
+        // The table is bound to its name first, where no handle was opened on it yet.
+        self.binding(name)?;
+
+        self.tables.link(id, name).map(Some)
+    }
+
     /// The table that `txn` writes, a write transaction begun on a handle that `binding` leads to a table:
     /// the one of the handle, or one to create, while no table has the name that the handle was opened on.
     /// It fails with [`TableNotFound`](AdbError::TableNotFound) once the table of the handle was deleted.
@@ -289,16 +314,19 @@ impl DbInner {
     /// Commits `txn`, which gives the table named `name`, whose identifier is `id`, the name `new_name`,
     /// as [`commit`](Self::commit) does. The handles that led to the table still do,
     /// and those opened on its new name, which led to none, lead to it from then on.
+    /// The bindings are held between the version lock and the commit, for the reasons that [`TableMap::hold`] tells.
     pub(crate) fn commit_rename(&self, txn: WriteTransaction, id: &str, name: &str, new_name: &str) -> AdbResult<()> {
-        self.commit_changing(txn, || self.tables.hold(), |names| names.rename(id, name, new_name))?;
+        self.commit_changing(txn, || self.tables.hold(), |map| map.follow_rename(id, name, new_name))?;
 
         Ok(())
     }
 
     /// Commits `txn`, which deletes the table named `name`, as [`commit`](Self::commit) does.
     /// Each call through a handle that led to the table fails from then on.
+    /// The bindings are held as [`commit_rename`](Self::commit_rename) holds them.
     pub(crate) fn commit_deletion(&self, txn: WriteTransaction, name: &str) -> AdbResult<()> {
-        let (deleted, generation) = self.commit_changing(txn, || self.tables.hold(), |names| names.delete(name))?;
+        let (deleted, generation) =
+            self.commit_changing(txn, || self.tables.hold(), |map| map.follow_deletion(name))?;
 
         // No name leads to the table any more, whose caches a snapshot begun before may still keep alive.
         if let Some(table) = deleted {
@@ -370,16 +398,16 @@ impl DbInner {
         self.has_indexes.store(true, Ordering::Release);
     }
 
-    /// Whether the file is known to record the `unique-nulls-distinct` requirement
-    /// (a `true` is exact; a `false` may be stale).
-    pub(crate) fn requires_unique_nulls_distinct(&self) -> bool {
-        self.requires_unique_nulls_distinct.load(Ordering::Acquire)
+    /// The requirement of `unique-nulls-distinct`, for the commit of a transaction that wrote an entry
+    /// of a unique index which keeps its `Null` distinct: ArborDb 1.0.0 would leave it stale once its entity changed.
+    pub(crate) fn unique_nulls_distinct(&self) -> &Requirement {
+        &self.unique_nulls_distinct
     }
 
-    /// Records that a committed transaction recorded the `unique-nulls-distinct`
-    /// requirement, so later commits skip the `$metadata` update.
-    pub(crate) fn mark_requires_unique_nulls_distinct(&self) {
-        self.requires_unique_nulls_distinct.store(true, Ordering::Release);
+    /// The requirement of `foreign-keys`, for the commit of a transaction that stored a value which holds a link:
+    /// ArborDb 1.0.0 would find a scalar of an unknown type there, and take the value for a damaged one.
+    pub(crate) fn foreign_keys(&self) -> &Requirement {
+        &self.foreign_keys
     }
 
     /// Buffers the access times that a read snapshot recorded in the table whose identifier is `table`,
@@ -487,7 +515,7 @@ mod tests {
     use redb::{backends::InMemoryBackend, BackendError, Database, StorageBackend};
 
     use super::*;
-    use crate::engine::{bootstrap_metadata, data_def};
+    use crate::engine::bootstrap_metadata;
 
     #[cfg(feature = "entry-timestamps")]
     use crate::AKey;
@@ -548,7 +576,7 @@ mod tests {
             AtomicU64::new(0),
             Settings::default(),
             AtomicBool::new(false),
-            AtomicBool::new(false),
+            &[],
         )
     }
 
@@ -645,9 +673,9 @@ mod tests {
         tables::delete(&txn, "users").unwrap();
 
         let answers = found(&inner, &binding, |others_wait| {
-            let delete = |names: tables::HeldNames<'_>| {
+            let delete = |map: tables::HeldNames<'_>| {
                 others_wait();
-                names.delete("users");
+                map.follow_deletion("users");
             };
 
             inner.commit_changing(txn, || inner.tables.hold(), delete).unwrap();
@@ -707,6 +735,36 @@ mod tests {
             inner.begin_read_of(&binding).map(drop),
             Err(AdbError::TableNotFound { table }) if table == "users"
         );
+    }
+
+    /// Whichever comes first, the caches of a table serve the links that lead there as they do its handles.
+    #[test]
+    fn a_link_leads_to_the_table_of_the_handles_opened_on_it_before_or_after() {
+        let inner = inner();
+        let txn = inner.begin_write().unwrap();
+        for table in ["users", "pets"] {
+            drop(txn.open_table(data_def(table)).unwrap());
+        }
+        txn.commit().unwrap();
+
+        let handle = |name: &str| {
+            let binding = inner.binding(name).unwrap();
+
+            inner.begin_read_of(&binding).unwrap().1
+        };
+        let snapshot = inner.begin_read().unwrap();
+        let link = |id: &str| inner.linked_table(&snapshot.txn, id).unwrap();
+
+        let users = handle("users");
+        assert!(Arc::ptr_eq(&users, &link("users").unwrap()));
+
+        let pets = link("pets").unwrap();
+        assert!(Arc::ptr_eq(&pets, &handle("pets")));
+        assert!(Arc::ptr_eq(&pets, &link("pets").unwrap()));
+
+        // The version holds no other one, whatever name a handle was opened on.
+        let _ = handle("people");
+        assert!(link("people").is_none());
     }
 
     #[cfg(feature = "entry-timestamps")]

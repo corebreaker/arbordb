@@ -5,7 +5,7 @@
 //! non-finite floats (which neither format can spell as a number); everything
 //! else is double-quoted — dates and times as ISO 8601 / RFC 3339, a UUID
 //! hyphenated, raw bytes as Base64, a duration as its (possibly fractional)
-//! seconds count, a rational as `num/den`.
+//! seconds count, a link as `fkey:<table>:<UUID>`, a rational as `num/den`.
 
 use std::fmt::{Display, Write};
 
@@ -47,6 +47,7 @@ pub(super) fn write_scalar(out: &mut String, scalar: &Scalar) {
         Scalar::Time(v) => quote(out, &time_text(*v)),
         Scalar::DateTime(v) => quote(out, &instant_text(*v)),
         Scalar::Duration(v) => out.push_str(&seconds_text(*v)),
+        Scalar::FKey(v) => quote(out, &v.to_string()),
 
         #[cfg(feature = "bigint-as-scalar")]
         Scalar::BigInt(v) => number(out, v),
@@ -145,6 +146,16 @@ mod tests {
         assert_eq!(
             render(Scalar::Uuid(Uuid::from_u128(0))),
             "\"00000000-0000-0000-0000-000000000000\""
+        );
+    }
+
+    #[test]
+    fn a_link_is_the_quoted_text_that_it_prints() {
+        let link = "fkey:the \"users\":00000000-0000-0000-0000-000000000007";
+
+        assert_eq!(
+            render(Scalar::FKey(link.parse().unwrap())),
+            r#""fkey:the \"users\":00000000-0000-0000-0000-000000000007""#
         );
     }
 

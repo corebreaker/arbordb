@@ -13,7 +13,6 @@ use crate::{
         declared_indexes,
         maintenance,
         registry::{self, IndexEntry, MetaTable},
-        requirement,
         AIndexed,
         IndexDef,
         IndexReport,
@@ -83,14 +82,13 @@ impl Table {
         #[cfg(feature = "permissions")]
         let principal = self.principal.in_snapshot(&snapshot)?;
 
-        ReadTxn::new(
-            snapshot.txn,
+        Ok(ReadTxn::new(
+            snapshot,
             table,
             Arc::clone(&self.inner),
-            snapshot.generation,
             #[cfg(feature = "permissions")]
             principal,
-        )
+        ))
     }
 
     /// Begins a write transaction (serialized against other writers).
@@ -529,7 +527,7 @@ impl Table {
         keeps_null_distinct: bool,
         #[cfg(feature = "permissions")] principal: &Principal,
     ) -> AdbResult<()> {
-        let recorded = keeps_null_distinct && requirement::require_unique_nulls_distinct(&txn, &self.inner)?;
+        let recorded = keeps_null_distinct && self.inner.unique_nulls_distinct().record(&txn)?;
 
         if target.is_created() {
             target.record(
@@ -544,7 +542,7 @@ impl Table {
         }
 
         if recorded {
-            self.inner.mark_requires_unique_nulls_distinct();
+            self.inner.unique_nulls_distinct().mark();
         }
 
         Ok(())

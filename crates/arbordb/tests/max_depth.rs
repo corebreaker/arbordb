@@ -28,6 +28,7 @@ use arbordb::{
     AdbError,
     AdbResult,
     ArborDb,
+    FKey,
     NodeKind,
     Table,
     Value,
@@ -436,6 +437,8 @@ fn a_value_stored_where_the_limit_was_higher_is_read_down_to_a_lower_one() {
 
             assert_too_deep("load_value", max, r.load_value("v"));
             assert_too_deep("load", max, r.load::<Value>("v"));
+            let link: FKey = r.link("v").unwrap().unwrap();
+            assert_too_deep("follow", max, r.follow(&link));
             assert_too_deep(
                 "value_at, one vnode after the other",
                 max,

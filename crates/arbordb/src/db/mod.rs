@@ -3,9 +3,10 @@
 mod builder;
 mod database;
 mod inner;
+mod requirement;
 mod settings;
 mod snapshot;
 
-pub(crate) use self::{inner::DbInner, settings::Settings, snapshot::Snapshot};
+pub(crate) use self::{inner::DbInner, requirement::Requirement, settings::Settings, snapshot::Snapshot};
 
 pub use self::{builder::ArborDbBuilder, database::ArborDb};

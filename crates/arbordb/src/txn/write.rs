@@ -3,6 +3,7 @@
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
+    OnceLock,
 };
 
 use redb::WriteTransaction;
@@ -14,12 +15,13 @@ use super::{
     own_state::OwnState,
     query::QueryTxn,
     rooted::RootedWrite,
+    snapshot::SnapshotState,
     IndexQuery,
 };
 
 use crate::{
     access::{MutCursor, Writer},
-    codec::{encode, ArchivedNode, ArchivedValue, Depth},
+    codec::{encode, ArchivedNode, ArchivedValue, Depth, ValueBlob},
     data::{AData, AMut, ARef, AValue, Scalar},
     db::DbInner,
     durability::Durability,
@@ -28,13 +30,13 @@ use crate::{
     index::{
         maintenance,
         registry::{self, IndexEntry},
-        requirement,
         IndexJournal,
     },
     path::{APath, IntoArborPath, IntoLocation, IntoValuePath, VPath},
     tables::Target,
     value::Value,
     AKey,
+    FKey,
 };
 
 use super::context::WriteBuffer;
@@ -132,6 +134,11 @@ pub struct WriteTxn {
     /// The database-wide shared state (for the generation bump on commit).
     inner:  Arc<DbInner>,
 
+    /// The latest version of the database, begun for the first link to another table that this transaction follows:
+    /// it writes its own table alone, and keeps every other writer out, so that the version stays the latest one
+    /// for as long as it lives.
+    committed: OnceLock<Box<SnapshotState>>,
+
     /// The write-back cache of dirty directories, flushed (and, under `permissions`,
     /// sealed) at commit. Buffering is on only for an index-free database (so index
     /// maintenance always reads current state); it turns a bulk load under one parent
@@ -147,6 +154,11 @@ pub struct WriteTxn {
     /// distinct, so its commit must record that the database requires the
     /// `unique-nulls-distinct` feature.
     keeps_null_distinct: AtomicBool,
+
+    /// Whether this transaction stored a value that holds a link to another one ([`FKey`]),
+    /// so its commit must record that the database requires the `foreign-keys` feature.
+    /// Set once a write has succeeded ([`note_link`](Self::note_link)): one that was refused stored none.
+    stored_link: AtomicBool,
 
     /// How many mutations this transaction has begun, one that failed included (see [`mutations`](Self::mutations)).
     mutations: AtomicU64,
@@ -177,9 +189,11 @@ impl WriteTxn {
             txn,
             target,
             inner,
+            committed: OnceLock::new(),
             dirs,
             durability: Durability::Immediate,
             keeps_null_distinct: AtomicBool::new(false),
+            stored_link: AtomicBool::new(false),
             mutations: AtomicU64::new(0),
             #[cfg(feature = "permissions")]
             principal,
@@ -201,6 +215,23 @@ impl WriteTxn {
     /// Opens this transaction's own uncommitted state for one read (see [`OwnState`]).
     pub(crate) fn own_state(&self) -> AdbResult<OwnState<'_>> {
         OwnState::open(self)
+    }
+
+    /// The latest version of the database, begun by the first call (see [`committed`](Self::committed)).
+    fn committed(&self) -> AdbResult<&SnapshotState> {
+        if let Some(committed) = self.committed.get() {
+            return Ok(committed);
+        }
+
+        let committed = SnapshotState::new(
+            self.inner.begin_read()?,
+            Arc::clone(&self.inner),
+            #[cfg(feature = "permissions")]
+            Arc::clone(&self.principal),
+        );
+
+        // On a race another thread may have begun it first: whichever won is kept.
+        Ok(self.committed.get_or_init(|| Box::new(committed)))
     }
 
     /// The underlying engine write transaction.
@@ -319,14 +350,31 @@ impl WriteTxn {
     /// Stores an already-encoded value blob at an already-parsed access path — the
     /// shared tail of every store: a dynamic one, and those of the typed direct encoder ([`store`](Self::store))
     /// and of Serde, both of which skip the intermediate [`Value`].
-    pub(crate) fn store_blob_at(&self, path: &APath, value_blob: &[u8]) -> AdbResult<()> {
+    pub(crate) fn store_blob_at(&self, path: &APath, value_blob: &ValueBlob) -> AdbResult<()> {
         if path.is_root() {
             return Err(AdbError::CannotAccess(String::from("cannot store a file at the root")));
         }
 
         self.reindex_around(std::slice::from_ref(path), Some(path), |ctx| {
             table::store_blob_into(ctx, path, value_blob)
-        })
+        })?;
+
+        self.note_link(value_blob.holds_link());
+
+        Ok(())
+    }
+
+    /// Notes that a write which has succeeded may have stored a link to another value, where `holds_link` tells so,
+    /// for the commit to record that the database requires what reads one.
+    /// Each write that puts a scalar in a value ends here. A copy does not:
+    /// a link that it copies was stored before, by this transaction or by one that recorded it.
+    ///
+    /// Nothing takes a note back: a link that is replaced, or removed, before the commit is recorded for nothing.
+    /// ArborDb 1.0.0 then refuses a file that it could read, and nothing else tells the difference.
+    fn note_link(&self, holds_link: bool) {
+        if holds_link {
+            self.stored_link.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Sets the scalar at `at` inside the file at `path`. When the new scalar encodes
@@ -354,7 +402,11 @@ impl WriteTxn {
 
         self.reindex_around(std::slice::from_ref(path), Some(path), |ctx| {
             table::put_scalar_into(ctx, path, hint, at, &scalar, depth)
-        })
+        })?;
+
+        self.note_link(scalar.is_link());
+
+        Ok(())
     }
 
     /// Takes a [`Draft`] of the entry of the file at `path`, for `access::store` to store a value into it
@@ -413,7 +465,11 @@ impl WriteTxn {
 
         self.reindex_around(std::slice::from_ref(path), Some(path), |ctx| {
             table::put_edited_file_into(ctx, path, hint, &change.original, change.edited)
-        })
+        })?;
+
+        self.note_link(change.holds_link);
+
+        Ok(())
     }
 
     /// The transaction's resolution epoch — every `name → child` relink bumps it, and under `permissions`
@@ -1090,6 +1146,28 @@ impl WriteTxn {
         grab::path_of(&self.own_state()?, key, &APath::root())
     }
 
+    /// The link to the value of the file at `location`, for another value to hold it, or `None` if nothing is there,
+    /// as [`ReadTxn::link`](super::ReadTxn::link) makes it.
+    ///
+    /// It leads as well to a value that this transaction has just stored.
+    pub fn link<T>(&self, location: impl IntoLocation) -> AdbResult<Option<FKey<T>>> {
+        grab::link(&self.own_state()?, location)
+    }
+
+    /// Loads the value that `link` leads to, whichever table of the database holds it,
+    /// as [`ReadTxn::follow`](super::ReadTxn::follow) does.
+    ///
+    /// In the table that this transaction writes, it reads its own uncommitted state, as each of its reads does.
+    /// In any other one, it reads the latest version of the database, which no other transaction changes
+    /// before this one ends.
+    pub fn follow<T: AData>(&self, link: &FKey<T>) -> AdbResult<T> {
+        if link.table_id() == self.target.id() {
+            return grab::follow(&self.own_state()?, link);
+        }
+
+        self.committed()?.follow(link)
+    }
+
     /// Loads a typed value from the file at `location`, or `None` if absent. Errors if
     /// `location` names a directory.
     pub fn load<T: AData>(&self, location: impl IntoLocation) -> AdbResult<Option<T>> {
@@ -1202,9 +1280,11 @@ impl WriteTxn {
             mut txn,
             target,
             inner,
+            committed,
             dirs,
             durability,
             keeps_null_distinct,
+            stored_link,
             mutations: _,
             #[cfg(feature = "permissions")]
             principal,
@@ -1248,6 +1328,10 @@ impl WriteTxn {
             }
         }
 
+        // What it read of other tables ends before the commit: the access times recorded there go with this one,
+        // and the engine keeps no page for that snapshot.
+        drop(committed);
+
         // Persist any buffered read access times in this same transaction.
         #[cfg(feature = "entry-timestamps")]
         {
@@ -1264,7 +1348,10 @@ impl WriteTxn {
 
         // A transaction that kept a `Null` distinct in a unique index records, with
         // those entries, that a reader must understand them (once per database).
-        let recorded = keeps_null_distinct.into_inner() && requirement::require_unique_nulls_distinct(&txn, &inner)?;
+        let nulls = keeps_null_distinct.into_inner() && inner.unique_nulls_distinct().record(&txn)?;
+
+        // So does one that stored a link to another value.
+        let links = stored_link.into_inner() && inner.foreign_keys().record(&txn)?;
 
         // One that creates its table records the name of it, in a database that records those of its tables.
         target.record(
@@ -1279,8 +1366,12 @@ impl WriteTxn {
 
         inner.commit(txn, &target)?;
 
-        if recorded {
-            inner.mark_requires_unique_nulls_distinct();
+        if nulls {
+            inner.unique_nulls_distinct().mark();
+        }
+
+        if links {
+            inner.foreign_keys().mark();
         }
 
         Ok(())

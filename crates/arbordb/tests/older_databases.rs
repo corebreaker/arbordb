@@ -32,6 +32,7 @@ use arbordb::{
     path::APath,
     txn::{ReadTxn, WriteTxn},
     ArborDb,
+    FKey,
     Value,
 };
 
@@ -257,6 +258,39 @@ fn a_database_of_1_0_0_opens_as_it_is_and_keeps_its_format() {
 }
 
 #[test]
+fn a_database_of_1_0_0_holds_links_in_its_format() {
+    let ann = user("Ann", 41, &["admin", "staff"]);
+    let (_dir, path) = copy_of("1.0.0.arbordb");
+
+    {
+        let db = ArborDb::open(&path).unwrap();
+        let [t, other] = ["t", "other"].map(|name| db.open_table(name).unwrap());
+
+        let r = t.read().unwrap();
+        let link: FKey = r.link("users/ann").unwrap().unwrap();
+        assert_eq!(r.follow(&link).unwrap(), ann);
+        drop(r);
+
+        let w = other.write().unwrap();
+        w.store("notes/about", &link).unwrap();
+        assert_eq!(w.follow(&link).unwrap(), ann);
+        w.commit().unwrap();
+
+        let w = t.write().unwrap();
+        w.mv("users/ann", "a/b/ann").unwrap();
+        w.commit().unwrap();
+    }
+    assert_of_the_first_format(&path);
+
+    let db = ArborDb::open(&path).unwrap();
+    db.rename_table("t", "people").unwrap();
+
+    let r = db.open_table("other").unwrap().read().unwrap();
+    let link: FKey = r.load("notes/about").unwrap().unwrap();
+    assert_eq!(r.follow(&link).unwrap(), ann);
+}
+
+#[test]
 fn a_read_by_a_key_goes_over_the_table_once() {
     let (_dir, path) = copy_of("1.0.0.arbordb");
     let table = ArborDb::open(&path).unwrap().open_table("other").unwrap();
@@ -343,6 +377,7 @@ fn a_protected_database_of_1_0_0_does_so_under_its_seals() {
     {
         let r = master.open_table("t").unwrap().read().unwrap();
         let [ann, bob, deep] = ["users/ann", "users/bob", "a/b/c/deep"].map(|path| r.key_of(path).unwrap().unwrap());
+        let [to_ann, to_bob, to_deep] = [ann, bob, deep].map(|key| -> FKey { r.link(key).unwrap().unwrap() });
 
         let alice = master.with_authentication("alice", "alice-pw").unwrap();
         let r = alice.open_table("t").unwrap().read().unwrap();
@@ -356,6 +391,15 @@ fn a_protected_database_of_1_0_0_does_so_under_its_seals() {
             assert_matches!(r.load_value(path), Err(AdbError::PermissionDenied(_)));
             assert_matches!(r.load_value(key), Err(AdbError::PermissionDenied(_)));
             assert_matches!(r.path_of(key), Err(AdbError::PermissionDenied(_)));
+        }
+
+        // So it is with the links to them, whichever table they are followed from.
+        for table in ["t", "other"] {
+            let r = alice.open_table(table).unwrap().read().unwrap();
+            assert_eq!(Some(r.follow(&to_ann).unwrap()), value);
+            for link in [&to_bob, &to_deep] {
+                assert_matches!(r.follow(link), Err(AdbError::PermissionDenied(_)));
+            }
         }
     }
 

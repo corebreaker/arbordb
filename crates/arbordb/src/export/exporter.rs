@@ -54,13 +54,13 @@ pub trait YamlExporter<P> {
 
 impl<P: IntoLocation> JsonExporter<P> for ReadTxn {
     fn export_to_json(&self, path: P, indent: Option<usize>) -> AdbResult<String> {
-        Ok(to_json(&txn_value(self, path.into_location()?)?, indent))
+        Ok(to_json(&txn_value(&self.own_table(), path.into_location()?)?, indent))
     }
 }
 
 impl<P: IntoLocation> YamlExporter<P> for ReadTxn {
     fn export_to_yaml(&self, path: P) -> AdbResult<String> {
-        Ok(to_yaml(&txn_value(self, path.into_location()?)?))
+        Ok(to_yaml(&txn_value(&self.own_table(), path.into_location()?)?))
     }
 }
 

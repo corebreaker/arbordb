@@ -121,6 +121,7 @@ mod tests {
             Ok(enc.list(&vec![text; len]))
         })
         .unwrap()
+        .to_vec()
     }
 
     /// How many reads of the vnode at `at` in `blob` pass, of `times` of them, each made by `read`.

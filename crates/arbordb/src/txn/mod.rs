@@ -7,6 +7,7 @@ mod own_state;
 mod query;
 mod read;
 mod rooted;
+mod snapshot;
 mod write;
 
 pub(crate) mod grab;

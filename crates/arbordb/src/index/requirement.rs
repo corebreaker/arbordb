@@ -3,7 +3,9 @@
 //! rather than corrupt it:
 //!
 //! - `unique-nulls-distinct`, once a unique index keeps a column tuple holding a `Null` distinct by keying its entry
-//!   with the entity too: 1.0.0 would leave that entry stale once the entity changed.
+//!   with the entity too: 1.0.0 would leave that entry stale once the entity changed. The commit of the transaction
+//!   that writes the entry records it ([`DbInner::unique_nulls_distinct`](crate::db::DbInner::unique_nulls_distinct)),
+//!   where a registration records each of the others.
 //! - `unique-nulls-not-distinct`, once a unique index whose `Null`s are not distinct is registered: 1.0.0 would read it
 //!   as plain unique, and record it so whenever it rewrote the registry, which would make its `Null`s distinct.
 //! - `index-column-aliases`, once an index with a column that reads aliases is registered: 1.0.0 would read the flag
@@ -12,38 +14,14 @@
 //!   one is now, or an older one is repaired into it: 1.0.0 would read the flag that marks such an index as a part of
 //!   its id, and so find none of its rows, and write others.
 
-use redb::{Table, WriteTransaction};
+use redb::Table;
 
 use super::{IndexDef, Nulls};
 use crate::{
-    constants::{
-        INDEX_COLUMN_ALIASES_FEATURE,
-        INDEX_ENTRY_NAMES_FEATURE,
-        UNIQUE_NULLS_DISTINCT_FEATURE,
-        UNIQUE_NULLS_NOT_DISTINCT_FEATURE,
-    },
-    db::DbInner,
-    engine::{META_TABLE, require_feature},
+    constants::{INDEX_COLUMN_ALIASES_FEATURE, INDEX_ENTRY_NAMES_FEATURE, UNIQUE_NULLS_NOT_DISTINCT_FEATURE},
+    engine::require_feature,
     error::AdbResult,
 };
-
-/// Records in `txn`'s `$metadata` that the database requires the
-/// `unique-nulls-distinct` feature, unless `inner` knows the file does already.
-///
-/// Call it before committing a transaction that wrote a unique-index entry keeping
-/// its `Null` distinct (see [`maintenance::insert`](super::maintenance::insert)).
-/// Returns whether it recorded the requirement; if so, call
-/// [`DbInner::mark_requires_unique_nulls_distinct`] once `txn` commits.
-pub(crate) fn require_unique_nulls_distinct(txn: &WriteTransaction, inner: &DbInner) -> AdbResult<bool> {
-    if inner.requires_unique_nulls_distinct() {
-        return Ok(false);
-    }
-
-    let mut meta = txn.open_table(META_TABLE)?;
-    require_feature(&mut meta, UNIQUE_NULLS_DISTINCT_FEATURE)?;
-
-    Ok(true)
-}
 
 /// Records in `meta` that the database requires the `unique-nulls-not-distinct`
 /// feature when `def`, which is being registered, is a unique index whose `Null`s

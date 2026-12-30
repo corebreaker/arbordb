@@ -1374,7 +1374,7 @@ fn extremes() -> Vec<Scalar> {
     extremes
 }
 
-/// A scalar of each type.
+/// A scalar of each type, in the order of an index.
 fn scalars() -> Vec<Scalar> {
     use jiff::{
         civil::{date, time},
@@ -1414,5 +1414,6 @@ fn scalars() -> Vec<Scalar> {
             num_bigint::BigInt::from(-355),
             num_bigint::BigInt::from(113),
         )),
+        Scalar::FKey("fkey:users:00000000-0000-0000-0000-00000000000c".parse().unwrap()),
     ]
 }

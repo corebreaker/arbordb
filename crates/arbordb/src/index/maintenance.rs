@@ -83,7 +83,7 @@ where
 ///
 /// Returns whether it wrote a unique-index entry keeping its `Null` distinct: the
 /// transaction must then record the requirement before it commits (see
-/// [`require_unique_nulls_distinct`](super::requirement::require_unique_nulls_distinct)).
+/// [`DbInner::unique_nulls_distinct`](crate::db::DbInner::unique_nulls_distinct)).
 pub(crate) fn insert<R>(
     data: &R,
     index: &mut IndexTable<'_>,

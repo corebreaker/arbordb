@@ -240,7 +240,7 @@ impl<'t> IndexQuery<'t> {
         // A writer's own state is opened here, for the span of the run alone,
         // so that the writer stays free to mutate between building the query and running it.
         match self.txn {
-            QueryTxn::Read(txn) => run(Search::new(txn, self)?),
+            QueryTxn::Read(txn) => run(Search::new(&txn.own_table(), self)?),
             QueryTxn::Write(txn) => run(Search::new(&txn.own_state()?, self)?),
         }
     }
