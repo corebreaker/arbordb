@@ -19,13 +19,14 @@
 //! its `load` fails there, once it is further down than any value goes.
 //!
 //! A type leads back to itself behind a pointer: one written by hand in most of these tests,
-//! and those of the standard library, a `Box`, an `Rc`, an `Arc`, and a `Box` in a `Cow`, each in a test of its own.
+//! and those of the standard library, a `Box`, an `Rc`, an `Arc`, and a `Box` in a `Cow` or in a `Reverse`,
+//! each in a test of its own.
 //!
 //! The recursion that goes down into the value, through a list, a map or a field, is told in `recursive_types.rs`.
 
 #![cfg(feature = "derive")]
 
-use std::{assert_matches, borrow::Cow, collections::BTreeMap, fmt::Debug, rc::Rc, sync::Arc};
+use std::{assert_matches, borrow::Cow, cmp::Reverse, collections::BTreeMap, fmt::Debug, rc::Rc, sync::Arc};
 
 use arbordb::{
     access::{Reader, Writer},
@@ -922,6 +923,13 @@ fn in_cow<T: Clone>(value: T) -> InCow<T> {
     Cow::Owned(Box::new(value))
 }
 
+/// A box in a `Reverse`, which tells of its `load` what the box does too.
+type InReverse<T> = Reverse<Box<T>>;
+
+fn in_reverse<T>(value: T) -> InReverse<T> {
+    Reverse(Box::new(value))
+}
+
 /// Declares, for each `$pointer` of the standard library, which `$new` makes,
 /// the types above that lead back to themselves behind one, in a test which asserts that the `load` of each ends.
 macro_rules! behind_pointers {
@@ -1001,6 +1009,7 @@ behind_pointers! {
     Rc, Rc::new => a_type_that_leads_back_to_itself_behind_an_rc_ends,
     Arc, Arc::new => a_type_that_leads_back_to_itself_behind_an_arc_ends,
     InCow, in_cow => a_type_that_leads_back_to_itself_behind_a_box_in_a_cow_ends,
+    InReverse, in_reverse => a_type_that_leads_back_to_itself_behind_a_box_in_a_reverse_ends,
 }
 
 /// A task ordered by its level, which a type stored as the level may hold: the column reads the scalar there.

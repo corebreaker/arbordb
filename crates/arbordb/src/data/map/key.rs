@@ -12,7 +12,9 @@
 
 use std::{
     borrow::{Borrow, Cow},
+    cmp::Reverse,
     convert::identity,
+    num::{Saturating, Wrapping},
     rc::Rc,
     sync::Arc,
 };
@@ -46,6 +48,7 @@ use crate::{
 /// | [`Time`]                                                     | `08:30:00`, `08:30:00.250`                 |
 /// | [`Timestamp`]                                                | `2026-06-28T08:30:00+00:00`, always in UTC |
 /// | [`FKey<T>`](FKey)                                            | `fkey:<table>:<UUID>`, as it prints        |
+/// | `Reverse<K>`, `Wrapping<K>`, `Saturating<K>`                 | that of the key that it holds              |
 ///
 /// The object holds its entries in the order of their names, and so does an export: `10` comes before `2`.
 /// A `BTreeMap` has them in the order of its keys again once it is loaded, as have the keys that
@@ -221,6 +224,32 @@ impl<T> AMapKey for FKey<T> {
         name.parse().ok()
     }
 }
+
+/// Implements [`AMapKey`] for types that each hold a key of any type in their field `0`, whose name is theirs.
+///
+/// None tells its [text](AMapKey::TEXT), even where that key is one:
+/// the keys of a `BTreeMap<Reverse<String>, T>` do not stand in the order of their names.
+macro_rules! wrapped_keys {
+    ($($wrapper:ident),+) => {$(
+        impl<K: AMapKey> AMapKey for $wrapper<K> {
+            type Borrowed = Self;
+
+            fn name(key: &Self) -> Cow<'_, str> {
+                name_of(&key.0)
+            }
+
+            fn from_name(name: &str) -> Option<Self> {
+                K::from_name(name).map(Self)
+            }
+
+            fn from_stored(name: String) -> Result<Self, String> {
+                K::from_stored(name).map(Self)
+            }
+        }
+    )+};
+}
+
+wrapped_keys!(Reverse, Wrapping, Saturating);
 
 // A time, and an instant, are written with the digits of an export, rather than with those that `jiff` prints.
 impl AMapKey for Time {

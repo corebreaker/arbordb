@@ -231,16 +231,17 @@ fn main() -> arbordb::AdbResult<()> {
 
 A field, or a whole value, may be of any of these types, where the `T` that they hold is `AData` as well:
 
-| Type                                      | Stored as                                    | Accessors              |
-|-------------------------------------------|----------------------------------------------|------------------------|
-| `Vec<T>`, `VecDeque<T>`, `LinkedList<T>`  | the list of its elements                     | `Seq`, `SeqMut`        |
-| `BinaryHeap<T>`                           | the list of its elements, the greatest first | `Seq`, `SeqMut`        |
-| `BTreeSet<T>`, `HashSet<T>`               | the list of its elements, the least first    | `Set`, `SetMut`        |
-| `BTreeMap<K, T>`, `HashMap<K, T>`         | an object, each value at the name of its key | `Map`, `MapMut`        |
-| `Option<T>`                               | the value that it holds, or a `Null` leaf    | `Opt`, `OptMut`        |
-| `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>` | what it holds: a value, a `[T]` or a `str`   | those of what it holds |
-| `char`                                    | a text of one character                      | `Leaf`, `LeafMut`      |
-| `()`                                      | a `Null` leaf                                | `Leaf`, `LeafMut`      |
+| Type                                         | Stored as                                    | Accessors              |
+|----------------------------------------------|----------------------------------------------|------------------------|
+| `Vec<T>`, `VecDeque<T>`, `LinkedList<T>`     | the list of its elements                     | `Seq`, `SeqMut`        |
+| `BinaryHeap<T>`                              | the list of its elements, the greatest first | `Seq`, `SeqMut`        |
+| `BTreeSet<T>`, `HashSet<T>`                  | the list of its elements, the least first    | `Set`, `SetMut`        |
+| `BTreeMap<K, T>`, `HashMap<K, T>`            | an object, each value at the name of its key | `Map`, `MapMut`        |
+| `Option<T>`                                  | the value that it holds, or a `Null` leaf    | `Opt`, `OptMut`        |
+| `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`    | what it holds: a value, a `[T]` or a `str`   | those of what it holds |
+| `Reverse<T>`, `Wrapping<T>`, `Saturating<T>` | what it holds                                | those of what it holds |
+| `char`                                       | a text of one character                      | `Leaf`, `LeafMut`      |
+| `()`                                         | a `Null` leaf                                | `Leaf`, `LeafMut`      |
 
 ```rust
 use std::{
@@ -287,8 +288,9 @@ fn main() -> arbordb::AdbResult<()> {
   from a `Vec` to a `VecDeque`, or to a set, which holds once the elements that are equal,
   from a `String` to an `Arc<str>`, from a `T` to a `Box<T>`, from a `BTreeMap` to a `HashMap`.
 - **The keys of a map** are of any type that gives each key a name of its own, by the trait `AMapKey`:
-  a `String` or a pointer to a `str`, an integer (`42`), a `bool`, a `char`, a `Uuid`, an `AKey`, a [link](#links),
-  a date or a time (`2026-06-28`), or a type of yours.
+  a `String` or a pointer to a `str`, an integer (`42`), a `bool`, a `char`, a `Uuid`, an `AKey`,
+  a [link](#links),
+  a date or a time (`2026-06-28`), a `Reverse`, a `Wrapping` or a `Saturating` of one of these, or a type of yours.
   A map that holds an entry at any other name fails to load (`AdbError::UnexpectedKey`), rather than lose it:
   `abc` where the keys are integers, or `07`, since the key 7 is named `7`.
 - **An order that no hasher changes.** Two maps, two sets or two heaps that hold the same are stored as the same bytes.
@@ -300,6 +302,8 @@ fn main() -> arbordb::AdbResult<()> {
 - **An option** loads as `None` from a `Null` leaf, whatever it holds: so do a `Some(())` and a `Some(None)`.
 - **A pointer leaves no trace.** An `Rc` that two fields share is stored in both, and loads as two pointers.
   A `Cow` stores what it borrows, and owns what it loads.
+  Nor does a `Reverse`, a `Wrapping` or a `Saturating` leave one:
+  an index orders a `Reverse<T>` by the `T` that it holds, in the direction of its column.
 
 ### Tuples and arrays
 

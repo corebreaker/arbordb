@@ -1,7 +1,7 @@
 //! A field stored at the name of a field of a struct that is flattened behind a pointer, whatever the pointer,
-//! and two flattened fields that hold a field stored at one name, one of them behind a pointer.
+//! or in a wrapper, and two flattened fields that hold a field stored at one name, one of them behind a pointer.
 
-use std::{borrow::Cow, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cmp::Reverse, rc::Rc, sync::Arc};
 
 use arbordb::AData;
 
@@ -41,6 +41,14 @@ struct Borrowed {
     created: i64,
     #[arbor(flatten)]
     meta:    Cow<'static, Meta>,
+}
+
+/// A field at the name of that of the struct that a `Reverse` holds.
+#[derive(AData)]
+struct Reversed {
+    created: i64,
+    #[arbor(flatten)]
+    meta:    Reverse<Meta>,
 }
 
 /// The same struct flattened twice, in place, then behind a pointer.

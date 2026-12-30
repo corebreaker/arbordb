@@ -311,7 +311,7 @@ since an `AKey` does not address a scalar.
 The accessor exposes the `VPath` of its vnode (`AIdentifiable`), and no `AKey`: `key_of` tells that of its file.
 
 **Types of the standard library.** Each is stored as its shape alone: a collection as a list, a map as an object,
-a pointer as what it holds, `()` as a `Null` leaf.
+a pointer or a wrapper (`Reverse`, `Wrapping`, `Saturating`) as what it holds, `()` as a `Null` leaf.
 So a field may take another type of the same shape, and load the values stored before.
 Two that hold the same are stored as the same bytes, whatever their hashers: a set from its least element,
 a heap from its greatest, a map in the order of the names of its keys.
@@ -319,6 +319,7 @@ A key has one name (`AMapKey`), where alone a look-up finds its entry:
 a `load` refuses any other, as `07` for the key 7 (`UnexpectedKey`).
 A `Box`, an `Rc` and an `Arc` have the constants of a type stored as another one,
 since what they hold may hold them in turn (E0391): a column of an index goes through one of them at most.
+A wrapper, as a `Cow`, holds its value in place, which cannot hold it in turn: it has the constants of that value.
 
 **Parts of any type.** A `Scalar` and a `Value` are `AData`, for a part whose type is known only once the program runs.
 A `Value` is stored as what it holds, so a field may become one, and load the values stored before.

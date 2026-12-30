@@ -6,6 +6,7 @@
 //!   (`sets.rs`);
 //! - a map as an object, which holds each value at the name of its key (`typed_keys.rs`);
 //! - a pointer as what it holds: a `Box`, an `Rc`, an `Arc` or a `Cow`, of a value, of a slice or of a `str`;
+//! - a `Reverse`, a `Wrapping` and a `Saturating` as what they hold too;
 //! - a `char` as a text, and `()` as a `Null` leaf.
 //!
 //! So a field may change from one of these types to another of the same shape,
@@ -14,8 +15,10 @@
 use std::{
     assert_matches,
     borrow::Cow,
-    collections::{BTreeMap, BinaryHeap, LinkedList, VecDeque},
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, BinaryHeap, LinkedList, VecDeque},
     fmt::Debug,
+    num::{Saturating, Wrapping},
     rc::Rc,
     sync::Arc,
 };
@@ -365,10 +368,88 @@ fn the_accessors_of_a_pointer_are_those_of_what_it_holds() {
     assert_eq!(note.path(), &VPath::root());
 }
 
+#[test]
+fn a_wrapper_is_stored_as_what_it_holds() {
+    let table = table();
+    let w = table.write().unwrap();
+    let entries = BTreeMap::from([(String::from("a"), 1_i64)]);
+    let object = Value::Node(BTreeMap::from([(String::from("a"), int(1))]));
+
+    // A value of any type.
+    assert_round_trips(&w, Reverse(5_i64), &int(5));
+    assert_round_trips(&w, Wrapping(5_i64), &int(5));
+    assert_round_trips(&w, Saturating(5_i64), &int(5));
+    assert_round_trips(&w, Reverse(String::from("text")), &text("text"));
+    assert_round_trips(&w, Reverse(entries), &object);
+    assert_round_trips(&w, Reverse(Some(Wrapping(5_i64))), &int(5));
+    assert_loads(&w, &int(5), Reverse(Box::new(Saturating(5_i64))));
+
+    assert_eq!(
+        refusal::<Reverse<Wrapping<Saturating<i64>>>>(&w, &text("5")),
+        "type mismatch: expected i64, found str"
+    );
+
+    // A heap that gives its least element first is stored from it, and a set in the order that a `Reverse` has.
+    let mut waiting = BinaryHeap::from([Reverse(3_i64), Reverse(1), Reverse(2)]);
+    assert_stored(&w, &waiting, &integers([1, 2, 3]));
+    assert_eq!(waiting.pop(), Some(Reverse(1)));
+    assert_eq!(
+        w.load::<BinaryHeap<Reverse<i64>>>("v").unwrap().unwrap().peek(),
+        Some(&Reverse(1))
+    );
+    assert_round_trips(
+        &w,
+        BTreeSet::from([Reverse(1_i64), Reverse(3), Reverse(2)]),
+        &integers([3, 2, 1]),
+    );
+
+    // Its accessors are those of what it holds.
+    w.store("total", &Wrapping(1_i64)).unwrap();
+    {
+        let total: <Wrapping<i64> as AData>::Mut<'_> = w.fetch_mut::<LeafMut<'_, i64>>("total").unwrap().unwrap();
+        total.set(&(total.get().unwrap() + 1)).unwrap();
+    }
+
+    let total: Leaf<'_, i64> = w.fetch::<<Reverse<i64> as AData>::Ref<'_>>("total").unwrap().unwrap();
+    assert_eq!(total.get().unwrap(), 2);
+}
+
+#[test]
+fn a_type_that_holds_another_one_in_place_tells_the_derive_what_that_one_does() {
+    /// What `T` tells the derive of a type that holds it.
+    fn told<T: AData>() -> String {
+        let load = (
+            T::COMES_BACK,
+            T::MAY_BE_MISSING,
+            T::MAY_BE_MISSING_OR_DELEGATED,
+            T::MAY_NOT_END,
+        );
+
+        format!("{load:?}, {:?}", (T::STORED, T::STORED_OR_DELEGATED))
+    }
+
+    /// Asserts so of each type that holds a `T` in place.
+    #[track_caller]
+    fn assert_told_alike<T: AData + Clone + 'static>() {
+        assert_eq!(told::<Reverse<T>>(), told::<T>());
+        assert_eq!(told::<Wrapping<T>>(), told::<T>());
+        assert_eq!(told::<Saturating<T>>(), told::<T>());
+        assert_eq!(told::<Cow<'static, T>>(), told::<T>());
+    }
+
+    assert_told_alike::<i64>();
+    assert_told_alike::<Option<i64>>();
+    assert_told_alike::<Vec<i64>>();
+
+    // A pointer tells less of what it holds to another one, which may hold it in turn.
+    assert_told_alike::<Box<i64>>();
+    assert_told_alike::<Box<Vec<i64>>>();
+}
+
 /// The types that the derive reads, whose fields are of the types of the standard library.
 #[cfg(feature = "derive")]
 mod derived {
-    use std::collections::{BTreeSet, HashMap, HashSet};
+    use std::collections::{HashMap, HashSet};
 
     use super::*;
 
@@ -540,7 +621,7 @@ mod derived {
         year:   i64,
     }
 
-    /// A document that merges a pointer to it into its own object, one of each kind.
+    /// A document that merges into its own object what a pointer to it, or a wrapper of it, holds.
     #[derive(AData, Debug, PartialEq)]
     struct Doc<P> {
         title: String,
@@ -549,7 +630,7 @@ mod derived {
     }
 
     #[test]
-    fn a_pointer_merges_into_the_object_of_its_parent_where_what_it_holds_does() {
+    fn a_pointer_or_a_wrapper_merges_into_the_object_of_its_parent_where_what_it_holds_does() {
         let table = table();
         let w = table.write().unwrap();
         let meta = Meta {
@@ -579,23 +660,29 @@ mod derived {
             Rc::new(meta.clone()),
             Arc::new(meta.clone()),
             Cow::Borrowed(&meta),
-            Box::new(Rc::new(meta.clone()))
+            Box::new(Rc::new(meta.clone())),
+            Reverse(meta.clone()),
+            Wrapping(meta.clone()),
+            Saturating(Box::new(meta.clone()))
         );
     }
 
-    /// A trade, each field of which a type of the standard library stores as a scalar.
+    /// A trade, whose fields each hold the scalar that a type of the standard library stores.
     #[derive(AData, Debug, PartialEq)]
     #[arbor(index(name = "by_symbol", columns(symbol, side)))]
     #[arbor(index(name = "by_limit", columns(limit)))]
+    #[arbor(index(name = "by_rank", columns(rank)))]
+    #[arbor(index(name = "by_rank_down", columns(rank desc)))]
     struct Indexed {
         id:     Rc<i64>,
         symbol: Arc<str>,
         side:   char,
         limit:  Option<Box<i64>>,
+        rank:   Reverse<i64>,
     }
 
     #[test]
-    fn a_column_reads_the_scalar_that_a_pointer_holds_or_that_a_char_is_stored_as() {
+    fn a_column_reads_the_scalar_that_each_of_these_types_is_stored_as() {
         let table = table();
         table.create_indexes::<Indexed>("*").unwrap();
 
@@ -610,6 +697,7 @@ mod derived {
                 symbol: Arc::from(symbol),
                 side,
                 limit: limit.map(Box::new),
+                rank: Reverse(id),
             };
 
             w.store(path, &trade).unwrap();
@@ -623,6 +711,10 @@ mod derived {
 
         assert_eq!(ids("by_symbol"), [3, 2, 1]);
         assert_eq!(ids("by_limit"), [1, 3, 2]);
+
+        // The order of an index is that of the scalars, whatever that of the type: its column tells the direction.
+        assert_eq!(ids("by_rank"), [1, 2, 3]);
+        assert_eq!(ids("by_rank_down"), [3, 2, 1]);
     }
 
     /// A struct whose field of each type of the standard library is a later addition.
@@ -670,6 +762,7 @@ mod derived {
             w.load::<Held<Rc<[i64]>>>("v").map(drop),
             w.load::<Held<Arc<str>>>("v").map(drop),
             w.load::<Held<Cow<'_, str>>>("v").map(drop),
+            w.load::<Held<Reverse<i64>>>("v").map(drop),
             w.load::<Held<char>>("v").map(drop),
             w.load::<Held<()>>("v").map(drop),
         ];
@@ -678,17 +771,23 @@ mod derived {
             assert_matches!(refused, Err(AdbError::PathNotFound(at)) if at.to_string() == "at");
         }
 
-        // An option behind a pointer may be missing, as an option may.
+        // An option behind a pointer, or in a wrapper, may be missing, as an option may.
         assert_eq!(
             w.load("v").unwrap(),
             Some(Held {
                 at: Box::new(None::<i64>),
             })
         );
+        assert_eq!(
+            w.load("v").unwrap(),
+            Some(Held {
+                at: Reverse(None::<i64>),
+            })
+        );
     }
 
     #[test]
-    fn a_struct_that_holds_nothing_but_an_option_behind_a_pointer_needs_an_object() {
+    fn a_struct_that_holds_nothing_but_an_option_behind_a_pointer_or_in_a_wrapper_needs_an_object() {
         let table = table();
         let w = table.write().unwrap();
 
@@ -703,6 +802,8 @@ mod derived {
                 w.load::<Held<Arc<Option<i64>>>>("v").map(drop),
                 w.load::<Held<Cow<'_, Option<i64>>>>("v").map(drop),
                 w.load::<Held<Box<Cow<'_, Option<i64>>>>>("v").map(drop),
+                w.load::<Held<Reverse<Option<i64>>>>("v").map(drop),
+                w.load::<Held<Box<Wrapping<Option<i64>>>>>("v").map(drop),
             ];
 
             for refused in refusals {

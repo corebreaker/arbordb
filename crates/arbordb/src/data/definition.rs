@@ -20,18 +20,19 @@ use crate::{
 /// through this same trait, at a [`VPath`] relative to the value's root.
 /// So do these types of the standard library, which hold values of any type of this trait:
 ///
-/// | Type                                        | Stored as                                                         |
-/// |---------------------------------------------|-------------------------------------------------------------------|
-/// | `Vec<T>`, `VecDeque<T>`, `LinkedList<T>`    | the list of its elements                                          |
-/// | `[T; N]`, a tuple of one to twelve elements | the list of its elements, and loads from one of its length alone  |
-/// | `BinaryHeap<T>`                             | the list of its elements, the greatest one first                  |
-/// | `BTreeSet<T>`, `HashSet<T>`                 | the list of its elements, the least one first                     |
-/// | `BTreeMap<K, T>`, `HashMap<K, T>`           | an object, which holds each value at the name of its key          |
-/// | `Option<T>`                                 | the value that it holds, or a `Null` leaf                         |
-/// | `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`   | what it holds: a value, a slice `[T]`, or a `str`                 |
-/// | `char`                                      | a text of one character                                           |
-/// | `()`                                        | a `Null` leaf                                                     |
-/// | `!`, the never type                         | nothing, since it has no value                                    |
+/// | Type                                         | Stored as                                                        |
+/// |----------------------------------------------|------------------------------------------------------------------|
+/// | `Vec<T>`, `VecDeque<T>`, `LinkedList<T>`     | the list of its elements                                         |
+/// | `[T; N]`, a tuple of one to twelve elements  | the list of its elements, and loads from one of its length alone |
+/// | `BinaryHeap<T>`                              | the list of its elements, the greatest one first                 |
+/// | `BTreeSet<T>`, `HashSet<T>`                  | the list of its elements, the least one first                    |
+/// | `BTreeMap<K, T>`, `HashMap<K, T>`            | an object, which holds each value at the name of its key         |
+/// | `Option<T>`                                  | the value that it holds, or a `Null` leaf                        |
+/// | `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`    | what it holds: a value, a slice `[T]`, or a `str`                |
+/// | `Reverse<T>`, `Wrapping<T>`, `Saturating<T>` | what it holds                                                    |
+/// | `char`                                       | a text of one character                                          |
+/// | `()`                                         | a `Null` leaf                                                    |
+/// | `!`, the never type                          | nothing, since it has no value                                   |
 ///
 /// The keys of a map are of a type that gives each of them a name, a `String` or an integer, say
 /// ([`AMapKey`](super::AMapKey)). The elements of a set and those of a heap are `Ord`, those of a `HashSet` too:

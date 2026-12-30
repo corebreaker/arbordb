@@ -12,9 +12,11 @@
 use std::{
     assert_matches,
     borrow::Cow,
+    cmp::Reverse,
     collections::{BTreeMap, HashMap},
     fmt::Debug,
     hash::{BuildHasherDefault, DefaultHasher, Hash},
+    num::{Saturating, Wrapping},
     rc::Rc,
     sync::Arc,
 };
@@ -85,6 +87,9 @@ fn assert_named<K: AMapKey + Hash + Clone + Debug>(w: &WriteTxn, keys: &[(K, &st
         assert_eq!(value.get().unwrap(), n, "{key:?}");
         assert_eq!(value.path(), &path_of(name), "{key:?}");
         assert!(map.contains_key(key.borrow()).unwrap(), "{key:?}");
+
+        // The name reads as the key, for a key of another type that holds one, and takes its name.
+        assert_eq!(K::from_name(name).as_ref(), Some(key));
     }
 }
 
@@ -328,6 +333,40 @@ fn a_date_or_a_time_is_named_by_the_text_of_its_export() {
             .unwrap()
             .trim_matches('"')]
     );
+}
+
+#[test]
+fn a_wrapper_is_named_as_the_key_that_it_holds() {
+    let table = table();
+    let w = table.write().unwrap();
+
+    // The accessors give the keys in the order of the wrapper, which a `Reverse` turns round.
+    assert_named(&w, &[(Reverse(7_u8), "7"), (Reverse(10), "10")]);
+    assert_named(&w, &[(Wrapping(-7_i64), "-7"), (Wrapping(10), "10")]);
+    assert_named(&w, &[(Saturating(7_u8), "7"), (Saturating(10), "10")]);
+    assert_named(&w, &[(Reverse(date(2026, 6, 28)), "2026-06-28")]);
+
+    let reversed = HashMap::from([(Reverse(7_u8), 0_i64), (Reverse(10), 1)]);
+    w.store("v", &reversed).unwrap();
+    assert_eq!(
+        w.fetch::<Map<'_, i64, Reverse<u8>>>("v")
+            .unwrap()
+            .unwrap()
+            .keys()
+            .unwrap(),
+        [Reverse(10), Reverse(7)]
+    );
+    assert_unnamed::<Reverse<u8>>(&w, &["", "07", "256", "Reverse(7)"]);
+    assert_unnamed::<Saturating<Wrapping<u8>>>(&w, &["", "07", "256"]);
+
+    // A text is its own name, whatever it is, and two of them stand in the order of the wrapper, not of the names.
+    let texts = ["", "..", "a", "a/b", "b"];
+    assert_named(&w, &texts.map(|text| (Reverse(String::from(text)), text)));
+    assert_named(&w, &texts.map(|text| (Reverse(Wrapping(Arc::<str>::from(text))), text)));
+
+    // The map of the wrappers loads what that of the keys stored.
+    w.store("v", &BTreeMap::from([(7_u8, 0_i64), (10, 1)])).unwrap();
+    assert_eq!(w.load("v").unwrap(), Some(reversed));
 }
 
 #[test]

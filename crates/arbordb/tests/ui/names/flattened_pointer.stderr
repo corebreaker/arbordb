@@ -22,8 +22,14 @@ error[E0080]: evaluation panicked: field `created` is stored at the name "create
 41 |     created: i64,
    |     ^^^^^^^ evaluation of `_` failed here
 
-error[E0080]: evaluation panicked: flattened fields `meta` and `boxed` both hold a field stored at one name: a value holds one vnode per name
-  --> tests/ui/names/flattened_pointer.rs:52:5
+error[E0080]: evaluation panicked: field `created` is stored at the name "created", as a field of the flattened field `meta` is: a value holds one vnode per name
+  --> tests/ui/names/flattened_pointer.rs:49:5
    |
-52 |     boxed: Box<Meta>,
+49 |     created: i64,
+   |     ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: flattened fields `meta` and `boxed` both hold a field stored at one name: a value holds one vnode per name
+  --> tests/ui/names/flattened_pointer.rs:60:5
+   |
+60 |     boxed: Box<Meta>,
    |     ^^^^^ evaluation of `_` failed here

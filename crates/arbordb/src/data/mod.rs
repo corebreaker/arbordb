@@ -30,6 +30,7 @@ mod text;
 mod tuple;
 mod unit;
 mod value;
+mod wrappers;
 
 // Big-number `AData` via a `Bytes` leaf, only when a type is as-data but not as-scalar.
 #[cfg(any(
