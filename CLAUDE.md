@@ -171,6 +171,8 @@ the control MAC binds them for a user, and a signature for the guest, which veri
 and the `AKey` of a file there. It is stored as one scalar (`Scalar::FKey`), which the column of an index reads,
 and has one text (`fkey:<identifier>:<UUID>`), in an export, in Serde and as the key of a map.
 Its type `T`, which `follow` loads, is recorded nowhere.
+The links that a thread makes share the identifier of the last tables that they lead to (`tables::TableId`):
+one takes the room of a key and of a pointer, and a load of many of them makes no allocation for each.
 Nothing checks a link before it is followed, neither a store nor a removal:
 a dead one fails then (`LinkedValueNotFound`), and never leads to another value,
 since no identifier is given twice, and no key.

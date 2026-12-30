@@ -6,16 +6,14 @@ use std::{
     hash::{Hash, Hasher},
     marker::PhantomData,
     str::{from_utf8, FromStr},
-    sync::Arc,
 };
 
-use smol_str::SmolStr;
 use uuid::Uuid;
 
 use crate::{
     codec::{put_bytes, Reader},
     error::{AdbError, AdbResult},
-    tables::is_table_id,
+    tables::TableId,
     value::Value,
     AKey,
 };
@@ -92,42 +90,29 @@ const PREFIX: &str = "fkey:";
 /// The table stands there under the name that it was created under, which no rename changes,
 /// or under a number (`$table-3`), where one was renamed or deleted before.
 pub struct FKey<T = Value> {
-    /// The value that it leads to: behind one pointer, for a [`Scalar`](crate::data::Scalar) to stay as small
-    /// as it is without links, and shared by the copies of the link.
-    linked:  Arc<Linked>,
+    /// The table that holds the value: the name that it was created under, or a number (see [`tables`](crate::tables)),
+    /// which no rename changes.
+    table:   TableId,
+    /// The key of the file that stores the value there.
+    key:     AKey,
     /// Binds the type `T` that the value loads as, without holding one.
     _marker: PhantomData<fn() -> T>,
 }
 
-/// The value that a link leads to, in the order of an index: by table, then by key.
-#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct Linked {
-    /// The identifier of the table that holds the value: the name that the table was created under,
-    /// or a number (see [`tables`](crate::tables)), which no rename changes.
-    table: SmolStr,
-    /// The key of the file that stores the value there.
-    key:   AKey,
-}
-
 impl<T> FKey<T> {
-    /// The link to `linked`.
-    fn to(linked: Arc<Linked>) -> Self {
+    /// The link to the file that has `key` in `table`.
+    fn to(table: TableId, key: AKey) -> Self {
         Self {
-            linked,
+            table,
+            key,
             _marker: PhantomData,
         }
     }
 
     /// The link to the file that has `key`, in the table whose identifier is `table`,
-    /// or `None` where no table of the application has such an identifier: the engine refuses to look for one,
-    /// or finds a table of its own.
+    /// or `None` where no table of the application has such an identifier.
     fn checked(table: &str, key: AKey) -> Option<Self> {
-        is_table_id(table).then(|| {
-            Self::to(Arc::new(Linked {
-                table: SmolStr::new(table),
-                key,
-            }))
-        })
+        TableId::of(table).map(|table| Self::to(table, key))
     }
 
     /// The link to what has `key` in the table whose identifier is `table`, as the file tells both.
@@ -152,20 +137,20 @@ impl<T> FKey<T> {
 
     /// Appends what storage holds of the link: the identifier of the table, then the key.
     pub(crate) fn encode(&self, buf: &mut Vec<u8>) {
-        put_bytes(buf, self.linked.table.as_bytes());
-        buf.extend_from_slice(self.linked.key.as_bytes());
+        put_bytes(buf, self.table_id().as_bytes());
+        buf.extend_from_slice(self.key.as_bytes());
     }
 
     /// The identifier of the table that holds the value: the name that the table was created under, or a number.
     pub(crate) fn table_id(&self) -> &str {
-        &self.linked.table
+        self.table.as_str()
     }
 
     /// The key of the file that stores the value that the link leads to, in the table that holds it.
     ///
     /// It is that of one file in that table alone: another table finds nothing by it.
     pub fn key(&self) -> AKey {
-        self.linked.key
+        self.key
     }
 
     /// The failure of a transaction that follows the link, and finds nothing: `table` is the name of the table
@@ -180,12 +165,12 @@ impl<T> FKey<T> {
 
     /// The same link, which leads to the same value, for it to load as a `U`.
     pub fn cast<U>(&self) -> FKey<U> {
-        FKey::to(Arc::clone(&self.linked))
+        FKey::to(self.table.clone(), self.key)
     }
 
     /// The same link, as [`cast`](Self::cast) gives it, in place of this one.
     pub(crate) fn into_cast<U>(self) -> FKey<U> {
-        FKey::to(self.linked)
+        FKey::to(self.table, self.key)
     }
 }
 
@@ -199,7 +184,7 @@ impl<T> Clone for FKey<T> {
 
 impl<T> PartialEq for FKey<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.linked == other.linked
+        self.key == other.key && self.table == other.table
     }
 }
 
@@ -212,26 +197,28 @@ impl<T> PartialOrd for FKey<T> {
 }
 
 impl<T> Ord for FKey<T> {
+    /// The order of an index: by table, then by key.
     fn cmp(&self, other: &Self) -> Ordering {
-        self.linked.cmp(&other.linked)
+        self.table.cmp(&other.table).then_with(|| self.key.cmp(&other.key))
     }
 }
 
 impl<T> Hash for FKey<T> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.linked.hash(state);
+        self.table.hash(state);
+        self.key.hash(state);
     }
 }
 
 impl<T> Debug for FKey<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        write!(f, "FKey({}:{})", self.linked.table, Uuid::from(self.linked.key))
+        write!(f, "FKey({}:{})", self.table_id(), Uuid::from(self.key))
     }
 }
 
 impl<T> Display for FKey<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        write!(f, "{PREFIX}{}:{}", self.linked.table, Uuid::from(self.linked.key))
+        write!(f, "{PREFIX}{}:{}", self.table_id(), Uuid::from(self.key))
     }
 }
 
@@ -271,9 +258,9 @@ mod tests {
     }
 
     #[test]
-    fn a_link_takes_the_room_of_a_pointer_and_leaves_a_scalar_as_large_as_a_text_makes_it() {
-        assert_eq!(size_of::<FKey<[u64; 8]>>(), size_of::<usize>());
-        assert_eq!(size_of::<Option<FKey>>(), size_of::<usize>());
+    fn a_link_takes_the_room_of_a_key_and_of_a_pointer_and_leaves_a_scalar_as_large_as_a_text_makes_it() {
+        assert_eq!(size_of::<FKey<[u64; 8]>>(), size_of::<AKey>() + size_of::<usize>());
+        assert_eq!(size_of::<Option<FKey>>(), size_of::<FKey>());
 
         // A big number stored as a scalar takes more room than a text does.
         #[cfg(not(any(

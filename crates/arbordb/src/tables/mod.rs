@@ -23,6 +23,7 @@
 
 mod binding;
 mod functions;
+mod id;
 mod map;
 mod names;
 mod state;
@@ -30,7 +31,8 @@ mod target;
 
 pub(crate) use self::{
     binding::Binding,
-    functions::{check_name, delete, find, is_table_id, list, record},
+    functions::{check_name, delete, find, list, record},
+    id::TableId,
     map::TableMap,
     names::TableNames,
     state::TableState,
