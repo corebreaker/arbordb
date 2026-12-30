@@ -3,7 +3,7 @@
 //! to the root's subtree.
 
 use super::{
-    super::{grab, query::QueryTxn, IndexQuery, ReadTxn},
+    super::{query::QueryTxn, IndexQuery, ReadTxn},
     InView,
 };
 use crate::{
@@ -25,8 +25,10 @@ use crate::inode::NodeTimestamps;
 
 /// A [`ReadTxn`] whose access paths are relative to a fixed root, those that start with a `/` included.
 ///
-/// By a [key](AKey), it finds what stands at its root, or below it: any other key is one that nothing has there.
-/// So each of its reads by a key looks for the directories that lead to the a-node, as [`path_of`](Self::path_of) does.
+/// By a [key](AKey) or a [link](FKey), it finds what stands at its root, or below it, and nothing else:
+/// a link to another table leads to nothing there.
+/// So each of its reads by either looks for the directories that lead to the a-node,
+/// as [`path_of`](Self::path_of) does.
 pub struct RootedRead<'a> {
     /// The transaction every path is forwarded to.
     txn:  &'a ReadTxn,
@@ -60,15 +62,16 @@ impl<'a> RootedRead<'a> {
         self.txn.key_of(self.root.join(&path.into_arbor_path()?))
     }
 
-    /// The path, relative to the root, of the file or the directory that has `key`,
-    /// or `None` if nothing at or under the root has.
-    pub fn path_of(&self, key: AKey) -> AdbResult<Option<APath>> {
-        grab::path_of(&self.txn.own_table(), key, &self.root)
+    /// The path, relative to the root, of the file or the directory at `location`, a key or a link most often,
+    /// or `None` if nothing is there, at or under the root.
+    /// Errors for a link to another table, as [that of the transaction](ReadTxn::path_of) does.
+    pub fn path_of(&self, location: impl IntoLocation) -> AdbResult<Option<APath>> {
+        self.txn.path_in(&self.root, location)
     }
 
     /// The link to the value of the file at `location` (relative to the root), or `None` if nothing is there.
     ///
-    /// It leads out of the view as well as anywhere else, so the transaction alone [follows](ReadTxn::follow) it.
+    /// The transaction alone [follows](ReadTxn::follow) it, since a link may lead out of the view.
     pub fn link<T>(&self, location: impl IntoLocation) -> AdbResult<Option<FKey<T>>> {
         self.txn.link(self.located(location))
     }
@@ -168,7 +171,7 @@ impl<'a> RootedRead<'a> {
     }
 
     /// Where the transaction finds what this view finds at `location`: at a path relative to its root,
-    /// or where the a-node of a key stands, unless that is out of the view.
+    /// or where a key or a link leads, unless that is out of the view.
     fn located<L: IntoLocation>(&self, location: L) -> InView<'_, L> {
         InView::new(location, &self.root)
     }

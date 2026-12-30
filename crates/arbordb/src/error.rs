@@ -59,14 +59,17 @@ pub enum AdbError {
     #[error("not found: {0}")]
     KeyNotFound(AKey),
 
-    /// A [link](crate::FKey) that a transaction [follows](crate::txn::ReadTxn::follow) leads to nothing:
+    /// A [link](crate::FKey) leads to nothing, where a transaction [follows](crate::txn::ReadTxn::follow) it,
+    /// or where a read by it needs something there, as an `ls` or an export does:
     /// the value was removed, or its table was deleted.
+    /// A [rooted view](crate::txn::RootedRead) finds nothing either by a link to what stands out of it.
     ///
     /// Nothing tells so before: a value is removed whatever links lead to it,
     /// and the one that holds such a link is stored as any other.
+    /// A read that may answer that it finds nothing, as a `load` does, never fails so.
     #[error("linked value not found: {key}{}", place_of_linked(.table.as_deref()))]
     LinkedValueNotFound {
-        /// The name of the table that held the value, in the version of the database that the transaction reads:
+        /// The name of the table that the link leads to, in the version of the database that the transaction reads:
         /// `None` where that version has no such table.
         table: Option<String>,
         /// The key of the value there.

@@ -42,7 +42,6 @@ use crate::{
         Span,
     },
     path::APath,
-    tables::TableNames,
     txn::grab::Grab,
     AKey,
 };
@@ -434,15 +433,13 @@ impl Grab for SnapshotTable<'_> {
         self.reads.table_id()
     }
 
-    fn table_name(&self) -> AdbResult<Option<String>> {
-        if self.data()?.is_none() {
-            return Ok(None);
+    fn name_of_table(&self, id: &str) -> AdbResult<Option<String>> {
+        // The snapshot keeps this table open: to open it again would take as long as all the rest.
+        if id == self.table_id() && self.data()?.is_some() {
+            return self.snapshot.name_of_held(id).map(Some);
         }
 
-        // The state of the table tells its last name, which it may have taken since the snapshot began.
-        let names = TableNames::load(&self.snapshot.txn.open_table(META_TABLE)?)?;
-
-        Ok(Some(names.name_of(self.table_id()).to_string()))
+        self.snapshot.name_of_table(id)
     }
 
     fn resolve(&self, path: &APath) -> AdbResult<Option<AKey>> {

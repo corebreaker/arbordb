@@ -21,6 +21,11 @@ use crate::{
 /// What the text of a link begins with.
 const PREFIX: &str = "fkey:";
 
+/// Prints the link to what has `key` in the table whose identifier is `table`.
+pub(crate) fn print(table: &str, key: AKey, f: &mut Formatter<'_>) -> FmtResult {
+    write!(f, "{PREFIX}{table}:{}", Uuid::from(key))
+}
+
 /// A foreign key: a link to a value of the database, which another value may hold, as a field of a struct does.
 ///
 /// It leads to one value, in the table of the one that holds it or in another, wherever that value is moved,
@@ -61,9 +66,10 @@ const PREFIX: &str = "fkey:";
 /// w.rm("staff/robert")?;
 /// w.commit()?;
 ///
-/// let followed = dogs.read()?.follow(&rex["owner"]);
+/// let r = dogs.read()?;
+/// assert!(!r.exists(&rex["owner"])?);
 /// assert!(matches!(
-///     followed,
+///     r.follow(&rex["owner"]),
 ///     Err(AdbError::LinkedValueNotFound { .. })
 /// ));
 /// # Ok(())
@@ -74,16 +80,22 @@ const PREFIX: &str = "fkey:";
 /// Once that one is removed, or its table deleted, the link is dead for good:
 /// it never leads to what takes the place of either.
 ///
-/// **Its type `T` is the one that the value loads as,** and an `FKey` alone loads any, as a [`Value`].
+/// **Each read of a transaction takes it,** in place of a path ([`IntoLocation`](crate::path::IntoLocation)),
+/// whichever table it leads to: one may read a single field of the value (`get`),
+/// open an accessor over it (`fetch`), or tell when it changed (`times`).
+/// By a dead link, each answers as it does where nothing stands.
+///
+/// **Its type `T` is the one that the value is followed as,** and an `FKey` alone loads any, as a [`Value`].
 /// Nothing records it, nor checks it before the link is followed:
 /// [`cast`](Self::cast) has the same link load another type, such as a struct of fewer fields.
+/// It counts there alone: any other read that loads a type is told which one.
 ///
 /// **It is stored as one scalar,** [`Scalar::FKey`](crate::data::Scalar::FKey), as a field, or in an option, a list
 /// or a map. So the column of an index may read it, and a query then finds the values that hold a given link.
 /// A database that holds one requires a feature that ArborDb 1.0 lacks: that release refuses to open it.
 ///
-/// **It gives no right, and is no secret.** Under `permissions`, whoever follows it needs the rights that a `load`
-/// of the value asks for.
+/// **It gives no right, and is no secret.** Under `permissions`, a read by a link asks for the rights
+/// that the read by the path does.
 ///
 /// **It prints** as `fkey:`, its table and the UUID of its [key](Self::key),
 /// as in `fkey:users:00000000-0000-0000-0000-000000000007`, and [`from_str`](Self::from_str) reads that text.
@@ -141,6 +153,11 @@ impl<T> FKey<T> {
         buf.extend_from_slice(self.key.as_bytes());
     }
 
+    /// The table that holds the value, for another link, or a [`Location`](crate::path::Location), to share it.
+    pub(crate) fn table(&self) -> &TableId {
+        &self.table
+    }
+
     /// The identifier of the table that holds the value: the name that the table was created under, or a number.
     pub(crate) fn table_id(&self) -> &str {
         self.table.as_str()
@@ -151,16 +168,6 @@ impl<T> FKey<T> {
     /// It is that of one file in that table alone: another table finds nothing by it.
     pub fn key(&self) -> AKey {
         self.key
-    }
-
-    /// The failure of a transaction that follows the link, and finds nothing: `table` is the name of the table
-    /// that held the value, or `None` where the version of the database that it reads has no such table.
-    #[cold]
-    pub(crate) fn not_found(&self, table: Option<String>) -> AdbError {
-        AdbError::LinkedValueNotFound {
-            table,
-            key: self.key(),
-        }
     }
 
     /// The same link, which leads to the same value, for it to load as a `U`.
@@ -218,7 +225,7 @@ impl<T> Debug for FKey<T> {
 
 impl<T> Display for FKey<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        write!(f, "{PREFIX}{}:{}", self.table_id(), Uuid::from(self.key))
+        print(self.table_id(), self.key, f)
     }
 }
 

@@ -1,13 +1,19 @@
-//! The key of an a-node ([`AKey`]): each read takes it in place of a path, and finds what has it wherever it stands.
+//! The key of an a-node ([`AKey`]), and the link to one ([`FKey`]): each read takes either in place of a path,
+//! and finds what has the key wherever it stands.
 //!
 //! A read by a key answers as the read by the path does, through a snapshot, a writer, or a view of either,
-//! and asks for the same rights. A key that nothing has, or that of what stands out of a view,
-//! is as a path where nothing stands: the read answers `None`, or fails with [`KeyNotFound`](AdbError::KeyNotFound).
+//! and asks for the same rights. So does a read by a link, through a transaction of any table.
+//! A key or a link that leads to nothing, or to what stands out of a view, is as a path where nothing stands:
+//! the read answers `None`, or fails, with [`KeyNotFound`](AdbError::KeyNotFound) by the one,
+//! and with [`LinkedValueNotFound`](AdbError::LinkedValueNotFound) by the other.
 //!
 //! `recorded_parents.rs` compares the path that each key tells with the one where its a-node stands,
 //! whatever change put it there, and `older_databases.rs` does so in a database that ArborDb 1.0 created.
+//! `followed_links.rs` tells where a link leads, whatever becomes of its value, and of its table.
 
 use std::{assert_matches, collections::BTreeMap, fmt::Debug};
+
+use uuid::Uuid;
 
 use arbordb::{
     data::{Map, MapMut},
@@ -19,6 +25,7 @@ use arbordb::{
     AdbError,
     AdbResult,
     ArborDb,
+    FKey,
     Table,
 };
 
@@ -66,18 +73,44 @@ fn a_nodes(r: &ReadTxn) -> Vec<(String, AKey)> {
     found
 }
 
+/// The link to the a-node of `key` in the table `t`: a text tells one of a directory too, which no transaction makes.
+fn link_to(key: AKey) -> FKey<Fields> {
+    format!("fkey:t:{}", Uuid::from(key)).parse().unwrap()
+}
+
+/// What tells the a-node of `key`, one of the table `t`, in place of its path: the key, then the link.
+fn locations(key: AKey) -> [Location; 2] {
+    [Location::from(key), Location::from(link_to(key))]
+}
+
+/// The failure of a read by a link to `key`, which finds nothing in the table `table`,
+/// or finds no table where that is `None`.
+fn dead_link(table: Option<&str>, key: AKey) -> AdbError {
+    AdbError::LinkedValueNotFound {
+        table: table.map(String::from),
+        key,
+    }
+}
+
 /// What `read` answers, as text, or why it fails, but for the place that its error tells.
 fn answer<T: Debug>(read: AdbResult<T>) -> Result<String, &'static str> {
     match read {
         Ok(answer) => Ok(format!("{answer:?}")),
-        Err(AdbError::ValueNotFound(_) | AdbError::KeyNotFound(_)) => Err("nothing is there"),
+        Err(
+            AdbError::ValueNotFound(_)
+            | AdbError::KeyNotFound(_)
+            | AdbError::LinkedValueNotFound {
+                ..
+            },
+        ) => Err("nothing is there"),
         Err(AdbError::CannotAccess(_)) => Err("an a-node of the other kind is there"),
         Err(AdbError::PermissionDenied(_)) => Err("the user may not read there"),
         Err(error) => panic!("{error}"),
     }
 }
 
-/// What each read of `$txn`, a transaction or a view, answers at `$at`, a path or a key, beside the name of the read.
+/// What each read of `$txn`, a transaction or a view, answers at `$at`, a path, a key or a link,
+/// beside the name of the read.
 macro_rules! answers {
     ($txn:expr, $at:expr) => {{
         let (txn, at) = (&$txn, &$at.into_location().unwrap());
@@ -99,6 +132,7 @@ macro_rules! answers {
             ("ls", answer(txn.ls(at))),
             ("export_to_json", answer(txn.export_to_json(at, None))),
             ("export_to_yaml", answer(txn.export_to_yaml(at))),
+            ("link", answer(txn.link::<Fields>(at))),
             #[cfg(feature = "entry-timestamps")]
             ("times", answer(txn.times(at))),
             #[cfg(feature = "permissions")]
@@ -119,27 +153,34 @@ fn below<'p>(path: &'p str, view: &str) -> Option<&'p str> {
     }
 }
 
-/// Asserts that `$txn`, a transaction or a view, answers by `$key` as it does by `$path`: each of its reads,
-/// then `key_of` and `path_of`, each of which tells the one from the other.
+/// Asserts that `$txn`, a transaction of the table `t` or a view of one, answers by `$key`, and by the link to it,
+/// as it does by `$path`: each of its reads, then `key_of` and `path_of`, each of which tells the one from the other.
 macro_rules! assert_alike {
     ($txn:expr, $path:expr, $key:expr, $case:expr) => {{
         let (txn, path, key): (_, &str, AKey) = (&$txn, $path, $key);
-        assert_eq!(answers!(txn, key), answers!(txn, path), "{}", $case);
+        let by_path = answers!(txn, path);
 
+        // Where the path leads to nothing, or to what its user may not read, so does the key.
         let found = txn.key_of(path);
         if let Ok(Some(found)) = found {
             assert_eq!(found, key, "{}", $case);
         }
+        let found = answer(found.map(|found| found.map(|_| String::from(path))));
 
-        // Where the path leads to nothing, or to what its user may not read, so does the key.
-        let told = txn.path_of(key).map(|path| path.map(|path| path.to_string()));
-        let path = found.map(|found| found.map(|_| String::from(path)));
-        assert_eq!(answer(told), answer(path), "{}", $case);
+        for at in [Location::from(APath::parse(path).unwrap())]
+            .into_iter()
+            .chain(locations(key))
+        {
+            assert_eq!(answers!(txn, &at), by_path, "{at}, {}", $case);
+
+            let told = txn.path_of(&at).map(|path| path.map(|path| path.to_string()));
+            assert_eq!(answer(told), found, "{at}, {}", $case);
+        }
     }};
 }
 
-/// Asserts that every read of `r` and of `w`, and of each view of either, answers by the key of each of `a_nodes`
-/// as it does by its path. A key that stands out of a view is there as the path of nothing.
+/// Asserts that every read of `r` and of `w`, and of each view of either, answers by the key of each of `a_nodes`,
+/// and by the link to it, as it does by its path. A key that stands out of a view is there as the path of nothing.
 fn assert_each_read_alike(r: &ReadTxn, w: Option<&WriteTxn>, a_nodes: &[(String, AKey)], who: &str) {
     for (path, key) in a_nodes {
         // Twice, since a snapshot answers from its caches the second time.
@@ -163,22 +204,68 @@ fn assert_each_read_alike(r: &ReadTxn, w: Option<&WriteTxn>, a_nodes: &[(String,
     }
 }
 
+/// Asserts that every read of a transaction of another table of `db` answers by the link to each of `a_nodes`
+/// as one of the table `t`, which holds them, does by its path. No view finds any of them there.
+fn assert_each_read_alike_from_another_table(db: &ArborDb, a_nodes: &[(String, AKey)], who: &str) {
+    /// Asserts so of `$txn`, a transaction of another table, for the link `$link`:
+    /// the reads by the path answer `$by_path`.
+    macro_rules! assert_alike_from_there {
+        ($txn:expr, $link:expr, $by_path:expr, $case:expr) => {{
+            let (txn, link, case) = (&$txn, &$link, $case);
+            let whole = txn.rooted("").unwrap();
+
+            // Twice, since a transaction answers from what it keeps of that table the second time.
+            for _ in 0..2 {
+                assert_eq!(answers!(txn, link), $by_path, "{case}");
+                assert_eq!(
+                    answers!(whole, link),
+                    answers!(txn, "nowhere"),
+                    "{case}, through a view"
+                );
+            }
+
+            // No path of this table leads there.
+            for told in [txn.path_of(link), whole.path_of(link)] {
+                assert_matches!(told, Err(AdbError::CannotAccess(_)), "{case}");
+            }
+        }};
+    }
+
+    let own = db.open_table("t").unwrap().read().unwrap();
+    let other = db.open_table("other").unwrap();
+    let r = other.read().unwrap();
+    let w = (!db.is_readonly()).then(|| other.write().unwrap());
+
+    for (path, key) in a_nodes {
+        let (by_path, link) = (answers!(own, path.as_str()), link_to(*key));
+
+        assert_alike_from_there!(r, link, by_path, format!("'{path}', {who}"));
+        if let Some(w) = &w {
+            assert_alike_from_there!(w, link, by_path, format!("'{path}', {who}, in a write"));
+        }
+    }
+}
+
 #[test]
-fn each_read_answers_by_a_key_as_it_does_by_the_path() {
-    let table = ArborDb::create_in_memory().unwrap().open_table("t").unwrap();
+fn each_read_answers_by_a_key_or_by_a_link_as_it_does_by_the_path() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
 
     // The root alone stands in a table that nothing was ever written in.
-    let root = [(String::new(), AKey::ROOT)];
-    assert_eq!(a_nodes(&table.read().unwrap()), root);
-    assert_each_read_alike(&table.read().unwrap(), None, &root, "an empty table");
-
-    // It is there, though it has no entry yet: no read of it finds nothing.
+    // It is there, though it has no entry yet: no read of it finds nothing, by its path or by its key.
     let r = table.read().unwrap();
+    assert_eq!(a_nodes(&r), [(String::new(), AKey::ROOT)]);
     for at in [Location::from(APath::root()), Location::from(AKey::ROOT)] {
+        assert_eq!(answers!(r, &at), answers!(r, ""));
+        assert_eq!(answers!(r.rooted("").unwrap(), &at), answers!(r, ""));
+        assert_eq!(r.path_of(&at).unwrap(), Some(APath::root()));
+
         assert!(r.ls(&at).unwrap().is_empty());
         #[cfg(feature = "permissions")]
         assert_eq!(r.get_acl(&at, AclClass::User).unwrap(), Rights::None);
     }
+
+    drop(r);
 
     fill(&table);
     let a_nodes = a_nodes(&table.read().unwrap());
@@ -188,6 +275,12 @@ fn each_read_answers_by_a_key_as_it_does_by_the_path() {
     // The snapshot finds nothing in the caches of the table, which the commit retired.
     let w = table.write().unwrap();
     assert_each_read_alike(&table.read().unwrap(), Some(&w), &a_nodes, "an unprotected database");
+    drop(w);
+
+    // The other table is not there yet, then it is.
+    assert_each_read_alike_from_another_table(&db, &a_nodes, "from no table");
+    fill(&db.open_table("other").unwrap());
+    assert_each_read_alike_from_another_table(&db, &a_nodes, "from a table");
 }
 
 #[test]
@@ -290,31 +383,54 @@ fn a_snapshot_finds_by_a_key_what_stood_there_when_it_began() {
     after_commit(Some(table.read().unwrap()));
 }
 
-/// Asserts that nothing has `$key` for `$txn`, a transaction or a view.
+/// Asserts that `$at`, a key or a link, leads to nothing for `$txn`, a transaction or a view:
+/// each read that needs an a-node there fails with `$failure`, which tells the one or the other.
+macro_rules! assert_leads_nowhere {
+    ($txn:expr, $at:expr, $failure:expr) => {{
+        let (txn, at, failure): (_, &Location, AdbError) = (&$txn, &$at, $failure);
+        assert_eq!(answers!(txn, at), answers!(txn, "nowhere"), "{at}");
+
+        for (read, failed) in [
+            ("ls", txn.ls(at).map(drop)),
+            ("export_to_json", txn.export_to_json(at, None).map(drop)),
+            ("export_to_yaml", txn.export_to_yaml(at).map(drop)),
+            #[cfg(feature = "permissions")]
+            ("get_acl", txn.get_acl(at, AclClass::User).map(drop)),
+        ] {
+            assert_eq!(format!("{:?}", failed.unwrap_err()), format!("{failure:?}"), "{read}");
+        }
+    }};
+}
+
+/// Asserts that nothing has `$key` for `$txn`, a transaction of the table `t` or a view of one:
+/// neither the key nor the link leads anywhere.
 macro_rules! assert_nothing_has {
     ($key:expr, $txn:expr) => {{
         let (txn, key): (_, AKey) = (&$txn, $key);
-        assert_eq!(answers!(txn, key), answers!(txn, "nowhere"));
-        assert_eq!(txn.path_of(key).unwrap(), None);
+        let [by_key, by_link] = locations(key);
 
-        // Those that need an a-node tell the key, as a read by a path tells the path.
-        assert_matches!(txn.ls(key), Err(AdbError::KeyNotFound(told)) if told == key);
-        assert_matches!(txn.export_to_json(key, None), Err(AdbError::KeyNotFound(told)) if told == key);
-        assert_matches!(txn.export_to_yaml(key), Err(AdbError::KeyNotFound(told)) if told == key);
-        #[cfg(feature = "permissions")]
-        assert_matches!(txn.get_acl(key, AclClass::User), Err(AdbError::KeyNotFound(told)) if told == key);
+        assert_leads_nowhere!(txn, by_key, AdbError::KeyNotFound(key));
+        assert_leads_nowhere!(txn, by_link, dead_link(Some("t"), key));
+        for at in [by_key, by_link] {
+            assert_eq!(txn.path_of(&at).unwrap(), None, "{at}");
+        }
     }};
 }
 
 /// Asserts that nothing has any of `keys` in the table `t` of `db`, whichever way it is read.
 fn assert_nothing_has_any(keys: &[AKey], db: &ArborDb) {
-    let table = db.open_table("t").unwrap();
+    let [table, other] = ["t", "other"].map(|name| db.open_table(name).unwrap());
 
+    // From another table, a dead link has no path either.
     let r = table.read().unwrap();
+    let from_other = other.read().unwrap();
     for &key in keys {
         assert_nothing_has!(key, r);
         assert_nothing_has!(key, r.rooted("users").unwrap());
         assert_nothing_has!(key, r.rooted("no such directory").unwrap());
+
+        assert_leads_nowhere!(from_other, Location::from(link_to(key)), dead_link(Some("t"), key));
+        assert_matches!(from_other.path_of(link_to(key)), Err(AdbError::CannotAccess(_)));
     }
 
     if db.is_readonly() {
@@ -326,6 +442,13 @@ fn assert_nothing_has_any(keys: &[AKey], db: &ArborDb) {
         assert_nothing_has!(key, w);
         assert_nothing_has!(key, w.rooted("users").unwrap());
         assert_nothing_has!(key, w.rooted("no such directory").unwrap());
+    }
+    drop(w);
+
+    let w = other.write().unwrap();
+    for &key in keys {
+        assert_leads_nowhere!(w, Location::from(link_to(key)), dead_link(Some("t"), key));
+        assert_matches!(w.path_of(link_to(key)), Err(AdbError::CannotAccess(_)));
     }
 }
 
@@ -356,17 +479,60 @@ fn a_key_that_nothing_has_is_found_nowhere() {
     let db = ArborDb::create_in_memory().unwrap();
     let table = db.open_table("t").unwrap();
 
-    // In a table that nothing was ever written in, then in one that holds a tree.
+    // In a table that nothing was ever written in, where a link does not lead even to the root,
+    // since the database holds no such table yet.
     let r = table.read().unwrap();
-    assert_nothing_has!(AKey::generate(), r);
-    drop(r);
+    let from_other = db.open_table("other").unwrap().read().unwrap();
+    let key = AKey::generate();
+    assert_leads_nowhere!(r, Location::from(key), AdbError::KeyNotFound(key));
+    assert_eq!(r.path_of(key).unwrap(), None);
+    for key in [key, AKey::ROOT] {
+        for r in [&r, &from_other] {
+            assert_leads_nowhere!(r, Location::from(link_to(key)), dead_link(None, key));
+        }
+    }
+    drop((r, from_other));
 
+    // Then in one that holds a tree.
     fill(&table);
     assert_nothing_has_any(&dead_keys(&db), &db);
 }
 
+/// The root of a table has no entry before anything is stored there, and a link, which only a text tells,
+/// leads to what has one: what it finds depends on the version that is read alone.
 #[test]
-fn a_view_finds_by_a_key_what_stands_at_its_root_or_below_alone() {
+fn a_link_to_the_root_of_a_table_finds_nothing_until_something_is_stored_there() {
+    let root = Location::from(link_to(AKey::ROOT));
+
+    for is_known in [false, true] {
+        let db = ArborDb::create_in_memory().unwrap();
+        let [table, other] = ["t", "other"].map(|name| db.open_table(name).unwrap());
+        fill(&other);
+        let before = [&table, &other].map(|table| table.read().unwrap());
+
+        // A writer creates the table, which only reads there.
+        let w = table.write().unwrap();
+        assert_leads_nowhere!(w, root, dead_link(Some("t"), AKey::ROOT));
+        w.commit().unwrap();
+        let empty = [&table, &other].map(|table| table.read().unwrap());
+
+        // Then another one fills it, and a third one goes there by a link, or none does.
+        fill(&table);
+        if is_known {
+            assert!(other.read().unwrap().exists(&root).unwrap());
+        }
+
+        for r in &before {
+            assert_leads_nowhere!(r, root, dead_link(None, AKey::ROOT));
+        }
+        for r in &empty {
+            assert_leads_nowhere!(r, root, dead_link(Some("t"), AKey::ROOT));
+        }
+    }
+}
+
+#[test]
+fn a_view_finds_by_a_key_or_by_a_link_what_stands_at_its_root_or_below_alone() {
     let table = ArborDb::create_in_memory().unwrap().open_table("t").unwrap();
     fill(&table);
 
@@ -379,16 +545,19 @@ fn a_view_finds_by_a_key_what_stands_at_its_root_or_below_alone() {
     let of_users = [None, None, path(""), path("ann"), path("team"), path("team/bob")];
     let of_team = [None, None, None, None, path(""), path("bob")];
 
-    let read = |view: RootedRead<'_>| keys.map(|key| view.path_of(key).unwrap());
-    assert_eq!(read(r.rooted("users").unwrap()), of_users);
-    assert_eq!(read(r.rooted("users/team").unwrap()), of_team);
-    assert_eq!(read(r.rooted("users").unwrap().rooted("team").unwrap()), of_team);
-
-    let written = |view: RootedWrite<'_>| keys.map(|key| view.path_of(key).unwrap());
+    // By the key, then by the link.
     let w = table.write().unwrap();
-    assert_eq!(written(w.rooted("users").unwrap()), of_users);
-    assert_eq!(written(w.rooted("users/team").unwrap()), of_team);
-    assert_eq!(written(w.rooted("users").unwrap().rooted("team").unwrap()), of_team);
+    for by in [0, 1] {
+        let read = |view: RootedRead<'_>| keys.map(|key| view.path_of(&locations(key)[by]).unwrap());
+        assert_eq!(read(r.rooted("users").unwrap()), of_users);
+        assert_eq!(read(r.rooted("users/team").unwrap()), of_team);
+        assert_eq!(read(r.rooted("users").unwrap().rooted("team").unwrap()), of_team);
+
+        let written = |view: RootedWrite<'_>| keys.map(|key| view.path_of(&locations(key)[by]).unwrap());
+        assert_eq!(written(w.rooted("users").unwrap()), of_users);
+        assert_eq!(written(w.rooted("users/team").unwrap()), of_team);
+        assert_eq!(written(w.rooted("users").unwrap().rooted("team").unwrap()), of_team);
+    }
 
     // Each write of a view takes such a path as it comes.
     let users = w.rooted("users").unwrap();
@@ -403,20 +572,26 @@ fn a_view_finds_by_a_key_what_stands_at_its_root_or_below_alone() {
 }
 
 #[test]
-fn code_that_takes_a_path_or_a_key_takes_a_location() {
+fn code_that_takes_a_path_a_key_or_a_link_takes_a_location() {
     let table = ArborDb::create_in_memory().unwrap().open_table("t").unwrap();
     fill(&table);
 
     let r = table.read().unwrap();
     let ann = r.key_of("users/ann").unwrap().unwrap();
+    let link: FKey = r.link(ann).unwrap().unwrap();
 
-    for location in [Location::from(ann), Location::from(APath::parse("users/ann").unwrap())] {
+    for location in [
+        Location::from(APath::parse("users/ann").unwrap()),
+        Location::from(ann),
+        Location::from(&link),
+        Location::from(link),
+    ] {
         assert_eq!(r.load(&location).unwrap(), Some(n(1)));
         assert_eq!(r.load(location).unwrap(), Some(n(1)));
     }
 }
 
-/// What each user of a protected database reads by a key: what it may read by the path, and nothing else.
+/// What each user of a protected database reads by a key, or by a link: what it may read by the path, and nothing else.
 #[cfg(feature = "permissions")]
 mod protected {
     use std::path::Path;
@@ -482,7 +657,7 @@ mod protected {
     }
 
     #[test]
-    fn each_user_reads_by_a_key_what_it_reads_by_the_path() {
+    fn each_user_reads_by_a_key_or_by_a_link_what_it_reads_by_the_path() {
         let guest = protected();
         let a_nodes = {
             let table = open_as(&guest, "master").open_table("t").unwrap();
@@ -507,6 +682,8 @@ mod protected {
 
             let w = (!db.is_readonly()).then(|| table.write().unwrap());
             assert_each_read_alike(&table.read().unwrap(), w.as_ref(), &a_nodes, &format!("'{user}'"));
+            drop(w);
+            assert_each_read_alike_from_another_table(&db, &a_nodes, &format!("'{user}', from another table"));
         }
     }
 
@@ -533,51 +710,57 @@ mod protected {
         // A view of that directory refuses every key but its own, whether it holds the a-node or not,
         // as it refuses every path.
         let closed = r.rooted("users/team").unwrap();
-        for key in [bob, ann, AKey::ROOT, AKey::generate()] {
-            assert_matches!(closed.exists(key), Err(AdbError::PermissionDenied(_)), "{key}");
-            assert_matches!(closed.path_of(key), Err(AdbError::PermissionDenied(_)), "{key}");
+        for at in [bob, ann, AKey::ROOT, AKey::generate()].into_iter().flat_map(locations) {
+            assert_matches!(closed.exists(&at), Err(AdbError::PermissionDenied(_)), "{at}");
+            assert_matches!(closed.path_of(&at), Err(AdbError::PermissionDenied(_)), "{at}");
         }
         assert_matches!(closed.exists("nowhere"), Err(AdbError::PermissionDenied(_)));
 
         // What stands out of a view is not there, may the user read it or not.
         let own = r.rooted("own").unwrap();
-        for key in [team, bob, ann] {
-            assert!(!own.exists(key).unwrap());
-            assert_eq!(own.path_of(key).unwrap(), None);
+        for at in [team, bob, ann].into_iter().flat_map(locations) {
+            assert!(!own.exists(&at).unwrap(), "{at}");
+            assert_eq!(own.path_of(&at).unwrap(), None, "{at}");
         }
     }
 
     #[test]
-    fn a_change_of_the_rights_reaches_the_reads_by_a_key_of_its_own_transaction() {
+    fn a_change_of_the_rights_reaches_the_reads_by_a_key_or_by_a_link_of_its_own_transaction() {
         let guest = protected();
         let alice = open_as(&guest, "alice").open_table("t").unwrap();
         let w = alice.write().unwrap();
-        let eve = w.key_of("own/eve").unwrap().unwrap();
-        assert_eq!(w.load(eve).unwrap(), Some(n(5)));
+        let eve = locations(w.key_of("own/eve").unwrap().unwrap());
+        for at in &eve {
+            assert_eq!(w.load(at).unwrap(), Some(n(5)), "{at}");
+        }
 
         // The transaction remembers what it checked, until it changes the rights itself.
         w.set_acl("own", AclClass::User, Rights::None).unwrap();
-        assert_matches!(w.load::<Fields>(eve), Err(AdbError::PermissionDenied(_)));
-        assert_matches!(w.path_of(eve), Err(AdbError::PermissionDenied(_)));
+        for at in &eve {
+            assert_matches!(w.load::<Fields>(at), Err(AdbError::PermissionDenied(_)), "{at}");
+            assert_matches!(w.path_of(at), Err(AdbError::PermissionDenied(_)), "{at}");
+        }
     }
 
-    /// Asserts that each read of `$txn`, a transaction or a view, by `$key`, that of a file, finds an altered a-node.
+    /// Asserts that each read of `$txn`, a transaction or a view, by `$at`, the key of a file or the link to it,
+    /// finds an altered a-node.
     macro_rules! assert_tampered {
-        ($txn:expr, $key:expr, $case:expr) => {{
-            let (txn, key, case): (_, AKey, _) = (&$txn, $key, $case);
-            let fetched: AdbResult<Option<Map<'static, i64>>> = txn.fetch(key);
+        ($txn:expr, $at:expr, $case:expr) => {{
+            let (txn, at, case): (_, &Location, _) = (&$txn, $at, $case);
+            let fetched: AdbResult<Option<Map<'static, i64>>> = txn.fetch(at);
 
             for (read, answer) in [
-                ("load", txn.load::<Fields>(key).map(drop)),
-                ("load_value", txn.load_value(key).map(drop)),
+                ("load", txn.load::<Fields>(at).map(drop)),
+                ("load_value", txn.load_value(at).map(drop)),
                 ("fetch", fetched.map(drop)),
-                ("get", txn.get(key, "n").map(drop)),
-                ("get_as", txn.get_as::<i64>(key, "n").map(drop)),
-                ("kind", txn.kind(key).map(drop)),
-                ("exists", txn.exists(key).map(drop)),
-                ("ls", txn.ls(key).map(drop)),
-                ("export_to_json", txn.export_to_json(key, None).map(drop)),
-                ("export_to_yaml", txn.export_to_yaml(key).map(drop)),
+                ("get", txn.get(at, "n").map(drop)),
+                ("get_as", txn.get_as::<i64>(at, "n").map(drop)),
+                ("kind", txn.kind(at).map(drop)),
+                ("exists", txn.exists(at).map(drop)),
+                ("ls", txn.ls(at).map(drop)),
+                ("export_to_json", txn.export_to_json(at, None).map(drop)),
+                ("export_to_yaml", txn.export_to_yaml(at).map(drop)),
+                ("link", txn.link::<Fields>(at).map(drop)),
             ] {
                 assert_matches!(answer, Err(AdbError::Tampered(_)), "{read}, {case}");
             }
@@ -605,8 +788,8 @@ mod protected {
     type Alteration = fn(&mut BTreeMap<u128, Vec<u8>>, [u128; 3]);
 
     #[test]
-    fn what_was_altered_outside_the_library_is_found_out_by_a_key() {
-        // What each alteration changes, the path of the file that is read by its key,
+    fn what_was_altered_outside_the_library_is_found_out_by_a_key_or_by_a_link() {
+        // What each alteration changes, the path of the file that is read by its key, or by the link to it,
         // and whether its own entry stays as it was sealed.
         let alterations: [(&str, &str, bool, Alteration); 4] = [
             ("the value", "open/ann", false, |entries, [.., open]| {
@@ -671,32 +854,42 @@ mod protected {
                 alteration(entries, dirs.try_into().unwrap());
             });
 
+            // From the table of the file, by its key and by the link, then from another table, by the link alone.
             let guest = ArborDb::open(&path).unwrap();
-            for (user, _) in USERS {
-                let case = format!("{what}, '{user}'");
+            let told = locations(key);
+            for ((user, _), from) in USERS
+                .into_iter()
+                .flat_map(|user| ["t", "other"].map(|from| (user, from)))
+            {
                 let db = open_as(&guest, user);
-                let table = db.open_table("t").unwrap();
-
+                let table = db.open_table(from).unwrap();
                 let r = table.read().unwrap();
-                assert_matches!(r.path_of(key), Err(AdbError::Tampered(_)), "{case}");
-                assert_tampered!(r.rooted("open").unwrap(), key, &case);
-
                 let w = (!db.is_readonly()).then(|| table.write().unwrap());
-                if let Some(w) = &w {
-                    assert_matches!(w.path_of(key), Err(AdbError::Tampered(_)), "{case}");
-                    assert_tampered!(w.rooted("open").unwrap(), key, &case);
-                }
 
-                // To the master, whom no directory refuses, the key leads straight to the entry of the file.
-                if user == "master" && is_sound {
-                    assert!(r.load::<Fields>(key).unwrap().is_some(), "{case}");
-                    assert!(w.unwrap().load::<Fields>(key).unwrap().is_some(), "{case}");
-                    continue;
-                }
+                for at in if from == "t" { &told[..] } else { &told[1..] } {
+                    let case = format!("{what}, '{user}', by {at} from '{from}'");
 
-                assert_tampered!(r, key, &case);
-                if let Some(w) = &w {
-                    assert_tampered!(w, key, &case);
+                    if from == "t" {
+                        assert_matches!(r.path_of(at), Err(AdbError::Tampered(_)), "{case}");
+                        assert_tampered!(r.rooted("open").unwrap(), at, &case);
+
+                        if let Some(w) = &w {
+                            assert_matches!(w.path_of(at), Err(AdbError::Tampered(_)), "{case}");
+                            assert_tampered!(w.rooted("open").unwrap(), at, &case);
+                        }
+                    }
+
+                    // To the master, whom no directory refuses, either leads straight to the entry of the file.
+                    if user == "master" && is_sound {
+                        assert!(r.load::<Fields>(at).unwrap().is_some(), "{case}");
+                        assert!(w.as_ref().unwrap().load::<Fields>(at).unwrap().is_some(), "{case}");
+                        continue;
+                    }
+
+                    assert_tampered!(r, at, &case);
+                    if let Some(w) = &w {
+                        assert_tampered!(w, at, &case);
+                    }
                 }
             }
         }

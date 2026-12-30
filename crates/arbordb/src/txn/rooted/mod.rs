@@ -9,8 +9,8 @@
 //! (the root is a path prefix, not a cached key), so a view stays correct even as
 //! the tree under `root` is created or replaced.
 //!
-//! A key has no such prefix: a read by one goes to the transaction with the root of the view ([`InView`]),
-//! for it to find the directories that lead to the a-node, and `root` among them.
+//! Neither a key nor a link has such a prefix: a read by one goes to the transaction with the root of the view
+//! ([`InView`]), for it to find the directories that lead to the a-node, and `root` among them.
 //!
 //! A write view refuses to store a file at its own root, to remove it, and to move or copy onto or from it,
 //! as its transaction refuses the table's root: the view would otherwise be left with no root to work under.

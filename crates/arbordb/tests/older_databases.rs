@@ -29,8 +29,8 @@ use arbordb::{
     data::{Leaf, LeafMut, Scalar},
     entry::EntryKind,
     export::{JsonExporter, YamlExporter},
-    path::APath,
-    txn::{ReadTxn, WriteTxn},
+    path::{APath, Location},
+    txn::{ReadTxn, RootedRead, WriteTxn},
     ArborDb,
     FKey,
     Value,
@@ -90,7 +90,7 @@ fn by_age(r: &ReadTxn) -> Vec<String> {
     paths.iter().map(APath::to_string).collect()
 }
 
-/// Writes the function `$assert_found`, which checks that a `$txn` finds by its key
+/// Writes the function `$assert_found`, which checks that a `$txn` finds by its key, and by the link to it,
 /// each a-node of the directory `dir`, and below it, at its path.
 macro_rules! assert_found_by_keys {
     ($assert_found:ident, $txn:ty) => {
@@ -110,6 +110,11 @@ macro_rules! assert_found_by_keys {
                     EntryKind::File => {
                         let value = txn.load_value(&path).unwrap();
                         assert_eq!(view.load_value(entry.key()).unwrap(), value, "{path}");
+
+                        let link: FKey = view.link(entry.key()).unwrap().unwrap();
+                        assert_eq!(view.load_value(&link).unwrap(), value, "{path}");
+                        assert_eq!(txn.load_value(&link).unwrap(), value, "{path}");
+                        assert_eq!(txn.path_of(&link).unwrap().as_ref(), Some(&path));
                     }
                 }
             }
@@ -291,7 +296,7 @@ fn a_database_of_1_0_0_holds_links_in_its_format() {
 }
 
 #[test]
-fn a_read_by_a_key_goes_over_the_table_once() {
+fn a_read_by_a_key_or_by_a_link_goes_over_the_table_once() {
     let (_dir, path) = copy_of("1.0.0.arbordb");
     let table = ArborDb::open(&path).unwrap().open_table("other").unwrap();
 
@@ -304,9 +309,24 @@ fn a_read_by_a_key_goes_over_the_table_once() {
 
     // Through a view, each read needs the directories that lead to its a-node.
     let r = table.read().unwrap();
-    let [dir, file] = ["users/125/profile", "users/125/profile/age"].map(|path| r.key_of(path).unwrap().unwrap());
+    let keys = ["users/125/profile", "users/125/profile/age"].map(|path| r.key_of(path).unwrap().unwrap());
+    let links = keys.map(|key| -> FKey { key.to_string().replace("key:", "fkey:other:").parse().unwrap() });
     let view = r.rooted("users").unwrap();
 
+    let mut pass = None;
+    for [dir, file] in [keys.map(Location::from), links.map(Location::from)] {
+        assert_each_goes_over_the_table_once(&view, &dir, &file, &mut pass);
+    }
+}
+
+/// Asserts that each read of `view` at `dir`, a directory of one child, or at `file`, that child, of the value 125,
+/// asks for as many bytes as one pass over the table does: `pass`, which the first read tells.
+fn assert_each_goes_over_the_table_once(
+    view: &RootedRead<'_>,
+    dir: &Location,
+    file: &Location,
+    pass: &mut Option<usize>,
+) {
     let reads: &[(&str, &dyn Fn())] = &[
         ("path_of", &|| assert!(view.path_of(file).unwrap().is_some())),
         ("load", &|| assert_eq!(view.load::<i64>(file).unwrap(), Some(125))),
@@ -325,6 +345,7 @@ fn a_read_by_a_key_goes_over_the_table_once() {
         }),
         ("kind", &|| assert_eq!(view.kind(file).unwrap(), Some(EntryKind::File))),
         ("exists", &|| assert!(view.exists(file).unwrap())),
+        ("link", &|| assert!(view.link::<i64>(file).unwrap().is_some())),
         ("ls", &|| assert_eq!(view.ls(dir).unwrap().len(), 1)),
         ("export_to_json", &|| {
             assert_eq!(view.export_to_json(file, None).unwrap(), "125")
@@ -344,7 +365,6 @@ fn a_read_by_a_key_goes_over_the_table_once() {
         ("groups", &|| assert!(view.groups(file).unwrap().is_empty())),
     ];
 
-    let mut pass = None;
     for (read, run) in reads {
         // The first time, a read fills the caches as well.
         run();
@@ -353,7 +373,7 @@ fn a_read_by_a_key_goes_over_the_table_once() {
         let pass = *pass.get_or_insert(bytes);
         assert!(
             bytes.abs_diff(pass) < pass / 2,
-            "{read}: {bytes} bytes, where one pass over the table asks for {pass}"
+            "{read} at {file}: {bytes} bytes, where one pass over the table asks for {pass}"
         );
     }
 }
@@ -397,8 +417,10 @@ fn a_protected_database_of_1_0_0_does_so_under_its_seals() {
         for table in ["t", "other"] {
             let r = alice.open_table(table).unwrap().read().unwrap();
             assert_eq!(Some(r.follow(&to_ann).unwrap()), value);
+            assert_eq!(r.load_value(&to_ann).unwrap(), value);
             for link in [&to_bob, &to_deep] {
                 assert_matches!(r.follow(link), Err(AdbError::PermissionDenied(_)));
+                assert_matches!(r.load_value(link), Err(AdbError::PermissionDenied(_)));
             }
         }
     }

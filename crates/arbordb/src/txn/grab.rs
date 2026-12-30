@@ -17,13 +17,15 @@
 //! and each transaction type exposes them as thin inherent wrappers.
 //! An index query runs on them too (see the `query` module).
 //!
-//! A read takes the path of its a-node, or its key ([`Location`]). A path is walked down from the root.
+//! A read is told its a-node by a path, by a key or by a link ([`At`]). A path is walked down from the root.
 //! A key leads straight to the entry of its a-node, but where the read must know where that one stands:
 //! through a view, which finds what stands in it alone, and for a principal that some directory may be closed to.
 //! The directories that lead to the a-node are then found from its entry ([`way_down`]).
 //!
-//! A link ([`FKey`]) tells the table of its a-node too, and [`follow`] reads it there:
-//! in the table of the transaction, or in another one, which its snapshot reads (see the `snapshot` module).
+//! A link ([`FKey`]) is the key of an a-node with the table that holds it. The transaction chooses the table
+//! before the read: its own one, or another one, which its snapshot reads (see the `snapshot` module).
+//! The read then takes the link for the key that it holds. In any other table than that of the link,
+//! where a view keeps the read, or where it stays since there is no such table, nothing is there for it.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -38,7 +40,7 @@ use crate::{
     entry::{Entry, EntryKind},
     error::{AdbError, AdbResult},
     index::{registry::IndexEntry, scan::RowVisitor, Names, Pattern, Span},
-    path::{APath, At, IntoArborPath, IntoLocation, IntoValuePath, Location, VPath},
+    path::{APath, At, IntoArborPath, IntoValuePath, VPath},
     value::Value,
     AKey,
     FKey,
@@ -62,12 +64,12 @@ use crate::inode::NodeTimestamps;
 /// over its own uncommitted tables (never the caches), holding its data table open for one read.
 /// The trait is object-safe on purpose, so every read method can be one generic-free free function over a `&dyn Grab`.
 pub(crate) trait Grab: Directories {
-    /// The identifier of the table that the transaction reads, by which a link to one of its values tells it.
+    /// The identifier of the table that the read goes through, by which a link to one of its values tells it.
     fn table_id(&self) -> &str;
 
-    /// The name that this table has in the version of the database that the transaction reads,
+    /// The name that the table whose identifier is `id` has in the version of the database that the transaction reads,
     /// or `None` where that version holds no such table: what the failure of a link that leads to nothing tells.
-    fn table_name(&self) -> AdbResult<Option<String>>;
+    fn name_of_table(&self, id: &str) -> AdbResult<Option<String>>;
 
     /// Resolves an access path to an a-node key. The table root always resolves (to
     /// [`AKey::ROOT`]) even before it is materialized; any other missing component
@@ -174,29 +176,56 @@ impl dyn Grab + '_ {
     }
 }
 
-/// The a-node at `location`, or `None` where nothing is there.
+/// The a-node that `at` tells, or `None` where nothing is there.
 ///
 /// Its principal may go down to it: the caller checks the right that its read needs on the a-node itself.
 #[inline]
-fn locate(src: &dyn Grab, location: &Location) -> AdbResult<Option<AKey>> {
-    match location.at() {
+fn locate(src: &dyn Grab, at: At<'_>) -> AdbResult<Option<AKey>> {
+    match at {
         At::Path(path) => src.resolve(path),
         At::Key {
             akey,
             view,
         } => locate_key(src, akey, view),
+        At::Link {
+            table,
+            akey,
+            view,
+        } => locate_linked(src, table, akey, view),
     }
 }
 
 /// The a-node `akey`, or `None` where none of that key stands at `view`, the root of a view, or below it.
 ///
 /// A key that leads straight to an entry may lead to none, which the read of that entry finds out.
+#[inline]
 fn locate_key(src: &dyn Grab, akey: AKey, view: &APath) -> AdbResult<Option<AKey>> {
     if view.is_root() && !src.is_bound_by_rights() {
         return Ok(Some(akey));
     }
 
+    locate_below(src, akey, view)
+}
+
+/// The a-node `akey`, as [`locate_key`] finds it, where the read must know the directories that lead there.
+///
+/// It stands apart from the reads that go straight to the entry: with it, a `kind` would take 2 ns more.
+#[inline(never)]
+fn locate_below(src: &dyn Grab, akey: AKey, view: &APath) -> AdbResult<Option<AKey>> {
     Ok(way_down(src, akey, view)?.map(|_| akey))
+}
+
+/// The a-node `akey` of the table whose identifier is `table`, to which a link leads, as [`locate_key`] finds it
+/// through `view`, if any, or `None` where `src` reads another table than that one.
+fn locate_linked(src: &dyn Grab, table: &str, akey: AKey, view: Option<&APath>) -> AdbResult<Option<AKey>> {
+    if table != src.table_id() {
+        return Ok(None);
+    }
+
+    match view {
+        Some(view) => locate_key(src, akey, view),
+        None => locate_key(src, akey, &APath::root()),
+    }
 }
 
 /// The directories that lead from the root of a view, at `view`, down to the a-node `akey`: that root first,
@@ -268,7 +297,7 @@ fn verify_entry(src: &dyn Grab, akey: AKey) -> AdbResult<()> {
     Ok(())
 }
 
-/// Hands `read` the entry of the a-node at `location`, with what its head tells, for a read of its content:
+/// Hands `read` the entry of the a-node that `at` tells, with what its head tells, for a read of its content:
 /// its kind, and where its payload starts. `None` where nothing is there.
 ///
 /// Its principal may read it, the read is recorded as an access of it, and its integrity is verified.
@@ -276,10 +305,10 @@ fn verify_entry(src: &dyn Grab, akey: AKey) -> AdbResult<()> {
 /// than to go down a small value: a `get` in the caches would take a tenth more of its time.
 fn content<'s, R>(
     src: &'s dyn Grab,
-    location: &Location,
+    at: At<'_>,
     read: impl FnOnce(EntryBlob<'s>, EntryKind, usize) -> AdbResult<Option<R>>,
 ) -> AdbResult<Option<R>> {
-    let Some(akey) = locate(src, location)? else {
+    let Some(akey) = locate(src, at)? else {
         return Ok(None);
     };
 
@@ -301,117 +330,134 @@ fn content<'s, R>(
     read(entry, kind, start)
 }
 
-/// Hands `read` the entry of the file at `location`, with where its value starts there, as [`content`] does.
+/// Hands `read` the entry of the file that `at` tells, with where its value starts there, as [`content`] does.
 /// `None` where nothing is there; errors for a directory.
 fn file<'s, R>(
     src: &'s dyn Grab,
-    location: impl IntoLocation,
+    at: At<'_>,
     read: impl FnOnce(EntryBlob<'s>, usize) -> AdbResult<R>,
 ) -> AdbResult<Option<R>> {
-    let location = location.into_location()?;
-
-    content(src, &location, |entry, kind, start| match kind {
+    content(src, at, |entry, kind, start| match kind {
         EntryKind::File => read(entry, start).map(Some),
-        EntryKind::Dir => Err(not_a_file(&location)),
+        EntryKind::Dir => Err(not_a_file(at)),
     })
 }
 
-/// The refusal of a read that needs a file, where a directory stands at `location`.
+/// The refusal of a read that needs a file, where `at` tells a directory.
 #[cold]
-fn not_a_file(location: &Location) -> AdbError {
-    AdbError::CannotAccess(format!("'{location}' is a directory, not a file"))
+fn not_a_file(at: At<'_>) -> AdbError {
+    AdbError::CannotAccess(format!("'{at}' is a directory, not a file"))
 }
 
-/// Loads a typed value from the file at `location`, or `None` if absent. Errors if
-/// `location` names a directory.
-pub(crate) fn load<T: AData>(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<Option<T>> {
-    file(src, location, |entry, start| {
+/// The failure of a read that needs an a-node where `at` tells one, and finds none.
+#[cold]
+fn not_found(src: &dyn Grab, at: At<'_>) -> AdbError {
+    match at {
+        At::Path(path) => AdbError::ValueNotFound(path.clone()),
+        At::Key {
+            akey,
+            ..
+        } => AdbError::KeyNotFound(akey),
+        At::Link {
+            table,
+            akey,
+            ..
+        } => match src.name_of_table(table) {
+            Ok(table) => AdbError::LinkedValueNotFound {
+                table,
+                key: akey,
+            },
+            Err(error) => error,
+        },
+    }
+}
+
+/// Loads a typed value from the file that `at` tells, or `None` if absent. Errors if
+/// `at` tells a directory.
+pub(crate) fn load<T: AData>(src: &dyn Grab, at: At<'_>) -> AdbResult<Option<T>> {
+    file(src, at, |entry, start| {
         let reader = ArchivedReader::new(entry, start, src.root_depth())?;
 
         T::load(&reader, &VPath::root())
     })
 }
 
-/// Loads a file stored at `location` into any [`serde::de::DeserializeOwned`] value,
+/// Loads the file that `at` tells into any [`serde::de::DeserializeOwned`] value,
 /// reading the value blob directly over the zero-copy codec. `None` if absent;
-/// errors if `location` names a directory.
+/// errors if `at` tells a directory.
 #[cfg(feature = "serde")]
-pub(crate) fn load_serde_value<T: serde::de::DeserializeOwned>(
-    src: &dyn Grab,
-    location: impl IntoLocation,
-) -> AdbResult<Option<T>> {
-    file(src, location, |entry, start| {
+pub(crate) fn load_serde_value<T: serde::de::DeserializeOwned>(src: &dyn Grab, at: At<'_>) -> AdbResult<Option<T>> {
+    file(src, at, |entry, start| {
         crate::serde::from_blob(&entry[start..], src.root_depth())
     })
 }
 
-/// Loads the whole dynamic [`Value`] stored in the file at `location`, or `None` if
-/// there is nothing there. Errors if `location` names a directory.
-pub(crate) fn load_value(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<Option<Value>> {
-    file(src, location, |entry, start| decode(&entry[start..], src.root_depth()))
+/// Loads the whole dynamic [`Value`] stored in the file that `at` tells, or `None` if
+/// there is nothing there. Errors if `at` tells a directory.
+pub(crate) fn load_value(src: &dyn Grab, at: At<'_>) -> AdbResult<Option<Value>> {
+    file(src, at, |entry, start| decode(&entry[start..], src.root_depth()))
 }
 
-/// Loads the value that `link` leads to, in the table that it tells, which `src` reads.
-///
-/// It is the `load` of a file by its key: its principal may go down to it, and read it,
-/// and the read is an access of it. It fails where nothing has the key there.
-pub(crate) fn follow<T: AData>(src: &dyn Grab, link: &FKey<T>) -> AdbResult<T> {
-    match load(src, link.key())? {
+/// Loads the value of the file that `at` tells, as [`load`] does, and fails where nothing is there.
+pub(crate) fn follow<T: AData>(src: &dyn Grab, at: At<'_>) -> AdbResult<T> {
+    match load(src, at)? {
         Some(value) => Ok(value),
-        None => Err(link.not_found(src.table_name()?)),
+        None => Err(not_found(src, at)),
     }
 }
 
-/// Opens a read accessor over the file at `location`, navigating its value blob
-/// zero-copy. `None` if the file is absent; errors if `location` names a directory.
+/// The whole [`Value`] stored in the file that `at` tells, for an export of it: it fails where nothing is there,
+/// and for a directory, which has no value of its own, since its children are separate a-nodes.
+///
+/// It looks for the file once, and so never asks for its kind first:
+/// in a database that ArborDb 1.0 created, each search by a key may go over the whole table.
+pub(crate) fn exported(src: &dyn Grab, at: At<'_>) -> AdbResult<Value> {
+    match load_value(src, at)? {
+        Some(value) => Ok(value),
+        None => Err(not_found(src, at)),
+    }
+}
+
+/// Opens a read accessor over the file that `at` tells, navigating its value blob
+/// zero-copy. `None` if the file is absent; errors if `at` tells a directory.
 /// The accessor shares its own copy of the blob — the one the blob cache holds, or
 /// else one taken here — so it may outlive the transaction.
-pub(crate) fn fetch<A: ARef<'static>>(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<Option<A>> {
-    file(src, location, |entry, start| {
+pub(crate) fn fetch<A: ARef<'static>>(src: &dyn Grab, at: At<'_>) -> AdbResult<Option<A>> {
+    file(src, at, |entry, start| {
         let reader: Arc<dyn Reader> = Arc::new(ArchivedReader::new(entry.into_shared(), start, src.root_depth())?);
 
         Ok(A::open(reader, VPath::root()))
     })
 }
 
-/// Reads the scalar at `at` inside the file at `location`, navigating the value blob
+/// Reads the scalar at `inner` inside the file that `at` tells, navigating the value blob
 /// zero-copy. `None` if the file or the inner path is absent, or if the inner
 /// path does not land on a scalar leaf.
-pub(crate) fn get(src: &dyn Grab, location: impl IntoLocation, at: impl IntoValuePath) -> AdbResult<Option<Scalar>> {
-    // Both are read where they were written: a `?` would move them, which takes longer than to follow them down.
-    let location = location.into_location();
-    let location = match &location {
-        Ok(location) => location,
-        Err(_) => return location.map(|_| None),
+pub(crate) fn get(src: &dyn Grab, at: At<'_>, inner: impl IntoValuePath) -> AdbResult<Option<Scalar>> {
+    // It is read where it was written: a `?` would move it, which takes longer than to follow it down.
+    let inner = inner.into_value_path();
+    let inner = match &inner {
+        Ok(inner) => inner,
+        Err(_) => return inner.map(|_| None),
     };
 
-    let at = at.into_value_path();
-    let at = match &at {
-        Ok(at) => at,
-        Err(_) => return at.map(|_| None),
-    };
-
-    content(src, location, |entry, kind, start| {
+    content(src, at, |entry, kind, start| {
         if kind != EntryKind::File {
             return Ok(None);
         }
 
         let value = ArchivedValue::new(&entry[start..], src.root_depth())?;
 
-        match value.root().navigate(at)? {
+        match value.root().navigate(inner)? {
             Some(node) => node.scalar_if_leaf(),
             None => Ok(None),
         }
     })
 }
 
-/// Reads a typed scalar at `at` inside the file at `location`.
-pub(crate) fn get_as<V: AValue>(
-    src: &dyn Grab,
-    location: impl IntoLocation,
-    at: impl IntoValuePath,
-) -> AdbResult<Option<V>> {
-    match get(src, location, at)? {
+/// Reads a typed scalar at `inner` inside the file that `at` tells.
+pub(crate) fn get_as<V: AValue>(src: &dyn Grab, at: At<'_>, inner: impl IntoValuePath) -> AdbResult<Option<V>> {
+    match get(src, at, inner)? {
         Some(scalar) => Ok(Some(V::from_scalar_owned(scalar)?)),
         None => Ok(None),
     }
@@ -432,12 +478,39 @@ pub(crate) fn key_of(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<Opti
     Ok(Some(akey))
 }
 
-/// The path of the a-node `akey` from the root of a view, at `view`, or `None` where none of that key stands there,
-/// or below.
+/// The path of the a-node that `at` tells from the root of a view, at `view`, or `None` where none stands there,
+/// or below: `at` is told as the view is given it, and `src` reads the table of the transaction.
 ///
 /// Its principal may go down that path, and must have `Rights::Access` on the a-node, as for [`key_of`].
 /// It records no access: it reads the names in the directories, and nothing of the a-node.
-pub(crate) fn path_of(src: &dyn Grab, akey: AKey, view: &APath) -> AdbResult<Option<APath>> {
+///
+/// It fails for a link that leads to another table, dead or not: a path tells nothing of its table,
+/// and a write would take that one for a path of its own.
+pub(crate) fn path_of(src: &dyn Grab, at: At<'_>, view: &APath) -> AdbResult<Option<APath>> {
+    let akey = match at {
+        At::Path(path) => {
+            let found = key_of(src, view.join(path))?;
+
+            return Ok(found.map(|_| path.clone()));
+        }
+        At::Key {
+            akey,
+            ..
+        } => akey,
+        At::Link {
+            table,
+            akey,
+            ..
+        } if table == src.table_id() => akey,
+        At::Link {
+            ..
+        } => {
+            return Err(AdbError::CannotAccess(format!(
+                "'{at}' leads to another table, where a path of this one leads elsewhere"
+            )));
+        }
+    };
+
     let Some(way) = way_down(src, akey, view)? else {
         return Ok(None);
     };
@@ -459,7 +532,7 @@ pub(crate) fn path_of(src: &dyn Grab, akey: AKey, view: &APath) -> AdbResult<Opt
     Ok(Some(path))
 }
 
-/// The filesystem kind (file or directory) at `location`, or `None` if absent.
+/// The filesystem kind (file or directory) of the a-node that `at` tells, or `None` if absent.
 ///
 /// Under the `permissions` feature this is a full read of the target a-node, not a cheap stat:
 /// it requires `Rights::Access` on the a-node *itself* (not merely the traversal right on its ancestors,
@@ -467,8 +540,8 @@ pub(crate) fn path_of(src: &dyn Grab, akey: AKey, view: &APath) -> AdbResult<Opt
 /// So it can neither probe the existence or kind of an a-node the caller may not read, nor report a tampered kind tag —
 /// matching the guarantees of `load`/`fetch`/`get`. Where no integrity tag is checked,
 /// the kind is read from the entry's own tag alone.
-pub(crate) fn kind(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<Option<EntryKind>> {
-    match locate(src, &location.into_location()?)? {
+pub(crate) fn kind(src: &dyn Grab, at: At<'_>) -> AdbResult<Option<EntryKind>> {
+    match locate(src, at)? {
         Some(akey) => kind_of(src, akey),
         None => Ok(None),
     }
@@ -497,35 +570,34 @@ fn kind_of(src: &dyn Grab, akey: AKey) -> AdbResult<Option<EntryKind>> {
     src.entry_kind(akey)
 }
 
-/// The link to the value of the file at `location`, or `None` where nothing is there.
-/// Errors if `location` names a directory, which holds no value.
+/// The link to the value of the file that `at` tells, or `None` where nothing is there.
+/// Errors if `at` tells a directory, which holds no value.
 ///
 /// It tells the kind of the a-node from its value alone, and checks it as [`kind`] does:
 /// whoever takes a link to a value may read it. It records no access, since it reads nothing of the value.
-pub(crate) fn link<T>(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<Option<FKey<T>>> {
-    let location = location.into_location()?;
-    let Some(akey) = locate(src, &location)? else {
+pub(crate) fn link<T>(src: &dyn Grab, at: At<'_>) -> AdbResult<Option<FKey<T>>> {
+    let Some(akey) = locate(src, at)? else {
         return Ok(None);
     };
 
     match kind_of(src, akey)? {
         Some(EntryKind::File) => FKey::recorded(src.table_id(), akey).map(Some),
-        Some(EntryKind::Dir) => Err(not_a_file(&location)),
+        Some(EntryKind::Dir) => Err(not_a_file(at)),
         None => Ok(None),
     }
 }
 
-/// Whether a file or directory exists at `location`.
+/// Whether a file or directory stands where `at` tells.
 ///
 /// Shares `kind`'s access rules: under `permissions` this reports `Err` rather than
 /// `Ok(false)` for an a-node the caller lacks `Rights::Access` on, so existence cannot
 /// be probed past an ACL that denies access (same behavior as a `load` on it).
-pub(crate) fn exists(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<bool> {
-    Ok(kind(src, location)?.is_some())
+pub(crate) fn exists(src: &dyn Grab, at: At<'_>) -> AdbResult<bool> {
+    Ok(kind(src, at)?.is_some())
 }
 
-/// Lists the direct children of the directory at `location`, each with its kind and its key,
-/// in name order. Errors if `location` names a file.
+/// Lists the direct children of the directory that `at` tells, each with its kind and its key,
+/// in name order. Errors if `at` tells a file.
 ///
 /// Each child's `EntryKind` is read from the tag of that child's own entry alone.
 ///
@@ -536,14 +608,10 @@ pub(crate) fn exists(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<b
 /// here therefore does not carry the tamper/authorization guarantee that a direct
 /// `load`/`fetch`/`get`/`kind` on that child does: those run the per-a-node checks and
 /// will catch a tampered child entry this listing does not.
-pub(crate) fn ls(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<Vec<Entry>> {
-    let location = location.into_location()?;
-
-    let children = content(src, &location, |entry, kind, start| {
+pub(crate) fn ls(src: &dyn Grab, at: At<'_>) -> AdbResult<Vec<Entry>> {
+    let children = content(src, at, |entry, kind, start| {
         if kind != EntryKind::Dir {
-            return Err(AdbError::CannotAccess(format!(
-                "'{location}' is a file, not a directory"
-            )));
+            return Err(AdbError::CannotAccess(format!("'{at}' is a file, not a directory")));
         }
 
         let dir = ArchivedDir::new(&entry[start..])?;
@@ -561,36 +629,36 @@ pub(crate) fn ls(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<Vec<E
 
     match children {
         Some(children) => Ok(children),
-        None if location.is_root() => Ok(Vec::new()), // the root directory, not yet materialized
-        None => Err(location.not_found()),
+        None if at.is_root() => Ok(Vec::new()), // the root directory, not yet materialized
+        None => Err(not_found(src, at)),
     }
 }
 
-/// The created / modified / accessed timestamps of the a-node at `location`, or `None`
+/// The created / modified / accessed timestamps of the a-node that `at` tells, or `None`
 /// if the a-node is absent or has no recorded metadata yet.
 #[cfg(feature = "entry-timestamps")]
-pub(crate) fn times(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<Option<NodeTimestamps>> {
-    let Some(akey) = locate(src, &location.into_location()?)? else {
+pub(crate) fn times(src: &dyn Grab, at: At<'_>) -> AdbResult<Option<NodeTimestamps>> {
+    let Some(akey) = locate(src, at)? else {
         return Ok(None);
     };
 
     src.timestamps_of(akey)
 }
 
-/// The [`Rights`] the file or directory at `location` grants `class`. Errors with
-/// [`ValueNotFound`](AdbError::ValueNotFound) or [`KeyNotFound`](AdbError::KeyNotFound) if nothing exists there.
+/// The [`Rights`] the file or directory that `at` tells grants `class`. Errors if nothing exists there:
+/// with [`ValueNotFound`](AdbError::ValueNotFound) for a path, with [`KeyNotFound`](AdbError::KeyNotFound) for a key,
+/// and with [`LinkedValueNotFound`](AdbError::LinkedValueNotFound) for a link.
 #[cfg(feature = "permissions")]
-pub(crate) fn get_acl(src: &dyn Grab, location: impl IntoLocation, class: AclClass) -> AdbResult<Rights> {
-    let location = location.into_location()?;
-
-    let Some(akey) = locate(src, &location)? else {
-        return Err(location.not_found());
+pub(crate) fn get_acl(src: &dyn Grab, at: At<'_>, class: AclClass) -> AdbResult<Rights> {
+    let Some(akey) = locate(src, at)? else {
+        return Err(not_found(src, at));
     };
 
     let Some(acl) = src.acl_of(akey)? else {
-        // An a-node may have no ACL, as the root, which may have no entry either. A key may lead to no a-node.
-        if !location.is_root() && src.entry_kind(akey)?.is_none() {
-            return Err(location.not_found());
+        // An a-node may have no ACL, as the root, which may have no entry either.
+        // A key, or a link, may lead to no a-node.
+        if !at.is_root() && src.entry_kind(akey)?.is_none() {
+            return Err(not_found(src, at));
         }
 
         return Ok(Rights::None);
@@ -606,12 +674,12 @@ pub(crate) fn get_acl(src: &dyn Grab, location: impl IntoLocation, class: AclCla
     })
 }
 
-/// The name of the owner of the file or directory at `location`, or `None` if the
+/// The name of the owner of the file or directory that `at` tells, or `None` if the
 /// a-node is absent or has no ACL. Falls back to the numeric id if the owning user
 /// is no longer in the store.
 #[cfg(feature = "permissions")]
-pub(crate) fn owner(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<Option<String>> {
-    let Some(akey) = locate(src, &location.into_location()?)? else {
+pub(crate) fn owner(src: &dyn Grab, at: At<'_>) -> AdbResult<Option<String>> {
+    let Some(akey) = locate(src, at)? else {
         return Ok(None);
     };
 
@@ -628,11 +696,11 @@ pub(crate) fn owner(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<Op
     Ok(Some(name))
 }
 
-/// The names of the groups the file or directory at `location` belongs to, sorted;
+/// The names of the groups the file or directory that `at` tells belongs to, sorted;
 /// empty when the a-node is absent, has no ACL, or is in no group.
 #[cfg(feature = "permissions")]
-pub(crate) fn groups(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<Vec<String>> {
-    let Some(akey) = locate(src, &location.into_location()?)? else {
+pub(crate) fn groups(src: &dyn Grab, at: At<'_>) -> AdbResult<Vec<String>> {
+    let Some(akey) = locate(src, at)? else {
         return Ok(Vec::new());
     };
 

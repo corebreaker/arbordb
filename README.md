@@ -40,7 +40,8 @@ rather than shredding every scalar into its own keyed node.
   Each read takes a path or a key, which finds a value wherever it was moved. See [Keys](#keys).
   Access paths are resolved by walking the directory tree, amortized by a per-table cache.
 - **Links between values.** A field may hold a foreign key, `FKey<T>`, to a value of its table or of any other.
-  Each transaction follows it, wherever that value was moved, and whatever name its table took. See [Links](#links).
+  Each transaction follows it, and each read takes it in place of a path,
+  wherever that value was moved, and whatever name its table took. See [Links](#links).
 - **Two path kinds.** An `APath` (names only) addresses a whole value in the filesystem;
   a `VPath` (names plus list indices) navigates *inside* a value down to a scalar leaf.
 - **Typed access.** Implement `AData` [by hand](#adata-by-hand),
@@ -1074,8 +1075,9 @@ fn main() -> arbordb::AdbResult<()> {
   `ls` that of each child that it lists (`Entry::key`),
   and [an index query](#queries-that-load-no-value) that of each value that it finds (`run_keys`).
   The other way round, `path_of` tells the path of a key.
-- **Each read takes either** a path or a key — `load`, `fetch`, `get`, `kind`, `exists`, `ls`, the exports, `times`,
-  `get_acl`, `owner` and `groups` —, through a snapshot, a write transaction or a [view](#rooted-views).
+- **Each read takes a path or a key,** or a [link](#links): `load`, `fetch`, `get`, `kind`, `exists`, `ls`,
+  the exports, `times`, `get_acl`, `owner` and `groups`,
+  through a snapshot, a write transaction or a [view](#rooted-views).
 - **A key lasts as long as what has it.** A `mv` keeps it, as do a `store` over a file and each write of an accessor.
   A copy has a key of its own, and so has a value stored where another one was removed, or in place of a directory.
 - **A key that nothing has** is as a path where nothing stands: the read answers `None`,
@@ -1089,7 +1091,7 @@ fn main() -> arbordb::AdbResult<()> {
   On a [protected database](#permissions--integrity), a read by a key asks for the rights that the path asks for,
   on what it reads and on each directory that leads there, and fails without them (`AdbError::PermissionDenied`).
 
-A read by a key goes straight to what it reads, and spares the walk of the path.
+A read by a key, or by a link, goes straight to what it reads, and spares the walk of the path.
 Three others find the directories that lead there: `path_of`, a read through a view,
 and one by a user of a protected database, the master excepted.
 They go up from one directory to the next, in some microseconds.
@@ -1194,6 +1196,9 @@ fn main() -> arbordb::AdbResult<()> {
     let rex: Dog = r.load("rex")?.expect("the dog was just stored");
     assert_eq!(r.follow(&rex.owner)?.name, "Bob");
 
+    // Each read takes a link in place of a path, as to load one field alone.
+    assert_eq!(r.get_as::<String>(&rex.owner, "name")?.as_deref(), Some("Bob"));
+
     // And back: an index finds the values that hold a link.
     for dog in r.find::<Dog>("by_owner", &[bob.to_scalar()])? {
         println!("{}", dog.name);
@@ -1209,17 +1214,25 @@ fn main() -> arbordb::AdbResult<()> {
 - **It lasts as long as its value,** through a move, a `store` over that value, or a [rename](#tables) of its table.
   Once the value is removed, or its table deleted, the link is dead for good:
   it never leads to what takes the place of either.
+- **Each read takes it in place of a path,** as it takes a [key](#keys), but whichever table it leads to:
+  `get` reads one field of the value, `fetch` opens an accessor over it, and `exists` tells whether it is still there.
 - **A dead link fails once it is followed** (`AdbError::LinkedValueNotFound`), and not before:
   neither the write that stores a link, nor the removal of a value, checks anything.
+  Any other read finds nothing by it: `load` answers `None`, and `exists` `false`,
+  but one that needs something there, as an `ls` or an export does, fails as well.
   To know whether a value is still linked to before you remove it, ask an index such as `by_owner`.
 - **To follow a link is to load its value.** On a [protected database](#permissions--integrity),
   it asks for the same rights, and under [`entry-timestamps`](#entry-timestamps), it makes the same access.
   It loads that value alone: each link that this one holds is for you to follow in turn.
 - **A link may load another type:** `rex.owner.cast::<Named>()` is the same link to a struct `Named`,
   which has only some of the fields of a `User`. An `FKey` with no type loads a `Value`, whatever stands there.
-- **Each transaction follows a link in the version that it reads.** A snapshot finds each table as it stood
-  when the snapshot began. A write transaction finds its own table as it has left it so far,
+  The type counts for `follow` alone: a `load` is told its own.
+- **Each transaction finds what a link leads to in the version that it reads.** A snapshot finds each table
+  as it stood when the snapshot began. A write transaction finds its own table as it has left it so far,
   and any other as the last commit left it.
+- **A write takes a path alone:** `path_of` tells that of what a link leads to, as it does for a key.
+  It fails for a link to another table (`AdbError::CannotAccess`), which the transaction does not write,
+  and where the path would lead to something else.
 - **A copy holds the links of what it was made of:** they lead to the same values,
   even where the `cp` of a directory copies these values too.
 - **Its text** is `fkey:<table>:<UUID>`: a link prints so, `FKey::from_str` reads it,
@@ -1237,8 +1250,9 @@ ArborDb 1.0, which would take the link for damage, refuses to open it from then 
 `txn.rooted(root)` returns a view that interprets every path relative to a fixed root,
 and scopes index queries to that subtree: the scope given to one (`under`), and the paths that it returns,
 are relative to the root too. So is a path that starts with a `/`: none leads out of the view. Views nest.
-By a [key](#keys), a view finds what stands at its root, or below it, and nothing else.
-It makes [links](#links) to what it finds, and follows none, since a link may lead out of it: its transaction does.
+By a [key](#keys) or a [link](#links), a view finds what stands at its root, or below it, and nothing else:
+a link to another table leads to nothing there.
+It makes links to what it finds, and follows none, since a link may lead out of it: its transaction does.
 
 ```rust
 # use arbordb::ArborDb;
@@ -1262,7 +1276,7 @@ dependency-free writer (no `serde_json` / `serde_yaml`, mirroring the bespoke va
 It is **read-only and one-directional**: there is no import path, and no cargo feature is required.
 
 The `JsonExporter` / `YamlExporter` traits are implemented for the transactions and their rooted views,
-which render the `Value` stored at an `APath`, or that of an `AKey`
+which render the `Value` stored at an `APath`, that of an `AKey`, or the one that an `FKey` leads to
 (a directory has no value of its own, so it is refused),
 and for `Value`, which renders the in-memory subtree at a `VPath`. Object fields come out in sorted order;
 JSON takes an optional indent (`None` compact, `Some(n)` pretty). Scalars with no native JSON/YAML form take a

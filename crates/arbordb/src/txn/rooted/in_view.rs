@@ -6,7 +6,7 @@ use crate::{
 };
 
 /// What a view is given to read, as its transaction takes it: a path relative to the root of the view,
-/// or the key of what stands at that root, or below it (see [`Location::within`]).
+/// or a key or a link, which leads to what stands at that root, or below it, alone (see [`Location::within`]).
 ///
 /// The read turns it into a [`Location`] itself, where it needs it, rather than be handed one:
 /// each move of a location takes a read in the caches some hundredths more of its time.

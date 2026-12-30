@@ -5,8 +5,9 @@
 //! - Once the value is removed, or its table deleted, the link is dead for good, whatever takes the place of either.
 //! - Each transaction follows a link in the version of the database that it reads, whichever table it leads to.
 //! - To follow a link is to load its value: it asks for the same rights, and makes the same access.
+//! - Any other read by the link finds that value where `follow` does. By a dead link, it finds nothing.
 //!
-//! `foreign_keys.rs` tells how a value holds a link.
+//! `foreign_keys.rs` tells how a value holds a link, and `keys.rs` what each read answers by one.
 
 mod raw_tables;
 
@@ -24,6 +25,8 @@ use uuid::Uuid;
 
 use arbordb::{
     data::{MapMut, Scalar},
+    entry::EntryKind,
+    export::JsonExporter,
     index::{IndexColumn, IndexDef},
     path::{APath, Location, VPath},
     txn::{ReadTxn, WriteTxn},
@@ -92,8 +95,64 @@ fn linked() -> (ArborDb, FKey<User>) {
     (db, ann)
 }
 
+/// What `$txn` finds as it follows `$link`, once its other reads by that link are seen to agree with it.
+macro_rules! followed {
+    ($txn:expr, $link:expr, $case:expr) => {{
+        let (txn, link, case) = (&$txn, $link, &$case);
+        let found = txn.follow(link);
+
+        let needing = [
+            txn.ls(link).map(drop),
+            txn.export_to_json(link, None).map(drop),
+            txn.link::<Value>(link).map(drop),
+        ];
+        assert_agree(&found, txn.load(link), txn.kind(link), needing, case);
+
+        found
+    }};
+}
+
+/// Asserts that the reads of a transaction by a link agree with `followed`, what it finds as it follows the link:
+/// what it loads, the kind of what is there, and what becomes of the reads that need a directory, a file,
+/// then a file or nothing.
+#[track_caller]
+fn assert_agree<T>(
+    followed: &AdbResult<T>,
+    loaded: AdbResult<Option<T>>,
+    kind: AdbResult<Option<EntryKind>>,
+    [listed, exported, linked]: [AdbResult<()>; 3],
+    case: &str,
+) {
+    match followed {
+        Ok(_) => {
+            assert!(loaded.unwrap().is_some(), "{case}");
+            assert_eq!(kind.unwrap(), Some(EntryKind::File), "{case}");
+            assert_matches!(listed, Err(AdbError::CannotAccess(_)), "{case}");
+            assert_matches!([exported, linked], [Ok(()), Ok(())], "{case}");
+        }
+        Err(
+            dead @ AdbError::LinkedValueNotFound {
+                ..
+            },
+        ) => {
+            assert!(loaded.unwrap().is_none(), "{case}");
+            assert_eq!(kind.unwrap(), None, "{case}");
+            assert_matches!(linked, Ok(()), "{case}");
+
+            for failed in [listed, exported] {
+                assert_eq!(failed.unwrap_err().to_string(), dead.to_string(), "{case}");
+            }
+        }
+        // It leads to a value of another type, to a directory, or to what its user may not read.
+        Err(error) => {
+            assert_eq!(loaded.map(drop).unwrap_err().to_string(), error.to_string(), "{case}");
+        }
+    }
+}
+
 /// What each kind of transaction finds as it follows `link` in `db`, beside what it is:
 /// a snapshot and a writer of each table, that of the linked value or another one, then of one that nothing wrote yet.
+/// Its other reads by the link agree.
 fn each_follow<T: AData>(db: &ArborDb, link: &FKey<T>) -> Vec<(String, AdbResult<T>)> {
     let mut tables = db.list_tables().unwrap();
     tables.push(String::from("never written"));
@@ -104,11 +163,13 @@ fn each_follow<T: AData>(db: &ArborDb, link: &FKey<T>) -> Vec<(String, AdbResult
         let r = table.read().unwrap();
 
         // Twice, since a transaction answers from what it keeps the second time.
-        found.extend([(); 2].map(|()| (format!("a snapshot of '{name}'"), r.follow(link))));
+        let case = format!("a snapshot of '{name}'");
+        found.extend([(); 2].map(|()| (case.clone(), followed!(r, link, case))));
 
         if !db.is_readonly() {
             let w = table.write().unwrap();
-            found.extend([(); 2].map(|()| (format!("a writer of '{name}'"), w.follow(link))));
+            let case = format!("a writer of '{name}'");
+            found.extend([(); 2].map(|()| (case.clone(), followed!(w, link, case))));
         }
     }
 
@@ -401,7 +462,7 @@ fn each_snapshot_follows_a_link_in_the_version_that_it_reads() {
         let assert_each = |snapshots: &[(ReadTxn, &str, Found)], last: &str| {
             for (r, version, expected) in snapshots {
                 let case = format!("{version}, once {last}, after each: {after_each}");
-                assert_finds(r.follow(&ann), &ann, *expected, &case);
+                assert_finds(followed!(r, &ann, case), &ann, *expected, &case);
             }
         };
 
@@ -443,20 +504,20 @@ fn a_writer_follows_the_links_to_its_own_table_in_what_it_has_written() {
             // A value that it has just stored, then moved, then edited.
             w.store("bob", &user(30)).unwrap();
             let bob: FKey<User> = w.link("bob").unwrap().unwrap();
-            assert_eq!(w.follow(&bob).unwrap(), user(30), "{case}");
+            assert_eq!(followed!(w, &bob, case).unwrap(), user(30), "{case}");
 
             w.mv("bob", "team/bob").unwrap();
             {
                 let bob: MapMut<'_, i64> = w.fetch_mut("team/bob").unwrap().unwrap();
                 bob.insert("age", &31).unwrap();
             }
-            assert_eq!(w.follow(&bob).unwrap(), user(31), "{case}");
+            assert_eq!(followed!(w, &bob, case).unwrap(), user(31), "{case}");
 
             // One that was there before, which it stores over, then removes.
             w.store("team/ann", &user(42)).unwrap();
-            assert_eq!(w.follow(&ann).unwrap(), user(42), "{case}");
+            assert_eq!(followed!(w, &ann, case).unwrap(), user(42), "{case}");
             assert!(w.rm("team/ann").unwrap());
-            assert_not_found(w.follow(&ann), &ann, Some("users"), &case);
+            assert_not_found(followed!(w, &ann, case), &ann, Some("users"), &case);
 
             // No other transaction finds any of it before the commit, nor after it where it began before.
             let meanwhile = users.read().unwrap();
@@ -467,8 +528,8 @@ fn a_writer_follows_the_links_to_its_own_table_in_what_it_has_written() {
             }
 
             for r in [before, meanwhile] {
-                assert_eq!(r.follow(&ann).unwrap(), user(41), "{case}");
-                assert_not_found(r.follow(&bob), &bob, Some("users"), &case);
+                assert_eq!(followed!(r, &ann, case).unwrap(), user(41), "{case}");
+                assert_not_found(followed!(r, &bob, case), &bob, Some("users"), &case);
             }
 
             if commits {
@@ -500,7 +561,7 @@ fn a_writer_follows_the_links_to_another_table_in_the_latest_version() {
     w.store("kim", &pet(&bob)).unwrap();
     for (name, age) in [("rex", 42), ("kim", 30)] {
         let pet: Pet = w.load(name).unwrap().unwrap();
-        assert_eq!(w.follow(&pet["owner"]).unwrap(), user(age), "{name}");
+        assert_eq!(followed!(w, &pet["owner"], name).unwrap(), user(age), "{name}");
     }
 
     // It follows on in both, whatever it writes in its own table.
@@ -508,8 +569,9 @@ fn a_writer_follows_the_links_to_another_table_in_the_latest_version() {
     assert_eq!(w.follow(&ann).unwrap(), user(42));
     w.commit().unwrap();
 
-    assert_eq!(older.follow(&ann).unwrap(), user(41));
-    assert_not_found(older.follow(&bob), &bob, Some("users"), "an older snapshot");
+    let case = "an older snapshot";
+    assert_eq!(followed!(older, &ann, case).unwrap(), user(41));
+    assert_not_found(followed!(older, &bob, case), &bob, Some("users"), case);
 
     // Its database is free for another writer, and once every snapshot is dropped, for a compaction.
     drop(older);
@@ -534,8 +596,8 @@ fn a_writer_links_to_the_values_of_a_table_that_it_creates() {
             let eve: FKey<User> = w.link("eve").unwrap().unwrap();
             w.store("pet", &pet(&eve)).unwrap();
 
-            assert_eq!(w.follow(&eve).unwrap(), user(age));
-            assert_eq!(w.follow(&ann).unwrap(), user(41));
+            assert_eq!(followed!(w, &eve, "its own table").unwrap(), user(age));
+            assert_eq!(followed!(w, &ann, "another table").unwrap(), user(41));
 
             (w, eve)
         };
@@ -562,16 +624,20 @@ macro_rules! assert_links {
         let [team, elsewhere] = ["team", "nowhere"].map(|dir| txn.rooted(dir).unwrap());
         let [root, dir, key] = ["", "team", "team/ann"].map(|path| txn.key_of(path).unwrap().unwrap());
 
-        // The path or the key of the file, from the table or from a view.
+        // The path, the key or a link of the file, from the table or from a view.
         for found in [
             txn.link("team/ann"),
             txn.link(&APath::parse("team/ann").unwrap()),
             txn.link(key),
             txn.link(Location::from(key)),
+            txn.link(ann),
+            txn.link(ann.cast::<String>()),
             team.link("ann"),
             team.link(key),
+            team.link(ann),
             team.rooted("ann").unwrap().link(""),
             team.rooted("ann").unwrap().link(key),
+            team.rooted("ann").unwrap().link(ann),
         ] {
             assert_eq!(found.unwrap().as_ref(), Some(ann));
         }
@@ -585,6 +651,7 @@ macro_rules! assert_links {
             team.link(root),
             elsewhere.link(""),
             elsewhere.link(key),
+            elsewhere.link(ann),
         ] {
             assert_eq!(found.unwrap(), None::<FKey<User>>);
         }
@@ -618,6 +685,22 @@ fn a_link_is_made_of_a_file_however_it_is_found() {
     assert_links!(users.read().unwrap(), &ann);
     assert_links!(users.write().unwrap(), &ann);
 
+    // From another table, a link alone makes it, and through no view.
+    let pets = db.open_table("pets").unwrap();
+    let (r, w) = (pets.read().unwrap(), pets.write().unwrap());
+    for found in [r.link(&ann), w.link(&ann)] {
+        assert_eq!(found.unwrap().as_ref(), Some(&ann));
+    }
+    for found in [
+        r.link(ann.key()),
+        w.link(ann.key()),
+        r.rooted("").unwrap().link(&ann),
+        w.rooted("").unwrap().link(&ann),
+    ] {
+        assert_eq!(found.unwrap(), None::<FKey<User>>);
+    }
+    drop((r, w));
+
     // Nothing stands at the root of a table before anything is stored there.
     let fresh = db.open_table("never written").unwrap();
     assert_eq!(fresh.read().unwrap().link::<User>("").unwrap(), None);
@@ -626,6 +709,60 @@ fn a_link_is_made_of_a_file_however_it_is_found() {
     assert_eq!(w.link::<User>("").unwrap(), None);
     w.store("ann", &user(41)).unwrap();
     assert_matches!(w.link::<User>(""), Err(AdbError::CannotAccess(_)));
+}
+
+#[test]
+fn a_link_tells_the_path_of_its_value_in_its_own_table_alone() {
+    let (db, ann) = linked();
+
+    // What a snapshot of the table `name`, a writer of it, then a view of `team` of either tell.
+    let paths = |name: &str| {
+        let table = db.open_table(name).unwrap();
+        let (r, w) = (table.read().unwrap(), table.write().unwrap());
+
+        [
+            r.path_of(&ann),
+            w.path_of(&ann),
+            r.rooted("team").unwrap().path_of(&ann),
+            w.rooted("team").unwrap().path_of(&ann),
+        ]
+    };
+    let assert_paths = |name: &str, expected: [Option<&str>; 2], case: &str| {
+        let [of_table, of_view] = expected.map(|path| path.map(|path| APath::parse(path).unwrap()));
+
+        for (path, told) in paths(name).into_iter().zip([&of_table, &of_table, &of_view, &of_view]) {
+            assert_eq!(path.unwrap(), *told, "{case}");
+        }
+
+        // A path of another table would lead there to something else.
+        for path in paths("pets") {
+            assert_matches!(path, Err(AdbError::CannotAccess(_)), "{case}");
+        }
+    };
+
+    assert_paths("users", [Some("team/ann"), Some("ann")], "stored");
+    within(&db, "users", |w| w.mv("team/ann", "staff/ann").unwrap());
+    assert_paths("users", [Some("staff/ann"), None], "moved out of the view");
+    db.rename_table("users", "people").unwrap();
+    assert_paths("people", [Some("staff/ann"), None], "in a renamed table");
+
+    // Each write takes the path as it comes.
+    within(&db, "people", |w| {
+        w.mv(w.path_of(&ann).unwrap().unwrap(), "team/new/ann").unwrap();
+        w.store(w.path_of(&ann).unwrap().unwrap(), &user(42)).unwrap();
+    });
+    assert_paths("people", [Some("team/new/ann"), Some("new/ann")], "moved by its path");
+    assert_leads(&db, &ann, &user(42), "stored over by its path");
+
+    within(&db, "people", |w| {
+        assert!(w.rm(w.path_of(&ann).unwrap().unwrap()).unwrap());
+    });
+    assert_paths("people", [None, None], "removed");
+
+    assert!(db.delete_table("people").unwrap());
+    for path in paths("pets") {
+        assert_matches!(path, Err(AdbError::CannotAccess(_)));
+    }
 }
 
 #[test]
@@ -639,6 +776,15 @@ fn a_link_loads_its_value_as_the_type_that_it_tells() {
 
     for (txn, found) in each_follow(&db, &text) {
         assert_matches!(found, Err(AdbError::UnexpectedNode { .. }), "{txn}");
+    }
+
+    // Any other read is told its own type, or needs none.
+    for name in ["users", "pets"] {
+        let r = db.open_table(name).unwrap().read().unwrap();
+
+        assert_eq!(r.load(&text).unwrap(), Some(user(41)), "{name}");
+        assert_eq!(r.load_value(&text).unwrap().as_ref(), Some(&value), "{name}");
+        assert_eq!(r.get_as::<i64>(&text, "age").unwrap(), Some(41), "{name}");
     }
     assert_leads(&db, &text.cast::<User>(), &user(41), "cast back");
     assert_leads(&db, &ann.cast(), &value, "as whatever it is");
@@ -662,6 +808,7 @@ fn a_link_that_a_text_tells_leads_to_what_has_its_key() {
     assert_dead(&db, &link("users", AKey::generate()), Some("users"), "of no key");
     assert_dead(&db, &link("pets", ann.key()), Some("pets"), "of a key of another table");
     assert_dead(&db, &link("nowhere", ann.key()), None, "of no table");
+    assert_dead(&db, &link("nowhere", AKey::ROOT), None, "of the root of no table");
     assert_dead(&db, &link("$table-0", ann.key()), None, "of no table yet");
 
     // A key leads to a directory through such a text alone.
@@ -769,6 +916,10 @@ fn a_link_to_a_table_whose_name_cannot_be_read_fails_to_be_followed() {
         format!("fkey:$table-1:{uuid}").parse().unwrap()
     };
     assert_matches!(r.follow(&lost), Err(AdbError::Corrupt(_)));
+
+    // A read that may answer that it finds nothing has no name to tell.
+    assert_eq!(r.load::<User>(&lost).unwrap(), None);
+    assert!(!r.exists(&lost).unwrap());
 }
 
 #[test]
@@ -850,6 +1001,7 @@ fn a_link_leads_to_its_own_value_or_to_nothing_whatever_other_threads_do() {
 
             thread::yield_now();
             assert_eq!(r.follow(&link).ok(), found, "{number}, again");
+            assert_eq!(r.load(&link).unwrap(), found, "{number}, by a load");
         }
     };
 

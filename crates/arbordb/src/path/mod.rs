@@ -22,10 +22,12 @@
 //! methods take [`IntoValuePath`] (a [`VPath`] or a string). So a pre-built path —
 //! including one assembled with `/` — and a string literal are interchangeable.
 //!
-//! Where a method reads, it takes [`IntoLocation`]: an access path as above, or an [`AKey`](crate::AKey),
-//! the identity of what stands there, which leads to it wherever it is moved. A [`Location`] holds either.
+//! Where a method reads, it takes [`IntoLocation`]: an access path as above, an [`AKey`](crate::AKey),
+//! the identity of what stands there, which leads to it wherever it is moved,
+//! or an [`FKey`](crate::FKey), a link, which leads to it from any table. A [`Location`] holds any of them.
 
 mod a_path;
+mod at;
 mod follow;
 mod functions;
 mod into_arbor_path;
@@ -52,8 +54,8 @@ pub use self::{
 };
 
 pub(crate) use self::{
+    at::At,
     follow::{Arrival, Vnodes},
     functions::{is_step, strip_root_slash},
-    location::At,
     tree_id::{TreeId, TreeIds, TreeState},
 };

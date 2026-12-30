@@ -226,8 +226,10 @@ impl DbInner {
         self.tables.add(name, id.as_deref())
     }
 
-    /// The table whose identifier is `id`, for a link that leads there to be followed in `txn`,
+    /// The table whose identifier is `id`, for a read by a link that leads there to go through `txn`,
     /// a snapshot of the latest version of the database, or of an older one: `None` where that version holds none.
+    /// Once a link led to the table, it is found with no look at that version, which may not hold it yet:
+    /// the read then finds no entry there.
     ///
     /// The links to a table share its caches with the handles opened on it.
     /// A snapshot older than a rename of the table, or than its deletion, may read it with caches of its own:
