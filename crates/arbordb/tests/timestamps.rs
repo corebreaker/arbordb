@@ -14,7 +14,7 @@ use std::{
 
 use arbordb::{
     access::{self, Reader, Writer},
-    data::{AIdentifiable, AMut, DocumentMut, IntervalMut, Leaf, LeafMut, MapMut, Scalar, SetMut},
+    data::{AIdentifiable, AMut, DocumentMut, IntervalMut, Leaf, LeafMut, MapMut, Scalar, SetMut, TaggedMut},
     entry::EntryKind,
     export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef},
@@ -372,9 +372,10 @@ fn a_write_through_a_mutable_accessor_does_not_bump_the_access_time() {
         w.store("map", &map).unwrap();
         w.store("document", &map).unwrap();
         w.store("range", &(4i64..5)).unwrap();
+        w.store("result", &Ok::<i64, String>(6)).unwrap();
         w.commit().unwrap();
     }
-    let paths = ["leaf", "map", "document", "range"];
+    let paths = ["leaf", "map", "document", "range", "result"];
     let before = paths.map(times);
 
     sleep(Duration::from_millis(5));
@@ -396,7 +397,10 @@ fn a_write_through_a_mutable_accessor_does_not_bump_the_access_time() {
         let range: IntervalMut<'_, Range<i64>> = w.fetch_mut("range").unwrap().unwrap();
         range.set(&(5..6)).unwrap();
 
-        drop((leaf, map, document, range));
+        let result: TaggedMut<'_, Result<i64, String>> = w.fetch_mut("result").unwrap().unwrap();
+        result.set(&Err(String::from("no"))).unwrap();
+
+        drop((leaf, map, document, range, result));
         w.commit().unwrap();
     }
 

@@ -567,8 +567,9 @@ impl WriteTxn {
     /// Each operation of the accessor is one mutation of the transaction, whatever the shape of the value it stores:
     /// [`MapMut::insert`](crate::data::MapMut::insert), [`SetMut::insert`](crate::data::SetMut::insert),
     /// [`OptMut::set`](crate::data::OptMut::set), [`DocumentMut::set`](crate::data::DocumentMut::set),
-    /// the `set` of an [`IntervalMut`](crate::data::IntervalMut) and [`SeqMut::push`](crate::data::SeqMut::push)
-    /// put the whole value in place in one write, so that a refusal, or any failure, leaves the file as it was.
+    /// the `set` of an [`IntervalMut`](crate::data::IntervalMut), [`TaggedMut::set`](crate::data::TaggedMut::set)
+    /// and [`SeqMut::push`](crate::data::SeqMut::push) put the whole value in place in one write,
+    /// so that a refusal, or any failure, leaves the file as it was.
     /// So does [`access::store`](crate::access::store()) through the writer that [`AMut::open`] hands an accessor
     /// of the caller's own, whereas [`AData::store`] through it makes one mutation per write — a container,
     /// then each value it holds —: a unique index judges each state the value goes through,

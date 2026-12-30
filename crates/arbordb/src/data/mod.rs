@@ -31,6 +31,7 @@ mod seq;
 mod set;
 mod standard;
 mod stored;
+mod tagged;
 mod text;
 mod tuple;
 mod unit;
@@ -76,6 +77,7 @@ pub use self::{
     seq::{Seq, SeqMut},
     set::{Set, SetMut},
     stored::{Stored, StoredField},
+    tagged::{Tagged, TaggedMut},
     tuple::{Tuple, TupleMut},
     value::AValue,
 };

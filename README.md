@@ -48,7 +48,8 @@ rather than shredding every scalar into its own keyed node.
   or `#[derive(AData)]` with Serde-style `#[arbor(...)]` attributes
   (rename, skip, default, custom (de)serialization, `from`/`into`/`try_from`, enum representations, generics, flatten,
   and structs stored as lists, which spare the names of their fields),
-  over the [collections, the maps, the sets and the pointers](#types-of-the-standard-library) of the standard library,
+  over the [types of the standard library](#types-of-the-standard-library) that hold data:
+  its collections, its pointers, its ranges, its times, its addresses, its paths, `Option` and `Result`,
   and over [parts of any type](#parts-of-any-type), known only once the program runs.
 - **Secondary indexes.** Named, composite, per-column ASC/DESC, optionally unique, over fields at any depth,
   scoped to a path pattern (`users/*`).
@@ -240,6 +241,7 @@ A field, or a whole value, may be of any of these types, where the `T` that they
 | `Option<T>`                                  | the value that it holds, or a `Null` leaf | `Opt`, `OptMut`           |
 | `Range<T>`, `RangeInclusive<T>`              | an object of its `start` and its `end`    | `Interval`, `IntervalMut` |
 | `RangeFrom<T>`, `RangeTo<T>`                 | an object of the bound that it has        | `Interval`, `IntervalMut` |
+| `Result<T, E>`, `Bound<T>`                   | an object, its value at its variant name  | `Tagged`, `TaggedMut`     |
 | `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`    | what it holds: a `T`, a `[T]` or a `str`  | those of what it holds    |
 | `Reverse<T>`, `Wrapping<T>`, `Saturating<T>` | what it holds                             | those of what it holds    |
 | `NonZero<T>`, of an integer                  | that integer, and loads from any but 0    | `Leaf`, `LeafMut`         |
@@ -313,14 +315,18 @@ fn main() -> arbordb::AdbResult<()> {
   Its accessors open each of them (`start()`, `end()`), and `set` changes them all in one write.
   Nothing stored tells a `Range` from a `RangeInclusive`: a field that goes from one to the other
   loads the values stored before, and takes their `end` in, or leaves it out.
+- **A `Result` and a `Bound`** do what a derived enum with their variants does:
+  `Ok(5)` is stored as `{"Ok": 5}`, and `Unbounded` as `{"Unbounded": null}`.
+  The `get` of their accessors tells the variant, with the accessor of what it holds,
+  and `set` puts another one in its place, in one write. No index column goes to one of them, nor through it.
 - **An address** is stored by its version: an `IpAddr` loads what an `Ipv4Addr` or an `Ipv6Addr` stored,
   and a `SocketAddr` what a `SocketAddrV4` or a `SocketAddrV6` did. An index orders those of IPv4 first, as Rust does.
 - **A `Duration` and a `SystemTime`** stand apart from the times of `jiff`: see [Dates and times](#dates-and-times).
 - **A path** is stored as its text, with the separators of the platform that wrote it.
   Its accessors read a `String`, and an index orders it as one. No text tells a path that is not UTF-8:
   a store refuses it (`AdbError::NotUtf8`), and no path is the key of a map.
-- **The Serde API** stores an address as its text, and a `Duration` or a `SystemTime` as an object of two numbers
-  (`store_serde_value`): `load_serde_value` alone loads them from there.
+- **The Serde API** stores an address as its text, a `Duration` or a `SystemTime` as an object of two numbers,
+  and an `Unbounded` as its name (`store_serde_value`): `load_serde_value` alone loads them from there.
 - **A pointer leaves no trace.** An `Rc` that two fields share is stored in both, and loads as two pointers.
   A `Cow` stores what it borrows, and owns what it loads.
   Nor does a `Reverse`, a `Wrapping` or a `Saturating` leave one:
@@ -1657,9 +1663,9 @@ so each release of `arbordb` requires the derive at its own version, and at no o
   One that a unique index refuses once applied — a `store`, a `cp`, a `mv` or a write through a mutable accessor —
   is taken back whole, with the entries it took out: it writes nothing, and fails with `AdbError::UniqueViolation`.
   Each operation of a mutable accessor is one mutation, whatever the shape of the value it stores:
-  a `MapMut::insert`, a `SetMut::insert`, an `OptMut::set`, a `DocumentMut::set`, an `IntervalMut::set`
-  or a `SeqMut::push` puts the whole value in place, in one write, so that a refused one leaves the value as it was,
-  and the index sees no state halfway through it.
+  a `MapMut::insert`, a `SetMut::insert`, an `OptMut::set`, a `DocumentMut::set`, an `IntervalMut::set`,
+  a `TaggedMut::set` or a `SeqMut::push` puts the whole value in place, in one write,
+  so that a refused one leaves the value as it was, and the index sees no state halfway through it.
   So does `access::store`, which stores a value through the writer of an accessor of the caller's own:
   `AData::store` through that writer makes one mutation per vnode it writes, each judged alone.
 

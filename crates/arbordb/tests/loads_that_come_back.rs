@@ -32,7 +32,7 @@ use std::{
     cmp::Reverse,
     collections::BTreeMap,
     fmt::Debug,
-    ops::{Range, RangeFrom},
+    ops::{Bound, Range, RangeFrom},
     rc::Rc,
     sync::Arc,
 };
@@ -869,6 +869,35 @@ fn an_untagged_enum_ends_where_a_range_that_holds_it_lacks_a_bound() {
     assert_no_variant::<_, Span>(&numbers([]));
     assert_no_variant::<_, Span>(&numbers([("end", 1)]));
     assert_no_variant::<_, Span>(&true);
+}
+
+/// A number, or how a trial of one went, or a bound of one.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(untagged)]
+enum Trial {
+    Went(Result<Boxed<Trial>, Boxed<Trial>>),
+    Upto(Bound<Boxed<Trial>>),
+    At(i64),
+}
+
+#[test]
+fn an_untagged_enum_ends_where_no_name_tells_the_variant_of_a_result_or_of_a_bound_that_holds_it() {
+    let went = |trial, right| {
+        Trial::Went(match right {
+            true => Ok(boxed(trial)),
+            false => Err(boxed(trial)),
+        })
+    };
+    let upto = |trial| Trial::Upto(Bound::Included(boxed(trial)));
+
+    assert_loads_back(Trial::At(1));
+    assert_loads_back(Trial::Upto(Bound::Unbounded));
+    assert_loads_back(went(upto(went(Trial::At(1), true)), false));
+    assert_loads_back((0..128).fold(Trial::At(1), |trial, step| went(trial, step % 2 == 0)));
+    assert_no_variant::<_, Trial>(&numbers([]));
+    assert_no_variant::<_, Trial>(&numbers([("ok", 1)]));
+    assert_no_variant::<_, Trial>(&BTreeMap::from([(String::from("Ok"), numbers([]))]));
+    assert_no_variant::<_, Trial>(&true);
 }
 
 /// A struct that holds itself, whatever its value, and so has none.

@@ -602,9 +602,12 @@ fn every_user_of_a_database_goes_by_its_limit() {
 /// The values of the types that the derive gives how to store and to load.
 #[cfg(feature = "derive")]
 mod typed {
-    use std::{any::type_name, ops::Range};
+    use std::{
+        any::type_name,
+        ops::{Bound, Range},
+    };
 
-    use arbordb::data::{IntervalMut, OptMut};
+    use arbordb::data::{IntervalMut, OptMut, TaggedMut};
 
     use super::*;
 
@@ -830,6 +833,30 @@ mod typed {
                 range.set(&(deepest.clone()..deepest.clone())).unwrap();
                 assert_too_deep("set of a range", max, range.set(&(Nested::Number(1)..deeper)));
                 assert_eq!(w.load("range").unwrap(), Some(deepest.clone()..deepest));
+            }
+        });
+    }
+
+    #[test]
+    fn a_result_and_a_bound_take_a_step_of_the_depth() {
+        on_a_large_stack(|| {
+            for max in LIMITS.into_iter().filter(|max| *max > 1) {
+                let table = table(max);
+                let w = table.write().unwrap();
+
+                assert_takes_a_step(&w, max, Ok::<Nested, i64>);
+                assert_takes_a_step(&w, max, Err::<i64, Nested>);
+                assert_takes_a_step(&w, max, Bound::Included);
+                assert_takes_a_step(&w, max, Bound::Excluded);
+
+                // So does what their accessor puts there, and a refusal leaves the variant that stood there.
+                w.store("bound", &Bound::<Nested>::Unbounded).unwrap();
+                let bound: TaggedMut<'_, Bound<Nested>> = w.fetch_mut("bound").unwrap().unwrap();
+                assert_too_deep("set of a bound", max, bound.set(&Bound::Included(nested(max))));
+                assert_eq!(w.load("bound").unwrap(), Some(Bound::<Nested>::Unbounded));
+
+                bound.set(&Bound::Included(nested(max - 1))).unwrap();
+                assert_eq!(w.load("bound").unwrap(), Some(Bound::Included(nested(max - 1))));
             }
         });
     }

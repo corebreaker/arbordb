@@ -314,9 +314,10 @@ The accessor exposes the `VPath` of its vnode (`AIdentifiable`), and no `AKey`: 
 a pointer or a wrapper (`Reverse`, `Wrapping`, `Saturating`) as what it holds, a `NonZero` as its integer,
 a path as its text, `()` as a `Null` leaf.
 So a field may take another type of the same shape, and load the values stored before.
-A range is stored as the derive stores a struct whose fields are its bounds, and does all that such a struct does:
-`tests/ranges.rs` compares the two, to the byte. So a change of what the derive makes of a struct
-goes into `data/ranges.rs` as well.
+A range is stored as the derive stores a struct whose fields are its bounds, and a `Result` or a `Bound`
+as it stores an enum with external tagging. Each does all that such a type does:
+`tests/ranges.rs` and `tests/tagged.rs` compare them, to the byte.
+So a change of what the derive makes of such a type goes into `data/ranges.rs`, or into `data/tagged.rs`, as well.
 A path that is not UTF-8 has no text, and its store is refused (`NotUtf8`), with nothing written:
 so a path is no `AValue`, whose `to_scalar` never fails.
 Two that hold the same are stored as the same bytes, whatever their hashers: a set from its least element,
@@ -383,7 +384,8 @@ It refuses as well one whose type is never stored as a scalar other than `Null`,
 It asks each `AData` type how its `store` writes a value (`AData::STORED`, hidden, a `data::Stored`):
 a derived struct tells its fields, and where it stores each, as a range does its bounds (`period.start`),
 so that a column goes through no other type;
-a list, a tuple, an array, a map and a derived enum, but an untagged one whose newtype variant may be a scalar,
+a list, a tuple, an array, a map, a `Result`, a `Bound` and a derived enum,
+but an untagged one whose newtype variant may be a scalar,
 tell `Container`, as a new container type must, or a column on it would compile, and read `Null` alone;
 a scalar, a `Value`, and a type written by hand, tell nothing (`Any`, the default), and may so end a column.
 An `Option` and a type stored as another one tell what the type they store does.
@@ -641,7 +643,7 @@ Deferred to the end: the benchmark-comparison tool.
   Under a journal, every a-node write must go through `Context::put_entry`, `Context::put_in_parent`
   or `Context::remove_entry`, which record it: one that bypasses them escapes the undo.
 - **An accessor operation that stores a value is one write.**
-  `MapMut::insert`, `OptMut::set`, `DocumentMut::set` and `SeqMut::push` replace a vnode,
+  `MapMut::insert`, `OptMut::set`, `DocumentMut::set`, `TaggedMut::set` and `SeqMut::push` replace a vnode,
   which takes several calls of the public `Writer` trait: a removal, the container, each value in it.
   Through `access::replace` (`access::append` for a push), the operation builds the vnode in a `MemTree`,
   as `store` builds a value, and offers it, in a thread-local slot that names the writer by its address,
@@ -670,8 +672,9 @@ Deferred to the end: the benchmark-comparison tool.
 - **A vnode put in place of an element of a list keeps its index.**
   `Writer::remove` at an element of a list removes it from the list: the elements after it shift,
   and a value stored at its index lands on the next one.
-  So whatever clears a vnode before it writes another there — `access::replace`, the `store` of a derived enum —
-  puts a `Null` leaf in place of an element of a list, and removes only a field or the root.
+  So whatever clears a vnode before it writes another there — `access::replace`, the `store` of a derived enum,
+  that of a `Result` or of a `Bound` — puts a `Null` leaf in place of an element of a list,
+  and removes only a field or the root.
 - **A flattened field's type is `AFlatten`: an object whose fields merge into its parent's.**
   `#[arbor(flatten)]` stores and loads the field at its parent's vnode, so its type must write its fields
   into the object there, without clearing or replacing it, and read back only its own.
@@ -712,6 +715,9 @@ Deferred to the end: the benchmark-comparison tool.
   - a walk down **directories** goes down each of them once (`engine::Reached`), and never calls itself,
     since nothing limits how deep they are nested (`txn/context/subtree.rs`, `Pattern::affected_entities`).
     One that removes them reads the whole subtree first: a failure leaves every a-node where it was.
+
+  A type that reads its scalar, or its object, in a way of its own goes into `Standard`
+  of `tests/corrupted_entries.rs`, where each load ends, whichever bit of the entry flips.
 
   On the hot reads, a check stands before the bytes that it guards are decoded, and its refusal
   in a function of its own, `#[cold]`: a check after the decoding of a scalar has it copied,

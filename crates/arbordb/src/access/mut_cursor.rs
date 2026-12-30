@@ -26,7 +26,7 @@
 //! A write that a unique index refuses fails with `UniqueViolation`, and writes nothing either:
 //! each operation is one mutation of the transaction, taken back whole.
 //! So is an operation of a typed accessor that stores a value —
-//! `MapMut::insert`, `OptMut::set`, `DocumentMut::set`, `SeqMut::push` —,
+//! `MapMut::insert`, `OptMut::set`, `DocumentMut::set`, `TaggedMut::set`, `SeqMut::push` —,
 //! whatever the shape of the value: it hands the cursor the vnode the value stores,
 //! with the write it asks for to vacate its place — the removal of a vnode,
 //! or a `Null` leaf in place of an element of a list —, and the cursor puts the vnode there instead,

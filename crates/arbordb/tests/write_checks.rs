@@ -24,7 +24,7 @@ use redb::{Database, ReadableTable, TableDefinition};
 use arbordb::{
     access::{self, Reader, Writer},
     acl::{AclClass, Rights},
-    data::{AData, AIdentifiable, AMut, DocumentMut, IntervalMut, LeafMut, Map, MapMut, SeqMut, SetMut},
+    data::{AData, AIdentifiable, AMut, DocumentMut, IntervalMut, LeafMut, Map, MapMut, SeqMut, SetMut, TaggedMut},
     path::VPath,
     AdbError,
     AdbResult,
@@ -303,9 +303,17 @@ fn a_read_through_a_mutable_accessor_is_refused_on_a_value_whose_own_acl_denies_
             .unwrap();
         w.store("shared/set", &BTreeSet::from([1i64, 2])).unwrap();
         w.store("shared/range", &(1i64..2)).unwrap();
+        w.store("shared/result", &Ok::<i64, String>(1)).unwrap();
         w.store("shared/open", &9i64).unwrap();
 
-        for hidden in ["shared/leaf", "shared/seq", "shared/map", "shared/set", "shared/range"] {
+        for hidden in [
+            "shared/leaf",
+            "shared/seq",
+            "shared/map",
+            "shared/set",
+            "shared/range",
+            "shared/result",
+        ] {
             w.set_acl(hidden, AclClass::Other, Rights::None).unwrap();
         }
 
@@ -340,6 +348,11 @@ fn a_read_through_a_mutable_accessor_is_refused_on_a_value_whose_own_acl_denies_
     assert_denied(range.get());
     assert_denied(range.start().get());
     assert_denied(range.set(&(1..2)));
+
+    // Nor does a result, which of the two it is included.
+    let result: TaggedMut<'_, Result<i64, String>> = w.fetch_mut("shared/result").unwrap().unwrap();
+    assert_denied(result.get());
+    assert_denied(result.set(&Ok(1)));
 
     // Nor does a document tell him so much as the kind of the value.
     let document: DocumentMut<'_> = w.fetch_mut("shared/map").unwrap().unwrap();
@@ -437,6 +450,7 @@ fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_needs_no_r
             .unwrap();
         w.store("shared/set", &BTreeSet::from([1i64, 3])).unwrap();
         w.store("shared/range", &(1i64..3)).unwrap();
+        w.store("shared/result", &Ok::<i64, String>(1)).unwrap();
         w.commit().unwrap();
     }
 
@@ -467,7 +481,12 @@ fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_needs_no_r
         [true, false, true]
     );
 
-    // And for a range, set to its own bounds.
+    // And for a result or a range, set to what it holds.
+    let result: TaggedMut<'_, Result<i64, String>> = w.fetch_mut("shared/result").unwrap().unwrap();
+    result.set(&Ok(1)).unwrap();
+    assert_denied(result.set(&Err(String::from("no"))));
+    assert_eq!(result.get().unwrap().ok().unwrap().get().unwrap(), 1);
+
     let range: IntervalMut<'_, Range<i64>> = w.fetch_mut("shared/range").unwrap().unwrap();
     range.set(&(1..3)).unwrap();
     assert_denied(range.set(&(1..4)));

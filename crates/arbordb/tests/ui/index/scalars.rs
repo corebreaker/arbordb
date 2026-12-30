@@ -1,6 +1,7 @@
 //! Index columns on fields whose types are never stored as a scalar other than `Null`:
 //! a struct, a list, a map, an option of a struct, and an enum, of unit variants alone included,
-//! which a tag stores as an object (`{"Gold": Null}` under external tagging), and no tag as a `Null` leaf.
+//! which a tag stores as an object (`{"Gold": Null}` under external tagging), and no tag as a `Null` leaf,
+//! those of the standard library included, a `Result` and a `Bound`.
 //! Nor is a type stored as one of them, a pointer to one, a wrapper of one (`Reverse`),
 //! or an untagged enum that holds such a type bare.
 //! An index would read `Null` there for every entity: each such column is refused where it is written,
@@ -18,6 +19,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque},
     marker::PhantomData,
     num::NonZero,
+    ops::Bound,
     rc::Rc,
     sync::Arc,
 };
@@ -158,12 +160,13 @@ struct Holder {
 }
 
 /// The other types of the standard library never stored as a scalar: a collection, a map, a slice behind a pointer,
-/// `()`, which is a `Null` leaf, and a pointer to a value that is none, or a wrapper of one.
+/// `()`, which is a `Null` leaf, an enum, and a pointer to a value that is none, or a wrapper of one.
 #[derive(AData)]
 #[arbor(index(name = "by_collection", columns(queue, linked, heap, sorted, hashed, by_number)))]
 #[arbor(index(name = "by_slice", columns(boxed_slice, counted_slice, shared_slice, lines)))]
 #[arbor(index(name = "by_pointer", columns(boxed, counted, shared, borrowed, optional, reversed)))]
 #[arbor(index(name = "by_unit", columns(unit)))]
+#[arbor(index(name = "by_variant", columns(result, bound)))]
 struct Standard {
     queue:         VecDeque<i64>,
     linked:        LinkedList<i64>,
@@ -182,6 +185,8 @@ struct Standard {
     optional:      Option<Box<Address>>,
     reversed:      Reverse<Address>,
     unit:          (),
+    result:        Result<i64, String>,
+    bound:         Bound<i64>,
 }
 
 /// A typed key, written by hand: an `i64` that names a value of `T`, stored as a scalar, whatever `T`.

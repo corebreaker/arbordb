@@ -21,7 +21,7 @@ use std::{
     cell::Cell,
     collections::BTreeMap,
     fmt::Debug,
-    ops::{Range, RangeFrom},
+    ops::{Bound, Range, RangeFrom},
     sync::Arc,
 };
 
@@ -446,6 +446,32 @@ fn an_untagged_enum_loads_from_nothing_by_no_type_that_the_derive_does_not_see_t
     );
 }
 
+#[test]
+fn a_result_or_a_bound_needs_its_object_even_where_what_it_holds_may_be_missing() {
+    // So an untagged enum keeps its values, whichever variant either is of.
+    assert_keeps([Ok(options()), Ok(no_options()), Err(Some(1_i64)), Err(None)]);
+    assert_keeps([
+        Bound::Included(options()),
+        Bound::Excluded(no_options()),
+        Bound::Unbounded,
+    ]);
+
+    // Nothing tells the variant where nothing stands, as for a derived enum with a tag.
+    let nothing = BTreeMap::<String, i64>::new();
+    assert_matches!(
+        load_from::<_, Held<Result<Options, Option<i64>>>>(&nothing),
+        Err(AdbError::PathNotFound(path)) if path.to_string() == "choice"
+    );
+    assert_matches!(
+        load_from::<_, Held<Bound<Options>>>(&nothing),
+        Err(AdbError::PathNotFound(path)) if path.to_string() == "choice"
+    );
+    assert_matches!(
+        load_from::<_, Held<Tagged>>(&nothing),
+        Err(AdbError::PathNotFound(path)) if path.to_string() == "choice"
+    );
+}
+
 /// A point, each of whose fields must be there.
 #[derive(AData, Clone, Debug, PartialEq)]
 struct Point {
@@ -593,6 +619,12 @@ fn a_type_looks_at_its_vnode_only_where_none_of_its_parts_must_be_there() {
     }));
     assert!(!looks_at_its_vnode(&Held {
         choice: Tagged::Unit,
+    }));
+    assert!(!looks_at_its_vnode(&Held {
+        choice: Ok::<_, Options>(options()),
+    }));
+    assert!(!looks_at_its_vnode(&Held {
+        choice: Bound::Included(options()),
     }));
 
     // An untagged enum must be there, unless one of its variants loads from nothing.

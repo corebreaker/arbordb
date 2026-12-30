@@ -30,6 +30,7 @@ use crate::{
 /// | `Option<T>`                                  | the value that it holds, or a `Null` leaf                        |
 /// | `Range<T>`, `RangeInclusive<T>`              | an object, which holds its bounds at the names `start` and `end` |
 /// | `RangeFrom<T>`, `RangeTo<T>`                 | an object, which holds the bound that it has                     |
+/// | `Result<T, E>`, `Bound<T>`                   | an object, which holds its value at the name of its variant      |
 /// | `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`    | what it holds: a value, a slice `[T]`, or a `str`                |
 /// | `Reverse<T>`, `Wrapping<T>`, `Saturating<T>` | what it holds                                                    |
 /// | `NonZero<T>`, of an integer                  | that integer, and loads from any but 0                           |
@@ -50,6 +51,9 @@ use crate::{
 /// and [`AFlatten`](super::AFlatten) lets them stand among the fields of the type that holds the range.
 /// Nothing stored tells a `Range` from a `RangeInclusive`, each of which loads what the other stored.
 /// A `RangeInclusive` that an iteration went through to its end loads as one that still holds its last element.
+///
+/// A `Result` and a [`Bound`](std::ops::Bound) are stored as a derived enum with their variants would be:
+/// `Ok(5)` as `{"Ok": 5}`, and `Unbounded`, which holds nothing, as `{"Unbounded": null}`.
 ///
 /// Where the type of a part is known only once the program runs, two types of ArborDb stand for it,
 /// beside others in a struct as anywhere else: a [`Scalar`](super::Scalar), for a leaf that holds one of any type,
@@ -88,7 +92,7 @@ pub trait AData: Sized {
     /// It is [`Stored::Struct`] for a derived struct, as for a range, or [`Stored::Positional`] for a positional one,
     /// each of which tells its fields,
     /// and [`Stored::Container`] for any other type stored as a container, or as a `Null` leaf, whatever its value:
-    /// a list, a map, and a derived enum, but for an untagged one,
+    /// a list, a map, a `Result`, a `Bound`, and a derived enum, but for an untagged one,
     /// which stores the element of a newtype variant bare, as a scalar where the element's type may be one.
     /// An `Option`, a type stored as another one (`into`) and a pointer take that of the type they store
     /// ([`STORED_OR_DELEGATED`](Self::STORED_OR_DELEGATED), for the last two).
@@ -120,7 +124,7 @@ pub trait AData: Sized {
     /// through another type that it loads there: the derive then notes it, so that it fails rather than never end
     /// ([`Loading`](super::Loading)).
     /// It is `false` for a type that reads a leaf, or that goes down into the value:
-    /// a scalar, a list, a map, a range, a `Value`,
+    /// a scalar, a list, a map, a range, a `Result`, a `Bound`, a `Value`,
     /// and a derived struct or enum, but for what they load at their own vnode, whose constant they take:
     /// a flattened field, and the element of a newtype variant of an untagged enum.
     /// An `Option` takes that of the type it holds.
@@ -138,8 +142,8 @@ pub trait AData: Sized {
     /// A type whose parts may all be missing looks at its own vnode first,
     /// since none of its parts would tell what stands there ([`object_or_nothing`](super::object_or_nothing),
     /// or [`elements_at`](super::elements_at) for one stored as a list).
-    /// It is `false` for a type that needs its vnode: a scalar, a list, a map, a `Value`, and a tagged enum;
-    /// and `true` for an `Option`, which is `None` where nothing stands.
+    /// It is `false` for a type that needs its vnode: a scalar, a list, a map, a `Value`, and a tagged enum,
+    /// as a `Result` and a `Bound` are; and `true` for an `Option`, which is `None` where nothing stands.
     /// A derived struct has it `true` where it is for each of its fields, but for those that need no vnode,
     /// whatever their types: one that is never loaded, one with a `default`,
     /// and one that a function of the user's own loads (`load_with`), which may need none.
@@ -175,8 +179,9 @@ pub trait AData: Sized {
     /// and one that a function of the user's own loads (`load_with`) counts as a type written by hand.
     /// So has a range, where it is for the type of its bounds.
     /// Its `load` then fails below the depth that a value reaches ([`within_reach`](super::within_reach)).
-    /// It is `false` for any other type: a scalar, a list, a map, a `Value` and a tagged enum fail there,
-    /// an `Option` is `None`, and an untagged enum tries no newtype variant whose element's type has it `true`.
+    /// It is `false` for any other type: a scalar, a list, a map, a `Value` and a tagged enum,
+    /// as a `Result` and a `Bound` are, fail there, an `Option` is `None`,
+    /// and an untagged enum tries no newtype variant whose element's type has it `true`.
     /// Public only so that the code the derive generates can declare and read it from the user's crate;
     /// it is **not** part of the stable API.
     #[doc(hidden)]
@@ -184,9 +189,9 @@ pub trait AData: Sized {
 
     /// Writes `self` at `at`, through `writer`, in place of the vnode there, if any.
     ///
-    /// A scalar, `None` and a derived enum take the place of that vnode whole, and so do a list and a map:
-    /// one that finds a container of its kind there, holding more than it stores, clears it first,
-    /// so that none of the elements past its length, nor of the fields it does not hold, survives.
+    /// A scalar, `None`, a derived enum, a `Result` and a `Bound` take the place of that vnode whole,
+    /// and so do a list and a map: one that finds a container of its kind there, holding more than it stores,
+    /// clears it first, so that none of the elements past its length, nor of the fields it does not hold, survives.
     /// The list is that of a `Vec`, of an array, of a tuple, or of a positional struct, say.
     /// That of a set or of a heap is cleared whatever it holds, since none of its elements has a place of its own.
     /// A [`Value`](crate::Value) does as the scalar, the list or the map that it holds.

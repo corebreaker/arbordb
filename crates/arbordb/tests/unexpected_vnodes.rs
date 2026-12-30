@@ -27,7 +27,7 @@ use std::{
     assert_matches,
     collections::BTreeMap,
     fmt::Debug,
-    ops::{Range, RangeFrom, RangeInclusive, RangeTo},
+    ops::{Bound, Range, RangeFrom, RangeInclusive, RangeTo},
     sync::Arc,
 };
 
@@ -548,6 +548,9 @@ const START: Answers = [Needs("object"), Needs("object"), Lacks("/start"), Lacks
 /// What a read of the first element of a list answers.
 const FIRST: Answers = [Needs("list"), Reads, Needs("list"), Lacks("[0]")];
 
+/// What a read that needs the variant of an external enum answers: the object of [`vnodes`] names none.
+const VARIANT: Answers = [Needs("object"), Needs("object"), NoVariant(Some("x")), Lacks("")];
+
 /// What a read that needs the tag of an [`Internal`] or of an [`Adjacent`] answers.
 const TAGGED: Answers = [Needs("object"), Needs("object"), Lacks("/kind"), Lacks("/kind")];
 
@@ -618,8 +621,13 @@ fn a_load_tells_the_vnode_that_stands_in_place_of_the_one_that_its_type_needs() 
     assert_loads::<Held<Celsius>>([Needs("object"), Needs("object"), Lacks("/at"), Lacks("/at")]);
     assert_loads::<Held<Held<i64>>>([Needs("object"), Needs("object"), Lacks("/at/at"), Lacks("/at/at")]);
 
-    // The tag of an external enum is the first name of the object, whatever it names.
-    assert_loads::<External>([Needs("object"), Needs("object"), NoVariant(Some("x")), Lacks("")]);
+    // The tag of an external enum is the first name of the object, whatever it names,
+    // and so is that of a `Result` and of a `Bound`.
+    assert_loads::<External>(VARIANT);
+    assert_loads::<Result<i64, String>>(VARIANT);
+    assert_loads::<Result<Optional, Option<i64>>>(VARIANT);
+    assert_loads::<Bound<i64>>(VARIANT);
+    assert_loads::<Bound<Optional>>(VARIANT);
     assert_loads::<Internal>(TAGGED);
     assert_loads::<Adjacent>(TAGGED);
     assert_loads::<Untagged>([NoVariant(None), NoVariant(None), NoVariant(None), Lacks("")]);
@@ -667,6 +675,23 @@ fn the_payload_of_a_variant_is_told_as_the_type_of_what_it_holds() {
         // Under internal tagging, the parts stand in the object that the tag was read from, an element by its number.
         let alone = table_of(&object([("kind", Some(text(name)))]));
         assert_eq!(load::<OptionalInternal>(&alone), None, "{name}");
+    }
+
+    // So is the payload of a `Result` or of a `Bound`, and an `Unbounded`, which has none, asks nothing either.
+    for (name, answers, read) in [
+        (
+            "Ok",
+            POINT,
+            load::<Result<Point, (i64, i64)>> as fn(&Table) -> Option<String>,
+        ),
+        ("Err", PAIR, load::<Result<Point, (i64, i64)>>),
+        ("Included", OPTIONAL, load::<Bound<Optional>>),
+        ("Excluded", LEAF, load::<Bound<i64>>),
+        ("Unbounded", any, load::<Bound<i64>>),
+    ] {
+        let standard = |vnode: Option<Value>| vnode.map(|vnode| object([(name, Some(vnode))]));
+
+        assert_answers(name, name, answers, standard, read);
     }
 
     let first = |vnode| Some(object([("kind", Some(text("Newtype"))), ("0", vnode)]));
@@ -789,6 +814,8 @@ fn an_accessor_tells_the_vnode_that_stands_in_place_of_the_one_that_it_reads() {
     assert_reads::<Tick, _>(|tick| tick.at().get(), FIRST);
     assert_reads::<Range<i64>, _>(|range| range.get(), END);
     assert_reads::<Range<i64>, _>(|range| range.start().get(), START);
+    assert_reads::<Result<i64, String>, _>(|result| result.get().map(drop), VARIANT);
+    assert_reads::<Bound<i64>, _>(|bound| bound.get().map(drop), VARIANT);
     assert_reads::<External, _>(|variant| variant.variant(), OBJECT);
     assert_reads::<Internal, _>(|variant| variant.variant(), TAGGED);
     assert_reads::<Adjacent, _>(|variant| variant.variant(), TAGGED);
@@ -811,6 +838,8 @@ fn an_accessor_tells_the_vnode_that_stands_in_place_of_the_one_that_it_reads() {
     assert_mut_reads::<Tick, _>(|tick| tick.at_mut().get(), FIRST);
     assert_mut_reads::<Range<i64>, _>(|range| range.get(), END);
     assert_mut_reads::<Range<i64>, _>(|range| range.start().get(), START);
+    assert_mut_reads::<Result<i64, String>, _>(|result| result.get().map(drop), VARIANT);
+    assert_mut_reads::<Bound<i64>, _>(|bound| bound.get().map(drop), VARIANT);
     assert_mut_reads::<External, _>(|variant| variant.variant(), OBJECT);
     assert_mut_reads::<Internal, _>(|variant| variant.variant(), TAGGED);
     assert_mut_reads::<Adjacent, _>(|variant| variant.variant(), TAGGED);
