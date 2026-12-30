@@ -31,6 +31,7 @@ use arbordb::{
     AdbError,
     AdbResult,
     ArborDb,
+    FKey,
     Table,
     Value,
 };
@@ -261,6 +262,18 @@ const WHOLE_READS: &[(&str, Operation)] = &[
     }),
     ("load of a dynamic value", |table| {
         table.read()?.load::<Value>("v").map(drop)
+    }),
+    ("follow", |table| {
+        let r = table.read()?;
+        let link: FKey = r.link("v")?.unwrap();
+
+        r.follow(&link).map(drop)
+    }),
+    ("follow in a write", |table| {
+        let w = table.write()?;
+        let link: FKey = w.link("v")?.unwrap();
+
+        w.follow(&link).map(drop)
     }),
     ("get of a document", |table| {
         let document: Document<'_> = table.read()?.fetch("v")?.unwrap();

@@ -25,15 +25,67 @@ const PREFIX: &str = "fkey:";
 
 /// A foreign key: a link to a value of the database, which another value may hold, as a field of a struct does.
 ///
-/// It tells the table of that value, and the key that the value has there:
-/// neither changes where the value is moved, nor where the table is renamed.
+/// It leads to one value, in the table of the one that holds it or in another, wherever that value is moved,
+/// and whatever name its table takes. A transaction makes it ([`link`](crate::txn::ReadTxn::link)),
+/// and loads the value that it leads to ([`follow`](crate::txn::ReadTxn::follow)):
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use arbordb::{AdbError, ArborDb, FKey};
+///
+/// # fn main() -> arbordb::AdbResult<()> {
+/// let db = ArborDb::create_in_memory()?;
+/// let [users, dogs] = [db.open_table("users")?, db.open_table("dogs")?];
+///
+/// let w = users.write()?;
+/// w.store("bob", &String::from("Bob"))?;
+/// let bob: FKey<String> = w.link("bob")?.expect("the user was just stored");
+/// w.commit()?;
+///
+/// // Any value may hold it, in any table.
+/// let w = dogs.write()?;
+/// w.store("rex", &BTreeMap::from([(String::from("owner"), bob)]))?;
+/// w.commit()?;
+///
+/// // It leads to that user still, once moved, in a table that has another name.
+/// let w = users.write()?;
+/// w.mv("bob", "staff/robert")?;
+/// w.commit()?;
+/// db.rename_table("users", "people")?;
+///
+/// let r = dogs.read()?;
+/// let rex: BTreeMap<String, FKey<String>> = r.load("rex")?.expect("the dog was just stored");
+/// assert_eq!(r.follow(&rex["owner"])?, "Bob");
+///
+/// // It leads to nothing once the user is removed.
+/// let w = users.write()?;
+/// w.rm("staff/robert")?;
+/// w.commit()?;
+///
+/// let followed = dogs.read()?.follow(&rex["owner"]);
+/// assert!(matches!(
+///     followed,
+///     Err(AdbError::LinkedValueNotFound { .. })
+/// ));
+/// # Ok(())
+/// # }
+/// ```
+///
+/// **Nothing checks a link before it is followed,** neither the write that stores it, nor the removal of its value.
+/// Once that one is removed, or its table deleted, the link is dead for good:
+/// it never leads to what takes the place of either.
 ///
 /// **Its type `T` is the one that the value loads as,** and an `FKey` alone loads any, as a [`Value`].
-/// Nothing records it: [`cast`](Self::cast) has the same link load another type, such as a struct of fewer fields.
+/// Nothing records it, nor checks it before the link is followed:
+/// [`cast`](Self::cast) has the same link load another type, such as a struct of fewer fields.
 ///
 /// **It is stored as one scalar,** [`Scalar::FKey`](crate::data::Scalar::FKey), as a field, or in an option, a list
 /// or a map. So the column of an index may read it, and a query then finds the values that hold a given link.
 /// A database that holds one requires a feature that ArborDb 1.0 lacks: that release refuses to open it.
+///
+/// **It gives no right, and is no secret.** Under `permissions`, whoever follows it needs the rights that a `load`
+/// of the value asks for.
 ///
 /// **It prints** as `fkey:`, its table and the UUID of its [key](Self::key),
 /// as in `fkey:users:00000000-0000-0000-0000-000000000007`, and [`from_str`](Self::from_str) reads that text.
@@ -114,6 +166,16 @@ impl<T> FKey<T> {
     /// It is that of one file in that table alone: another table finds nothing by it.
     pub fn key(&self) -> AKey {
         self.linked.key
+    }
+
+    /// The failure of a transaction that follows the link, and finds nothing: `table` is the name of the table
+    /// that held the value, or `None` where the version of the database that it reads has no such table.
+    #[cold]
+    pub(crate) fn not_found(&self, table: Option<String>) -> AdbError {
+        AdbError::LinkedValueNotFound {
+            table,
+            key: self.key(),
+        }
     }
 
     /// The same link, which leads to the same value, for it to load as a `U`.

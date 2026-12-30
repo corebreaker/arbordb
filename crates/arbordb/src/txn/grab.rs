@@ -8,7 +8,8 @@
 //!
 //! The two differ only in a handful of **primitives** — how a path resolves, how a blob or a kind alone is fetched,
 //! and how a principal is authorized.
-//! A reader amortizes the first two through generation-keyed caches and otherwise borrows the engine's page in place.
+//! A reader amortizes the first two through generation-keyed caches and otherwise borrows the engine's page in place:
+//! each of its reads goes through a [`SnapshotTable`](super::snapshot::SnapshotTable), that of its table.
 //! A writer never uses the caches: each of its reads goes through an [`OwnState`](super::own_state::OwnState),
 //! which opens its data table once for the span of the read and borrows the engine's pages in place too,
 //! except for the entries the writer holds in its write-back cache. Those primitives are the [`Grab`] trait;
@@ -19,7 +20,10 @@
 //! A read takes the path of its a-node, or its key ([`Location`]). A path is walked down from the root.
 //! A key leads straight to the entry of its a-node, but where the read must know where that one stands:
 //! through a view, which finds what stands in it alone, and for a principal that some directory may be closed to.
-//! The directories that lead to the a-node are then found from its entry ([`follow`]).
+//! The directories that lead to the a-node are then found from its entry ([`way_down`]).
+//!
+//! A link ([`FKey`]) tells the table of its a-node too, and [`follow`] reads it there:
+//! in the table of the transaction, or in another one, which its snapshot reads (see the `snapshot` module).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -37,6 +41,7 @@ use crate::{
     path::{APath, At, IntoArborPath, IntoLocation, IntoValuePath, Location, VPath},
     value::Value,
     AKey,
+    FKey,
 };
 
 #[cfg(feature = "permissions")]
@@ -52,11 +57,18 @@ use crate::inode::NodeTimestamps;
 
 /// The transaction-specific primitives the shared read surface is built on.
 ///
-/// A reader implements these over a committed snapshot (amortized by its caches);
-/// a writer over its own uncommitted tables (never the caches),
-/// through an [`OwnState`](super::own_state::OwnState) holding its data table open for one read.
+/// A [`SnapshotTable`](super::snapshot::SnapshotTable) implements these for a reader, over a committed snapshot
+/// (amortized by the caches of its table), and an [`OwnState`](super::own_state::OwnState) for a writer,
+/// over its own uncommitted tables (never the caches), holding its data table open for one read.
 /// The trait is object-safe on purpose, so every read method can be one generic-free free function over a `&dyn Grab`.
 pub(crate) trait Grab: Directories {
+    /// The identifier of the table that the transaction reads, by which a link to one of its values tells it.
+    fn table_id(&self) -> &str;
+
+    /// The name that this table has in the version of the database that the transaction reads,
+    /// or `None` where that version holds no such table: what the failure of a link that leads to nothing tells.
+    fn table_name(&self) -> AdbResult<Option<String>>;
+
     /// Resolves an access path to an a-node key. The table root always resolves (to
     /// [`AKey::ROOT`]) even before it is materialized; any other missing component
     /// is `None`.
@@ -184,7 +196,7 @@ fn locate_key(src: &dyn Grab, akey: AKey, view: &APath) -> AdbResult<Option<AKey
         return Ok(Some(akey));
     }
 
-    Ok(follow(src, akey, view)?.map(|_| akey))
+    Ok(way_down(src, akey, view)?.map(|_| akey))
 }
 
 /// The directories that lead from the root of a view, at `view`, down to the a-node `akey`: that root first,
@@ -198,7 +210,7 @@ fn locate_key(src: &dyn Grab, akey: AKey, view: &APath) -> AdbResult<Option<AKey
 /// On a protected database, whoever reads, the entries that tell the way there are verified,
 /// that of the a-node included, even where they lead out of the view:
 /// one that was altered outside the library is never told as nothing.
-fn follow(src: &dyn Grab, akey: AKey, view: &APath) -> AdbResult<Option<Vec<AKey>>> {
+fn way_down(src: &dyn Grab, akey: AKey, view: &APath) -> AdbResult<Option<Vec<AKey>>> {
     let Some(root) = src.resolve(view)? else {
         return Ok(None);
     };
@@ -339,6 +351,17 @@ pub(crate) fn load_value(src: &dyn Grab, location: impl IntoLocation) -> AdbResu
     file(src, location, |entry, start| decode(&entry[start..], src.root_depth()))
 }
 
+/// Loads the value that `link` leads to, in the table that it tells, which `src` reads.
+///
+/// It is the `load` of a file by its key: its principal may go down to it, and read it,
+/// and the read is an access of it. It fails where nothing has the key there.
+pub(crate) fn follow<T: AData>(src: &dyn Grab, link: &FKey<T>) -> AdbResult<T> {
+    match load(src, link.key())? {
+        Some(value) => Ok(value),
+        None => Err(link.not_found(src.table_name()?)),
+    }
+}
+
 /// Opens a read accessor over the file at `location`, navigating its value blob
 /// zero-copy. `None` if the file is absent; errors if `location` names a directory.
 /// The accessor shares its own copy of the blob — the one the blob cache holds, or
@@ -415,7 +438,7 @@ pub(crate) fn key_of(src: &dyn Grab, path: impl IntoArborPath) -> AdbResult<Opti
 /// Its principal may go down that path, and must have `Rights::Access` on the a-node, as for [`key_of`].
 /// It records no access: it reads the names in the directories, and nothing of the a-node.
 pub(crate) fn path_of(src: &dyn Grab, akey: AKey, view: &APath) -> AdbResult<Option<APath>> {
-    let Some(way) = follow(src, akey, view)? else {
+    let Some(way) = way_down(src, akey, view)? else {
         return Ok(None);
     };
 
@@ -445,10 +468,16 @@ pub(crate) fn path_of(src: &dyn Grab, akey: AKey, view: &APath) -> AdbResult<Opt
 /// matching the guarantees of `load`/`fetch`/`get`. Where no integrity tag is checked,
 /// the kind is read from the entry's own tag alone.
 pub(crate) fn kind(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<Option<EntryKind>> {
-    let Some(akey) = locate(src, &location.into_location()?)? else {
-        return Ok(None);
-    };
+    match locate(src, &location.into_location()?)? {
+        Some(akey) => kind_of(src, akey),
+        None => Ok(None),
+    }
+}
 
+/// The kind of the a-node `akey`, to which the principal may go down, checked as [`kind`] tells.
+/// `None` where nothing has the key.
+#[inline]
+fn kind_of(src: &dyn Grab, akey: AKey) -> AdbResult<Option<EntryKind>> {
     #[cfg(feature = "permissions")]
     {
         src.authorize(akey, Rights::Access)?;
@@ -466,6 +495,24 @@ pub(crate) fn kind(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<Opt
     }
 
     src.entry_kind(akey)
+}
+
+/// The link to the value of the file at `location`, or `None` where nothing is there.
+/// Errors if `location` names a directory, which holds no value.
+///
+/// It tells the kind of the a-node from its value alone, and checks it as [`kind`] does:
+/// whoever takes a link to a value may read it. It records no access, since it reads nothing of the value.
+pub(crate) fn link<T>(src: &dyn Grab, location: impl IntoLocation) -> AdbResult<Option<FKey<T>>> {
+    let location = location.into_location()?;
+    let Some(akey) = locate(src, &location)? else {
+        return Ok(None);
+    };
+
+    match kind_of(src, akey)? {
+        Some(EntryKind::File) => FKey::recorded(src.table_id(), akey).map(Some),
+        Some(EntryKind::Dir) => Err(not_a_file(&location)),
+        None => Ok(None),
+    }
 }
 
 /// Whether a file or directory exists at `location`.

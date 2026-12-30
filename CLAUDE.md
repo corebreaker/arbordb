@@ -167,6 +167,25 @@ Under `permissions`, only an administrator renames or deletes a table (`Principa
 but any user who may write creates one. The names are sealed (`perm::store::seal_table_names`):
 the control MAC binds them for a user, and a signature for the guest, which verifies them as it opens a table.
 
+**Links between values.** An `FKey<T>` leads to one value of its database: it holds the identifier of a table,
+and the `AKey` of a file there. It is stored as one scalar (`Scalar::FKey`), which the column of an index reads,
+and has one text (`fkey:<identifier>:<UUID>`), in an export, in Serde and as the key of a map.
+Its type `T`, which `follow` loads, is recorded nowhere.
+Nothing checks a link before it is followed, neither a store nor a removal:
+a dead one fails then (`LinkedValueNotFound`), and never leads to another value,
+since no identifier is given twice, and no key.
+To follow one is to `load` by its key: it asks for the same rights, and records the same access.
+A transaction follows a link in the version that it reads, whatever the table.
+So a snapshot holds its state in two parts (`txn/snapshot/`): what its tables share (`SnapshotState`),
+and what it keeps of each (`TableReads`). Each read borrows both in a `SnapshotTable`,
+over which the primitives are written once, as a read of a writer goes through an `OwnState`.
+It is a type, and no trait that each transaction implements: a program that uses the library
+would compile again all that is written over one, and take half as long again to build.
+A `WriteTxn` reads its own table alone in what it wrote: the engine would create any other that it opened.
+It follows a link to another one in a snapshot of the last commit (`WriteTxn::committed`), begun at the first such link:
+it reads there through the caches of that table, which is no table that it writes,
+and the version stays the latest one for as long as the transaction holds the write lock.
+
 **Keys & paths — three distinct notions:**
 - `AKey` — opaque 16-byte identity of a file or directory node,
   **stable across renames and moves** (a `mv` relinks a name; the key is unchanged).
@@ -297,6 +316,7 @@ It loads by one read of the whole vnode, `Reader::value_at`, which goes through 
 By default, that read looks for each vnode below at its own path: a reader that wraps another one passes it on.
 An `AKey` is no `AData`, on purpose: it reads a `Null` leaf as `AKey::ROOT`,
 so a field of that type would load a `None` stored before as the key of the root, with no error.
+Nor does it tell its table, where a link does.
 A `Value` is no `AFlatten` either: its `store` would take the place of the object that its parent writes into.
 
 **Dates and times.** They are those of `jiff`, whose types stand in the public API
@@ -478,7 +498,7 @@ Deferred to the end: the benchmark-comparison tool.
   a writer that came in between maintained no index, and left the first one out of step with the data (#161).
   `DbInner::mark_has_index` now comes before the commit, as the new epoch of `DbInner::commit_principals` does.
   A commit that fails leaves them set, so a state set for nothing must cost time alone.
-  Left alone: `mark_requires_unique_nulls_distinct`, set after its commit,
+  Left alone: `Requirement::mark`, called after the commit that recorded a feature in the file,
   since a writer that misses it only records the same requirement again.
   What the name of a table leads to changes after the commit too, since one that fails must leave it as it was:
   the commit changes it under the version lock, which a writer takes in turn before it reads it (`DbInner::target`).
@@ -489,13 +509,28 @@ Deferred to the end: the benchmark-comparison tool.
   The engine creates each table that a write transaction opens, even to read it:
   so one opens its data table through `Target::open` alone, which tells its commit to record the name of the table,
   and to lead the handles that waited for it there. A table opened otherwise would be created with no name.
+- **A link leads to its value, or to nothing, whatever took the place of that value, or of its table, since.**
+  It finds its table by identifier, never by name, in the version that its transaction reads (`DbInner::linked_table`):
+  the `TableState` that the handles share, with its caches, or, in a snapshot older than a rename or a deletion,
+  one apart, with caches of its own. `TableMap` remembers the table of each link, and forgets it as it is deleted:
+  whatever takes a table from its handles goes through `HeldNames`, which takes it from the links too.
+  `tests/followed_links.rs` follows links from a snapshot and from a writer of each table, after each kind of change:
+  a new operation on a table, or on what holds a value, goes there.
+- **The commit that stores the first link of a database records that it requires `foreign-keys`.**
+  ArborDb 1.0.0 would take a sound value for a damaged one there.
+  Each write that puts a scalar in a value notes a link once it has succeeded (`WriteTxn::note_link`):
+  the encoder tells whether a blob holds one (`codec::ValueBlob`), and a `Draft` whether it patched one in place.
+  A copy notes none, since what it copies was stored before.
+  A new way to store a scalar goes there, and into `STORES` of `tests/foreign_keys.rs`.
 - **A transaction keeps its database open for as long as it lives, and lets it go last.**
   The engine closes a database once its last `Arc<DbInner>` is dropped. It waits for a live writer, but for no snapshot:
   each read that one then asks of the engine fails (`DatabaseClosed`),
   and the file keeps the room of every value removed since the snapshot began.
-  So a `ReadTxn` holds an `Arc<DbInner>` whatever the features, as a `WriteTxn` does, and declares it last,
+  So a `ReadTxn` holds an `Arc<DbInner>` whatever the features, as a `WriteTxn` does, and lets it go last,
   since fields are dropped in the order of their declaration:
-  a new field that reads the snapshot, as a table that it opened does, goes before it.
+  it is the last field of `SnapshotState`, itself the last one of a `ReadTxn`.
+  A new field that reads the snapshot, as a table that it opened does, goes before it.
+  A `WriteTxn` that followed a link to another table holds such a snapshot too, which its commit drops first.
   `tests/outliving_transactions.rs` asks for no feature, and must ask for none:
   a snapshot once held its database under `entry-timestamps` alone, which every test run of the CI but one turns on.
 - **The engine's database is reached through the version lock alone, and nothing waits for a transaction under it.**
@@ -526,14 +561,14 @@ Deferred to the end: the benchmark-comparison tool.
   a write that bypasses them leaves a stale verification, grant or hint, and so a check skipped.
 - **A read of an a-node's content is an access of it; a read of its kind, times or ACL is none, nor is a write.**
   Under `entry-timestamps`, each path that reads the value of a file or the children of a directory —
-  `load`, `get`, `fetch`, `ls`, a read through an accessor,
+  `load`, `get`, `fetch`, `ls`, a read through an accessor, a link that is followed, whatever the table,
   each value that an index query recomposes, or whose columns it returns,
   each a-node of the source of a `cp` — records the access once its principal may read it,
   through a `WriteTxn` as through a `ReadTxn`: through `Grab::record_access` (`record_accesses` for a batch),
   or, inside a mutation, through `Context::record_access`, whose accesses `WriteTxn::cp` records once the copy is over,
   those it read before a failure included; a read of a kind alone records none:
   `kind`, `exists`, each child of an `ls`, a directory that an index query skips,
-  a query of keys, of paths or of their number, `key_of` and `path_of`.
+  a query of keys, of paths or of their number, `key_of`, `path_of` and `link`.
   A new read path that skips the record leaves `accessed` stale.
 - **A read-only handle begins no write transaction, and its reads record no access time.**
   A handle is read-only (`is_readonly`) as the guest of a protected database,

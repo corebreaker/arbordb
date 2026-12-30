@@ -7,7 +7,7 @@ use redb::ReadableTable;
 use super::functions::{check_name, is_table_id};
 use crate::{
     codec::{self, Reader},
-    constants::{META_TABLE_NAMES_KEY, TABLE_ID_PREFIX, TABLE_NAMES_FEATURE},
+    constants::{is_reserved_table_name, META_TABLE_NAMES_KEY, TABLE_ID_PREFIX, TABLE_NAMES_FEATURE},
     engine::require_feature,
     error::{AdbError, AdbResult},
     index::registry::MetaTable,
@@ -121,6 +121,17 @@ impl TableNames {
     /// The name of the table whose identifier is `id`: its identifier itself, where nothing is recorded of it.
     pub(crate) fn name_of<'n>(&'n self, id: &'n str) -> &'n str {
         self.names.get(id).map_or(id, String::as_str)
+    }
+
+    /// The name of a table that the engine holds, whose identifier is `id`.
+    /// It fails with [`Corrupt`](AdbError::Corrupt) where nothing is recorded of one that only a number identifies.
+    pub(crate) fn name_of_held<'n>(&'n self, id: &'n str) -> AdbResult<&'n str> {
+        let name = self.name_of(id);
+        if is_reserved_table_name(name) {
+            return Err(AdbError::Corrupt(format!("the table '{id}' has no name")));
+        }
+
+        Ok(name)
     }
 
     /// The identifier of the next table created in the database of `meta`, whose name is `name`:

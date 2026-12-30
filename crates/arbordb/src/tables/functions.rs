@@ -68,10 +68,7 @@ pub(crate) fn list(
 ) -> AdbResult<BTreeMap<String, String>> {
     let named = |table: UntypedTableHandle| {
         let id = table.name().to_string();
-        let name = names.name_of(&id).to_string();
-        if is_reserved_table_name(&name) {
-            return Err(AdbError::Corrupt(format!("the table '{id}' has no name")));
-        }
+        let name = names.name_of_held(&id)?.to_string();
 
         Ok((id, name))
     };

@@ -12,6 +12,7 @@ use crate::{
     export::{JsonExporter, YamlExporter},
     path::{APath, IntoArborPath, IntoLocation, IntoValuePath},
     AKey,
+    FKey,
     Value,
 };
 
@@ -124,6 +125,13 @@ impl<'a> RootedWrite<'a> {
     /// or `None` if nothing at or under the root has: each write takes it as it comes.
     pub fn path_of(&self, key: AKey) -> AdbResult<Option<APath>> {
         grab::path_of(&self.txn.own_state()?, key, &self.root)
+    }
+
+    /// The link to the value of the file at `location` (relative to the root), or `None` if nothing is there.
+    ///
+    /// It leads out of the view as well as anywhere else, so the transaction alone [follows](WriteTxn::follow) it.
+    pub fn link<T>(&self, location: impl IntoLocation) -> AdbResult<Option<FKey<T>>> {
+        self.txn.link(self.located(location))
     }
 
     /// Loads a typed value from the file at `location` (relative to the root), reading

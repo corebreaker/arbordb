@@ -31,6 +31,7 @@ use arbordb::{
     AdbResult,
     ArborDb,
     Durability,
+    FKey,
 };
 
 #[cfg(feature = "permissions")]
@@ -59,8 +60,14 @@ fn tmp_db() -> (tempfile::TempDir, PathBuf) {
     (dir, path)
 }
 
-/// Stores the notes `notes/a` and `notes/b`, which the index `by_count` keys, and their total.
+/// Stores the notes `notes/a` and `notes/b`, which the index `by_count` keys, and their total,
+/// then the link to a note of another table.
 fn fill(db: &ArborDb) {
+    let w = db.open_table("others").unwrap().write().unwrap();
+    w.store("c", &note(3)).unwrap();
+    let c: FKey<Note> = w.link("c").unwrap().unwrap();
+    w.commit().unwrap();
+
     let table = db.open_table("t").unwrap();
     let columns = vec![IndexColumn::asc(VPath::root().child_name("count"))];
     let by_count = IndexDef::new(String::from("by_count"), String::from("notes/*"), columns, false);
@@ -70,6 +77,7 @@ fn fill(db: &ArborDb) {
     w.store("notes/a", &note(1)).unwrap();
     w.store("notes/b", &note(2)).unwrap();
     w.store::<i64>("total", &3).unwrap();
+    w.store("link", &c).unwrap();
     w.commit().unwrap();
 }
 
@@ -138,6 +146,10 @@ fn reads() -> Vec<(&'static str, Read)> {
         Ok(r.key_of("notes/a")?.unwrap())
     }
 
+    fn link(r: &ReadTxn) -> AdbResult<FKey<Note>> {
+        Ok(r.link("notes/a")?.unwrap())
+    }
+
     const ONE: &[Scalar] = &[Scalar::I64(1)];
 
     #[allow(unused_mut)]
@@ -153,6 +165,11 @@ fn reads() -> Vec<(&'static str, Read)> {
         ("key_of", |r| text(r.key_of("notes/a").map(|key| key.is_some()))),
         ("path_of", |r| text(r.path_of(key(r)?))),
         ("load by a key", |r| text(r.load::<Note>(key(r)?))),
+        ("link", |r| text(r.link::<Note>("notes/a").map(|link| link.is_some()))),
+        ("follow", |r| text(r.follow(&link(r)?))),
+        ("follow to another table", |r| {
+            text(r.follow::<Note>(&r.load("link")?.unwrap()))
+        }),
         ("find", |r| text(r.find::<Note>("by_count", ONE))),
         ("query", |r| text(r.query("by_count").reversed().run::<Note>())),
         ("query keys", |r| {
@@ -176,6 +193,9 @@ fn reads() -> Vec<(&'static str, Read)> {
         }),
         ("rooted path_of", |r| text(notes(r)?.path_of(key(r)?))),
         ("rooted load by a key", |r| text(notes(r)?.load::<Note>(key(r)?))),
+        ("rooted link", |r| {
+            text(notes(r)?.link::<Note>("a").map(|link| link.is_some()))
+        }),
         ("rooted find", |r| text(notes(r)?.find::<Note>("by_count", ONE))),
         ("rooted query", |r| text(notes(r)?.query("by_count").run::<Note>())),
         ("rooted keys", |r| {
@@ -327,37 +347,78 @@ fn a_database_that_a_snapshot_closes_leaves_no_room_in_its_file_for_what_was_rem
     /// How many bytes the removed value takes.
     const REMOVED: usize = 8 << 20;
 
-    /// The size of the file that the database at `path`, which `create` creates, leaves once a snapshot closes it.
-    fn left(create: impl FnOnce(&Path) -> ArborDb) -> u64 {
+    /// The size of the file that the database at `path`, which `create` creates, leaves once a snapshot closes it:
+    /// one of the table `from`, which follows a link to the value, in its own table or in another one.
+    fn left(from: &str, create: impl FnOnce(&Path) -> ArborDb) -> u64 {
         let (_dir, path) = tmp_db();
-        let table = create(&path).open_table("t").unwrap();
+        let db = create(&path);
+        let table = db.open_table("t").unwrap();
 
         let w = table.write().unwrap();
         w.store("big", &"x".repeat(REMOVED)).unwrap();
+        let big: FKey<String> = w.link("big").unwrap().unwrap();
         w.commit().unwrap();
 
         // The snapshot sees the value, and opens every table that a read takes.
-        let r = table.read().unwrap();
-        assert_eq!(r.load::<String>("big").unwrap().unwrap().len(), REMOVED);
+        let r = db.open_table(from).unwrap().read().unwrap();
+        assert_eq!(r.follow(&big).unwrap().len(), REMOVED);
 
         let w = table.write().unwrap();
         w.rm("big").unwrap();
         w.commit().unwrap();
         assert!(fs::metadata(&path).unwrap().len() > REMOVED as u64);
 
-        drop(table);
+        drop((db, table));
         assert_already_open(ArborDb::open(&path));
         drop(r);
 
         fs::metadata(&path).unwrap().len()
     }
 
-    let size = left(|path| ArborDb::create(path).unwrap());
+    for from in ["t", "another table"] {
+        let size = left(from, |path| ArborDb::create(path).unwrap());
+        assert!(size < REMOVED as u64 / 8, "{size} bytes, from {from}");
+
+        #[cfg(feature = "permissions")]
+        {
+            let size = left(from, |path| {
+                ArborDb::create(path).unwrap().change_password("pw").unwrap()
+            });
+            assert!(size < REMOVED as u64 / 8, "{size} bytes, protected, from {from}");
+        }
+    }
+}
+
+/// A writer reads the other tables through a snapshot of its own, which must not outlive its commit:
+/// the engine would keep the room of what the transaction removed.
+#[test]
+fn a_writer_that_followed_a_link_leaves_no_room_in_the_file_for_what_it_removed() {
+    const REMOVED: usize = 8 << 20;
+
+    let (_dir, path) = tmp_db();
+    {
+        let db = ArborDb::create(&path).unwrap();
+        fill(&db);
+
+        let w = db.open_table("t").unwrap().write().unwrap();
+        w.store("big", &"x".repeat(REMOVED)).unwrap();
+        w.commit().unwrap();
+    }
+
+    // The writer is the last one to hold the database, which its commit closes.
+    let w = ArborDb::open(&path).unwrap().open_table("t").unwrap().write().unwrap();
+    let c: FKey<Note> = w.load("link").unwrap().unwrap();
+    assert_eq!(w.follow(&c).unwrap(), note(3));
+    assert!(w.rm("big").unwrap());
+    assert_already_open(ArborDb::open(&path));
+    w.commit().unwrap();
+
+    let size = fs::metadata(&path).unwrap().len();
     assert!(size < REMOVED as u64 / 8, "{size} bytes");
 
-    #[cfg(feature = "permissions")]
-    {
-        let size = left(|path| ArborDb::create(path).unwrap().change_password("pw").unwrap());
-        assert!(size < REMOVED as u64 / 8, "{size} bytes, protected");
-    }
+    // One that is dropped closes the database as well.
+    let w = ArborDb::open(&path).unwrap().open_table("t").unwrap().write().unwrap();
+    assert_eq!(w.follow(&c).unwrap(), note(3));
+    drop(w);
+    assert!(ArborDb::open(&path).is_ok());
 }

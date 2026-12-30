@@ -5,6 +5,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
+use smol_str::SmolStr;
+
 use super::{Binding, TableState};
 use crate::{
     cache::BlobCacheLimits,
@@ -19,26 +21,43 @@ use crate::{
 /// before it lets the version lock go. Nothing is known of a name that the map does not hold.
 pub(crate) struct TableMap {
     /// The bindings.
-    bindings: Mutex<HashMap<String, Arc<Binding>>>,
+    names:  Mutex<Names>,
     /// What a snapshot reads where no table has the name of its handle: a table that the engine does not hold.
-    vacant:   Arc<TableState>,
+    vacant: Arc<TableState>,
     /// What bounds the blob cache of each table.
-    limits:   BlobCacheLimits,
+    limits: BlobCacheLimits,
+}
+
+/// The bindings of a [`TableMap`], under its lock.
+#[derive(Default)]
+struct Names {
+    /// The bindings, by name.
+    bindings: HashMap<String, Arc<Binding>>,
+    /// The tables that links led to, by identifier: one of the bindings leads to each of them.
+    linked:   HashMap<SmolStr, Arc<TableState>>,
+}
+
+impl Names {
+    /// Marks `table` as deleted: no binding leads to it any more.
+    fn delete(&mut self, table: &TableState) {
+        self.linked.remove(table.id());
+        table.delete();
+    }
 }
 
 impl TableMap {
     /// A map that holds no name yet, of a database where `limits` bound the blob cache of each table.
     pub(crate) fn new(limits: BlobCacheLimits) -> Self {
         Self {
-            bindings: Mutex::new(HashMap::new()),
+            names: Mutex::default(),
             vacant: Arc::new(TableState::new(VACANT_TABLE_ID, VACANT_TABLE_ID, limits)),
             limits,
         }
     }
 
     /// Locks the bindings.
-    fn bindings(&self) -> AdbResult<MutexGuard<'_, HashMap<String, Arc<Binding>>>> {
-        self.bindings
+    fn names(&self) -> AdbResult<MutexGuard<'_, Names>> {
+        self.names
             .lock()
             // no-coverage:start — only runs if the lock was poisoned by a panicking holder
             .map_err(|_| AdbError::CannotAccess(String::from("the lock of the tables was poisoned")))
@@ -47,14 +66,14 @@ impl TableMap {
 
     /// The binding of `name`, or `None` where the map does not hold it.
     pub(crate) fn get(&self, name: &str) -> AdbResult<Option<Arc<Binding>>> {
-        Ok(self.bindings()?.get(name).map(Arc::clone))
+        Ok(self.names()?.bindings.get(name).map(Arc::clone))
     }
 
     /// Adds the binding of `name`, and returns it: one that leads to the table whose identifier is `id`,
     /// which has the name, or to none where no table has it. Where another thread added one first, it is that one.
     pub(crate) fn add(&self, name: &str, id: Option<&str>) -> AdbResult<Arc<Binding>> {
-        let mut bindings = self.bindings()?;
-        let binding = bindings.entry(name.to_string()).or_insert_with(|| {
+        let mut names = self.names()?;
+        let binding = names.bindings.entry(name.to_string()).or_insert_with(|| {
             let binding = Binding::free(name);
             if let Some(id) = id {
                 binding.bind(self.table(id, name));
@@ -64,6 +83,29 @@ impl TableMap {
         });
 
         Ok(Arc::clone(binding))
+    }
+
+    /// The table whose identifier is `id`, where a link led to it already ([`link`](Self::link)).
+    pub(crate) fn linked(&self, id: &str) -> AdbResult<Option<Arc<TableState>>> {
+        Ok(self.names()?.linked.get(id).map(Arc::clone))
+    }
+
+    /// The table named `name`, whose identifier is `id`, for a link that leads to it: the one that the binding of the
+    /// name leads to, which the next link then finds by its identifier alone ([`linked`](Self::linked)).
+    ///
+    /// Where the name leads to another table, or to none, as once the table was renamed or deleted,
+    /// it is one apart, with empty caches, which the map does not hold.
+    pub(crate) fn link(&self, id: &str, name: &str) -> AdbResult<Arc<TableState>> {
+        let mut names = self.names()?;
+
+        let bound = names.bindings.get(name).and_then(|binding| binding.bound());
+        let Some(table) = bound.filter(|table| table.id() == id).map(Arc::clone) else {
+            return Ok(self.table(id, name));
+        };
+
+        names.linked.insert(SmolStr::new(id), Arc::clone(&table));
+
+        Ok(table)
     }
 
     /// The table named `name`, whose identifier is `id`, with empty caches: the map does not hold it.
@@ -84,8 +126,8 @@ impl TableMap {
     /// It does so before it is made, not after: this may fail, and nothing takes a commit back.
     pub(crate) fn hold(&self) -> AdbResult<HeldNames<'_>> {
         Ok(HeldNames {
-            bindings: self.bindings()?,
-            tables:   self,
+            names:  self.names()?,
+            tables: self,
         })
     }
 
@@ -93,8 +135,9 @@ impl TableMap {
     /// Best-effort: a poisoned lock skips it, since a lookup only ever hits under its own generation anyway.
     pub(crate) fn retire_caches(&self, generation: u64) {
         // The lock is released before any cache lets its entries go.
-        let tables: Vec<Arc<TableState>> = match self.bindings.lock() {
-            Ok(bindings) => bindings
+        let tables: Vec<Arc<TableState>> = match self.names.lock() {
+            Ok(names) => names
+                .bindings
                 .values()
                 .filter_map(|binding| binding.bound().map(Arc::clone))
                 .collect(),
@@ -114,16 +157,16 @@ impl TableMap {
 /// the change that [`TableNames`](super::TableNames) records in the file.
 pub(crate) struct HeldNames<'m> {
     /// The bindings.
-    bindings: MutexGuard<'m, HashMap<String, Arc<Binding>>>,
+    names:  MutexGuard<'m, Names>,
     /// The map that they are those of.
-    tables:   &'m TableMap,
+    tables: &'m TableMap,
 }
 
 impl HeldNames<'_> {
     /// Takes the binding of `name` out, and returns the table that it leads to,
     /// or `None` where no handle was opened on the table since the database was.
     fn take(&mut self, name: &str) -> Option<Arc<TableState>> {
-        let binding = self.bindings.remove(name)?;
+        let binding = self.names.bindings.remove(name)?;
 
         binding.bound().map(Arc::clone)
     }
@@ -140,13 +183,13 @@ impl HeldNames<'_> {
             None => self.tables.table(id, new_name),
         };
 
-        let binding = match self.bindings.remove(new_name) {
+        let binding = match self.names.bindings.remove(new_name) {
             Some(binding) if binding.bound().is_none() => binding,
             taken => {
                 // A damaged file lost the table that has the name, whose last index was deleted since:
                 // nothing is left of it, and it is gone as if it were deleted.
                 if let Some(lost) = taken.as_ref().and_then(|binding| binding.bound()) {
-                    lost.delete();
+                    self.names.delete(lost);
                 }
 
                 Arc::new(Binding::free(new_name))
@@ -154,7 +197,7 @@ impl HeldNames<'_> {
         };
 
         binding.bind(table);
-        self.bindings.insert(new_name.to_string(), binding);
+        self.names.bindings.insert(new_name.to_string(), binding);
     }
 
     /// Follows the deletion of the table named `name`, which it returns
@@ -162,7 +205,7 @@ impl HeldNames<'_> {
     /// each call through such a handle fails from now on, and the name is free.
     pub(crate) fn follow_deletion(mut self, name: &str) -> Option<Arc<TableState>> {
         let table = self.take(name)?;
-        table.delete();
+        self.names.delete(&table);
 
         Some(table)
     }
@@ -225,6 +268,43 @@ mod tests {
         }
 
         assert_eq!(other.table().unwrap().unwrap().id(), "$table-0");
+    }
+
+    #[test]
+    fn a_link_leads_to_the_table_that_the_handles_opened_on_its_name_lead_to() {
+        let tables = tables();
+        let users = tables.add("users", Some("users")).unwrap();
+        assert!(tables.linked("users").unwrap().is_none());
+
+        // The next link finds the table at once, by its identifier, whatever its name becomes.
+        let table = tables.link("users", "users").unwrap();
+        assert!(Arc::ptr_eq(&table, users.table().unwrap().unwrap()));
+
+        tables.hold().unwrap().follow_rename("users", "users", "people");
+        assert!(Arc::ptr_eq(&table, &tables.linked("users").unwrap().unwrap()));
+        assert_eq!(table.name(), "people");
+
+        // Nothing is left of it once it is deleted.
+        tables.hold().unwrap().follow_deletion("people").unwrap();
+        assert!(tables.linked("users").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_link_followed_in_an_older_version_never_leads_to_the_table_that_took_the_name_since() {
+        let tables = tables();
+        tables.add("users", Some("users")).unwrap();
+        tables.hold().unwrap().follow_rename("users", "users", "people");
+
+        // The name that the table has in that version leads to none, then to another one.
+        for other in [None, Some("$table-0")] {
+            if other.is_some() {
+                tables.add("users", other).unwrap();
+            }
+
+            let table = tables.link("users", "users").unwrap();
+            assert_eq!((table.id(), table.name()), ("users", "users"));
+            assert!(tables.linked("users").unwrap().is_none());
+        }
     }
 
     #[test]

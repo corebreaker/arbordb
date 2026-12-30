@@ -59,6 +59,20 @@ pub enum AdbError {
     #[error("not found: {0}")]
     KeyNotFound(AKey),
 
+    /// A [link](crate::FKey) that a transaction [follows](crate::txn::ReadTxn::follow) leads to nothing:
+    /// the value was removed, or its table was deleted.
+    ///
+    /// Nothing tells so before: a value is removed whatever links lead to it,
+    /// and the one that holds such a link is stored as any other.
+    #[error("linked value not found: {key}{}", place_of_linked(.table.as_deref()))]
+    LinkedValueNotFound {
+        /// The name of the table that held the value, in the version of the database that the transaction reads:
+        /// `None` where that version has no such table.
+        table: Option<String>,
+        /// The key of the value there.
+        key:   AKey,
+    },
+
     /// No vnode exists at the requested path inside a value: an object lacks that field, say, or a list is too short.
     ///
     /// Where a vnode of another kind stands in place of the container that should hold it,
@@ -310,6 +324,14 @@ impl AdbError {
     }
 }
 
+/// What the message of [`AdbError::LinkedValueNotFound`] ends with: the table where the link leads, if there is one.
+fn place_of_linked(table: Option<&str>) -> String {
+    match table {
+        Some(table) => format!(" in table '{table}'"),
+        None => String::from(", whose table does not exist"),
+    }
+}
+
 /// What the message of [`AdbError::VariantNotFound`] ends with: the tag that the value holds, if any,
 /// then what the enum expects, if it says so.
 fn tag_and_expecting(tag: Option<&str>, expecting: Option<&str>) -> String {
@@ -399,6 +421,27 @@ mod tests {
         // Any other is as it was.
         let conversion = || AdbError::Conversion(String::from("x[2]"));
         assert_eq!(conversion().below(&base).to_string(), conversion().to_string());
+    }
+
+    #[test]
+    fn a_link_to_nothing_is_told_with_the_table_that_it_leads_to_where_there_is_one() {
+        let message = |table: Option<&str>| {
+            AdbError::LinkedValueNotFound {
+                table: table.map(String::from),
+                key:   AKey::from(7),
+            }
+            .to_string()
+        };
+        let key = "key:00000000-0000-0000-0000-000000000007";
+
+        assert_eq!(
+            message(Some("users")),
+            format!("linked value not found: {key} in table 'users'")
+        );
+        assert_eq!(
+            message(None),
+            format!("linked value not found: {key}, whose table does not exist")
+        );
     }
 
     #[test]

@@ -375,6 +375,15 @@ impl Directories for OwnState<'_> {
 }
 
 impl Grab for OwnState<'_> {
+    fn table_id(&self) -> &str {
+        self.writer.target().id()
+    }
+
+    fn table_name(&self) -> AdbResult<Option<String>> {
+        // No other transaction renames the table before this one ends.
+        Ok(Some(self.writer.target().name().to_string()))
+    }
+
     fn resolve(&self, path: &APath) -> AdbResult<Option<AKey>> {
         // Under `permissions`, an enforced handle walks with a per-directory ACL check.
         #[cfg(feature = "permissions")]

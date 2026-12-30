@@ -82,14 +82,13 @@ impl Table {
         #[cfg(feature = "permissions")]
         let principal = self.principal.in_snapshot(&snapshot)?;
 
-        ReadTxn::new(
-            snapshot.txn,
+        Ok(ReadTxn::new(
+            snapshot,
             table,
             Arc::clone(&self.inner),
-            snapshot.generation,
             #[cfg(feature = "permissions")]
             principal,
-        )
+        ))
     }
 
     /// Begins a write transaction (serialized against other writers).

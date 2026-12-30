@@ -3,6 +3,7 @@
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
+    OnceLock,
 };
 
 use redb::WriteTransaction;
@@ -14,6 +15,7 @@ use super::{
     own_state::OwnState,
     query::QueryTxn,
     rooted::RootedWrite,
+    snapshot::SnapshotState,
     IndexQuery,
 };
 
@@ -34,6 +36,7 @@ use crate::{
     tables::Target,
     value::Value,
     AKey,
+    FKey,
 };
 
 use super::context::WriteBuffer;
@@ -131,6 +134,11 @@ pub struct WriteTxn {
     /// The database-wide shared state (for the generation bump on commit).
     inner:  Arc<DbInner>,
 
+    /// The latest version of the database, begun for the first link to another table that this transaction follows:
+    /// it writes its own table alone, and keeps every other writer out, so that the version stays the latest one
+    /// for as long as it lives.
+    committed: OnceLock<Box<SnapshotState>>,
+
     /// The write-back cache of dirty directories, flushed (and, under `permissions`,
     /// sealed) at commit. Buffering is on only for an index-free database (so index
     /// maintenance always reads current state); it turns a bulk load under one parent
@@ -147,7 +155,7 @@ pub struct WriteTxn {
     /// `unique-nulls-distinct` feature.
     keeps_null_distinct: AtomicBool,
 
-    /// Whether this transaction stored a value that holds a link to another one ([`FKey`](crate::FKey)),
+    /// Whether this transaction stored a value that holds a link to another one ([`FKey`]),
     /// so its commit must record that the database requires the `foreign-keys` feature.
     /// Set once a write has succeeded ([`note_link`](Self::note_link)): one that was refused stored none.
     stored_link: AtomicBool,
@@ -181,6 +189,7 @@ impl WriteTxn {
             txn,
             target,
             inner,
+            committed: OnceLock::new(),
             dirs,
             durability: Durability::Immediate,
             keeps_null_distinct: AtomicBool::new(false),
@@ -206,6 +215,23 @@ impl WriteTxn {
     /// Opens this transaction's own uncommitted state for one read (see [`OwnState`]).
     pub(crate) fn own_state(&self) -> AdbResult<OwnState<'_>> {
         OwnState::open(self)
+    }
+
+    /// The latest version of the database, begun by the first call (see [`committed`](Self::committed)).
+    fn committed(&self) -> AdbResult<&SnapshotState> {
+        if let Some(committed) = self.committed.get() {
+            return Ok(committed);
+        }
+
+        let committed = SnapshotState::new(
+            self.inner.begin_read()?,
+            Arc::clone(&self.inner),
+            #[cfg(feature = "permissions")]
+            Arc::clone(&self.principal),
+        );
+
+        // On a race another thread may have begun it first: whichever won is kept.
+        Ok(self.committed.get_or_init(|| Box::new(committed)))
     }
 
     /// The underlying engine write transaction.
@@ -1120,6 +1146,28 @@ impl WriteTxn {
         grab::path_of(&self.own_state()?, key, &APath::root())
     }
 
+    /// The link to the value of the file at `location`, for another value to hold it, or `None` if nothing is there,
+    /// as [`ReadTxn::link`](super::ReadTxn::link) makes it.
+    ///
+    /// It leads as well to a value that this transaction has just stored.
+    pub fn link<T>(&self, location: impl IntoLocation) -> AdbResult<Option<FKey<T>>> {
+        grab::link(&self.own_state()?, location)
+    }
+
+    /// Loads the value that `link` leads to, whichever table of the database holds it,
+    /// as [`ReadTxn::follow`](super::ReadTxn::follow) does.
+    ///
+    /// In the table that this transaction writes, it reads its own uncommitted state, as each of its reads does.
+    /// In any other one, it reads the latest version of the database, which no other transaction changes
+    /// before this one ends.
+    pub fn follow<T: AData>(&self, link: &FKey<T>) -> AdbResult<T> {
+        if link.table_id() == self.target.id() {
+            return grab::follow(&self.own_state()?, link);
+        }
+
+        self.committed()?.follow(link)
+    }
+
     /// Loads a typed value from the file at `location`, or `None` if absent. Errors if
     /// `location` names a directory.
     pub fn load<T: AData>(&self, location: impl IntoLocation) -> AdbResult<Option<T>> {
@@ -1232,6 +1280,7 @@ impl WriteTxn {
             mut txn,
             target,
             inner,
+            committed,
             dirs,
             durability,
             keeps_null_distinct,
@@ -1278,6 +1327,10 @@ impl WriteTxn {
                 ctx.seal_unsealed()?;
             }
         }
+
+        // What it read of other tables ends before the commit: the access times recorded there go with this one,
+        // and the engine keeps no page for that snapshot.
+        drop(committed);
 
         // Persist any buffered read access times in this same transaction.
         #[cfg(feature = "entry-timestamps")]
