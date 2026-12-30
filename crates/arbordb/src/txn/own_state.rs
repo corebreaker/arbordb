@@ -379,9 +379,14 @@ impl Grab for OwnState<'_> {
         self.writer.target().id()
     }
 
-    fn table_name(&self) -> AdbResult<Option<String>> {
-        // No other transaction renames the table before this one ends.
-        Ok(Some(self.writer.target().name().to_string()))
+    fn name_of_table(&self, id: &str) -> AdbResult<Option<String>> {
+        let own = self.writer.target();
+        if id != own.id() {
+            return self.writer.committed()?.name_of_table(id);
+        }
+
+        // The latest version may lack this one. No other transaction renames it before this one ends.
+        Ok(Some(own.name().to_string()))
     }
 
     fn resolve(&self, path: &APath) -> AdbResult<Option<AKey>> {

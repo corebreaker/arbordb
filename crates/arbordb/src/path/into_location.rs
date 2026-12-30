@@ -1,35 +1,44 @@
-//! Conversion into a [`Location`] for the reads that take a path or a key.
+//! Conversion into a [`Location`] for the reads that take a path, a key or a link.
 
 use super::{IntoArborPath, Location};
-use crate::{error::AdbResult, AKey};
+use crate::{error::AdbResult, AKey, FKey};
 
 /// A value accepted where a read is told which a-node it reads:
 /// anything that is an access path ([`IntoArborPath`]: an [`APath`](super::APath) or a string), an [`AKey`],
-/// or a [`Location`], which holds either.
+/// an [`FKey`], or a [`Location`], which holds any of them.
 ///
 /// The reads of a transaction (`load` / `fetch` / `get` / `kind` / `exists` / `ls` / the exports, and more)
-/// take `impl IntoLocation`, so that the same call reads by a path or by a key:
+/// take `impl IntoLocation`, so that the same call reads by a path, by a key or by a link:
 ///
 /// ```
-/// use arbordb::ArborDb;
+/// use arbordb::{ArborDb, FKey};
 ///
 /// # fn main() -> arbordb::AdbResult<()> {
-/// let table = ArborDb::create_in_memory()?.open_table("users")?;
+/// let db = ArborDb::create_in_memory()?;
+/// let [users, pets] = [db.open_table("users")?, db.open_table("pets")?];
 ///
-/// let w = table.write()?;
+/// let w = users.write()?;
 /// w.store("alice", &30i64)?;
-/// let alice = w.key_of("alice")?.expect("a value was just stored there");
+/// let key = w.key_of("alice")?.expect("a value was just stored there");
+/// let link: FKey<i64> = w.link(key)?.expect("a value was just stored there");
 ///
 /// // The key leads to the same a-node, wherever it is moved.
 /// w.mv("alice", "archive/2026/alice")?;
-/// assert_eq!(w.load::<i64>(alice)?, Some(30));
+/// assert_eq!(w.load::<i64>(key)?, Some(30));
 /// assert_eq!(w.load::<i64>("archive/2026/alice")?, Some(30));
 /// assert_eq!(w.load::<i64>("alice")?, None);
+/// w.commit()?;
+///
+/// // So does the link, and from any table, where nothing has the key.
+/// let r = pets.read()?;
+/// assert_eq!(r.load::<i64>(&link)?, Some(30));
+/// assert_eq!(r.load::<i64>(key)?, None);
 /// # Ok(())
 /// # }
 /// ```
 ///
-/// A write takes a path alone: [`path_of`](crate::txn::WriteTxn::path_of) tells that of an a-node known by its key.
+/// A write takes a path alone: [`path_of`](crate::txn::WriteTxn::path_of) tells that of an a-node known by its key,
+/// or by a link.
 pub trait IntoLocation {
     /// Converts `self` into a [`Location`], parsing it if it is a string.
     fn into_location(self) -> AdbResult<Location>;
@@ -50,6 +59,18 @@ impl IntoLocation for AKey {
 impl IntoLocation for &AKey {
     fn into_location(self) -> AdbResult<Location> {
         Ok(Location::from(*self))
+    }
+}
+
+impl<T> IntoLocation for FKey<T> {
+    fn into_location(self) -> AdbResult<Location> {
+        Ok(Location::from(self))
+    }
+}
+
+impl<T> IntoLocation for &FKey<T> {
+    fn into_location(self) -> AdbResult<Location> {
+        Ok(Location::from(self))
     }
 }
 
@@ -88,7 +109,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_is_the_location_of_its_a_node_and_a_location_is_one_as_it_is() {
+    fn a_key_or_a_link_is_the_location_of_its_a_node_and_a_location_is_one_as_it_is() {
         let akey = AKey::generate();
         let want = Location::from(akey);
 
@@ -96,5 +117,14 @@ mod tests {
         assert_eq!((&akey).into_location().unwrap(), want);
         assert_eq!((&want).into_location().unwrap(), want);
         assert_eq!(want.clone().into_location().unwrap(), want);
+
+        // The link tells its table, and nothing of the type that it leads to.
+        let link: FKey<i64> = FKey::recorded("users", akey).unwrap();
+        let want = Location::from(&link);
+
+        assert_eq!((&link).into_location().unwrap(), want);
+        assert_eq!(link.cast::<String>().into_location().unwrap(), want);
+        assert_eq!(link.into_location().unwrap(), want);
+        assert_ne!(want, Location::from(akey));
     }
 }

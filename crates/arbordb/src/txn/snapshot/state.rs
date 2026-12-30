@@ -14,18 +14,18 @@ use smol_str::SmolStr;
 #[cfg(feature = "permissions")]
 use redb::ReadOnlyTable;
 
-use super::{SnapshotTable, TableReads};
+use super::TableReads;
 
 use crate::{
-    data::AData,
     db::{DbInner, Snapshot},
+    engine::{data_def, open_existing, META_TABLE},
     error::AdbResult,
-    txn::{grab, lock::lock},
-    FKey,
+    tables::TableNames,
+    txn::lock::lock,
 };
 
 #[cfg(feature = "permissions")]
-use crate::{engine::open_existing, inode::INODES_TABLE, perm::Principal};
+use crate::{inode::INODES_TABLE, perm::Principal};
 
 /// What the tables of a snapshot share: one version of the database, as one principal reads it.
 ///
@@ -77,17 +77,10 @@ impl SnapshotState {
         }
     }
 
-    /// Loads the value that `link` leads to, whichever table holds it, in this snapshot.
-    pub(in crate::txn) fn follow<T: AData>(&self, link: &FKey<T>) -> AdbResult<T> {
-        match self.linked(link.table_id())? {
-            Some(reads) => grab::follow(&SnapshotTable::new(self, &reads), link),
-            None => Err(link.not_found(None)),
-        }
-    }
-
-    /// What this snapshot keeps of the table whose identifier is `id`, for a link that leads there to be followed in
-    /// it, or `None` where the version that it reads holds no such table, as once it was deleted.
-    fn linked(&self, id: &str) -> AdbResult<Option<Arc<TableReads>>> {
+    /// What this snapshot keeps of the table whose identifier is `id`, for a read to find there what a link leads to,
+    /// or `None` where the version that it reads holds no such table, as once it was deleted.
+    /// Of one that a later version created, it may answer either: a read by a link finds nothing there.
+    pub(in crate::txn) fn linked(&self, id: &str) -> AdbResult<Option<Arc<TableReads>>> {
         let known = lock(&self.linked).get(id).map(Arc::clone);
         if known.is_some() {
             return Ok(known);
@@ -105,6 +98,23 @@ impl SnapshotState {
         let kept = linked.entry(SmolStr::new(id)).or_insert_with(|| Arc::new(reads));
 
         Arc::clone(kept)
+    }
+
+    /// The name that the table whose identifier is `id` has in this version of the database,
+    /// or `None` where it holds no such table.
+    pub(in crate::txn) fn name_of_table(&self, id: &str) -> AdbResult<Option<String>> {
+        match open_existing(&self.txn, data_def(id))? {
+            Some(_) => self.name_of_held(id).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The name that the table whose identifier is `id` has in this version of the database, which holds it.
+    pub(super) fn name_of_held(&self, id: &str) -> AdbResult<String> {
+        // The state of the table tells its last name, which it may have taken since the snapshot began.
+        let names = TableNames::load(&self.txn.open_table(META_TABLE)?)?;
+
+        Ok(names.name_of(id).to_string())
     }
 
     /// Deposits the access times that this snapshot, about to end, recorded in the table of `reads`

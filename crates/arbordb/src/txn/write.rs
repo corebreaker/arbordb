@@ -15,7 +15,7 @@ use super::{
     own_state::OwnState,
     query::QueryTxn,
     rooted::RootedWrite,
-    snapshot::SnapshotState,
+    snapshot::{SnapshotState, SnapshotTable},
     IndexQuery,
 };
 
@@ -32,7 +32,7 @@ use crate::{
         registry::{self, IndexEntry},
         IndexJournal,
     },
-    path::{APath, IntoArborPath, IntoLocation, IntoValuePath, VPath},
+    path::{APath, At, IntoArborPath, IntoLocation, IntoValuePath, VPath},
     tables::Target,
     value::Value,
     AKey,
@@ -119,6 +119,8 @@ pub(crate) fn reap_owned_in(
 /// It reads its own uncommitted state, and navigates it the way a read transaction does:
 /// each read borrows the entries it walks through in place, for its span alone, and copies none of them —
 /// only [`fetch`](Self::fetch), whose accessor outlives the read, takes a copy of the one it opens.
+/// By a [link](FKey) to a value of another table, it reads the latest version of the database,
+/// which no other transaction changes before this one ends.
 ///
 /// Every mutation keeps the table's indexes in sync.
 /// A unique index refuses one that would give an entity a key another entity holds:
@@ -134,7 +136,7 @@ pub struct WriteTxn {
     /// The database-wide shared state (for the generation bump on commit).
     inner:  Arc<DbInner>,
 
-    /// The latest version of the database, begun for the first link to another table that this transaction follows:
+    /// The latest version of the database, begun for the first read of this transaction by a link to another table:
     /// it writes its own table alone, and keeps every other writer out, so that the version stays the latest one
     /// for as long as it lives.
     committed: OnceLock<Box<SnapshotState>>,
@@ -217,8 +219,42 @@ impl WriteTxn {
         OwnState::open(self)
     }
 
+    /// Has `read` go to what `location` tells, in the table that holds it (see [`in_table_of`](Self::in_table_of)).
+    #[inline]
+    pub(crate) fn read_at<R>(
+        &self,
+        location: impl IntoLocation,
+        read: impl FnOnce(&dyn Grab, At<'_>) -> AdbResult<R>,
+    ) -> AdbResult<R> {
+        match location.into_location() {
+            Ok(ref location) => self.in_table_of(location.at(), read),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Has `read` go to what `at` tells, in the table that holds it: its own one, in its uncommitted state,
+    /// or another one, where a link leads there, in the latest version of the database.
+    /// Where that one has no such table, `read` finds nothing in its own.
+    fn in_table_of<R>(&self, at: At<'_>, read: impl FnOnce(&dyn Grab, At<'_>) -> AdbResult<R>) -> AdbResult<R> {
+        if let Some(id) = at.other_table(self.target.id()) {
+            let committed = self.committed()?;
+
+            if let Some(linked) = committed.linked(id)? {
+                return read(&SnapshotTable::new(committed, &linked), at);
+            }
+        }
+
+        // A `?` would move the state before it is read, and a `kind` would take 8 ns more.
+        self.own_state().and_then(|own| read(&own, at))
+    }
+
+    /// The path of what `location` tells from the root of a view, at `view`, as [`path_of`](Self::path_of) gives it.
+    pub(super) fn path_in(&self, view: &APath, location: impl IntoLocation) -> AdbResult<Option<APath>> {
+        grab::path_of(&self.own_state()?, location.into_location()?.at(), view)
+    }
+
     /// The latest version of the database, begun by the first call (see [`committed`](Self::committed)).
-    fn committed(&self) -> AdbResult<&SnapshotState> {
+    pub(super) fn committed(&self) -> AdbResult<&SnapshotState> {
         if let Some(committed) = self.committed.get() {
             return Ok(committed);
         }
@@ -493,7 +529,8 @@ impl WriteTxn {
 
     /// Opens a mutable accessor over the file at `path`, or `None` if absent.
     /// The accessor borrows the transaction, so drop it before `commit`.
-    /// It takes a path alone, as each write does: [`path_of`](Self::path_of) tells that of a file known by its key.
+    /// It takes a path alone, as each write does:
+    /// [`path_of`](Self::path_of) tells that of a file known by its key, or by a link.
     ///
     /// Each read through the accessor navigates the value in place, as [`get`](Self::get) does,
     /// so that it costs the same whatever the size of the value.
@@ -1120,7 +1157,7 @@ impl WriteTxn {
     }
 
     /// A view of this transaction whose access paths are relative to `root`.
-    /// By a [key](AKey), it finds what stands at `root`, or below it, and nothing else.
+    /// By a [key](AKey) or a [link](FKey), it finds what stands at `root`, or below it, and nothing else.
     pub fn rooted(&self, root: impl IntoArborPath) -> AdbResult<RootedWrite<'_>> {
         Ok(RootedWrite::new(self, root.into_arbor_path()?))
     }
@@ -1138,12 +1175,13 @@ impl WriteTxn {
         grab::key_of(&self.own_state()?, path)
     }
 
-    /// The path of the file or the directory that has `key`, or `None` if nothing has,
+    /// The path of the file or the directory at `location`, a key or a link most often, or `None` if nothing is there,
     /// as [`ReadTxn::path_of`](super::ReadTxn::path_of) tells it.
     ///
-    /// Each write takes a path alone: this one leads it to what is known by its key.
-    pub fn path_of(&self, key: AKey) -> AdbResult<Option<APath>> {
-        grab::path_of(&self.own_state()?, key, &APath::root())
+    /// Each write takes a path alone: this one leads it to what is known by its key, or by a link.
+    /// Errors for a link to another table, which this transaction does not write.
+    pub fn path_of(&self, location: impl IntoLocation) -> AdbResult<Option<APath>> {
+        self.path_in(&APath::root(), location)
     }
 
     /// The link to the value of the file at `location`, for another value to hold it, or `None` if nothing is there,
@@ -1151,27 +1189,22 @@ impl WriteTxn {
     ///
     /// It leads as well to a value that this transaction has just stored.
     pub fn link<T>(&self, location: impl IntoLocation) -> AdbResult<Option<FKey<T>>> {
-        grab::link(&self.own_state()?, location)
+        self.read_at(location, grab::link)
     }
 
-    /// Loads the value that `link` leads to, whichever table of the database holds it,
+    /// Loads the value that `link` leads to, as the type that the link tells, whichever table of the database holds it,
     /// as [`ReadTxn::follow`](super::ReadTxn::follow) does.
     ///
-    /// In the table that this transaction writes, it reads its own uncommitted state, as each of its reads does.
-    /// In any other one, it reads the latest version of the database, which no other transaction changes
-    /// before this one ends.
+    /// In the table that this transaction writes, it reads its own uncommitted state, as each of its reads does,
+    /// and in any other one, the latest version of the database.
     pub fn follow<T: AData>(&self, link: &FKey<T>) -> AdbResult<T> {
-        if link.table_id() == self.target.id() {
-            return grab::follow(&self.own_state()?, link);
-        }
-
-        self.committed()?.follow(link)
+        self.in_table_of(At::from(link), grab::follow)
     }
 
     /// Loads a typed value from the file at `location`, or `None` if absent. Errors if
     /// `location` names a directory.
     pub fn load<T: AData>(&self, location: impl IntoLocation) -> AdbResult<Option<T>> {
-        grab::load(&self.own_state()?, location)
+        self.read_at(location, grab::load)
     }
 
     /// Loads a file stored at `location` into any [`serde::de::DeserializeOwned`] value,
@@ -1182,13 +1215,13 @@ impl WriteTxn {
         &self,
         location: impl IntoLocation,
     ) -> AdbResult<Option<T>> {
-        grab::load_serde_value(&self.own_state()?, location)
+        self.read_at(location, grab::load_serde_value)
     }
 
     /// Loads the whole dynamic [`Value`] stored in the file at `location`, or `None` if
     /// there is nothing there. Errors if `location` names a directory.
     pub fn load_value(&self, location: impl IntoLocation) -> AdbResult<Option<Value>> {
-        grab::load_value(&self.own_state()?, location)
+        self.read_at(location, grab::load_value)
     }
 
     /// Opens a read accessor over the file at `location`, navigating its value blob
@@ -1196,63 +1229,64 @@ impl WriteTxn {
     /// The accessor holds its own copy of the blob, so it may outlive the transaction.
     /// For a *mutable* accessor use [`fetch_mut`](Self::fetch_mut).
     pub fn fetch<A: ARef<'static>>(&self, location: impl IntoLocation) -> AdbResult<Option<A>> {
-        grab::fetch(&self.own_state()?, location)
+        self.read_at(location, grab::fetch)
     }
 
     /// Reads the scalar at `at` inside the file at `location`, navigating the value
     /// blob zero-copy. `None` if the file or the inner path is absent, or if the
     /// inner path does not land on a scalar leaf.
     pub fn get(&self, location: impl IntoLocation, at: impl IntoValuePath) -> AdbResult<Option<Scalar>> {
-        grab::get(&self.own_state()?, location, at)
+        self.read_at(location, |table, file| grab::get(table, file, at))
     }
 
     /// Reads a typed scalar at `at` inside the file at `location`.
     pub fn get_as<V: AValue>(&self, location: impl IntoLocation, at: impl IntoValuePath) -> AdbResult<Option<V>> {
-        grab::get_as(&self.own_state()?, location, at)
+        self.read_at(location, |table, file| grab::get_as(table, file, at))
     }
 
     /// The filesystem kind (file or directory) at `location`, or `None` if absent.
     pub fn kind(&self, location: impl IntoLocation) -> AdbResult<Option<EntryKind>> {
-        grab::kind(&self.own_state()?, location)
+        self.read_at(location, grab::kind)
     }
 
     /// Whether a file or directory exists at `location`.
     pub fn exists(&self, location: impl IntoLocation) -> AdbResult<bool> {
-        grab::exists(&self.own_state()?, location)
+        self.read_at(location, grab::exists)
     }
 
     /// Lists the direct children of the directory at `location`, each with its name, its kind
     /// and its key, in name order. Errors if `location` names a file, or if nothing is there.
     pub fn ls(&self, location: impl IntoLocation) -> AdbResult<Vec<Entry>> {
-        grab::ls(&self.own_state()?, location)
+        self.read_at(location, grab::ls)
     }
 
     /// The created / modified / accessed timestamps of the a-node at `location`, or
     /// `None` if the a-node is absent or has no recorded metadata yet.
     #[cfg(feature = "entry-timestamps")]
     pub fn times(&self, location: impl IntoLocation) -> AdbResult<Option<NodeTimestamps>> {
-        grab::times(&self.own_state()?, location)
+        self.read_at(location, grab::times)
     }
 
-    /// The [`Rights`] the file or directory at `location` grants `class`. Errors with
-    /// [`ValueNotFound`](AdbError::ValueNotFound) if nothing exists at the path that `location` is,
-    /// and with [`KeyNotFound`](AdbError::KeyNotFound) if nothing has the key.
+    /// The [`Rights`] the file or directory at `location` grants `class`. Errors if nothing exists there:
+    /// with [`ValueNotFound`](AdbError::ValueNotFound) for a path,
+    /// with [`KeyNotFound`](AdbError::KeyNotFound) for a key,
+    /// and with [`LinkedValueNotFound`](AdbError::LinkedValueNotFound) for a link.
     #[cfg(feature = "permissions")]
     pub fn get_acl(&self, location: impl IntoLocation, class: AclClass) -> AdbResult<Rights> {
-        grab::get_acl(&self.own_state()?, location, class)
+        self.read_at(location, |table, at| grab::get_acl(table, at, class))
     }
 
     /// The name of the owner of the file or directory at `location`, or `None` if the
     /// a-node is absent or has no ACL.
     #[cfg(feature = "permissions")]
     pub fn owner(&self, location: impl IntoLocation) -> AdbResult<Option<String>> {
-        grab::owner(&self.own_state()?, location)
+        self.read_at(location, grab::owner)
     }
 
     /// The names of the groups the file or directory at `location` belongs to, sorted.
     #[cfg(feature = "permissions")]
     pub fn groups(&self, location: impl IntoLocation) -> AdbResult<Vec<String>> {
-        grab::groups(&self.own_state()?, location)
+        self.read_at(location, grab::groups)
     }
 
     /// Finds the entities an index points at, recomposing each as a `T`. Sees this

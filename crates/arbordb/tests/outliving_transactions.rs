@@ -150,6 +150,11 @@ fn reads() -> Vec<(&'static str, Read)> {
         Ok(r.link("notes/a")?.unwrap())
     }
 
+    /// The link to the note of another table.
+    fn far_link(r: &ReadTxn) -> AdbResult<FKey<Note>> {
+        Ok(r.load("link")?.unwrap())
+    }
+
     const ONE: &[Scalar] = &[Scalar::I64(1)];
 
     #[allow(unused_mut)]
@@ -167,9 +172,12 @@ fn reads() -> Vec<(&'static str, Read)> {
         ("load by a key", |r| text(r.load::<Note>(key(r)?))),
         ("link", |r| text(r.link::<Note>("notes/a").map(|link| link.is_some()))),
         ("follow", |r| text(r.follow(&link(r)?))),
-        ("follow to another table", |r| {
-            text(r.follow::<Note>(&r.load("link")?.unwrap()))
+        ("follow to another table", |r| text(r.follow(&far_link(r)?))),
+        ("load by a link", |r| text(r.load::<Note>(&link(r)?))),
+        ("load by a link to another table", |r| {
+            text(r.load::<Note>(&far_link(r)?))
         }),
+        ("path_of a link", |r| text(r.path_of(&link(r)?))),
         ("find", |r| text(r.find::<Note>("by_count", ONE))),
         ("query", |r| text(r.query("by_count").reversed().run::<Note>())),
         ("query keys", |r| {
@@ -193,6 +201,7 @@ fn reads() -> Vec<(&'static str, Read)> {
         }),
         ("rooted path_of", |r| text(notes(r)?.path_of(key(r)?))),
         ("rooted load by a key", |r| text(notes(r)?.load::<Note>(key(r)?))),
+        ("rooted load by a link", |r| text(notes(r)?.load::<Note>(&link(r)?))),
         ("rooted link", |r| {
             text(notes(r)?.link::<Note>("a").map(|link| link.is_some()))
         }),

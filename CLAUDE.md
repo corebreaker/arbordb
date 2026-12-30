@@ -171,18 +171,26 @@ the control MAC binds them for a user, and a signature for the guest, which veri
 and the `AKey` of a file there. It is stored as one scalar (`Scalar::FKey`), which the column of an index reads,
 and has one text (`fkey:<identifier>:<UUID>`), in an export, in Serde and as the key of a map.
 Its type `T`, which `follow` loads, is recorded nowhere.
+The links that a thread makes share the identifier of the last tables that they lead to (`tables::TableId`):
+one takes the room of a key and of a pointer, and a load of many of them makes no allocation for each.
 Nothing checks a link before it is followed, neither a store nor a removal:
 a dead one fails then (`LinkedValueNotFound`), and never leads to another value,
 since no identifier is given twice, and no key.
-To follow one is to `load` by its key: it asks for the same rights, and records the same access.
-A transaction follows a link in the version that it reads, whatever the table.
+Each read takes a link in place of a path, as it takes a key, and goes to the table that the link leads to:
+`read_at` of its transaction finds that table, and hands the read an `At`, which tells it what to look for there.
+So it asks for the same rights, and records the same access, as the read by the path does; `follow` is such a `load`.
+By a dead link, it answers as by a dead key, and only one that needs something there fails, as `follow` does.
+Through a view, a link leads to what stands at the root of the view, or below it, alone,
+and one to another table leads to nothing.
+`path_of` fails for a link to another table (`CannotAccess`): a write would take the path for one of its own table.
+A transaction goes by a link in the version that it reads, whatever the table.
 So a snapshot holds its state in two parts (`txn/snapshot/`): what its tables share (`SnapshotState`),
 and what it keeps of each (`TableReads`). Each read borrows both in a `SnapshotTable`,
 over which the primitives are written once, as a read of a writer goes through an `OwnState`.
 It is a type, and no trait that each transaction implements: a program that uses the library
 would compile again all that is written over one, and take half as long again to build.
 A `WriteTxn` reads its own table alone in what it wrote: the engine would create any other that it opened.
-It follows a link to another one in a snapshot of the last commit (`WriteTxn::committed`), begun at the first such link:
+It goes by a link to another one in a snapshot of the last commit (`WriteTxn::committed`), begun at the first such read:
 it reads there through the caches of that table, which is no table that it writes,
 and the version stays the latest one for as long as the transaction holds the write lock.
 
@@ -190,7 +198,7 @@ and the version stays the latest one for as long as the transaction holds the wr
 - `AKey` — opaque 16-byte identity of a file or directory node,
   **stable across renames and moves** (a `mv` relinks a name; the key is unchanged).
   Never a `Scalar` or a node inside a file's value.
-  Each read takes one in place of a path (`IntoLocation`), and a write takes a path alone.
+  Each read takes one, or a link to it, in place of a path (`IntoLocation`), and a write takes a path alone.
   A read by a key asks for the rights on the whole path of the a-node, and fails where one is missing,
   rather than find nothing, which would pass for a dead key.
 - `APath` — a filesystem-like access path (names only, no list index).
@@ -516,6 +524,12 @@ Deferred to the end: the benchmark-comparison tool.
   whatever takes a table from its handles goes through `HeldNames`, which takes it from the links too.
   `tests/followed_links.rs` follows links from a snapshot and from a writer of each table, after each kind of change:
   a new operation on a table, or on what holds a value, goes there.
+  A new read goes through `read_at` of both transactions, and into `answers!` of `tests/keys.rs`,
+  which makes each read by the path, by the key and by the link, from the table of the value and from another one.
+  What a read finds by a link depends on the version that it reads alone, whatever other transactions read before:
+  once a link led to a table, `DbInner::linked_table` tells it to an older snapshot too, which may not hold it.
+  So a link leads to what has an entry alone, and not to the root of a table where nothing was stored,
+  which a path or a key finds there all the same (`At::is_root`).
 - **The commit that stores the first link of a database records that it requires `foreign-keys`.**
   ArborDb 1.0.0 would take a sound value for a damaged one there.
   Each write that puts a scalar in a value notes a link once it has succeeded (`WriteTxn::note_link`):
@@ -530,7 +544,7 @@ Deferred to the end: the benchmark-comparison tool.
   since fields are dropped in the order of their declaration:
   it is the last field of `SnapshotState`, itself the last one of a `ReadTxn`.
   A new field that reads the snapshot, as a table that it opened does, goes before it.
-  A `WriteTxn` that followed a link to another table holds such a snapshot too, which its commit drops first.
+  A `WriteTxn` that read by a link to another table holds such a snapshot too, which its commit drops first.
   `tests/outliving_transactions.rs` asks for no feature, and must ask for none:
   a snapshot once held its database under `entry-timestamps` alone, which every test run of the CI but one turns on.
 - **The engine's database is reached through the version lock alone, and nothing waits for a transaction under it.**
@@ -561,7 +575,8 @@ Deferred to the end: the benchmark-comparison tool.
   a write that bypasses them leaves a stale verification, grant or hint, and so a check skipped.
 - **A read of an a-node's content is an access of it; a read of its kind, times or ACL is none, nor is a write.**
   Under `entry-timestamps`, each path that reads the value of a file or the children of a directory —
-  `load`, `get`, `fetch`, `ls`, a read through an accessor, a link that is followed, whatever the table,
+  `load`, `get`, `fetch`, `ls`, by a path, a key or a link, whatever the table that it leads to,
+  a read through an accessor,
   each value that an index query recomposes, or whose columns it returns,
   each a-node of the source of a `cp` — records the access once its principal may read it,
   through a `WriteTxn` as through a `ReadTxn`: through `Grab::record_access` (`record_accesses` for a batch),

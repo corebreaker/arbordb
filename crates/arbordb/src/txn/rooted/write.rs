@@ -2,7 +2,7 @@
 //! before forwarding to the underlying [`WriteTxn`].
 
 use super::{
-    super::{grab, query::QueryTxn, IndexQuery, WriteTxn},
+    super::{query::QueryTxn, IndexQuery, WriteTxn},
     InView,
 };
 use crate::{
@@ -26,7 +26,7 @@ use crate::inode::NodeTimestamps;
 const STORE_AT_ROOT: &str = "cannot store a file at the root";
 
 /// A [`WriteTxn`] whose access paths are relative to a fixed root, those that start with a `/` included.
-/// It reads by a [key](AKey) as a [`RootedRead`](super::RootedRead) does.
+/// It reads by a [key](AKey) or a [link](FKey) as a [`RootedRead`](super::RootedRead) does.
 ///
 /// The view's root is to it what the table's root is to its transaction:
 /// the empty path addresses it, and a write that would replace, remove or relink it is refused,
@@ -121,15 +121,16 @@ impl<'a> RootedWrite<'a> {
         self.txn.key_of(self.absolute(path)?)
     }
 
-    /// The path, relative to the root, of the file or the directory that has `key`,
-    /// or `None` if nothing at or under the root has: each write takes it as it comes.
-    pub fn path_of(&self, key: AKey) -> AdbResult<Option<APath>> {
-        grab::path_of(&self.txn.own_state()?, key, &self.root)
+    /// The path, relative to the root, of the file or the directory at `location`, a key or a link most often,
+    /// or `None` if nothing is there, at or under the root: each write takes it as it comes.
+    /// Errors for a link to another table, as [that of the transaction](WriteTxn::path_of) does.
+    pub fn path_of(&self, location: impl IntoLocation) -> AdbResult<Option<APath>> {
+        self.txn.path_in(&self.root, location)
     }
 
     /// The link to the value of the file at `location` (relative to the root), or `None` if nothing is there.
     ///
-    /// It leads out of the view as well as anywhere else, so the transaction alone [follows](WriteTxn::follow) it.
+    /// The transaction alone [follows](WriteTxn::follow) it, since a link may lead out of the view.
     pub fn link<T>(&self, location: impl IntoLocation) -> AdbResult<Option<FKey<T>>> {
         self.txn.link(self.located(location))
     }
@@ -236,7 +237,7 @@ impl<'a> RootedWrite<'a> {
     }
 
     /// Where the transaction finds what this view finds at `location`: at a path relative to its root,
-    /// or where the a-node of a key stands, unless that is out of the view.
+    /// or where a key or a link leads, unless that is out of the view.
     fn located<L: IntoLocation>(&self, location: L) -> InView<'_, L> {
         InView::new(location, &self.root)
     }

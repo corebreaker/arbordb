@@ -17,12 +17,12 @@ use arbordb::{
     entry::EntryKind,
     export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef},
-    path::VPath,
+    path::{Location, VPath},
     txn::{FoundEntry, IndexQuery},
-    AKey,
     AdbError,
     AdbResult,
     ArborDb,
+    FKey,
     NodeKind,
     Table,
     Value,
@@ -444,11 +444,11 @@ fn a_structural_write_through_a_mutable_accessor_that_changes_nothing_modifies_n
     }
 }
 
-/// Makes through `$txn`, a transaction or a view, the read named `$read`, by the keys `$keys`:
+/// Makes through `$txn`, a transaction or a view, the read named `$read`, at `$locations`:
 /// that of a directory, and that of the file that it holds beside another one.
-macro_rules! read_by_key {
-    ($txn:expr, $read:expr, $keys:expr) => {{
-        let (txn, [dir, file]): (_, [AKey; 2]) = (&$txn, $keys);
+macro_rules! read_at {
+    ($txn:expr, $read:expr, $locations:expr) => {{
+        let (txn, [dir, file]): (_, &[Location; 2]) = (&$txn, $locations);
 
         match $read {
             "load" => assert_eq!(txn.load(file).unwrap(), Some(1i64)),
@@ -464,10 +464,12 @@ macro_rules! read_by_key {
             "kind" => assert_eq!(txn.kind(file).unwrap(), Some(EntryKind::File)),
             "exists" => assert!(txn.exists(dir).unwrap()),
             "times" => assert!(txn.times(file).unwrap().is_some()),
-            "key_of, path_of" => {
-                let path = txn.path_of(file).unwrap().unwrap();
-                assert_eq!(txn.key_of(path).unwrap(), Some(file));
-            }
+            "link" => assert!(txn.link::<i64>(file).unwrap().is_some()),
+            "key_of, path_of" => match txn.path_of(file) {
+                Ok(path) => assert!(txn.key_of(path.unwrap()).unwrap().is_some()),
+                // From another table, no path leads there.
+                Err(error) => assert_matches!(error, AdbError::CannotAccess(_)),
+            },
             "load, of a directory" => {
                 assert_matches!(txn.load::<i64>(dir), Err(AdbError::CannotAccess(_)));
             }
@@ -480,7 +482,7 @@ macro_rules! read_by_key {
 }
 
 #[test]
-fn a_read_by_a_key_is_an_access_of_its_a_node_alone() {
+fn a_read_by_a_key_or_by_a_link_is_an_access_of_its_a_node_alone() {
     // What each read is an access of, among the root, the directory, the file, and the other one beside it.
     let of_the_file = [false, false, true, false];
     let of_the_directory = [false, true, false, false];
@@ -496,6 +498,7 @@ fn a_read_by_a_key_is_an_access_of_its_a_node_alone() {
         ("kind", of_none),
         ("exists", of_none),
         ("times", of_none),
+        ("link", of_none),
         ("key_of, path_of", of_none),
         // Each reads the entry of the directory, to find that it holds no value.
         ("load, of a directory", of_the_directory),
@@ -526,28 +529,39 @@ fn a_read_by_a_key_is_an_access_of_its_a_node_alone() {
         },
     ];
 
+    // A key leads there from its own table alone, and a link from another one too.
+    let own = ["a snapshot", "a view of one", "a writer", "a view of one that writes"];
+    let from_another = ["a snapshot of another table", "a writer of another table"];
+
     for db in databases {
-        let t = db.open_table("t").unwrap();
+        let [t, u] = ["t", "u"].map(|name| db.open_table(name).unwrap());
         let times = || {
             let r = t.read().unwrap();
 
             ["", "dir", "dir/file", "dir/other"].map(|path| r.times(path).unwrap().unwrap())
         };
         let keys = ["dir", "dir/file"].map(|path| t.read().unwrap().key_of(path).unwrap().unwrap());
+        let links = keys.map(|key| -> FKey { key.to_string().replace("key:", "fkey:t:").parse().unwrap() });
+
+        let by_key = own.map(|through| (keys.map(Location::from), through));
+        let by_link = own.into_iter().chain(from_another);
+        let by_link = by_link.map(|through| (links.clone().map(Location::from), through));
+        let ways: Vec<([Location; 2], &str)> = by_key.into_iter().chain(by_link).collect();
 
         for (read, accessed) in reads {
-            for through in ["a snapshot", "a view of one", "a writer", "a view of one that writes"] {
+            for (at, through) in &ways {
                 let before = times();
                 sleep(Duration::from_millis(5));
 
                 {
-                    let r = t.read().unwrap();
-                    let w = t.write().unwrap();
-                    match through {
-                        "a snapshot" => read_by_key!(r, read, keys),
-                        "a view of one" => read_by_key!(r.rooted("dir").unwrap(), read, keys),
-                        "a writer" => read_by_key!(w, read, keys),
-                        _ => read_by_key!(w.rooted("dir").unwrap(), read, keys),
+                    let table = if from_another.contains(through) { &u } else { &t };
+                    let r = table.read().unwrap();
+                    let w = table.write().unwrap();
+                    match *through {
+                        "a snapshot" | "a snapshot of another table" => read_at!(r, read, at),
+                        "a view of one" => read_at!(r.rooted("dir").unwrap(), read, at),
+                        "a writer" | "a writer of another table" => read_at!(w, read, at),
+                        _ => read_at!(w.rooted("dir").unwrap(), read, at),
                     }
                     w.commit().unwrap();
                 }
@@ -555,7 +569,7 @@ fn a_read_by_a_key_is_an_access_of_its_a_node_alone() {
 
                 let after = times();
                 let later = [0, 1, 2, 3].map(|at| after[at].accessed() > before[at].accessed());
-                assert_eq!(later, accessed, "{read}, through {through}");
+                assert_eq!(later, accessed, "{read}, through {through}, at {at:?}");
             }
         }
     }
