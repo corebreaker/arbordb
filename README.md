@@ -1593,6 +1593,7 @@ One of 32 bits, such as WASI, holds the smaller ones alone, and never takes a la
 
 - **An integer too large for the platform fails to load** as a `usize` or an `isize` (`AdbError::Conversion`).
   It still loads as a `u64` or an `i64`.
+- **An index too large for the platform leads to no element,** as any other past the end of its list.
 
 ---
 

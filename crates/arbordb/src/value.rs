@@ -16,7 +16,7 @@ use crate::{
     codec::Depth,
     data::Scalar,
     error::{AdbError, AdbResult},
-    path::{IntoValuePath, Segment, VPath},
+    path::{position, IntoValuePath, Segment, VPath},
     vnode::NodeKind,
 };
 
@@ -363,7 +363,7 @@ impl Value {
         for segment in base.segments() {
             current = match segment {
                 Segment::Name(name) => current.get(name)?,
-                Segment::Index(index) => current.at(*index as usize)?,
+                Segment::Index(index) => current.at(position(*index))?,
             };
         }
 
@@ -396,7 +396,7 @@ fn set_in(target: &mut Value, at: &VPath, depth: usize, value: Value) -> AdbResu
             let length = list.len() as u64;
 
             if *index < length {
-                set_in(&mut list[*index as usize], at, depth + 1, value)
+                set_in(&mut list[position(*index)], at, depth + 1, value)
             } else if *index == length {
                 list.push(build_fresh(at, depth + 1, value)?);
 
@@ -468,7 +468,7 @@ fn remove_in(target: &mut Value, segments: &[Segment]) -> bool {
         },
         Segment::Index(index) => match parent {
             Value::List(list) => {
-                let index = *index as usize;
+                let index = position(*index);
                 if index < list.len() {
                     list.remove(index);
 
@@ -488,7 +488,7 @@ fn descend_mut<'a>(mut current: &'a mut Value, segments: &[Segment]) -> Option<&
     for segment in segments {
         current = match (current, segment) {
             (Value::Node(map), Segment::Name(name)) => map.get_mut(name.as_str())?,
-            (Value::List(list), Segment::Index(index)) => list.get_mut(*index as usize)?,
+            (Value::List(list), Segment::Index(index)) => list.get_mut(position(*index))?,
             _ => return None,
         };
     }

@@ -3,7 +3,8 @@
 //! ArborDb stores a `usize` in 64 bits, whatever the platform, and a path holds the index of a list in as many.
 //! On a platform of 32 bits, whose `usize` holds the lower half of such a number alone:
 //!
-//! - an integer too large for it fails to load as a `usize`, or as an `isize`, alone or in another type.
+//! - an integer too large for it fails to load as a `usize`, or as an `isize`, alone or in another type;
+//! - an index too large for it leads past the end of the list, for a read as for a write.
 //!
 //! Each test holds on any platform: the CI runs them on 64 bits, then on 32.
 
@@ -13,14 +14,20 @@ use std::{
     collections::BTreeMap,
     fmt::Debug,
     num::{NonZero, Saturating, Wrapping},
+    sync::Arc,
 };
 
 use arbordb::{
-    data::{AValue, Leaf, LeafMut, Scalar},
+    access::{self, MemTree, Reader, Writer},
+    data::{AIdentifiable, AMut, AValue, Leaf, LeafMut, Scalar},
+    export::{JsonExporter, YamlExporter},
+    index::{IndexColumn, IndexDef},
+    path::VPath,
     AData,
     AdbResult,
     ArborDb,
     Table,
+    Value,
 };
 
 /// A number that 32 bits do not hold, whose lower half is 1.
@@ -164,4 +171,265 @@ fn an_integer_that_the_platform_does_not_hold_is_told_as_such_by_each_read_of_it
             .map(|size| BTreeMap::from([(size, true)]))
             .map_err(|_| "unexpected key of a map at '4294967297'".into())
     );
+}
+
+/// `{ "numbers": [10, 11], "objects": [{ "a": 10 }, { "a": 11 }] }`.
+fn lists() -> Value {
+    let number = |number| Value::Leaf(Scalar::I64(number));
+    let object = |held| Value::Node(BTreeMap::from([(String::from("a"), number(held))]));
+
+    Value::Node(BTreeMap::from([
+        (String::from("numbers"), Value::List(vec![number(10), number(11)])),
+        (String::from("objects"), Value::List(vec![object(10), object(11)])),
+    ]))
+}
+
+/// The path of the number that `index` leads to in [`lists`].
+fn number(index: u64) -> VPath {
+    VPath::root().child_name("numbers").child_index(index)
+}
+
+/// The path of the object that `index` leads to in [`lists`].
+fn object(index: u64) -> VPath {
+    VPath::root().child_name("objects").child_index(index)
+}
+
+/// Asserts that [`WIDE`] leads nowhere for `answer`, which tells what `call` does at an index of the lists,
+/// as any other index past their end, though its lower half leads to an element.
+#[track_caller]
+fn assert_leads_nowhere(call: &str, answer: impl Fn(u64) -> String) {
+    let nowhere = answer(9);
+
+    assert_ne!(answer(1), nowhere, "{call}");
+    assert_eq!(answer(WIDE).replace("4294967297", "9"), nowhere, "{call}");
+}
+
+/// A read at an index of the lists, and what it answers.
+type Read = fn(&dyn Reader, u64) -> String;
+
+/// Each read of a [`Reader`], at an element or below it.
+const READS: [(&str, Read); 8] = [
+    ("scalar_at", |reader, index| {
+        format!("{:?}", told(reader.scalar_at(&number(index))))
+    }),
+    ("scalar_at, below", |reader, index| {
+        format!("{:?}", told(reader.scalar_at(&object(index).child_name("a"))))
+    }),
+    ("kind_at", |reader, index| {
+        format!("{:?}", told(reader.kind_at(&number(index))))
+    }),
+    ("exists_at", |reader, index| {
+        format!("{:?}", told(reader.exists_at(&number(index))))
+    }),
+    ("leaf_at", |reader, index| {
+        format!("{:?}", told(reader.leaf_at(&number(index))))
+    }),
+    ("keys_at", |reader, index| {
+        format!("{:?}", told(reader.keys_at(&object(index))))
+    }),
+    ("len_at", |reader, index| {
+        format!("{:?}", told(reader.len_at(&object(index))))
+    }),
+    ("value_at", |reader, index| {
+        format!("{:?}", told(reader.value_at(&object(index))))
+    }),
+];
+
+/// A write at an index of the lists, which tells whether it removed a vnode.
+type Write = fn(&dyn Writer, u64) -> AdbResult<bool>;
+
+/// Each write of a [`Writer`], at an element or below it.
+const WRITES: [(&str, Write); 8] = [
+    ("put_scalar", |writer, index| {
+        writer.put_scalar(&number(index), Scalar::I64(9)).map(|()| false)
+    }),
+    ("put_scalar, of another width", |writer, index| {
+        writer.put_scalar(&number(index), Scalar::Null).map(|()| false)
+    }),
+    ("put_scalar, below", |writer, index| {
+        writer
+            .put_scalar(&object(index).child_name("a"), Scalar::I64(9))
+            .map(|()| false)
+    }),
+    ("put_scalar, in a new field", |writer, index| {
+        writer
+            .put_scalar(&object(index).child_name("b"), Scalar::I64(9))
+            .map(|()| false)
+    }),
+    ("ensure_container", |writer, index| {
+        writer.ensure_container(&object(index), false).map(|()| false)
+    }),
+    ("ensure_container, below", |writer, index| {
+        writer
+            .ensure_container(&object(index).child_name("b"), false)
+            .map(|()| false)
+    }),
+    ("remove", |writer, index| writer.remove(&number(index))),
+    ("remove, below", |writer, index| {
+        writer.remove(&object(index).child_name("a"))
+    }),
+];
+
+/// A type whose `store` makes the write that it holds, at the index that it holds.
+struct StoredBy(Write, u64);
+
+impl AData for StoredBy {
+    type Mut<'t> = LeafMut<'t, i64>;
+    type Ref<'t> = Leaf<'t, i64>;
+
+    fn store<W: Writer>(&self, writer: &W, _: &VPath) -> AdbResult<()> {
+        (self.0)(writer, self.1).map(drop)
+    }
+
+    fn load<R: Reader>(_: &R, _: &VPath) -> AdbResult<Self> {
+        unreachable!("only stored")
+    }
+}
+
+/// An accessor that hands out the writer that it was given.
+struct Raw<'t> {
+    /// The writer.
+    writer: Arc<dyn Writer + 't>,
+    /// The path that the accessor was opened at.
+    base:   VPath,
+}
+
+impl AIdentifiable for Raw<'_> {
+    fn path(&self) -> &VPath {
+        &self.base
+    }
+}
+
+impl<'t> AMut<'t> for Raw<'t> {
+    fn open(writer: Arc<dyn Writer + 't>, base: VPath) -> Self {
+        Self {
+            writer,
+            base,
+        }
+    }
+}
+
+#[test]
+fn an_index_that_the_platform_does_not_hold_leads_nowhere_in_a_stored_value() {
+    let table = table();
+    let w = table.write().unwrap();
+    w.store_value("v", &lists()).unwrap();
+    assert_leads_nowhere("WriteTxn::get", |index| {
+        format!("{:?}", w.get("v", number(index)).unwrap())
+    });
+    w.commit().unwrap();
+
+    let r = table.read().unwrap();
+    let rooted = r.rooted("").unwrap();
+    assert_leads_nowhere("get", |index| format!("{:?}", r.get("v", number(index)).unwrap()));
+    assert_leads_nowhere("get, below", |index| {
+        format!("{:?}", r.get("v", object(index).child_name("a")).unwrap())
+    });
+    assert_leads_nowhere("get_as", |index| {
+        format!("{:?}", r.get_as::<i64>("v", number(index)).unwrap())
+    });
+    assert_leads_nowhere("RootedRead::get", |index| {
+        format!("{:?}", rooted.get("v", number(index)).unwrap())
+    });
+
+    // Nor has the value a column there for an index: it is indexed under `Null`.
+    assert_leads_nowhere("the column of an index", |index| {
+        let name = format!("by_{index}");
+        let columns = vec![IndexColumn::asc(number(index))];
+        table
+            .create_index(&IndexDef::new(name.clone(), String::from("v"), columns, false))
+            .unwrap();
+
+        let entries = table.read().unwrap().query(&name).run_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+
+        format!("{:?}", entries[0].columns())
+    });
+}
+
+#[test]
+fn an_index_that_the_platform_does_not_hold_leads_nowhere_in_a_value_in_memory() {
+    let value = lists();
+    assert_leads_nowhere("get_value", |index| format!("{:?}", value.get_value(number(index))));
+    assert_leads_nowhere("get_value_ref", |index| {
+        format!("{:?}", value.get_value_ref(object(index).child_name("a")))
+    });
+    assert_leads_nowhere("export_to_json", |index| {
+        format!("{:?}", told(value.export_to_json(object(index), None)))
+    });
+    assert_leads_nowhere("export_to_yaml", |index| {
+        format!("{:?}", told(value.export_to_yaml(object(index))))
+    });
+
+    // What a change answers, then what the value holds.
+    let changed = |change: &dyn Fn(&mut Value) -> bool| {
+        let mut value = lists();
+        let answer = change(&mut value);
+
+        format!("{answer}, {value:?}")
+    };
+    assert_leads_nowhere("get_value_mut", |index| {
+        changed(&|value| value.get_value_mut(number(index)).map(Value::clear).is_some())
+    });
+    assert_leads_nowhere("set_value", |index| {
+        changed(&|value| value.set_value(number(index), Value::default()))
+    });
+    assert_leads_nowhere("set_value, below", |index| {
+        changed(&|value| value.set_value(object(index).child_name("b"), Value::default()))
+    });
+    assert_leads_nowhere("remove_value", |index| {
+        changed(&|value| value.remove_value(number(index)))
+    });
+    assert_leads_nowhere("remove_value, below", |index| {
+        changed(&|value| value.remove_value(object(index).child_name("a")))
+    });
+
+    for (call, read) in READS {
+        assert_leads_nowhere(call, |index| read(&MemTree::from(lists()), index));
+    }
+
+    for (call, write) in WRITES {
+        assert_leads_nowhere(call, |index| {
+            let tree = MemTree::from(lists());
+            let answer = told(write(&tree, index));
+
+            format!("{answer:?}, {:?}", tree.to_value())
+        });
+    }
+}
+
+#[test]
+fn an_index_that_the_platform_does_not_hold_leads_nowhere_through_an_accessor() {
+    let table = table();
+    let w = table.write().unwrap();
+
+    // What `answer` tells through the accessor of the lists, then what the file holds.
+    let through = |answer: &dyn Fn(&Raw<'_>) -> String| {
+        w.store_value("v", &lists()).unwrap();
+        let answer = answer(&w.fetch_mut("v").unwrap().unwrap());
+
+        format!("{answer}, {:?}", w.load_value("v").unwrap())
+    };
+
+    for (call, read) in READS {
+        assert_leads_nowhere(call, |index| through(&|raw| read(&raw.writer, index)));
+    }
+
+    // Each write alone, then in the store of a type written by hand.
+    for (call, write) in WRITES {
+        assert_leads_nowhere(call, |index| {
+            through(&|raw| format!("{:?}", told(write(&*raw.writer, index))))
+        });
+        assert_leads_nowhere(call, |index| {
+            through(&|raw| {
+                let stored = access::store(&raw.writer, &VPath::root(), &StoredBy(write, index));
+
+                format!("{:?}", told(stored))
+            })
+        });
+    }
+
+    assert_leads_nowhere("access::store", |index| {
+        through(&|raw| format!("{:?}", told(access::store(&raw.writer, &number(index), &true))))
+    });
 }

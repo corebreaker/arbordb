@@ -818,6 +818,18 @@ Deferred to the end: the benchmark-comparison tool.
   - `variant()` of an untagged enum, a `load` that comes back to its own type,
     and a file read as a directory, or a directory as a file (`CannotAccess`);
   - a tag that the object lacks, and the export of a `Value` at a path that goes through a leaf (`PathNotFound`).
+- **A number that the `usize` of the platform does not hold is never taken for another one.**
+  A `usize` is stored in 64 bits, and a path holds the index of a list in as many, whatever the platform:
+  on 32 bits, an `as` would drop the upper half of either, and tell nothing.
+  So a stored integer becomes a `usize`, or an `isize`, through `of_platform` (`data/value.rs`),
+  which fails where the platform has none for it (`Conversion`), and an index through `path::position`,
+  which then leads past the end of every list.
+  A new read of either goes through them, and into `tests/platforms.rs`, which the CI runs on 64 bits, then on 32.
+  Two lengths that a file tells are added, or multiplied, by a checked operation, as in `codec::bounds::room`:
+  each takes 32 bits, so that only a `usize` of 64 holds the result whatever they are.
+  These are left alone:
+  - a `usize` made of a `u32`, as an offset or a count of a blob is, since 32 bits hold it;
+  - the `count()` of a query that finds more than four billion entities on 32 bits.
 - **A type whose parts may all be missing needs a vnode of its own kind, and loads by default where nothing stands.**
   Its parts are the fields of a struct or of a struct variant, the elements of a tuple one, or the bounds of a range.
   None of them would tell of a leaf or of a list in place of what holds them, below which each is merely missing:

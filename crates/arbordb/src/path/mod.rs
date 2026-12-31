@@ -57,5 +57,6 @@ pub(crate) use self::{
     at::At,
     follow::{Arrival, Vnodes},
     functions::{is_step, strip_root_slash},
+    segment::position,
     tree_id::{TreeId, TreeIds, TreeState},
 };

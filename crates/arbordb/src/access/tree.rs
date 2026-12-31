@@ -30,7 +30,7 @@ use crate::{
     codec::{ArchivedNode, Depth, NodeEncoder, Unread, ValueBlob},
     data::Scalar,
     error::{AdbError, AdbResult},
-    path::{Arrival, Segment, TreeId, TreeIds, VPath, Vnodes},
+    path::{position, Arrival, Segment, TreeId, TreeIds, VPath, Vnodes},
     value::Value,
     vnode::NodeKind,
 };
@@ -136,7 +136,7 @@ impl Vnode {
     fn child(&self, segment: &Segment) -> Option<&Child> {
         match (self, segment) {
             (Self::Object(fields), Segment::Name(name)) => fields.get(name.as_str()),
-            (Self::List(elements), Segment::Index(index)) => elements.get(*index as usize),
+            (Self::List(elements), Segment::Index(index)) => elements.get(position(*index)),
             _ => None,
         }
     }
@@ -474,7 +474,7 @@ impl Tree {
         let replaced = match (self.vnode_mut(above.vnode), segment) {
             (Vnode::Object(fields), Segment::Name(name)) => fields.insert(name.clone(), child),
             (Vnode::List(elements), Segment::Index(index)) if *index < elements.len() as u64 => {
-                Some(mem::replace(&mut elements[*index as usize], child))
+                Some(mem::replace(&mut elements[position(*index)], child))
             }
             (Vnode::List(elements), Segment::Index(index)) if *index == elements.len() as u64 => {
                 elements.push(child);
@@ -556,7 +556,7 @@ impl Tree {
         let removed = match (self.vnode_mut(above.vnode), last) {
             (Vnode::Object(fields), Segment::Name(name)) => fields.remove(name.as_str()),
             (Vnode::List(elements), Segment::Index(index)) if *index < elements.len() as u64 => {
-                let removed = elements.remove(*index as usize);
+                let removed = elements.remove(position(*index));
 
                 // Each element after it now stands one index before the one by which a path remembers it.
                 if *index < elements.len() as u64 {
@@ -584,7 +584,7 @@ impl Tree {
             && let (Vnode::List(elements), Some(Segment::Index(index))) = (self.vnode_mut(above.vnode), at.last())
             && *index < elements.len() as u64
         {
-            elements.insert(*index as usize, Child::Leaf(Scalar::Null));
+            elements.insert(position(*index), Child::Leaf(Scalar::Null));
 
             // Each of them now stands one index after the one by which a path remembers it.
             self.shifts += 1;

@@ -33,7 +33,7 @@ use crate::{
     data::Scalar,
     error::{AdbError, AdbResult},
     vnode::NodeKind,
-    path::{Arrival, Segment, TreeId, TreeState, VPath, Vnodes},
+    path::{position, Arrival, Segment, TreeId, TreeState, VPath, Vnodes},
     value::Value,
 };
 
@@ -159,7 +159,7 @@ impl Vnodes for Stored<'_> {
             node.off = match (node.tag()?, segment) {
                 (LIST, Segment::Index(index)) => {
                     let table: &[Element] = node.table()?;
-                    let Some(entry) = table.get(*index as usize) else {
+                    let Some(entry) = table.get(position(*index)) else {
                         break;
                     };
 
