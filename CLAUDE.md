@@ -70,6 +70,11 @@ what a later one adds waits until the requirement rises, and the images of the C
 A later compiler may word an error otherwise, where a case of `tests/ui` records its text:
 such a case then asks for its error in a way that both versions report alike, rather than record the words of one.
 
+**32 bits.** The CI runs the tests on a platform of 32 bits too, where a `usize` is half as wide.
+A change to how a number becomes a `usize`, or to what a file records of one, calls for that run before its push:
+`cargo test -p arbordb --all-features --lib --tests --target i686-unknown-linux-gnu`,
+in the image `cimg/rust` of the CI, with `gcc-multilib` installed, and the target added.
+
 Before a release, one more, which asks crates.io (the CI runs it too):
 `cargo test --all-features --test releases -- --ignored` checks that a project which stays on the release before
 keeps the derive of that one.

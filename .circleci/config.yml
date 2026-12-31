@@ -4,7 +4,8 @@ version: 2.1
 # `format` needs nightly (the .rustfmt.toml uses nightly-only keys), so it runs on
 # the corebreaker devtools image; `lint` and `test` run on cimg/rust (ships clippy
 # and rustfmt), as `test-format-1` does, which runs the tests on databases of the
-# format that ArborDb 1.0.0 created; `coverage` reuses the devtools image for its
+# format that ArborDb 1.0.0 created, and `test-32-bits`, which runs them as a
+# platform of 32 bits does; `coverage` reuses the devtools image for its
 # coverage.sh/coveralls tooling.
 
 jobs:
@@ -106,6 +107,23 @@ jobs:
           name: Run tests on databases of the format of ArborDb 1.0.0
           command: "cargo test -p arbordb --all-features --lib --tests"
 
+  test-32-bits:
+    docker:
+      - image: cimg/rust:1.100.1
+        auth:
+          username: corebreaker
+          password: $DOCKERHUB_ACCESS_TOKEN
+    environment:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - checkout
+      - run:
+          name: Install the target, and what links its programs
+          command: "sudo apt-get update && sudo apt-get install -y gcc-multilib && rustup target add i686-unknown-linux-gnu"
+      - run:
+          name: Run tests on 32 bits
+          command: "cargo test -p arbordb --all-features --lib --tests --target i686-unknown-linux-gnu"
+
   coverage:
     docker:
       - image: corebreaker/rust-devtools-circleci:rust-1.100.1-v0.4.8
@@ -134,3 +152,4 @@ workflows:
       - lint
       - test
       - test-format-1
+      - test-32-bits
