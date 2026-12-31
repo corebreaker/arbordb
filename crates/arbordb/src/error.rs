@@ -248,8 +248,9 @@ pub enum AdbError {
     CannotAccess(String),
 
     /// What was loaded converts to no value of the type asked for: its conversion rejects it
-    /// (`#[arbor(try_from = ...)]`), or the platform has no [`SystemTime`](std::time::SystemTime) for it,
-    /// as for a time before the year 1601 on Windows.
+    /// (`#[arbor(try_from = ...)]`), or the platform has none for it,
+    /// as no [`SystemTime`](std::time::SystemTime) for a time before the year 1601 on Windows,
+    /// or no `usize` on 32 bits for an integer that takes more of them.
     #[error("conversion failed: {0}")]
     Conversion(String),
 

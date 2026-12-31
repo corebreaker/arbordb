@@ -1,7 +1,8 @@
 //! `NonZero<T>`, for each type of integer `T`, as [`AValue`] and [`AData`]: the leaf of the integer that it holds.
 //!
 //! So a field may go from an integer to its `NonZero`, or back, and load the values stored before.
-//! A 0 alone fails to load as a `NonZero`, as a scalar of another type does.
+//! A 0 alone fails to load as a `NonZero`, as a scalar of another type does,
+//! and an integer that the platform has no `usize` or `isize` for.
 
 use std::num::NonZero;
 
@@ -19,6 +20,22 @@ use crate::{
     path::VPath,
 };
 
+/// `refused`, the refusal to read an integer from a scalar, as that of its `NonZero`, which errors name `expected`.
+/// Where the platform does not hold the integer, the refusal tells so for either.
+#[cold]
+fn of_nonzero(expected: &'static str, refused: AdbError) -> AdbError {
+    match refused {
+        AdbError::TypeMismatch {
+            found,
+            ..
+        } => AdbError::TypeMismatch {
+            expected,
+            found,
+        },
+        other => other,
+    }
+}
+
 /// Implements [`AValue`] and [`AData`] for the `NonZero` of each `$integer`.
 macro_rules! nonzero_values {
     ($($integer:ident),+) => {$(
@@ -28,16 +45,16 @@ macro_rules! nonzero_values {
             }
 
             fn from_scalar(scalar: &Scalar) -> AdbResult<Self> {
-                let found = match $integer::from_scalar(scalar).map(Self::new) {
-                    Ok(Some(value)) => return Ok(value),
-                    Ok(None) => "zero",
-                    Err(_) => scalar.type_str(),
-                };
+                let expected = concat!("nonzero_", stringify!($integer));
 
-                Err(AdbError::TypeMismatch {
-                    expected: concat!("nonzero_", stringify!($integer)),
-                    found,
-                })
+                match $integer::from_scalar(scalar).map(Self::new) {
+                    Ok(Some(value)) => Ok(value),
+                    Ok(None) => Err(AdbError::TypeMismatch {
+                        expected,
+                        found: "zero",
+                    }),
+                    Err(refused) => Err(of_nonzero(expected, refused)),
+                }
             }
         }
 
@@ -89,5 +106,15 @@ mod tests {
             u128 => U128, "nonzero_u128";
             usize => U64, "nonzero_usize";
         }
+    }
+
+    #[test]
+    fn a_nonzero_that_the_platform_does_not_hold_is_told_as_its_integer_is() {
+        let refused = || AdbError::Conversion(String::from("this platform has no `usize` for 4294967296"));
+
+        assert_eq!(
+            of_nonzero("nonzero_usize", refused()).to_string(),
+            refused().to_string()
+        );
     }
 }

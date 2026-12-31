@@ -808,7 +808,7 @@ Deferred to the end: the benchmark-comparison tool.
   A type that one scalar holds loads through `leaf_at`, never through `scalar_at`,
   whose `None` does not tell a container from nothing.
   So does a sound scalar that the type asked for does not hold: a 0 loads as no `NonZero` (`TypeMismatch`),
-  nor a time that the platform lacks as a `SystemTime` (`Conversion`).
+  nor a time that the platform lacks as a `SystemTime`, nor an integer that it lacks as a `usize` (`Conversion`).
   An enum none of whose variants takes the value fails with `VariantNotFound`.
   An untagged one hands the error of each variant that it tries to `data::Attempts` (hidden),
   which keeps the first that tells that the value cannot be read, whatever its type (`tells_of_the_read`):

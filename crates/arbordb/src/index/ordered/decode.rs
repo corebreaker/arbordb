@@ -196,9 +196,10 @@ impl<'k> KeyReader<'k> {
     /// A non-negative integer: how many bytes its length takes, its length, then as many bytes, the highest first.
     #[cfg(any(feature = "bigint-as-scalar", feature = "rational-as-scalar"))]
     fn magnitude(&mut self) -> AdbResult<BigUint> {
-        let mut len = 0;
+        let mut len = 0_usize;
         for _ in 0..self.u8()? {
-            len = len << 8 | usize::from(self.u8()?);
+            // Past what a `usize` holds, the length is past the bytes that are left: a shift would drop its first ones.
+            len = len.checked_mul(1 << 8).ok_or_else(cut_short)? | usize::from(self.u8()?);
         }
 
         let (read, left) = self.left.split_at_checked(len).ok_or_else(cut_short)?;
@@ -556,6 +557,21 @@ mod tests {
                     assert_matches!(read, Err(AdbError::Corrupt(_)), "{len} bytes of {key:?}");
                 }
             }
+        }
+    }
+
+    #[cfg(feature = "bigint-as-scalar")]
+    #[test]
+    fn a_length_that_the_platform_does_not_hold_is_told_as_corrupted() {
+        // The length of a number, which takes `bytes` bytes, then one byte of the number.
+        // The last bytes of the length, all that a `usize` too narrow for it would keep, tell of one byte alone.
+        for bytes in 2..=u8::MAX {
+            let mut key = vec![tag::BIG_INT, tag::sign::POS, bytes, 1];
+            key.resize(usize::from(bytes) + 2, 0);
+            key.extend([1, 42]);
+
+            let read = KeyReader::new(&key).scalar(false);
+            assert_matches!(read, Err(AdbError::Corrupt(_)), "a length of {bytes} bytes");
         }
     }
 }

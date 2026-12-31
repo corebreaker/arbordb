@@ -1504,7 +1504,7 @@ and its error tells what stands there:
 | `AdbError::PathNotFound`    | nothing: an object lacks the field, or a list ends before the element                    |
 | `AdbError::UnexpectedKey`   | an entry of a map whose name is that of no key: `abc`, where the keys are integers       |
 | `AdbError::VariantNotFound` | a value that no variant of the enum takes, told with its tag, if it has one              |
-| `AdbError::Conversion`      | a value that the `try_from` of the type refuses, or a time that the platform lacks       |
+| `AdbError::Conversion`      | what the `try_from` of the type refuses, or a time or a `usize` that the platform lacks  |
 
 All but `TypeMismatch` and `Conversion` name the path at which the value parts from the type, as in
 `unexpected vnode at 'pages[1]/size': expected object, found list`.
@@ -1583,6 +1583,16 @@ The optional `bignum` features add arbitrary-precision `BigInt`, fixed-precision
 and rational `BigRational` support. Each type can be stored either as a native `Scalar` variant (`*-as-scalar`)
 or as composite data via a `Bytes` leaf (`*-as-data`); the index encoding orders them correctly,
 including across byte-length and sign boundaries.
+
+---
+
+## 32 and 64 bits
+
+ArborDb stores a `usize` as a `u64`, and an `isize` as an `i64`, whatever the platform.
+One of 32 bits, such as WASI, holds the smaller ones alone, and never takes a larger one for another number:
+
+- **An integer too large for the platform fails to load** as a `usize` or an `isize` (`AdbError::Conversion`).
+  It still loads as a `u64` or an `i64`.
 
 ---
 
