@@ -229,6 +229,7 @@ pub enum AdbError {
     },
 
     /// The on-disk format/schema does not match this build,
+    /// or a platform of 32 bits opens a database that one of 64 bits created ([`ArborDb::open`](crate::ArborDb::open)),
     /// or an index clashes with another one of its name: one registered on the table, or one that its type declares,
     /// or an index has no column, or two of its columns clash, at one path,
     /// or one of them has an alias that it would never read.
@@ -248,8 +249,9 @@ pub enum AdbError {
     CannotAccess(String),
 
     /// What was loaded converts to no value of the type asked for: its conversion rejects it
-    /// (`#[arbor(try_from = ...)]`), or the platform has no [`SystemTime`](std::time::SystemTime) for it,
-    /// as for a time before the year 1601 on Windows.
+    /// (`#[arbor(try_from = ...)]`), or the platform has none for it,
+    /// as no [`SystemTime`](std::time::SystemTime) for a time before the year 1601 on Windows,
+    /// or no `usize` on 32 bits for an integer that takes more of them.
     #[error("conversion failed: {0}")]
     Conversion(String),
 

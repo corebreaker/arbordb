@@ -78,6 +78,12 @@ impl ArborDb {
     /// which ArborDb 1.0 refuses to open, as this release refuses that of a release to come
     /// ([`SchemaMismatch`](AdbError::SchemaMismatch)).
     ///
+    /// A new database records as well whether a platform of 32 or of 64 bits created it.
+    /// One created on 64 bits may hold a `usize` that a platform of 32 bits does not:
+    /// a program there refuses to open it (`SchemaMismatch`).
+    /// One created on 32 bits opens on both, as one of ArborDb 1.0 does, which records nothing:
+    /// a `usize` too large for the platform then fails to load ([`Conversion`](AdbError::Conversion)).
+    ///
     /// Where the system refuses to let this process write the file (a file it may not write,
     /// or one on a read-only mount or medium), it opens the database read-only: the handle reads,
     /// and so does every handle that shares its database, a clone or one authenticated from it,

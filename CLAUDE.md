@@ -70,6 +70,11 @@ what a later one adds waits until the requirement rises, and the images of the C
 A later compiler may word an error otherwise, where a case of `tests/ui` records its text:
 such a case then asks for its error in a way that both versions report alike, rather than record the words of one.
 
+**32 bits.** The CI runs the tests on a platform of 32 bits too, where a `usize` is half as wide.
+A change to how a number becomes a `usize`, or to what a file records of one, calls for that run before its push:
+`cargo test -p arbordb --all-features --lib --tests --target i686-unknown-linux-gnu`,
+in the image `cimg/rust` of the CI, with `gcc-multilib` installed, and the target added.
+
 Before a release, one more, which asks crates.io (the CI runs it too):
 `cargo test --all-features --test releases -- --ignored` checks that a project which stays on the release before
 keeps the derive of that one.
@@ -151,6 +156,11 @@ In format 2, that of the new databases, each entry records its parent, the direc
 a read goes so from a key up to the root. In format 1, that of ArborDb 1.0, none does,
 and a pass over the table finds the way. `--cfg arbordb_format_1` has the tests create databases of format 1,
 and `tests/databases` holds two that ArborDb 1.0.0 wrote.
+Format 2 also has the metadata record the platform that creates the database,
+by how many bits a `usize` has there (`engine/platform.rs`).
+A program of 32 bits refuses to open a database created on 64 (`SchemaMismatch`), never the reverse.
+Nothing changes that record: a database created on 32 bits opens on both, whichever platform writes there since,
+and so does one of format 1, which records nothing.
 
 **Tables — an identifier and a name.** In the file, a table keeps for life the name that it was created under,
 its identifier: the engine holds the table by it, and the keys of `$inodes`, the index registry and the seals name it.
@@ -803,7 +813,7 @@ Deferred to the end: the benchmark-comparison tool.
   A type that one scalar holds loads through `leaf_at`, never through `scalar_at`,
   whose `None` does not tell a container from nothing.
   So does a sound scalar that the type asked for does not hold: a 0 loads as no `NonZero` (`TypeMismatch`),
-  nor a time that the platform lacks as a `SystemTime` (`Conversion`).
+  nor a time that the platform lacks as a `SystemTime`, nor an integer that it lacks as a `usize` (`Conversion`).
   An enum none of whose variants takes the value fails with `VariantNotFound`.
   An untagged one hands the error of each variant that it tries to `data::Attempts` (hidden),
   which keeps the first that tells that the value cannot be read, whatever its type (`tells_of_the_read`):
@@ -813,6 +823,18 @@ Deferred to the end: the benchmark-comparison tool.
   - `variant()` of an untagged enum, a `load` that comes back to its own type,
     and a file read as a directory, or a directory as a file (`CannotAccess`);
   - a tag that the object lacks, and the export of a `Value` at a path that goes through a leaf (`PathNotFound`).
+- **A number that the `usize` of the platform does not hold is never taken for another one.**
+  A `usize` is stored in 64 bits, and a path holds the index of a list in as many, whatever the platform:
+  on 32 bits, an `as` would drop the upper half of either, and tell nothing.
+  So a stored integer becomes a `usize`, or an `isize`, through `of_platform` (`data/value.rs`),
+  which fails where the platform has none for it (`Conversion`), and an index through `path::position`,
+  which then leads past the end of every list.
+  A new read of either goes through them, and into `tests/platforms.rs`, which the CI runs on 64 bits, then on 32.
+  Two lengths that a file tells are added, or multiplied, by a checked operation, as in `codec::bounds::room`:
+  each takes 32 bits, so that only a `usize` of 64 holds the result whatever they are.
+  These are left alone:
+  - a `usize` made of a `u32`, as an offset or a count of a blob is, since 32 bits hold it;
+  - the `count()` of a query that finds more than four billion entities on 32 bits.
 - **A type whose parts may all be missing needs a vnode of its own kind, and loads by default where nothing stands.**
   Its parts are the fields of a struct or of a struct variant, the elements of a tuple one, or the bounds of a range.
   None of them would tell of a leaf or of a list in place of what holds them, below which each is merely missing:

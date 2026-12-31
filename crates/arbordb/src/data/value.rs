@@ -1,5 +1,7 @@
 //! The [`AValue`] trait, mapping Rust types to and from a [`Scalar`].
 
+use std::fmt::Display;
+
 use jiff::{
     civil::{Date, Time},
     SignedDuration,
@@ -135,6 +137,17 @@ scalar_value!(num_bigfloat::BigFloat, BigFloat, "bigfloat");
 #[cfg(feature = "rational-as-scalar")]
 scalar_value!(super::rational::BigRational, Rational, "rational");
 
+/// The integer `stored`, as a `usize` or an `isize`, the type `T` that errors name `expected`.
+///
+/// It fails where the platform is too narrow for that integer, as one of 32 bits may be for one stored on 64:
+/// an `as` would drop the upper half of the integer there, and so give another one.
+fn of_platform<S, T>(stored: S, expected: &'static str) -> AdbResult<T>
+where
+    S: Copy + Display,
+    T: TryFrom<S>, {
+    T::try_from(stored).map_err(|_| AdbError::Conversion(format!("this platform has no `{expected}` for {stored}")))
+}
+
 // Platform-dependent integer widths are normalised to a fixed width so the
 // on-disk format is portable.
 impl AValue for usize {
@@ -144,7 +157,7 @@ impl AValue for usize {
 
     fn from_scalar(scalar: &Scalar) -> AdbResult<Self> {
         match scalar {
-            Scalar::U64(v) => Ok(*v as usize),
+            Scalar::U64(v) => of_platform(*v, "usize"),
             other => Err(AdbError::TypeMismatch {
                 expected: "usize",
                 found:    other.type_str(),
@@ -160,7 +173,7 @@ impl AValue for isize {
 
     fn from_scalar(scalar: &Scalar) -> AdbResult<Self> {
         match scalar {
-            Scalar::I64(v) => Ok(*v as isize),
+            Scalar::I64(v) => of_platform(*v, "isize"),
             other => Err(AdbError::TypeMismatch {
                 expected: "isize",
                 found:    other.type_str(),
@@ -348,6 +361,28 @@ mod tests {
         assert_eq!((-7isize).to_scalar(), Scalar::I64(-7));
         assert_eq!(isize::from_scalar(&Scalar::I64(-7)).unwrap(), -7);
         assert_matches!(isize::from_scalar(&Scalar::U8(1)), Err(AdbError::TypeMismatch { .. }));
+    }
+
+    #[test]
+    fn an_integer_that_the_platform_does_not_hold_is_refused() {
+        // What a `usize` and an `isize` are on a platform of 32 bits, whatever that of the test.
+        let size = |stored| of_platform::<u64, u32>(stored, "usize");
+        let offset = |stored| of_platform::<i64, i32>(stored, "isize");
+
+        assert_eq!(size(4_294_967_295).unwrap(), u32::MAX);
+        assert_eq!(offset(2_147_483_647).unwrap(), i32::MAX);
+        assert_eq!(offset(-2_147_483_648).unwrap(), i32::MIN);
+
+        for (refused, integer) in [
+            (size(4_294_967_296).unwrap_err(), "`usize` for 4294967296"),
+            (offset(2_147_483_648).unwrap_err(), "`isize` for 2147483648"),
+            (offset(-2_147_483_649).unwrap_err(), "`isize` for -2147483649"),
+        ] {
+            assert_eq!(
+                refused.to_string(),
+                format!("conversion failed: this platform has no {integer}")
+            );
+        }
     }
 
     #[test]

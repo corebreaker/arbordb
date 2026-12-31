@@ -2,14 +2,17 @@
 
 use std::collections::HashMap;
 
+use redb::Table;
+
 use super::Format;
 use crate::{
-    engine::Directories,
+    engine::{Directories, EntryBytes},
     error::{AdbError, AdbResult},
     AKey,
 };
 
-/// The format of the databases that ArborDb 1.0.0 created: no entry records the parent of its a-node.
+/// The format of the databases that ArborDb 1.0.0 created: no entry records the parent of its a-node,
+/// and nothing tells of the platform.
 #[derive(Debug)]
 pub(super) struct Format1;
 
@@ -47,6 +50,10 @@ impl Format for Format1 {
         }
 
         Err(AdbError::Corrupt(format!("no directory holds the a-node {akey}")))
+    }
+
+    fn record_platform(&self, _meta: &mut Table<'_, &'static str, EntryBytes>) -> AdbResult<()> {
+        Ok(())
     }
 }
 

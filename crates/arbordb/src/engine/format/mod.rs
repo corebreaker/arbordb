@@ -6,8 +6,9 @@
 //! - [`Format1`] is that of the databases that ArborDb 1.0.0 created. This release opens them, and writes nothing in
 //!   them that would have them be of another one. Where an a-node stands, only a pass over its table tells.
 //! - [`Format2`] is that of the databases that this release creates. The entry of each a-node records its parent, the
-//!   directory that holds it, which leads from an a-node up to the root. ArborDb 1.0.0 refuses to open such a database,
-//!   whose format is past its own.
+//!   directory that holds it, which leads from an a-node up to the root, and the metadata record the platform that
+//!   created the database (see the `platform` module). ArborDb 1.0.0 refuses to open such a database, whose format is
+//!   past its own.
 //!
 //! The entries tell their form by themselves (see the `entry` module), so that a read by a path asks for no format:
 //! a format decides what a write puts in an entry, and how a read finds the way to an a-node known by its key.
@@ -17,8 +18,10 @@ mod format_2;
 
 use std::fmt::Debug;
 
+use redb::Table;
+
 use self::{format_1::Format1, format_2::Format2};
-use super::Directories;
+use super::{Directories, EntryBytes};
 use crate::{
     error::{AdbError, AdbResult},
     AKey,
@@ -35,6 +38,9 @@ pub(crate) trait Format: Debug + Send + Sync {
     ///
     /// It fails with [`Corrupt`](AdbError::Corrupt) where the entries of the table lead to it by no such way.
     fn way_to(&self, table: &dyn Directories, akey: AKey) -> AdbResult<Option<Vec<AKey>>>;
+
+    /// Records in `meta`, the metadata of a new database, the platform that creates it, if this format tells of it.
+    fn record_platform(&self, meta: &mut Table<'_, &'static str, EntryBytes>) -> AdbResult<()>;
 }
 
 /// The version of the newest format, past which this build opens no database.
@@ -67,12 +73,14 @@ mod tests {
         collections::{BTreeMap, HashMap, HashSet},
     };
 
+    use redb::{backends::InMemoryBackend, Database, ReadableTable};
     use smol_str::SmolStr;
 
     use super::*;
     use crate::{
         codec::encode_dir,
-        engine::{dir_entry, file_entry, held_by_entry, name_in_entry, read_head, EntryKind, Head},
+        constants::META_USIZE_BITS_KEY,
+        engine::{dir_entry, file_entry, held_by_entry, name_in_entry, read_head, EntryKind, Head, META_TABLE},
     };
 
     /// A table in memory, each entry of which a test makes as it needs it.
@@ -260,6 +268,23 @@ mod tests {
             table.dir(dirs[1], Some(dirs[below]), &[dirs[2]]);
 
             assert_no_way(&Format2, &table, file, "stands below itself");
+        }
+    }
+
+    #[test]
+    fn a_new_database_of_the_second_format_alone_records_its_platform() {
+        for (format, bits) in FORMATS.into_iter().zip([None, Some(usize::BITS)]) {
+            let db = Database::builder().create_with_backend(InMemoryBackend::new()).unwrap();
+            let txn = db.begin_write().unwrap();
+            let mut meta = txn.open_table(META_TABLE).unwrap();
+            format.record_platform(&mut meta).unwrap();
+
+            let record = meta.get(META_USIZE_BITS_KEY).unwrap();
+            assert_eq!(
+                record.map(|record| record.value().to_vec()),
+                bits.map(|bits| bits.to_be_bytes().to_vec()),
+                "{format:?}"
+            );
         }
     }
 
