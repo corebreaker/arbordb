@@ -156,6 +156,11 @@ In format 2, that of the new databases, each entry records its parent, the direc
 a read goes so from a key up to the root. In format 1, that of ArborDb 1.0, none does,
 and a pass over the table finds the way. `--cfg arbordb_format_1` has the tests create databases of format 1,
 and `tests/databases` holds two that ArborDb 1.0.0 wrote.
+Format 2 also has the metadata record the platform that creates the database,
+by how many bits a `usize` has there (`engine/platform.rs`).
+A program of 32 bits refuses to open a database created on 64 (`SchemaMismatch`), never the reverse.
+Nothing changes that record: a database created on 32 bits opens on both, whichever platform writes there since,
+and so does one of format 1, which records nothing.
 
 **Tables — an identifier and a name.** In the file, a table keeps for life the name that it was created under,
 its identifier: the engine holds the table by it, and the keys of `$inodes`, the index registry and the seals name it.

@@ -22,6 +22,9 @@ pub(crate) const VACANT_TABLE_ID: &str = "$none";
 /// The metadata key holding the on-disk format version.
 pub(crate) const META_FORMAT_VERSION_KEY: &str = "format_version";
 
+/// The metadata key holding how many bits a `usize` has on the platform that created the database.
+pub(crate) const META_USIZE_BITS_KEY: &str = "usize_bits";
+
 /// The metadata key holding the names of the tables, from the first rename or deletion of one on
 /// (see [`TableNames`](crate::tables::TableNames)).
 pub(crate) const META_TABLE_NAMES_KEY: &str = "table_names";

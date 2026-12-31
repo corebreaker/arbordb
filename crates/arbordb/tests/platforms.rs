@@ -4,16 +4,21 @@
 //! On a platform of 32 bits, whose `usize` holds the lower half of such a number alone:
 //!
 //! - an integer too large for it fails to load as a `usize`, or as an `isize`, alone or in another type;
-//! - an index too large for it leads past the end of the list, for a read as for a write.
+//! - an index too large for it leads past the end of the list, for a read as for a write;
+//! - a database that a platform of 64 bits created does not open.
 //!
 //! Each test holds on any platform: the CI runs them on 64 bits, then on 32.
 
 #![cfg(feature = "derive")]
 
+mod raw_tables;
+
 use std::{
+    assert_matches,
     collections::BTreeMap,
     fmt::Debug,
     num::{NonZero, Saturating, Wrapping},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -24,11 +29,14 @@ use arbordb::{
     index::{IndexColumn, IndexDef},
     path::VPath,
     AData,
+    AdbError,
     AdbResult,
     ArborDb,
     Table,
     Value,
 };
+
+use raw_tables::{contents, metadata, set_metadata};
 
 /// A number that 32 bits do not hold, whose lower half is 1.
 const WIDE: u64 = (1 << 32) + 1;
@@ -39,9 +47,20 @@ const ABOVE: i64 = 1 << 31;
 /// The last integer before those of an `isize` of 32 bits.
 const BELOW: i64 = -(1 << 31) - 1;
 
+/// The key of the metadata where a database records how many bits a `usize` has on the platform that created it.
+const USIZE_BITS: &str = "usize_bits";
+
 /// An empty table of a new database.
 fn table() -> Table {
     ArborDb::create_in_memory().unwrap().open_table("t").unwrap()
+}
+
+/// The path of a database that no file holds yet, in a folder of its own.
+fn tmp_db() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.redb");
+
+    (dir, path)
 }
 
 /// An answer, whose error is told by its text.
@@ -432,4 +451,54 @@ fn an_index_that_the_platform_does_not_hold_leads_nowhere_through_an_accessor() 
     assert_leads_nowhere("access::store", |index| {
         through(&|raw| format!("{:?}", told(access::store(&raw.writer, &number(index), &true))))
     });
+}
+
+#[test]
+fn a_database_records_the_platform_that_created_it_once_for_all() {
+    let (_dir, path) = tmp_db();
+    drop(ArborDb::create(&path).unwrap());
+
+    // The databases of ArborDb 1.0 record nothing.
+    let here = usize::BITS.to_be_bytes().to_vec();
+    assert_eq!(metadata(&path, USIZE_BITS), (!cfg!(arbordb_format_1)).then_some(here));
+
+    // Those created on 32 bits, and those of ArborDb 1.0, stay as such, whatever a wider platform stores there.
+    for record in [Some(32_u32.to_be_bytes()), None] {
+        let record = record.as_ref().map(|bits| &bits[..]);
+        set_metadata(&path, USIZE_BITS, record);
+
+        let table = ArborDb::open(&path).unwrap().open_table("t").unwrap();
+        let w = table.write().unwrap();
+        w.store("v", &WIDE).unwrap();
+        w.commit().unwrap();
+        drop(table);
+
+        assert_eq!(metadata(&path, USIZE_BITS).as_deref(), record);
+    }
+}
+
+#[test]
+fn a_platform_refuses_a_database_that_a_wider_one_created_and_leaves_it_as_it_is() {
+    let (_dir, path) = tmp_db();
+    {
+        let table = ArborDb::create(&path).unwrap().open_table("t").unwrap();
+        let w = table.write().unwrap();
+        w.store("v", &7_u8).unwrap();
+        w.commit().unwrap();
+    }
+
+    for bits in [32_u32, 64, 128] {
+        set_metadata(&path, USIZE_BITS, Some(&bits.to_be_bytes()));
+        let before = contents(&path);
+
+        for opened in [ArborDb::open(&path).map(drop), ArborDb::create(&path).map(drop)] {
+            if bits <= usize::BITS {
+                opened.unwrap();
+            } else {
+                assert_matches!(opened, Err(AdbError::SchemaMismatch(why)) if why.contains(&format!("{bits} bits")));
+            }
+        }
+
+        assert_eq!(contents(&path), before, "{bits} bits");
+    }
 }

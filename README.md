@@ -1591,6 +1591,10 @@ including across byte-length and sign boundaries.
 ArborDb stores a `usize` as a `u64`, and an `isize` as an `i64`, whatever the platform.
 One of 32 bits, such as WASI, holds the smaller ones alone, and never takes a larger one for another number:
 
+- **A database created on 64 bits opens on 64 bits alone.** It records the platform that created it,
+  and a program of 32 bits refuses it (`AdbError::SchemaMismatch`).
+- **A database created on 32 bits opens on both,** whatever a program of 64 bits stores there since:
+  to share one between the two, create it on 32 bits. One of ArborDb 1.0, which records nothing, opens on both too.
 - **An integer too large for the platform fails to load** as a `usize` or an `isize` (`AdbError::Conversion`).
   It still loads as a `u64` or an `i64`.
 - **An index too large for the platform leads to no element,** as any other past the end of its list.

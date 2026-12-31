@@ -229,6 +229,7 @@ pub enum AdbError {
     },
 
     /// The on-disk format/schema does not match this build,
+    /// or a platform of 32 bits opens a database that one of 64 bits created ([`ArborDb::open`](crate::ArborDb::open)),
     /// or an index clashes with another one of its name: one registered on the table, or one that its type declares,
     /// or an index has no column, or two of its columns clash, at one path,
     /// or one of them has an alias that it would never read.

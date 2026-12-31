@@ -9,6 +9,7 @@ use super::{
     entry::{get_entry_kind, entry_split, EntryKind},
     features,
     format::{self, Format},
+    platform,
 };
 
 use crate::{
@@ -54,7 +55,8 @@ where
 }
 
 /// The format of the database, which it keeps for life: the one whose version it records,
-/// once the features that it requires are checked, or that of a new database, which a fresh one records.
+/// once the platform that created it and the features that it requires are checked,
+/// or that of a new database, which a fresh one records.
 ///
 /// It reads them in a read transaction, and begins a write transaction only on a fresh database, which records none:
 /// the open of an existing database writes nothing, so that it needs no right to write the file,
@@ -65,28 +67,33 @@ pub(crate) fn bootstrap_metadata(db: &EngineDb) -> AdbResult<&'static dyn Format
         let txn = db.begin_read()?;
         let meta = open_existing(&txn, META_TABLE)?;
 
-        // An existing database records its format version. Past it, reject a file that requires an optional feature
-        // this build lacks — e.g. a protected (`permissions`) file opened by a binary compiled without it.
+        // An existing database records its format version. Past it, reject a file that a wider platform created,
+        // which no build opens on this one, then a file that requires an optional feature this build lacks —
+        // e.g. a protected (`permissions`) file opened by a binary compiled without it.
         // Gracefully-degrading features are never recorded, so this never rejects them.
         if let Some(meta) = &meta
             && let Some(format) = recorded_format(meta)?
         {
+            platform::check(meta, usize::BITS)?;
             features::check(meta)?;
 
             return Ok(format);
         }
     }
 
+    let format = format::of_version(format::NEW_DATABASE)?;
+
     let txn = db.begin_write()?;
     {
         let mut meta = txn.open_table(META_TABLE)?;
         meta.insert(META_FORMAT_VERSION_KEY, format::NEW_DATABASE.to_be_bytes().as_slice())?;
+        format.record_platform(&mut meta)?;
 
         features::check(&meta)?;
     }
     txn.commit()?;
 
-    format::of_version(format::NEW_DATABASE)
+    Ok(format)
 }
 
 /// The format whose version `meta` records, or `None` where it records none, as a fresh database.
@@ -256,13 +263,29 @@ mod tests {
     #[test]
     fn a_format_version_that_this_build_does_not_know_is_refused() {
         let newer = bootstrap_metadata(&recording(&3u64.to_be_bytes()));
-        assert_matches!(newer, Err(AdbError::SchemaMismatch(_)));
+        assert_matches!(newer, Err(AdbError::SchemaMismatch(why)) if why.contains("format version 3"));
 
         for corrupted in [&[][..], &[0; 8], &[2], &[0, 0, 0, 0, 0, 0, 0, 0, 2]] {
             let refused = bootstrap_metadata(&recording(corrupted));
 
             assert_matches!(refused, Err(AdbError::Corrupt(_)), "{corrupted:?}");
         }
+    }
+
+    #[test]
+    fn a_database_that_a_wider_platform_created_is_refused_as_such_whatever_it_requires() {
+        let db = recording(&2u64.to_be_bytes());
+        let txn = db.begin_write().unwrap();
+        {
+            let mut meta = txn.open_table(META_TABLE).unwrap();
+            platform::record(&mut meta, 2 * usize::BITS).unwrap();
+            features::require(&mut meta, "a-later-feature").unwrap();
+        }
+        txn.commit().unwrap();
+
+        // An unknown format version fails with the same variant: the text tells the two refusals apart.
+        let refused = bootstrap_metadata(&db);
+        assert_matches!(refused, Err(AdbError::SchemaMismatch(why)) if why.contains("created on a platform of"));
     }
 
     #[test]

@@ -2,14 +2,17 @@
 
 use std::collections::HashSet;
 
+use redb::Table;
+
 use super::Format;
 use crate::{
-    engine::{Directories, EntryKind},
+    engine::{platform, Directories, EntryBytes, EntryKind},
     error::{AdbError, AdbResult},
     AKey,
 };
 
-/// The format of the databases that this release creates: each entry records the parent of its a-node.
+/// The format of the databases that this release creates: each entry records the parent of its a-node,
+/// and the metadata record the platform.
 #[derive(Debug)]
 pub(super) struct Format2;
 
@@ -56,5 +59,9 @@ impl Format for Format2 {
         way.reverse();
 
         Ok(Some(way))
+    }
+
+    fn record_platform(&self, meta: &mut Table<'_, &'static str, EntryBytes>) -> AdbResult<()> {
+        platform::record(meta, usize::BITS)
     }
 }

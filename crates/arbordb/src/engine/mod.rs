@@ -9,6 +9,7 @@ mod errors;
 mod features;
 mod format;
 mod functions;
+mod platform;
 mod reached;
 
 pub(crate) use self::{
