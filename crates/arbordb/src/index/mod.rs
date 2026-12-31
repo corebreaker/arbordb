@@ -117,6 +117,7 @@
 //! A range compares values, whatever the direction of its column, which orders the results alone.
 //! It finds the scalars that have the type of its bounds, and no other, even on a side that it leaves open:
 //! a value whose column reads as `Null` stands in no range, but in one that begins or ends at `Null`.
+//! An address is of one type, whatever its version: a range goes from those of IPv4 on to those of IPv6.
 //!
 //! A query reads the entries of the index from one end of its range to the other,
 //! or to the last value that its limit has it take, and loads the values that it finds alone.

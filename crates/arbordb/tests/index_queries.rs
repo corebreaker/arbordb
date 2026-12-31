@@ -19,11 +19,13 @@ use std::{
     collections::BTreeMap,
     iter::zip,
     mem::discriminant,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6},
     ops::{
         Bound::{self, Excluded, Included, Unbounded},
         RangeBounds,
     },
     path::Path,
+    time::Duration,
 };
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
@@ -768,7 +770,12 @@ fn a_range_keeps_to_the_scalars_of_one_type_unless_it_begins_at_a_null() {
         assert_eq!(texts(down), expected, "{bounds:?}");
     };
 
-    let is_of_one_type = |a: usize, b: usize| discriminant(&scalars[a]) == discriminant(&scalars[b]);
+    let is_of_one_type = |a: usize, b: usize| match (&scalars[a], &scalars[b]) {
+        // An address is of one type, whatever its version: `IpAddr`, or `SocketAddr` with a port.
+        (Scalar::Ipv4Addr(_) | Scalar::Ipv6Addr(_), Scalar::Ipv4Addr(_) | Scalar::Ipv6Addr(_)) => true,
+        (Scalar::SocketAddrV4(_) | Scalar::SocketAddrV6(_), Scalar::SocketAddrV4(_) | Scalar::SocketAddrV6(_)) => true,
+        (a, b) => discriminant(a) == discriminant(b),
+    };
     for (low, lower) in scalars.iter().enumerate() {
         // Beside a `Null`, the first of them, a side left open goes through every type above.
         let above = (low..scalars.len()).filter(|&at| low == 0 || is_of_one_type(low, at));
@@ -1415,5 +1422,11 @@ fn scalars() -> Vec<Scalar> {
             num_bigint::BigInt::from(113),
         )),
         Scalar::FKey("fkey:users:00000000-0000-0000-0000-00000000000c".parse().unwrap()),
+        Scalar::StdDuration(Duration::from_millis(90_500)),
+        Scalar::SystemTime(i128::MIN),
+        Scalar::Ipv4Addr(Ipv4Addr::LOCALHOST),
+        Scalar::Ipv6Addr(Ipv6Addr::LOCALHOST),
+        Scalar::SocketAddrV4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 80)),
+        Scalar::SocketAddrV6(Box::new(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 80, 7, 3))),
     ]
 }

@@ -1,13 +1,14 @@
 //! Index columns on a field of a field (`order.id`) that the types of the fields refuse.
 //! A column goes through a derived struct, an option of one, a type stored as one, or a pointer to one,
 //! since the derive knows the fields of no other type: not through a scalar, a list, a map, an enum,
-//! a `Value`, a type whose `AData` impl is written by hand, nor a field that a function of its own stores,
+//! a `Result` or a `Bound` included, a `Value`, a type whose `AData` impl is written by hand,
+//! nor a field that a function of its own stores,
 //! nor through a second type stored as another one, or a second pointer.
 //! It names a field that the struct there stores, by its identifier, rather than by the name at which it is stored,
 //! and, like any other column, one whose type may be stored as a scalar other than `Null`.
 //! Each column is refused at the field that stops it, all of them at once.
 
-use std::{collections::BTreeMap, rc::Rc};
+use std::{collections::BTreeMap, ops::Bound, rc::Rc};
 
 use arbordb::{
     access::{Reader, Writer},
@@ -145,6 +146,8 @@ impl AData for Units {
 #[arbor(index(name = "by_hand", columns(units.count)))]
 #[arbor(index(name = "by_flattened_by_hand", columns(stamp.at)))]
 #[arbor(index(name = "by_function", columns(order.shop.city)))]
+#[arbor(index(name = "by_result", columns(result.Ok, result.id)))]
+#[arbor(index(name = "by_bound", columns(bound.Included)))]
 struct Holder {
     symbol: String,
     legs:   Vec<Order>,
@@ -155,6 +158,8 @@ struct Holder {
     #[arbor(flatten)]
     stamp:  Stamp,
     order:  Order,
+    result: Result<Order, String>,
+    bound:  Bound<i64>,
 }
 
 /// Columns that name no field that the struct stores: a slip, at two depths, the name at which a field is stored,

@@ -48,7 +48,8 @@ rather than shredding every scalar into its own keyed node.
   or `#[derive(AData)]` with Serde-style `#[arbor(...)]` attributes
   (rename, skip, default, custom (de)serialization, `from`/`into`/`try_from`, enum representations, generics, flatten,
   and structs stored as lists, which spare the names of their fields),
-  over the [collections, the maps, the sets and the pointers](#types-of-the-standard-library) of the standard library,
+  over the [types of the standard library](#types-of-the-standard-library) that hold data:
+  its collections, its pointers, its ranges, its times, its addresses, its paths, `Option` and `Result`,
   and over [parts of any type](#parts-of-any-type), known only once the program runs.
 - **Secondary indexes.** Named, composite, per-column ASC/DESC, optionally unique, over fields at any depth,
   scoped to a path pattern (`users/*`).
@@ -231,16 +232,25 @@ fn main() -> arbordb::AdbResult<()> {
 
 A field, or a whole value, may be of any of these types, where the `T` that they hold is `AData` as well:
 
-| Type                                      | Stored as                                    | Accessors              |
-|-------------------------------------------|----------------------------------------------|------------------------|
-| `Vec<T>`, `VecDeque<T>`, `LinkedList<T>`  | the list of its elements                     | `Seq`, `SeqMut`        |
-| `BinaryHeap<T>`                           | the list of its elements, the greatest first | `Seq`, `SeqMut`        |
-| `BTreeSet<T>`, `HashSet<T>`               | the list of its elements, the least first    | `Set`, `SetMut`        |
-| `BTreeMap<K, T>`, `HashMap<K, T>`         | an object, each value at the name of its key | `Map`, `MapMut`        |
-| `Option<T>`                               | the value that it holds, or a `Null` leaf    | `Opt`, `OptMut`        |
-| `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>` | what it holds: a value, a `[T]` or a `str`   | those of what it holds |
-| `char`                                    | a text of one character                      | `Leaf`, `LeafMut`      |
-| `()`                                      | a `Null` leaf                                | `Leaf`, `LeafMut`      |
+| Type                                         | Stored as                                 | Accessors                 |
+|----------------------------------------------|-------------------------------------------|---------------------------|
+| `Vec<T>`, `VecDeque<T>`, `LinkedList<T>`     | the list of its elements                  | `Seq`, `SeqMut`           |
+| `BinaryHeap<T>`                              | the list of its elements, greatest first  | `Seq`, `SeqMut`           |
+| `BTreeSet<T>`, `HashSet<T>`                  | the list of its elements, least first     | `Set`, `SetMut`           |
+| `BTreeMap<K, T>`, `HashMap<K, T>`            | an object, each value at its key's name   | `Map`, `MapMut`           |
+| `Option<T>`                                  | the value that it holds, or a `Null` leaf | `Opt`, `OptMut`           |
+| `Range<T>`, `RangeInclusive<T>`              | an object of its `start` and its `end`    | `Interval`, `IntervalMut` |
+| `RangeFrom<T>`, `RangeTo<T>`                 | an object of the bound that it has        | `Interval`, `IntervalMut` |
+| `Result<T, E>`, `Bound<T>`                   | an object, its value at its variant name  | `Tagged`, `TaggedMut`     |
+| `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`    | what it holds: a `T`, a `[T]` or a `str`  | those of what it holds    |
+| `Reverse<T>`, `Wrapping<T>`, `Saturating<T>` | what it holds                             | those of what it holds    |
+| `NonZero<T>`, of an integer                  | that integer, and loads from any but 0    | `Leaf`, `LeafMut`         |
+| `Duration`, `SystemTime`                     | one scalar, which no type of `jiff` takes | `Leaf`, `LeafMut`         |
+| `IpAddr`, `Ipv4Addr`, `Ipv6Addr`             | one scalar, of the type of its version    | `Leaf`, `LeafMut`         |
+| `SocketAddr`, `SocketAddrV4`, `SocketAddrV6` | one scalar, of the type of its version    | `Leaf`, `LeafMut`         |
+| `PathBuf`, or a pointer to a `Path`          | its text, which must be UTF-8             | `Leaf`, `LeafMut`         |
+| `char`                                       | a text of one character                   | `Leaf`, `LeafMut`         |
+| `()`                                         | a `Null` leaf                             | `Leaf`, `LeafMut`         |
 
 ```rust
 use std::{
@@ -287,8 +297,9 @@ fn main() -> arbordb::AdbResult<()> {
   from a `Vec` to a `VecDeque`, or to a set, which holds once the elements that are equal,
   from a `String` to an `Arc<str>`, from a `T` to a `Box<T>`, from a `BTreeMap` to a `HashMap`.
 - **The keys of a map** are of any type that gives each key a name of its own, by the trait `AMapKey`:
-  a `String` or a pointer to a `str`, an integer (`42`), a `bool`, a `char`, a `Uuid`, an `AKey`, a [link](#links),
-  a date or a time (`2026-06-28`), or a type of yours.
+  a `String` or a pointer to a `str`, an integer (`42`) or its `NonZero`, a `bool`, a `char`, a `Uuid`, an `AKey`,
+  a [link](#links), a date or a time (`2026-06-28`), an address (`192.168.0.1`),
+  a `Reverse`, a `Wrapping` or a `Saturating` of one of these, or a type of yours.
   A map that holds an entry at any other name fails to load (`AdbError::UnexpectedKey`), rather than lose it:
   `abc` where the keys are integers, or `07`, since the key 7 is named `7`.
 - **An order that no hasher changes.** Two maps, two sets or two heaps that hold the same are stored as the same bytes.
@@ -298,8 +309,32 @@ fn main() -> arbordb::AdbResult<()> {
 - **The accessors of a set** go through its list to find an element, since another type may have stored it unsorted.
   To look for many, or to change many, load the set.
 - **An option** loads as `None` from a `Null` leaf, whatever it holds: so do a `Some(())` and a `Some(None)`.
+- **A range** does what a derived struct with its bounds for fields does.
+  An index column goes to one of them (`columns(period.start)`),
+  and [`flatten`](#attributes) puts them among the fields of the type that holds the range.
+  Its accessors open each of them (`start()`, `end()`), and `set` changes them all in one write.
+  Nothing stored tells a `Range` from a `RangeInclusive`: a field that goes from one to the other
+  loads the values stored before, and takes their `end` in, or leaves it out.
+- **A `Result` and a `Bound`** do what a derived enum with their variants does:
+  `Ok(5)` is stored as `{"Ok": 5}`, and `Unbounded` as `{"Unbounded": null}`.
+  The `get` of their accessors tells the variant, with the accessor of what it holds,
+  and `set` puts another one in its place, in one write. No index column goes to one of them, nor through it.
+- **An address** is stored by its version: an `IpAddr` loads what an `Ipv4Addr` or an `Ipv6Addr` stored,
+  and a `SocketAddr` what a `SocketAddrV4` or a `SocketAddrV6` did. An index orders those of IPv4 first, as Rust does.
+- **A `Duration` and a `SystemTime`** stand apart from the times of `jiff`: see [Dates and times](#dates-and-times).
+- **A path** is stored as its text, with the separators of the platform that wrote it.
+  Its accessors read a `String`, and an index orders it as one. No text tells a path that is not UTF-8:
+  a store refuses it (`AdbError::NotUtf8`), and no path is the key of a map.
+- **The Serde API** stores an address as its text, a `Duration` or a `SystemTime` as an object of two numbers,
+  and an `Unbounded` as its name (`store_serde_value`): `load_serde_value` alone loads them from there.
 - **A pointer leaves no trace.** An `Rc` that two fields share is stored in both, and loads as two pointers.
   A `Cow` stores what it borrows, and owns what it loads.
+  Nor does a `Reverse`, a `Wrapping` or a `Saturating` leave one:
+  an index orders a `Reverse<T>` by the `T` that it holds, in the direction of its column.
+
+The first commit that stores a `Duration`, a `SystemTime` or an address
+records that the database requires the `standard-scalars` feature:
+ArborDb 1.0, which would take it for damage, refuses to open it from then on (`AdbError::FeatureRequired`).
 
 ### Tuples and arrays
 
@@ -533,7 +568,7 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   An item that an attribute names (`default = "path"`, `from = "T"`) is one that the definition uses:
   a deprecated one is reported there, unless the definition allows it.
 - **Flatten:** `flatten` merges the fields of a struct that the derive stores as an object into that of its parent,
-  whether the field holds the struct or a pointer to it (`Box<Meta>`).
+  whether the field holds the struct or a pointer to it (`Box<Meta>`), and so the bounds of a range (`Range<T>`).
   A field of any other type — a scalar, a list, an option, a map, an enum, a `Value` — fails to compile,
   as it is not `AFlatten`.
   The struct may hold values of the type that flattens it, through a list, a map or an option:
@@ -598,11 +633,12 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
 
 ### `AData` by hand
 
-The derive reads the definition of a type. For a type that another crate defines, such as `std::ops::Range`,
+The derive reads the definition of a type. For a type that another crate defines,
+such as a struct `Size` of a crate `geometry`, whose fields are `width` and `height`,
 write the `AData` of a wrapper: the accessors of a type stored alike, a `store` and a `load`.
 
 ```rust
-use std::ops::Range;
+use geometry::Size;
 
 use arbordb::{
     access::{Reader, Writer},
@@ -612,25 +648,25 @@ use arbordb::{
     AdbResult,
 };
 
-/// An interval, stored as an object that holds its two bounds.
+/// A frame, stored as an object that holds its two dimensions.
 #[derive(Debug, PartialEq)]
-struct Interval(Range<i64>);
+struct Frame(Size);
 
-impl AData for Interval {
-    type Mut<'t> = MapMut<'t, i64>;
-    type Ref<'t> = Map<'t, i64>;
+impl AData for Frame {
+    type Mut<'t> = MapMut<'t, u32>;
+    type Ref<'t> = Map<'t, u32>;
 
     fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
         writer.ensure_container(at, false)?; // an object: `true` is for a list
-        self.0.start.store(writer, &at.child_name("start"))?;
-        self.0.end.store(writer, &at.child_name("end"))
+        self.0.width.store(writer, &at.child_name("width"))?;
+        self.0.height.store(writer, &at.child_name("height"))
     }
 
     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
-        let start = i64::load(reader, &at.child_name("start"))?;
-        let end = i64::load(reader, &at.child_name("end"))?;
+        let width = u32::load(reader, &at.child_name("width"))?;
+        let height = u32::load(reader, &at.child_name("height"))?;
 
-        Ok(Self(start..end))
+        Ok(Self(Size { width, height }))
     }
 }
 ```
@@ -641,16 +677,18 @@ Its tests need no database: a `MemTree` holds a value in memory, for `store` to 
 use arbordb::{access::MemTree, data::Scalar, Value};
 
 #[test]
-fn an_interval_is_stored_as_its_two_bounds() -> AdbResult<()> {
+fn a_frame_is_stored_as_its_two_dimensions() -> AdbResult<()> {
+    let frame = Frame(Size { width: 640, height: 480 });
+
     let tree = MemTree::new();
-    Interval(2..5).store(&tree, &VPath::root())?;
+    frame.store(&tree, &VPath::root())?;
 
     let stored = tree.into_value();
-    assert_eq!(stored.get_value("start"), Some(Value::Leaf(Scalar::I64(2))));
-    assert_eq!(stored.get_value("end"), Some(Value::Leaf(Scalar::I64(5))));
+    assert_eq!(stored.get_value("width"), Some(Value::Leaf(Scalar::U32(640))));
+    assert_eq!(stored.get_value("height"), Some(Value::Leaf(Scalar::U32(480))));
 
     let tree = MemTree::from(stored);
-    assert_eq!(Interval::load(&tree, &VPath::root())?, Interval(2..5));
+    assert_eq!(Frame::load(&tree, &VPath::root())?, frame);
 
     Ok(())
 }
@@ -787,8 +825,9 @@ Such a column reads the vnode that the accessor of the type reaches through the 
 It reads each field on the way as `load` does, at its name, else at the first of its aliases present,
 and goes through a flattened one, whose fields it finds in the object of the type.
 It reads `Null` where the value misses one of them, or holds `None` there.
-Each field on the way holds a derived struct, an `Option` or a `Cow` of one, or, once in a column,
-a type stored as one (`into`) or a pointer to one (`Box`, `Rc`, `Arc`): the derive knows the fields of no other type.
+Each field on the way holds a derived struct or a range (`columns(period.start)`), an `Option` or a `Cow` of one,
+or, once in a column, a type stored as one (`into`) or a pointer to one (`Box`, `Rc`, `Arc`):
+the derive knows the fields of no other type.
 So a column that goes through a scalar, a list, a tuple, an array, a map, an enum, a `Value`,
 a type whose `AData` impl is written by hand, or a field that a function of its own stores, fails to compile,
 and so does one that names no field that the struct there stores.
@@ -907,6 +946,7 @@ unless it begins or ends at `Null`, which is below the scalars of every type:
 `(Bound::Excluded(Scalar::Null), Bound::Unbounded)` finds every value but those.
 A range between two types fails (`AdbError::TypeMismatch`),
 as does one that finds no column left to bound (`AdbError::IndexArity`).
+An address is of one type, whatever its version: a range goes from those of IPv4 on to those of IPv6.
 
 What a query costs depends on how many values it finds, never on how many the index covers,
 nor on how large the others are. It still goes over the entries of those that it leaves out on its way,
@@ -1281,7 +1321,7 @@ which render the `Value` stored at an `APath`, that of an `AKey`, or the one tha
 and for `Value`, which renders the in-memory subtree at a `VPath`. Object fields come out in sorted order;
 JSON takes an optional indent (`None` compact, `Some(n)` pretty). Scalars with no native JSON/YAML form take a
 textual one — Base64 for raw bytes, ISO 8601 / RFC 3339 for dates and times, decimal seconds for a duration,
-`fkey:<table>:<UUID>` for a [link](#links), `null` for a non-finite float.
+what an address prints (`[::1]:80`), `fkey:<table>:<UUID>` for a [link](#links), `null` for a non-finite float.
 
 ```rust
 use std::collections::BTreeMap;
@@ -1464,7 +1504,7 @@ and its error tells what stands there:
 | `AdbError::PathNotFound`    | nothing: an object lacks the field, or a list ends before the element                    |
 | `AdbError::UnexpectedKey`   | an entry of a map whose name is that of no key: `abc`, where the keys are integers       |
 | `AdbError::VariantNotFound` | a value that no variant of the enum takes, told with its tag, if it has one              |
-| `AdbError::Conversion`      | a value that the `try_from` of the type refuses                                          |
+| `AdbError::Conversion`      | a value that the `try_from` of the type refuses, or a time that the platform lacks       |
 
 All but `TypeMismatch` and `Conversion` name the path at which the value parts from the type, as in
 `unexpected vnode at 'pages[1]/size': expected object, found list`.
@@ -1509,17 +1549,25 @@ This holds for the entries of ArborDb. The pages in which the storage engine kee
 
 ## Dates and times
 
-A value holds the dates and the times of [`jiff`](https://crates.io/crates/jiff), to the nanosecond.
-Each is one scalar, which the indexes order as time does:
+A value holds the dates and the times of [`jiff`](https://crates.io/crates/jiff), and those of the standard library,
+to the nanosecond. Each is one scalar, which the indexes order as time does:
 
-| Type                   | `Scalar`   | What it is                                                               |
-|------------------------|------------|--------------------------------------------------------------------------|
-| `jiff::civil::Date`    | `Date`     | a calendar date, with no time zone, from the year -9999 to the year 9999 |
-| `jiff::civil::Time`    | `Time`     | a time of the day, with no time zone                                     |
-| `jiff::Timestamp`      | `DateTime` | an instant, up to 30 December 9999, 22:00 UTC                            |
-| `jiff::SignedDuration` | `Duration` | a length of time, which may be negative                                  |
+| Type                    | `Scalar`      | What it is                                                               |
+|-------------------------|---------------|--------------------------------------------------------------------------|
+| `jiff::civil::Date`     | `Date`        | a calendar date, with no time zone, from the year -9999 to the year 9999 |
+| `jiff::civil::Time`     | `Time`        | a time of the day, with no time zone                                     |
+| `jiff::Timestamp`       | `DateTime`    | an instant, up to 30 December 9999, 22:00 UTC                            |
+| `std::time::SystemTime` | `SystemTime`  | an instant, of any year that the platform holds                          |
+| `jiff::SignedDuration`  | `Duration`    | a length of time, which may be negative                                  |
+| `std::time::Duration`   | `StdDuration` | a length of time, which is never negative                                |
 
-To name them, depend on `jiff` 1.x yourself.
+To name those of `jiff`, depend on `jiff` 1.x yourself.
+
+**Those of the standard library stand apart,** since each holds times that `jiff` does not:
+a `SystemTime` never loads as a `Timestamp`, nor a `Duration` as a `SignedDuration`, nor the other way round
+(`AdbError::TypeMismatch`).
+A store takes any of them, but a load of a `SystemTime` needs a platform that holds it (`AdbError::Conversion`):
+those of Windows begin in 1601, and count by 100 nanoseconds, where the last two digits of a finer one are lost.
 
 ArborDb 1.0 took its dates and its times from `chrono`, which is no longer maintained, and stored them in the same form:
 a value that it stored loads as the types above, but for what `jiff` does not hold.
@@ -1544,7 +1592,8 @@ This release opens a database that ArborDb 1.0 created, and reads and writes the
 but for two kinds of values: a few [dates](#dates-and-times) that 1.0 stored no longer read,
 and a value that it nested past the limit of your database reads [down to that limit](#the-data-model) alone.
 The database keeps its format, so that 1.0 may open it again, unless it comes to hold what 1.0 would not keep right,
-such as a new index, a [renamed table](#tables) or a [link](#links):
+such as a new index, a [renamed table](#tables), a [link](#links),
+or a duration, a time or an address [of the standard library](#types-of-the-standard-library):
 it then records what it requires, and 1.0 refuses it (`AdbError::FeatureRequired`).
 
 A new database is of a later format, where the entry of each file, and of each directory, records which one holds it,
@@ -1614,9 +1663,9 @@ so each release of `arbordb` requires the derive at its own version, and at no o
   One that a unique index refuses once applied — a `store`, a `cp`, a `mv` or a write through a mutable accessor —
   is taken back whole, with the entries it took out: it writes nothing, and fails with `AdbError::UniqueViolation`.
   Each operation of a mutable accessor is one mutation, whatever the shape of the value it stores:
-  a `MapMut::insert`, a `SetMut::insert`, an `OptMut::set`, a `DocumentMut::set` or a `SeqMut::push`
-  puts the whole value in place, in one write, so that a refused one leaves the value as it was,
-  and the index sees no state halfway through it.
+  a `MapMut::insert`, a `SetMut::insert`, an `OptMut::set`, a `DocumentMut::set`, an `IntervalMut::set`,
+  a `TaggedMut::set` or a `SeqMut::push` puts the whole value in place, in one write,
+  so that a refused one leaves the value as it was, and the index sees no state halfway through it.
   So does `access::store`, which stores a value through the writer of an accessor of the caller's own:
   `AData::store` through that writer makes one mutation per vnode it writes, each judged alone.
 

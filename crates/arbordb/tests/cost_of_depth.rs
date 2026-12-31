@@ -4,7 +4,8 @@
 //! A typed `load` reaches each part of a value by its path from the root, and a `store` that builds the value does too.
 //! Were each path a copy of the one above it, they would take a memory that grows with the square of the depth,
 //! and the time to fill it. So would the values stored through a mutable accessor
-//! (`access::store`, `MapMut::insert`, `OptMut::set`, `DocumentMut::set`, `SeqMut::push`),
+//! (`access::store`, `MapMut::insert`, `OptMut::set`, `DocumentMut::set`, `IntervalMut::set`, `TaggedMut::set`,
+//! `SeqMut::push`),
 //! and those that `SetMut::insert` moves to make room for another one,
 //! were the whole file decoded, then encoded again, for each vnode that they write.
 //!
@@ -16,13 +17,14 @@ mod counting;
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    ops::{Bound, Range, RangeFrom, RangeInclusive, RangeTo},
     sync::Arc,
     thread,
 };
 
 use arbordb::{
     access::{self, MemTree, Reader, Writer},
-    data::{AIdentifiable, AMut, DocumentMut, MapMut, OptMut, SeqMut, SetMut},
+    data::{AIdentifiable, AMut, DocumentMut, IntervalMut, MapMut, OptMut, SeqMut, SetMut, TaggedMut},
     path::VPath,
     txn::WriteTxn,
     AData,
@@ -217,6 +219,44 @@ fn standard(depth: u32) -> Standard {
     })
 }
 
+/// A value that holds the next one at a bound of a range.
+#[derive(AData, Clone, Debug, PartialEq)]
+enum Bounded {
+    End(i64),
+    Within(Box<Range<Bounded>>),
+    Through(Box<RangeInclusive<Bounded>>),
+    From(Box<RangeFrom<Bounded>>),
+    To(Box<RangeTo<Bounded>>),
+}
+
+fn bounded(depth: u32) -> Bounded {
+    let end = || Bounded::End(1);
+
+    (0..depth / 2).fold(end(), |value, step| match step % 4 {
+        0 => Bounded::Within(Box::new(value..end())),
+        1 => Bounded::Through(Box::new(end()..=value)),
+        2 => Bounded::From(Box::new(value..)),
+        _ => Bounded::To(Box::new(..value)),
+    })
+}
+
+/// A value that holds the next one in a variant of an enum of the standard library.
+#[derive(AData, Clone, Debug, PartialEq)]
+enum Trial {
+    End(i64),
+    Went(Box<Result<Trial, Trial>>),
+    Upto(Box<Bound<Trial>>),
+}
+
+fn trial(depth: u32) -> Trial {
+    (0..depth / 2).fold(Trial::End(1), |value, step| match step % 4 {
+        0 => Trial::Went(Box::new(Ok(value))),
+        1 => Trial::Upto(Box::new(Bound::Included(value))),
+        2 => Trial::Went(Box::new(Err(value))),
+        _ => Trial::Upto(Box::new(Bound::Excluded(value))),
+    })
+}
+
 /// A struct stored as a list, which holds the next one in an array, in a tuple.
 #[derive(AData, Clone, Debug, PartialEq)]
 #[arbor(positional)]
@@ -370,7 +410,7 @@ fn assert_stores_in_proportion<T: AData + Clone + std::fmt::Debug + PartialEq>(n
     });
 
     // Each operation that stores a value through a mutable accessor, with what the file holds before the first one.
-    let operations: [(&str, Value, Operation<T>); 4] = [
+    let operations: [(&str, Value, Operation<T>); 6] = [
         ("access::store", Value::new_empty_node(), |w, value| {
             let raw: Raw<'_> = w.fetch_mut("v").unwrap().unwrap();
             let at = raw.base.child_name("field");
@@ -383,6 +423,18 @@ fn assert_stores_in_proportion<T: AData + Clone + std::fmt::Debug + PartialEq>(n
             map.insert("field", value).unwrap();
 
             map.path().child_name("field")
+        }),
+        ("IntervalMut::set", Value::new_empty_node(), |w, value| {
+            let range: IntervalMut<'_, RangeFrom<T>> = w.fetch_mut("v").unwrap().unwrap();
+            range.set(&(value.clone()..)).unwrap();
+
+            range.path().child_name("start")
+        }),
+        ("TaggedMut::set", Value::new_empty_node(), |w, value| {
+            let bound: TaggedMut<'_, Bound<T>> = w.fetch_mut("v").unwrap().unwrap();
+            bound.set(&Bound::Excluded(value.clone())).unwrap();
+
+            bound.path().child_name("Excluded")
         }),
         // An option in a list: what makes way for the value there is a `Null` leaf, where it is a removal elsewhere.
         ("OptMut::set", Value::List(vec![Value::default()]), |w, value| {
@@ -431,6 +483,8 @@ fn a_load_costs_as_much_more_as_the_value_is_deeper() {
         assert_loads_in_proportion("an adjacently tagged enum", adjacent);
         assert_loads_in_proportion("a struct", chain);
         assert_loads_in_proportion("pointers and collections of the standard library", standard);
+        assert_loads_in_proportion("ranges", bounded);
+        assert_loads_in_proportion("enums of the standard library", trial);
         assert_loads_in_proportion("a positional struct, an array and a tuple", listed);
         assert_loads_in_proportion("a flattened struct", flattened);
         assert_loads_in_proportion("a type stored as another one", converted);
@@ -460,6 +514,8 @@ fn a_store_costs_as_much_more_as_the_value_is_deeper() {
         assert_stores_in_proportion("an adjacently tagged enum", adjacent);
         assert_stores_in_proportion("a struct", chain);
         assert_stores_in_proportion("pointers and collections of the standard library", standard);
+        assert_stores_in_proportion("ranges", bounded);
+        assert_stores_in_proportion("enums of the standard library", trial);
         assert_stores_in_proportion("a positional struct, an array and a tuple", listed);
         assert_stores_in_proportion("a flattened struct", flattened);
         assert_stores_in_proportion("a dynamic value", dynamic);

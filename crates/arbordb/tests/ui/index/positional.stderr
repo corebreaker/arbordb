@@ -40,13 +40,13 @@ error[E0080]: evaluation panicked: index column `last.cache`: the struct that `l
 36 | #[arbor(index(name = "by_cache", columns(last.cache)))]
    |                                               ^^^^^ evaluation of `_` failed here
 
-error[E0080]: evaluation panicked: index column `pair.ts` goes through `pair`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`) or of a pointer to one (`Box`)
+error[E0080]: evaluation panicked: index column `pair.ts` goes through `pair`, of which the derive knows no field: it knows those of a derived struct or of a range, of an option of one, and, once in a column, of a type stored as one (`into`) or of a pointer to one (`Box`)
   --> tests/ui/index/positional.rs:37:44
    |
 37 | #[arbor(index(name = "by_pair_ts", columns(pair.ts)))]
    |                                            ^^^^ evaluation of `_` failed here
 
-error[E0080]: evaluation panicked: index column `array.ts` goes through `array`, of which the derive knows no field: it knows those of a derived struct, of an option of one, and, once in a column, of a type stored as one (`into`) or of a pointer to one (`Box`)
+error[E0080]: evaluation panicked: index column `array.ts` goes through `array`, of which the derive knows no field: it knows those of a derived struct or of a range, of an option of one, and, once in a column, of a type stored as one (`into`) or of a pointer to one (`Box`)
   --> tests/ui/index/positional.rs:38:45
    |
 38 | #[arbor(index(name = "by_array_ts", columns(array.ts)))]

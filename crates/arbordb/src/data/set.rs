@@ -190,7 +190,7 @@ impl<'t, T: AData + Ord> SetMut<'t, T> {
 
     /// Whether the set holds `value`.
     pub fn contains(&self, value: &T) -> AdbResult<bool> {
-        // An access of the file, which the reads of the elements in a copy of it are not.
+        // Each element takes one read, or more.
         let len = self.len()?;
 
         read_many(&self.writer, len, || {

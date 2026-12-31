@@ -27,7 +27,7 @@ use super::context::table::patchable;
 use crate::{
     access::{InPlace, Meter, Reader, Tree, Vnode},
     codec::{ArchivedNode, ArchivedValue, Depth},
-    data::Scalar,
+    data::{Needs, Scalar},
     engine::{entry_split, with_payload},
     error::AdbResult,
     path::{TreeIds, VPath},
@@ -43,9 +43,9 @@ pub(crate) struct Draft {
     original: Arc<Vec<u8>>,
     /// What the writes of the store have made of it.
     edited:   Edited,
-    /// Whether one of them patched a link into the bytes of the entry, even where a later one replaced that link:
-    /// the transaction takes back no note of a link either (see [`note_link`](super::WriteTxn::note_link)).
-    linked:   bool,
+    /// What the scalars that they patched into the bytes of the entry need, even those that a later one replaced:
+    /// the transaction takes back no note of it either (see [`WriteTxn::note_needs`](super::WriteTxn::note_needs)).
+    needs:    Needs,
     /// Where the root of the value stands, and so how deep a read or a write goes into it.
     depth:    Depth,
     /// What the reads of the value have taken of the bytes of the entry.
@@ -66,11 +66,11 @@ enum Edited {
 /// What a [`Draft`] has to write.
 pub(super) struct Change {
     /// The entry that the draft was taken from.
-    pub(super) original:   Arc<Vec<u8>>,
+    pub(super) original: Arc<Vec<u8>>,
     /// The one that the writes of the store made of it.
-    pub(super) edited:     Vec<u8>,
-    /// Whether it may hold a link to another value that the original does not.
-    pub(super) holds_link: bool,
+    pub(super) edited:   Vec<u8>,
+    /// What its scalars need. Those that the original holds too may be left out: what they need was noted before.
+    pub(super) needs:    Needs,
 }
 
 /// The root vnode of the value that `entry`, the entry of a file, holds: it stands at `depth`.
@@ -86,7 +86,7 @@ impl Draft {
         Self {
             original: entry,
             edited: Edited::Entry(None),
-            linked: false,
+            needs: Needs::NONE,
             depth,
             meter: Meter::default(),
             ids: TreeIds::default(),
@@ -117,7 +117,7 @@ impl Draft {
             if let Some(start) = patchable(entry, at, encoded.len(), self.depth, Some(self.ids.in_state(0)))? {
                 let patched = patched.get_or_insert_with(|| Vec::clone(&self.original));
                 patched[start..start + encoded.len()].copy_from_slice(&encoded);
-                self.linked |= scalar.is_link();
+                self.needs |= scalar.needs();
 
                 return Ok(());
             }
@@ -189,20 +189,20 @@ impl Draft {
 
     /// What the draft has to write: nothing where its writes left the entry as it was.
     pub(super) fn into_change(self) -> AdbResult<Option<Change>> {
-        let (edited, holds_link) = match self.edited {
+        let (edited, needs) = match self.edited {
             Edited::Entry(None) => return Ok(None),
-            Edited::Entry(Some(patched)) => (patched, self.linked),
+            Edited::Entry(Some(patched)) => (patched, self.needs),
             Edited::Value(value) => {
                 let blob = value.blob()?;
 
-                (with_payload(&self.original, &blob)?, blob.holds_link())
+                (with_payload(&self.original, &blob)?, blob.needs())
             }
         };
 
         Ok((edited != *self.original).then_some(Change {
             original: self.original,
             edited,
-            holds_link,
+            needs,
         }))
     }
 }

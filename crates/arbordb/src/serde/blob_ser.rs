@@ -135,15 +135,15 @@ impl<'e> Serializer for BlobSerializer<'e> {
     }
 
     fn serialize_char(self, v: char) -> Result<u32, AdbError> {
-        self.enc.leaf(&Scalar::Str(v.to_string()))
+        self.enc.text(v.encode_utf8(&mut [0; 4]))
     }
 
     fn serialize_str(self, v: &str) -> Result<u32, AdbError> {
-        self.enc.leaf(&Scalar::Str(v.to_owned()))
+        self.enc.text(v)
     }
 
     fn serialize_bytes(self, v: &[u8]) -> Result<u32, AdbError> {
-        self.enc.leaf(&Scalar::Bytes(v.to_vec()))
+        self.enc.bytes(v)
     }
 
     fn serialize_none(self) -> Result<u32, AdbError> {
@@ -163,7 +163,7 @@ impl<'e> Serializer for BlobSerializer<'e> {
     }
 
     fn serialize_unit_variant(self, _name: &'static str, _index: u32, variant: &'static str) -> Result<u32, AdbError> {
-        self.enc.leaf(&Scalar::Str(variant.to_owned()))
+        self.enc.text(variant)
     }
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(self, _name: &'static str, value: &T) -> Result<u32, AdbError> {

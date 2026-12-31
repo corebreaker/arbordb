@@ -1,8 +1,9 @@
 //! A value that `AData::store` writes over a vnode already there takes its place whole,
-//! but for a struct stored as an object, which writes its fields into the one there.
+//! but for a struct stored as an object, or a range, which writes its fields into the one there.
 //!
 //! `AData::store` takes any `Writer`: the cursor that `fetch_mut` hands an accessor of the caller's own,
 //! or a writer of the caller's own. Over a vnode already there, a scalar, `None` and a derived enum replace it,
+//! as do the enums of the standard library, a `Result` and a `Bound`,
 //! and so do a list and a map: one that finds a container of its kind holding more than it stores —
 //! elements past its length, fields it does not hold — clears it first, so that none of what it held survives.
 //! The list is that of a `Vec`, or of another collection that keeps its elements in an order of their own,
@@ -12,7 +13,7 @@
 //! each time: it takes nothing from the one that stood there.
 //! A `Value` takes the place of what stands there as the scalar, the list or the map that it holds does.
 //! Any other derived struct writes its fields into the object there, and leaves the others,
-//! as the fields of a flattened struct merge into the object of its parent.
+//! as the fields of a flattened struct merge into the object of its parent. So does a range, of its bounds.
 //! The in-memory writer that builds a value for `store` refuses to clear a container that an earlier write placed,
 //! as it refuses any second write at a vnode: a list or a map stored over one that another field stored,
 //! and that holds more, is refused. The derive refuses to compile two fields stored at one name,
@@ -22,6 +23,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque},
+    ops::Bound,
     sync::{Arc, Mutex},
 };
 
@@ -702,6 +704,26 @@ fn a_derived_struct_stored_over_an_object_writes_its_fields_into_it_and_leaves_t
 }
 
 #[test]
+fn a_range_stored_over_an_object_writes_the_bounds_that_it_has_into_it_and_leaves_the_rest() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let w = table.write().unwrap();
+
+    let held = map([("end", 1), ("start", 2), ("z", 3)]);
+    let merged = |start, end| value_of(&map([("end", end), ("start", start), ("z", 3)]));
+
+    assert_stored_over(&w, &held, &(10_i64..20), merged(10, 20));
+    assert_stored_over(&w, &held, &(10_i64..=20), merged(10, 20));
+    assert_stored_over(&w, &held, &(10_i64..), merged(10, 1));
+    assert_stored_over(&w, &held, &(..20_i64), merged(2, 20));
+
+    // It takes the place of a vnode of another kind whole, and so does a list at one of its bounds.
+    assert_replaced(&w, &5_i64, &(10_i64..20));
+    assert_replaced(&w, &vec![1_i64, 2, 3], &(10_i64..));
+    assert_replaced(&w, &(vec![1_i64, 2]..vec![3]), &(vec![9_i64]..vec![]));
+}
+
+#[test]
 fn a_derived_enum_a_scalar_or_none_stored_over_a_vnode_takes_its_place_whole() {
     let db = ArborDb::create_in_memory().unwrap();
     let table = db.open_table("t").unwrap();
@@ -719,6 +741,45 @@ fn a_derived_enum_a_scalar_or_none_stored_over_a_vnode_takes_its_place_whole() {
     // A scalar, or the `Null` leaf of `None`, takes the place of a container.
     assert_replaced(&w, &vec![1_i64, 2], &5_i64);
     assert_replaced(&w, &map([("a", 1)]), &None::<i64>);
+}
+
+#[test]
+fn a_result_or_a_bound_stored_over_a_vnode_takes_its_place_whole_as_a_derived_enum_does() {
+    let db = ArborDb::create_in_memory().unwrap();
+    let table = db.open_table("t").unwrap();
+    let w = table.write().unwrap();
+
+    /// The variants of a `Result<Point, i64>`.
+    #[derive(AData, Clone)]
+    enum Outcome {
+        Ok(Point),
+        Err(i64),
+    }
+
+    type Standard = Result<Point, i64>;
+    let point = |x, y| Point {
+        x,
+        y,
+    };
+
+    // A variant takes the place of another one, or of itself, and nothing of what stood there survives.
+    assert_replaced(&w, &Standard::Ok(point(1, 2)), &Standard::Err(3));
+    assert_replaced(&w, &Standard::Err(3), &Standard::Ok(point(1, 2)));
+    assert_replaced(&w, &map([("Err", 1), ("Ok", 2), ("z", 3)]), &Standard::Ok(point(1, 2)));
+    assert_replaced(&w, &Bound::Included(5_i64), &Bound::<i64>::Unbounded);
+    assert_replaced(&w, &Bound::<i64>::Unbounded, &Bound::Excluded(vec![5_i64]));
+    assert_replaced(&w, &map([("Included", 1), ("z", 2)]), &Bound::Included(5_i64));
+
+    // So does one that finds a vnode of another kind.
+    assert_replaced(&w, &5_i64, &Standard::Err(3));
+    assert_replaced(&w, &vec![1_i64, 2], &Standard::Ok(point(1, 2)));
+    assert_replaced(&w, &None::<i64>, &Bound::<i64>::Unbounded);
+
+    // Each makes the writes of the derived enum of its variants.
+    assert_eq!(
+        writes_over(&Standard::Err(3), &Standard::Ok(point(1, 2))),
+        writes_over(&Outcome::Err(3), &Outcome::Ok(point(1, 2)))
+    );
 }
 
 #[test]

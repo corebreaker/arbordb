@@ -5,7 +5,8 @@
 //! and its accessors are those of what it holds. An `Rc` or an `Arc` that several fields share is stored in each,
 //! and loads as one pointer for each of them.
 //!
-//! A pointer may also hold a text (`Arc<str>`), stored as a `String` is, or a slice (`Box<[T]>`), as a `Vec<T>` is.
+//! A pointer may also hold a slice (`Box<[T]>`), stored as a `Vec<T>` is, a text (`Arc<str>`), as a `String` is
+//! (`text`), or a path (`Arc<Path>`), as a `PathBuf` is (`paths`).
 //!
 //! A type may hold itself behind a pointer: a `Node`, whose field `next` is an `Option<Box<Node>>`.
 //! The constants of `AData` tell the derive how a type is stored, and what its `load` does.
@@ -21,13 +22,11 @@
 use std::{borrow::Cow, rc::Rc, sync::Arc};
 
 use super::{
-    leaf::{Leaf, LeafMut},
     seq::{encode_items, load_items, store_items},
     AData,
     AFlatten,
     FieldNames,
     NodeEncoder,
-    Scalar,
     Seq,
     SeqMut,
     Stored,
@@ -67,33 +66,6 @@ macro_rules! slice_adata {
     };
 }
 
-/// Implements `AData` for a pointer to a text, stored as the leaf of a `String` is:
-/// `$pointer` is made from the `String` that loads, by `$own`.
-macro_rules! text_adata {
-    ($pointer:ty, $own:path) => {
-        impl AData for $pointer {
-            type Mut<'t> = LeafMut<'t, String>;
-            type Ref<'t> = Leaf<'t, String>;
-
-            const COMES_BACK: bool = false;
-            const MAY_BE_MISSING: bool = false;
-            const MAY_NOT_END: bool = false;
-
-            fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
-                writer.put_scalar(at, Scalar::Str(String::from(&**self)))
-            }
-
-            fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
-                enc.leaf(&Scalar::Str(String::from(&**self)))
-            }
-
-            fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
-                String::load(reader, at).map($own)
-            }
-        }
-    };
-}
-
 /// Implements `AData` for a pointer of the standard library that owns what it holds, whatever that is.
 macro_rules! pointer_adata {
     ($pointer:ident) => {
@@ -126,7 +98,6 @@ macro_rules! pointer_adata {
         }
 
         slice_adata!($pointer<[T]>, Self::from);
-        text_adata!($pointer<str>, Self::from);
     };
 }
 
@@ -165,4 +136,3 @@ impl<T: AFlatten + Clone> AFlatten for Cow<'_, T> {
 }
 
 slice_adata!(Cow<'_, [T]>, Self::Owned, Clone);
-text_adata!(Cow<'_, str>, Self::Owned);

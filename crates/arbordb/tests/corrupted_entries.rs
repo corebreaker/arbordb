@@ -16,13 +16,24 @@
 mod older_indexes;
 mod raw_entries;
 
-use std::{assert_matches, collections::BTreeMap, fmt::Debug, path::PathBuf, thread};
+use std::{
+    assert_matches,
+    cmp::Reverse,
+    collections::BTreeMap,
+    fmt::Debug,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
+    num::NonZero,
+    ops::{Bound, RangeFrom},
+    path::PathBuf,
+    thread,
+    time::{Duration, SystemTime},
+};
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use tempfile::TempDir;
 
 use arbordb::{
-    data::{Array, Document, DocumentMut, Map, MapMut, Scalar, Seq, SeqMut},
+    data::{Array, Document, DocumentMut, Map, MapMut, Scalar, Seq, SeqMut, TaggedMut},
     export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef, Nulls},
     path::{APath, VPath},
@@ -1036,6 +1047,75 @@ fn every_read_by_a_key_ends_whichever_bit_of_an_entry_flips() {
     // A bit of the value, or of a name, leaves the way as it was, and one of a key, or of a count, does not.
     let [lost, found] = told;
     assert!(lost > 500 && found > 100, "{lost} lost, {found} found");
+}
+
+/// Types of the standard library that each read what an entry holds in a way of their own.
+type Standard = Result<
+    RangeFrom<(
+        Duration,
+        SystemTime,
+        (IpAddr, SocketAddrV4, SocketAddrV6),
+        NonZero<i32>,
+        PathBuf,
+        Bound<Duration>,
+        BTreeMap<SocketAddr, Reverse<i8>>,
+    )>,
+    char,
+>;
+
+#[test]
+fn every_load_of_a_standard_type_ends_whichever_bit_of_an_entry_flips() {
+    let ip = Ipv6Addr::LOCALHOST;
+    let socket = SocketAddrV6::new(ip, 80, 7, 3);
+    let addresses = (IpAddr::V6(ip), SocketAddrV4::new(Ipv4Addr::LOCALHOST, 80), socket);
+    let start = (
+        // Were one more nanosecond read there, no `Duration` would hold it.
+        Duration::MAX,
+        SystemTime::UNIX_EPOCH + Duration::from_millis(1_500),
+        addresses,
+        NonZero::<i32>::MIN,
+        PathBuf::from("a/b"),
+        Bound::Included(Duration::ZERO),
+        BTreeMap::from([(SocketAddr::V6(socket), Reverse(-1))]),
+    );
+    let value: Standard = Ok(start..);
+
+    let stored = Stored::new(|db| within(&db.open_table("t").unwrap(), |w| w.store("v", &value)).unwrap());
+    let entry = stored.entries().into_values().find(|entry| is_file(entry)).unwrap();
+
+    // One file for each bit, where that bit is flipped, then one where none is.
+    let bits = entry.len() * 8;
+    let names: Vec<String> = (0..=bits).map(|bit| format!("{bit:05}")).collect();
+    let files: Vec<(&str, u128)> = names.iter().map(String::as_str).zip(1..).collect();
+    let flipped = |bit: usize| {
+        let mut entry = entry.clone();
+        if bit < bits {
+            entry[bit / 8] ^= 1 << (bit % 8);
+        }
+
+        entry
+    };
+
+    stored.put([(ROOT, directory(ROOT, &files))]);
+    stored.put(files.iter().enumerate().map(|(bit, (_, akey))| (*akey, flipped(bit))));
+
+    let table = stored.table();
+    let r = table.read().unwrap();
+    let mut loaded = 0;
+    for name in &names {
+        loaded += usize::from(r.load::<Standard>(name.as_str()).is_ok());
+
+        let w = table.write().unwrap();
+        if let Ok(Some(result)) = w.fetch_mut::<TaggedMut<'_, Standard>>(name.as_str()) {
+            let _ = result.get().map(|range| range.map(|range| range.get()));
+        }
+    }
+
+    assert_eq!(r.load(names[bits].as_str()).unwrap(), Some(value));
+
+    // A bit of a number, or of a text, makes another one of it, and one of an offset, or of a name, leads to nothing.
+    let refused = names.len() - loaded;
+    assert!(loaded > 500 && refused > 500, "{loaded} loaded, {refused} refused");
 }
 
 /// Runs `edit` in a transaction of `table`, and commits it, whether `edit` failed or not.

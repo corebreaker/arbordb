@@ -19,7 +19,9 @@ mod raw_entries;
 use std::{
     collections::BTreeMap,
     fs,
+    net::SocketAddr,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
@@ -293,6 +295,23 @@ fn a_database_of_1_0_0_holds_links_in_its_format() {
     let r = db.open_table("other").unwrap().read().unwrap();
     let link: FKey = r.load("notes/about").unwrap().unwrap();
     assert_eq!(r.follow(&link).unwrap(), ann);
+}
+
+#[test]
+fn a_database_of_1_0_0_holds_the_scalars_of_the_standard_library_in_its_format() {
+    let (_dir, path) = copy_of("1.0.0.arbordb");
+    let session = || (SocketAddr::from(([127, 0, 0, 1], 80)), Duration::MAX);
+
+    {
+        let w = ArborDb::open(&path).unwrap().open_table("t").unwrap().write().unwrap();
+        w.store("a/b/session", &session()).unwrap();
+        w.commit().unwrap();
+    }
+    assert_of_the_first_format(&path);
+
+    let db = ArborDb::open(&path).unwrap();
+    let r = db.open_table("t").unwrap().read().unwrap();
+    assert_eq!(r.load("a/b/session").unwrap(), Some(session()));
 }
 
 #[test]

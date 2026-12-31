@@ -94,6 +94,8 @@ impl<'t> IndexQuery<'t> {
     /// It finds the scalars of that type, and no other, even on a side that it leaves open:
     /// `..Scalar::I64(18)` leaves out an entity whose column is missing, which reads as `Null`,
     /// and one whose column holds a `Scalar::I32`.
+    /// An address is of one type, whatever its version, `IpAddr`, or `SocketAddr` with a port,
+    /// which orders those of IPv4 first: `Scalar::Ipv4Addr(from)..` goes on through every address of IPv6.
     ///
     /// `Null` is below the scalars of every type, and a range that begins there goes through each type
     /// up to its other bound: `(Bound::Excluded(Scalar::Null), Bound::Unbounded)` finds every entity

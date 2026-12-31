@@ -38,8 +38,8 @@ use crate::error::{AdbError, AdbResult};
 /// by its identifier, and reads the vnode that the accessor of the type reaches so (`trade.order().id()`).
 /// It reads each field on the way as `load` does too, at its name, else at the first of its aliases present,
 /// and goes through a flattened one, whose fields it finds in the object of the struct.
-/// Each field on the way holds a derived struct, an `Option` or a `Cow` of one, or, once in a column,
-/// a type stored as one (`into`) or a pointer to one (`Box`, `Rc`, `Arc`):
+/// Each field on the way holds a derived struct or a range (`columns(period.start)`), an `Option` or a `Cow` of one,
+/// or, once in a column, a type stored as one (`into`) or a pointer to one (`Box`, `Rc`, `Arc`):
 /// the derive knows the fields of no other type.
 /// So a column that goes through a scalar, a list, a map, an enum, a [`Value`](crate::Value),
 /// a type whose [`AData`](crate::data::AData) impl is written by hand,

@@ -12,7 +12,7 @@
 
 #![cfg(feature = "derive")]
 
-use std::{assert_matches, borrow::Cow, collections::BTreeMap, fmt::Debug, rc::Rc, slice, sync::Arc};
+use std::{assert_matches, borrow::Cow, cmp::Reverse, collections::BTreeMap, fmt::Debug, rc::Rc, slice, sync::Arc};
 
 use arbordb::{
     data::{AIdentifiable, Scalar},
@@ -471,7 +471,7 @@ fn a_column_goes_through_a_field_that_leads_back_to_the_type_that_holds_it() {
 }
 
 /// A trade that holds an order behind each kind of pointer, one of them in an option, another one around a `Cow`,
-/// and what is kept of its last change behind another one, which it flattens.
+/// and one in a wrapper, then what is kept of its last change behind another pointer, which it flattens.
 #[derive(AData, Clone, Debug, PartialEq)]
 #[arbor(index(name = "by_boxed", columns(boxed.qty, boxed.id)))]
 #[arbor(index(name = "by_counted", columns(counted.id)))]
@@ -479,6 +479,7 @@ fn a_column_goes_through_a_field_that_leads_back_to_the_type_that_holds_it() {
 #[arbor(index(name = "by_borrowed", columns(borrowed.id)))]
 #[arbor(index(name = "by_optional", columns(optional.id)))]
 #[arbor(index(name = "by_lent", columns(lent.id)))]
+#[arbor(index(name = "by_wrapped", columns(wrapped.id)))]
 #[arbor(index(name = "by_origin", columns(audit.made_at.city_name)))]
 struct Pointed {
     boxed:    Box<Order>,
@@ -487,6 +488,7 @@ struct Pointed {
     borrowed: Cow<'static, Order>,
     optional: Option<Box<Order>>,
     lent:     Box<Cow<'static, Order>>,
+    wrapped:  Reverse<Order>,
     #[arbor(flatten)]
     audit:    Arc<Audit>,
 }
@@ -516,6 +518,7 @@ fn a_column_goes_through_a_pointer_to_a_field_of_the_struct_that_it_holds() {
         borrowed: Cow::Owned(order("d")),
         optional: Some(Box::new(order("e"))),
         lent:     Box::new(Cow::Owned(order("f"))),
+        wrapped:  Reverse(order("g")),
         audit:    Arc::new(Audit {
             made_by: String::from("Ada"),
             made_at: Some(place("Paris", 75)),
@@ -537,6 +540,7 @@ fn a_column_goes_through_a_pointer_to_a_field_of_the_struct_that_it_holds() {
         ("by_borrowed", 0, "borrowed/id", read.borrowed().id().path()),
         ("by_optional", 0, "optional/id", optional.id().path()),
         ("by_lent", 0, "lent/id", read.lent().id().path()),
+        ("by_wrapped", 0, "wrapped/id", read.wrapped().id().path()),
         ("by_origin", 0, "made_at/cityName", origin.city_name().path()),
     ] {
         assert_eq!(
@@ -554,6 +558,7 @@ fn a_column_goes_through_a_pointer_to_a_field_of_the_struct_that_it_holds() {
         ("by_borrowed", &[text("d")]),
         ("by_optional", &[text("e")]),
         ("by_lent", &[text("f")]),
+        ("by_wrapped", &[text("g")]),
         ("by_origin", &[text("Paris")]),
     ] {
         assert_finds(&w, index, values, &pointed);

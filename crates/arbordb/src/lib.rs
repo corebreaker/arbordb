@@ -28,8 +28,9 @@
 //!   and finds that value wherever it was moved.
 //! - A [compaction](ArborDb::compact) of the database file, which gives its free space back to the system.
 //! - The dynamic [`Value`] document type, and the typed [`AData`] trait, with `#[derive(AData)]` (behind the `derive`
-//!   feature) and its Serde-style `#[arbor(...)]` attributes. The scalars, the collections and the pointers of the
-//!   standard library implement it, and so does [`Value`], for a field of any shape.
+//!   feature) and its Serde-style `#[arbor(...)]` attributes. The scalars implement it, and so do the types of the
+//!   standard library that hold data: its collections, its pointers, its ranges, its times, its addresses, its paths,
+//!   `Option` and `Result`. So does [`Value`], for a field of any shape.
 //! - A [value in memory](access::MemTree), on which an [`AData`] written by hand is tested with no database.
 //! - Named, composite, optionally-unique [secondary indexes](index) with an order-preserving key encoding, declared
 //!   with `#[arbor(index(...))]` or built with [`Table::create_index`], queried with
@@ -82,6 +83,7 @@ mod engine;
 mod error;
 mod fkey;
 mod key;
+mod net;
 mod table;
 mod tables;
 mod time;

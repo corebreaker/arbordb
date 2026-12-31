@@ -16,7 +16,7 @@ use redb::{ReadTransaction, WriteTransaction};
 use super::{Requirement, Settings, Snapshot};
 use crate::{
     codec::Depth,
-    constants::{FOREIGN_KEYS_FEATURE, UNIQUE_NULLS_DISTINCT_FEATURE},
+    constants::{FOREIGN_KEYS_FEATURE, STANDARD_SCALARS_FEATURE, UNIQUE_NULLS_DISTINCT_FEATURE},
     engine::{data_def, open_existing, EngineDb, Format, META_TABLE},
     error::{AdbError, AdbResult},
     tables::{self, Binding, TableMap, TableNames, TableState, Target},
@@ -59,6 +59,9 @@ pub(crate) struct DbInner {
     unique_nulls_distinct: Requirement,
     /// The requirement of `foreign-keys`, once a value holds a link ([`FKey`](crate::FKey)).
     foreign_keys:          Requirement,
+    /// The requirement of `standard-scalars`, once a value holds a duration, a time or an address
+    /// of the standard library.
+    standard_scalars:      Requirement,
 
     /// Buffered a-node access times awaiting a flush to `$inodes`: reads record here
     /// (cheap, in memory) and a committed write or an explicit flush persists them.
@@ -100,6 +103,7 @@ impl DbInner {
             has_indexes,
             unique_nulls_distinct: Requirement::new(UNIQUE_NULLS_DISTINCT_FEATURE, features),
             foreign_keys: Requirement::new(FOREIGN_KEYS_FEATURE, features),
+            standard_scalars: Requirement::new(STANDARD_SCALARS_FEATURE, features),
             #[cfg(feature = "entry-timestamps")]
             access_log: Mutex::new(HashMap::new()),
             #[cfg(feature = "permissions")]
@@ -410,6 +414,12 @@ impl DbInner {
     /// ArborDb 1.0.0 would find a scalar of an unknown type there, and take the value for a damaged one.
     pub(crate) fn foreign_keys(&self) -> &Requirement {
         &self.foreign_keys
+    }
+
+    /// The requirement of `standard-scalars`, for the commit of a transaction that stored a value which holds
+    /// a duration, a time or an address of the standard library: ArborDb 1.0.0 would take it for a damaged one as well.
+    pub(crate) fn standard_scalars(&self) -> &Requirement {
+        &self.standard_scalars
     }
 
     /// Buffers the access times that a read snapshot recorded in the table whose identifier is `table`,

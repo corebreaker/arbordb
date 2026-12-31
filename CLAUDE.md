@@ -241,6 +241,8 @@ no alignment requirement (all reads are explicit `from_be_bytes` over unaligned 
 Every blob is written through one `NodeEncoder`, whatever it comes from (a `Value`, a `Tree`, a typed value,
 a Serde one): the children of a container before it, the root last, and no vnode deeper than the database takes a value,
 where no read of it would go (see the invariant on the depth of a value below).
+A text, or bytes, of a typed value or of a Serde one goes there from where it stands
+(`NodeEncoder::text`, `bytes`): a `Scalar` would take a copy of it first.
 
 **Flows.** *Read:* APath → (walk dirs, cache-amortized) `AKey` →
 borrowed file blob (the redb page, or the cached copy of a small entry) → `ArchivedValue` →
@@ -309,14 +311,22 @@ since an `AKey` does not address a scalar.
 The accessor exposes the `VPath` of its vnode (`AIdentifiable`), and no `AKey`: `key_of` tells that of its file.
 
 **Types of the standard library.** Each is stored as its shape alone: a collection as a list, a map as an object,
-a pointer as what it holds, `()` as a `Null` leaf.
+a pointer or a wrapper (`Reverse`, `Wrapping`, `Saturating`) as what it holds, a `NonZero` as its integer,
+a path as its text, `()` as a `Null` leaf.
 So a field may take another type of the same shape, and load the values stored before.
+A range is stored as the derive stores a struct whose fields are its bounds, and a `Result` or a `Bound`
+as it stores an enum with external tagging. Each does all that such a type does:
+`tests/ranges.rs` and `tests/tagged.rs` compare them, to the byte.
+So a change of what the derive makes of such a type goes into `data/ranges.rs`, or into `data/tagged.rs`, as well.
+A path that is not UTF-8 has no text, and its store is refused (`NotUtf8`), with nothing written:
+so a path is no `AValue`, whose `to_scalar` never fails.
 Two that hold the same are stored as the same bytes, whatever their hashers: a set from its least element,
 a heap from its greatest, a map in the order of the names of its keys.
 A key has one name (`AMapKey`), where alone a look-up finds its entry:
 a `load` refuses any other, as `07` for the key 7 (`UnexpectedKey`).
 A `Box`, an `Rc` and an `Arc` have the constants of a type stored as another one,
 since what they hold may hold them in turn (E0391): a column of an index goes through one of them at most.
+A wrapper, as a `Cow`, holds its value in place, which cannot hold it in turn: it has the constants of that value.
 
 **Parts of any type.** A `Scalar` and a `Value` are `AData`, for a part whose type is known only once the program runs.
 A `Value` is stored as what it holds, so a field may become one, and load the values stored before.
@@ -335,6 +345,15 @@ which are its own but for a year before 0 (`-000044-03-15`) and a duration of ze
 What `chrono` held and `jiff` does not (a year past 9999, a leap second) fails to be read (`Corrupt`),
 and is never rounded to what `jiff` holds: a write would then take out the index entry of the rounded value,
 and leave that of the stored one behind.
+
+A `Duration`, a `SystemTime` and the addresses of the standard library have scalars of their own
+(`data/standard.rs`), since `jiff` does not hold each of these times: no store refuses one.
+So no type of `jiff` loads from them, nor they from a scalar of `jiff`, whatever it holds (`TypeMismatch`).
+A `SystemTime` is stored as its nanoseconds since 1970, which hold that of any platform.
+One that the platform of a reader lacks fails to load there (`Conversion`), and stays in the file as it is.
+Windows counts by 100 nanoseconds: a load drops the last two digits there,
+where the index holds them, since it reads the scalar.
+An `IpAddr` and a `SocketAddr` are stored as the address that they hold, and load from either version of it.
 
 **Index model (later phase).** Named, composite (ordered columns), per-column ASC/DESC, optional uniqueness,
 order-preserving key encoding, pattern scope, query builder, back-fill — as in StratoDb,
@@ -363,8 +382,10 @@ the derive refuses one that `skip` or `skip_store` never stores, and one that en
 since the index would hold every entity under `Null`.
 It refuses as well one whose type is never stored as a scalar other than `Null`, which the index would read as `Null`.
 It asks each `AData` type how its `store` writes a value (`AData::STORED`, hidden, a `data::Stored`):
-a derived struct tells its fields, and where it stores each, so that a column goes through no other type;
-a list, a tuple, an array, a map and a derived enum, but an untagged one whose newtype variant may be a scalar,
+a derived struct tells its fields, and where it stores each, as a range does its bounds (`period.start`),
+so that a column goes through no other type;
+a list, a tuple, an array, a map, a `Result`, a `Bound` and a derived enum,
+but an untagged one whose newtype variant may be a scalar,
 tell `Container`, as a new container type must, or a column on it would compile, and read `Null` alone;
 a scalar, a `Value`, and a type written by hand, tell nothing (`Any`, the default), and may so end a column.
 An `Option` and a type stored as another one tell what the type they store does.
@@ -436,7 +457,8 @@ even where it tells the key alone, and reads the columns in the value, once veri
 **Ranges and limits.** A query reads one block of the rows of its index (`index/span.rs`),
 in the order of its results, and stops at its limit.
 A range keeps to the type of its bounds, even on a side that it leaves open:
-`ordered::reach` tells which tags begin the encodings of a type, so a scalar that takes several tags goes there.
+`ordered::reach` tells which tags begin the encodings of a type, so a scalar that takes several tags goes there,
+and so do several scalars that one type holds, as an address of either version, which one range goes through.
 A limit counts what the query returns alone, and nothing that it leaves out:
 a directory, an entity out of its scope, closed to its principal, or gone.
 So a new way to run a query tells `Search::each_match` how many entities it took so far.
@@ -448,7 +470,8 @@ are implemented for `ReadTxn` and `RootedRead` — which render the `Value` stor
 (a directory is refused, since it has no value of its own) —
 and for `Value`, which renders the in-memory subtree at a `VPath`.
 It is export-only and one-directional; scalars with no native JSON/YAML form take a textual one
-(Base64 for bytes, ISO 8601 / RFC 3339 for dates, decimal seconds for a duration, `null` for a non-finite float).
+(Base64 for bytes, ISO 8601 / RFC 3339 for dates, decimal seconds for a duration, its text for an address,
+`null` for a non-finite float).
 
 **Deferred (do not implement until requested):** the benchmark-comparison tool.
 
@@ -530,12 +553,15 @@ Deferred to the end: the benchmark-comparison tool.
   once a link led to a table, `DbInner::linked_table` tells it to an older snapshot too, which may not hold it.
   So a link leads to what has an entry alone, and not to the root of a table where nothing was stored,
   which a path or a key finds there all the same (`At::is_root`).
-- **The commit that stores the first link of a database records that it requires `foreign-keys`.**
+- **The commit that stores the first scalar of a kind that ArborDb 1.0.0 lacks records what the database requires.**
+  That is `foreign-keys` for a link, and `standard-scalars` for a time or an address of the standard library:
   ArborDb 1.0.0 would take a sound value for a damaged one there.
-  Each write that puts a scalar in a value notes a link once it has succeeded (`WriteTxn::note_link`):
-  the encoder tells whether a blob holds one (`codec::ValueBlob`), and a `Draft` whether it patched one in place.
+  `Scalar::needs` tells which one a scalar needs, if any (`data/needs.rs`): a new kind of scalar goes there.
+  Each write that puts a scalar in a value notes it once it has succeeded (`WriteTxn::note_needs`):
+  the encoder tells what the scalars of a blob need (`codec::ValueBlob`), and a `Draft` those that it patched in place.
   A copy notes none, since what it copies was stored before.
-  A new way to store a scalar goes there, and into `STORES` of `tests/foreign_keys.rs`.
+  A new way to store a scalar goes there, and into `stores` of `tests/scalar_stores/mod.rs`,
+  which the tests of each of these features go through.
 - **A transaction keeps its database open for as long as it lives, and lets it go last.**
   The engine closes a database once its last `Arc<DbInner>` is dropped. It waits for a live writer, but for no snapshot:
   each read that one then asks of the engine fails (`DatabaseClosed`),
@@ -617,7 +643,7 @@ Deferred to the end: the benchmark-comparison tool.
   Under a journal, every a-node write must go through `Context::put_entry`, `Context::put_in_parent`
   or `Context::remove_entry`, which record it: one that bypasses them escapes the undo.
 - **An accessor operation that stores a value is one write.**
-  `MapMut::insert`, `OptMut::set`, `DocumentMut::set` and `SeqMut::push` replace a vnode,
+  `MapMut::insert`, `OptMut::set`, `DocumentMut::set`, `TaggedMut::set` and `SeqMut::push` replace a vnode,
   which takes several calls of the public `Writer` trait: a removal, the container, each value in it.
   Through `access::replace` (`access::append` for a push), the operation builds the vnode in a `MemTree`,
   as `store` builds a value, and offers it, in a thread-local slot that names the writer by its address,
@@ -625,12 +651,15 @@ Deferred to the end: the benchmark-comparison tool.
   A `MutCursor` takes it there and grafts it into the value of its file (`Tree::graft`), in one write,
   refused or failed whole; any other writer leaves it, makes that write, and has the value stored through it.
   A new accessor operation that makes several writes must go through `replace`,
-  or through `in_one_write` where it has no single vnode to put in place, as `SetMut::insert`:
+  or through `in_one_write` where it has no single vnode to put in place, as `SetMut::insert`,
+  or as the `set` of an `IntervalMut`, which leaves the other fields of its object:
   a refusal would keep the earlier ones otherwise;
   `Writer` stays as it is: a crate-only channel is no change of the public API.
   It looks there for what to write, too, and one that makes many reads alone goes through `read_many`,
-  as `SetMut::contains`: with no draft open, each read of a cursor opens the data table again,
+  as `SetMut::contains` or `IntervalMut::get`: with no draft open, each read of a cursor opens the data table again,
   which takes thirty times as long as the read.
+  These reads are an access of the file, as any read is, where those of `in_one_write`, for what to write, are none:
+  so each of the two opens its draft by an errand of its own (`Errand::OpenToRead`, `OpenToSearch`).
   The public `access::store` does as much for a caller's own accessor, but writes into what is there,
   as `AData::store` does: it sends the writer errands on a read (`exists_at` at the root),
   for a `MutCursor` to open a `Draft` of its file's entry (`txn/draft.rs`), then to write it, or to drop it.
@@ -643,13 +672,15 @@ Deferred to the end: the benchmark-comparison tool.
 - **A vnode put in place of an element of a list keeps its index.**
   `Writer::remove` at an element of a list removes it from the list: the elements after it shift,
   and a value stored at its index lands on the next one.
-  So whatever clears a vnode before it writes another there — `access::replace`, the `store` of a derived enum —
-  puts a `Null` leaf in place of an element of a list, and removes only a field or the root.
+  So whatever clears a vnode before it writes another there — `access::replace`, the `store` of a derived enum,
+  that of a `Result` or of a `Bound` — puts a `Null` leaf in place of an element of a list,
+  and removes only a field or the root.
 - **A flattened field's type is `AFlatten`: an object whose fields merge into its parent's.**
   `#[arbor(flatten)]` stores and loads the field at its parent's vnode, so its type must write its fields
   into the object there, without clearing or replacing it, and read back only its own.
-  The derive implements `AFlatten` for the structs that it stores as objects alone, and its `AData` impl requires it
-  of each flattened type, so a misuse fails to compile. A scalar, a list, an `Option` (`None` is a `Null` leaf),
+  The derive implements `AFlatten` for the structs that it stores as objects alone, as ArborDb does for the ranges,
+  and its `AData` impl requires it of each flattened type, so a misuse fails to compile.
+  A scalar, a list, an `Option` (`None` is a `Null` leaf),
   an enum (its store clears the vnode) or a map (its load takes every field) given `AFlatten`
   would let `store` drop the parent's other fields again.
   The derived impl declares the names at which the struct stores its fields, and the aliases from which they load,
@@ -684,6 +715,9 @@ Deferred to the end: the benchmark-comparison tool.
   - a walk down **directories** goes down each of them once (`engine::Reached`), and never calls itself,
     since nothing limits how deep they are nested (`txn/context/subtree.rs`, `Pattern::affected_entities`).
     One that removes them reads the whole subtree first: a failure leaves every a-node where it was.
+
+  A type that reads its scalar, or its object, in a way of its own goes into `Standard`
+  of `tests/corrupted_entries.rs`, where each load ends, whichever bit of the entry flips.
 
   On the hot reads, a check stands before the bytes that it guards are decoded, and its refusal
   in a function of its own, `#[cold]`: a check after the decoding of a scalar has it copied,
@@ -768,6 +802,8 @@ Deferred to the end: the benchmark-comparison tool.
   and `unexpected` for any other.
   A type that one scalar holds loads through `leaf_at`, never through `scalar_at`,
   whose `None` does not tell a container from nothing.
+  So does a sound scalar that the type asked for does not hold: a 0 loads as no `NonZero` (`TypeMismatch`),
+  nor a time that the platform lacks as a `SystemTime` (`Conversion`).
   An enum none of whose variants takes the value fails with `VariantNotFound`.
   An untagged one hands the error of each variant that it tries to `data::Attempts` (hidden),
   which keeps the first that tells that the value cannot be read, whatever its type (`tells_of_the_read`):
@@ -778,7 +814,7 @@ Deferred to the end: the benchmark-comparison tool.
     and a file read as a directory, or a directory as a file (`CannotAccess`);
   - a tag that the object lacks, and the export of a `Value` at a path that goes through a leaf (`PathNotFound`).
 - **A type whose parts may all be missing needs a vnode of its own kind, and loads by default where nothing stands.**
-  Its parts are the fields of a struct or of a struct variant, or the elements of a tuple one.
+  Its parts are the fields of a struct or of a struct variant, the elements of a tuple one, or the bounds of a range.
   None of them would tell of a leaf or of a list in place of what holds them, below which each is merely missing:
   the type would load by default there, and an untagged enum that tries it first would lose its other values.
   So its `load`, and that of a tagged variant, looks at its vnode first (`data::object_or_nothing`).
@@ -833,7 +869,8 @@ Deferred to the end: the benchmark-comparison tool.
   then each again below it, until the stack overflowed.
   The derive does not see through what holds such a struct behind a pointer: a `Box`, a type written by hand,
   one stored as another one (`from`), or a function of the user's own.
-  `AData::MAY_NOT_END` (hidden) is `true` for them, and for a struct that loads one of them with no `default`.
+  `AData::MAY_NOT_END` (hidden) is `true` for them, and for a struct that loads one of them with no `default`,
+  or a range whose bounds are of such a type.
   So, where nothing stands, an untagged enum tries no variant whose element has it:
   it looks there once, before the first of them (`data::Attempts::on_nothing`),
   and a missing field of such an enum is an error, unless it has a `default`.
@@ -956,7 +993,7 @@ Deferred to the end: the benchmark-comparison tool.
   `ensure_container` keeps a container of their kind, with what it holds,
   so one that holds more than they store — elements past their length, fields they do not hold — is cleared first
   (`data/clear.rs`: a `Null` leaf, then an empty container), which the builder refuses where an earlier write placed it.
-  Any other derived struct writes its fields into the object there, and leaves the others,
+  Any other derived struct writes its fields into the object there, and leaves the others, as a range does its bounds,
   since the fields of a flattened struct merge into its parent's object.
   A new container type's `store` must clear what it would not write over; only an `AFlatten` type may merge.
   A set and a heap clear any list that they find (`store_anew`),

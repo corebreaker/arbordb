@@ -68,6 +68,11 @@ pub(crate) const TABLE_NAMES_FEATURE: &str = "table-names";
 /// the file must be refused by it.
 pub(crate) const FOREIGN_KEYS_FEATURE: &str = "foreign-keys";
 
+/// The required feature recording that a value holds a duration, a time or an address of the standard library,
+/// each of which has a scalar of its own type. ArborDb 1.0.0 knows none of these types, as it knows no link:
+/// the file must be refused by it.
+pub(crate) const STANDARD_SCALARS_FEATURE: &str = "standard-scalars";
+
 /// The metadata key holding the serialized user + keyring store (protected DBs).
 #[cfg(feature = "permissions")]
 pub(crate) const META_USERS_KEY: &str = "users";

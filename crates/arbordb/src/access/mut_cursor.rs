@@ -26,7 +26,7 @@
 //! A write that a unique index refuses fails with `UniqueViolation`, and writes nothing either:
 //! each operation is one mutation of the transaction, taken back whole.
 //! So is an operation of a typed accessor that stores a value —
-//! `MapMut::insert`, `OptMut::set`, `DocumentMut::set`, `SeqMut::push` —,
+//! `MapMut::insert`, `OptMut::set`, `DocumentMut::set`, `TaggedMut::set`, `SeqMut::push` —,
 //! whatever the shape of the value: it hands the cursor the vnode the value stores,
 //! with the write it asks for to vacate its place — the removal of a vnode,
 //! or a `Null` leaf in place of an element of a list —, and the cursor puts the vnode there instead,
@@ -35,8 +35,9 @@
 //! the cursor opens a [`Draft`] of its file's entry first, then each of its writes edits the draft
 //! as it would edit the file, and each of its reads reads the draft, recording no access of the file;
 //! once the value is stored, it writes the draft in place of its file's entry, in one write (see [`store`](mod@store)).
-//! So is an operation that takes several writes, as `SetMut::insert`, which looks in the draft for what to write.
-//! One that reads many vnodes, as `SetMut::contains`, reads them in a draft too,
+//! So is an operation that takes several writes, as `IntervalMut::set`, one for each bound of a range,
+//! or `SetMut::insert`, which looks in the draft for what to write.
+//! One that reads many vnodes, as `SetMut::contains` or `IntervalMut::get`, reads them in a draft too,
 //! where that takes less time than to read each in place.
 //! [`AData::store`](crate::data::AData::store) through it, on its own, makes one write per vnode:
 //! a unique index judges each, and a refusal takes back that one alone.
@@ -193,14 +194,17 @@ impl<'t> MutCursor<'t> {
 
     /// Runs `errand`, which `access::store` sent this cursor, and answers whether it ran it.
     /// It opens a draft of the file's entry, checked as for a write, or as for a read,
-    /// but recorded as no access of the file, and declines to where one is open already,
-    /// or where the entry is larger than the reads are worth.
+    /// but recorded as no access of the file, unless the draft is to be read alone.
+    /// It declines to where one is open already, or where the entry is larger than the reads are worth.
     /// It makes room for an element in that draft, and declines to where none is open.
     /// It writes the draft in place of the file's entry, in one write, or drops it, and closes it.
     fn run(&self, errand: Errand) -> AdbResult<bool> {
         match errand {
             Errand::Open => {
                 return self.open_draft(|| self.txn.open_draft_at(&self.apath, self.hint()).map(Some));
+            }
+            Errand::OpenToSearch => {
+                return self.open_draft(|| self.txn.open_draft_to_search_at(&self.apath, self.hint()).map(Some));
             }
             Errand::OpenToRead(most) => {
                 return self.open_draft(|| self.txn.open_draft_to_read_at(&self.apath, self.hint(), most));

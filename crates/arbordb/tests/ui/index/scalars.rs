@@ -1,7 +1,9 @@
 //! Index columns on fields whose types are never stored as a scalar other than `Null`:
 //! a struct, a list, a map, an option of a struct, and an enum, of unit variants alone included,
-//! which a tag stores as an object (`{"Gold": Null}` under external tagging), and no tag as a `Null` leaf.
-//! Nor is a type stored as one of them, a pointer to one, or an untagged enum that holds such a type bare.
+//! which a tag stores as an object (`{"Gold": Null}` under external tagging), and no tag as a `Null` leaf,
+//! those of the standard library included, a `Result` and a `Bound`.
+//! Nor is a type stored as one of them, a pointer to one, a wrapper of one (`Reverse`),
+//! or an untagged enum that holds such a type bare.
 //! An index would read `Null` there for every entity: each such column is refused where it is written,
 //! all of them at once, one whose type names its struct as `Self` included.
 //! A column on a field that may hold a scalar compiles: an option of a scalar, a pointer to one,
@@ -13,8 +15,11 @@
 
 use std::{
     borrow::Cow,
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque},
     marker::PhantomData,
+    num::NonZero,
+    ops::Bound,
     rc::Rc,
     sync::Arc,
 };
@@ -155,12 +160,13 @@ struct Holder {
 }
 
 /// The other types of the standard library never stored as a scalar: a collection, a map, a slice behind a pointer,
-/// `()`, which is a `Null` leaf, and a pointer to a value that is none.
+/// `()`, which is a `Null` leaf, an enum, and a pointer to a value that is none, or a wrapper of one.
 #[derive(AData)]
 #[arbor(index(name = "by_collection", columns(queue, linked, heap, sorted, hashed, by_number)))]
 #[arbor(index(name = "by_slice", columns(boxed_slice, counted_slice, shared_slice, lines)))]
-#[arbor(index(name = "by_pointer", columns(boxed, counted, shared, borrowed, optional)))]
+#[arbor(index(name = "by_pointer", columns(boxed, counted, shared, borrowed, optional, reversed)))]
 #[arbor(index(name = "by_unit", columns(unit)))]
+#[arbor(index(name = "by_variant", columns(result, bound)))]
 struct Standard {
     queue:         VecDeque<i64>,
     linked:        LinkedList<i64>,
@@ -177,7 +183,10 @@ struct Standard {
     shared:        Arc<Vec<i64>>,
     borrowed:      Cow<'static, Place>,
     optional:      Option<Box<Address>>,
+    reversed:      Reverse<Address>,
     unit:          (),
+    result:        Result<i64, String>,
+    bound:         Bound<i64>,
 }
 
 /// A typed key, written by hand: an `i64` that names a value of `T`, stored as a scalar, whatever `T`.
@@ -309,8 +318,8 @@ impl From<Trip> for Spot {
 /// Columns on fields that may hold a scalar, or that the derive takes for such: none is refused,
 /// though the type of `rank` is never stored as one, since a function of its own stores it, as a string.
 #[derive(AData)]
-#[arbor(index(name = "by_scalars", columns(nick, handle, level, rank, trip)))]
-#[arbor(index(name = "by_pointers", columns(boxed, counted, shared, borrowed, optional, twice)))]
+#[arbor(index(name = "by_scalars", columns(nick, handle, level, rank, trip, count)))]
+#[arbor(index(name = "by_pointers", columns(boxed, counted, shared, borrowed, optional, reversed, twice)))]
 struct Accepted {
     nick:     Option<String>,
     handle:   Handle,
@@ -318,11 +327,13 @@ struct Accepted {
     #[arbor(with = "tier_name")]
     rank:     Tier,
     trip:     Trip,
+    count:    NonZero<u32>,
     boxed:    Box<Handle>,
     counted:  Rc<char>,
     shared:   Arc<str>,
     borrowed: Cow<'static, str>,
     optional: Option<Box<i64>>,
+    reversed: Reverse<i64>,
     twice:    Box<Rc<Address>>,
 }
 

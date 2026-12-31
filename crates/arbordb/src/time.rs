@@ -5,6 +5,11 @@
 //! and an instant the date and the time that it has in UTC.
 //! ArborDb 1.0 wrote the same parts, but took its dates and its times from `chrono`, whose types hold more:
 //! those of a year past 9999 or before -9999, and a leap second (`23:59:60`), are out of range here.
+//!
+//! Those of the standard library have parts of their own. A `Duration` is its seconds, then its nanoseconds past them,
+//! and a `SystemTime` its nanoseconds since the Unix epoch, which hold the time of any platform, to any year.
+
+use std::time::{Duration, SystemTime};
 
 use jiff::{
     civil::{Date, Time},
@@ -29,6 +34,9 @@ const DAY_SECONDS: u32 = 24 * 60 * 60;
 
 /// The nanoseconds of a second.
 const SECOND_NANOS: i32 = 1_000_000_000;
+
+/// The nanoseconds of 400 years, of 146 097 days: the calendar then goes round, and gives the same dates again.
+const CALENDAR_NANOS: i128 = 146_097 * DAY_SECONDS as i128 * SECOND_NANOS as i128;
 
 /// The number of the day of a date.
 pub(crate) fn day_number(date: Date) -> i32 {
@@ -112,6 +120,42 @@ pub(crate) fn duration_of_nanos(nanos: i128) -> AdbResult<SignedDuration> {
     SignedDuration::try_from_nanos_i128(nanos).ok_or_else(|| out_of_range("duration"))
 }
 
+/// Decodes a duration of the standard library: its whole seconds, then the nanoseconds left.
+pub(crate) fn decode_std_duration(r: &mut Reader<'_>) -> AdbResult<Duration> {
+    let seconds = r.u64()?;
+    let nanos = r.u32()?;
+
+    // `Duration::new` would add the seconds that these make to the others, and panic past the last one.
+    if nanos >= SECOND_NANOS as u32 {
+        return Err(out_of_range("std_duration"));
+    }
+
+    Ok(Duration::new(seconds, nanos))
+}
+
+/// The nanoseconds of a time of the standard library since the Unix epoch, negative before it.
+/// They hold that of any platform, whose seconds take 64 bits at most.
+pub(crate) fn nanos_since_epoch(time: SystemTime) -> i128 {
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => after.as_nanos() as i128,
+        Err(before) => -(before.duration().as_nanos() as i128),
+    }
+}
+
+/// The time of the standard library that stands `nanos` nanoseconds past the Unix epoch, or before it
+/// where they are negative, unless it is one that this platform does not hold.
+/// Windows, which counts by 100 nanoseconds, leaves the last two digits out.
+pub(crate) fn system_time(nanos: i128) -> Option<SystemTime> {
+    let (away, second) = (nanos.unsigned_abs(), SECOND_NANOS as u128);
+    let away = Duration::new(u64::try_from(away / second).ok()?, (away % second) as u32);
+
+    if nanos < 0 {
+        SystemTime::UNIX_EPOCH.checked_sub(away)
+    } else {
+        SystemTime::UNIX_EPOCH.checked_add(away)
+    }
+}
+
 /// The refusal of the parts of a `what` that stands out of its range.
 #[cold]
 fn out_of_range(what: &str) -> AdbError {
@@ -132,6 +176,24 @@ pub(crate) fn instant_text(instant: Timestamp) -> String {
     format!("{:.digits$}", instant.display_with_offset(Offset::UTC))
 }
 
+/// The text of the time of the standard library that stands `nanos` nanoseconds past the Unix epoch:
+/// that of an [instant](instant_text), whatever its year is. One that takes more than four digits has a sign,
+/// as one before the year 0 has, and six digits at least: `+014645-06-30T15:06:40+00:00`.
+pub(crate) fn system_time_text(nanos: i128) -> String {
+    // The same date in the 400 years that begin with the epoch, each of which takes four digits.
+    let instant = Timestamp::UNIX_EPOCH + SignedDuration::from_nanos_i128(nanos.rem_euclid(CALENDAR_NANOS));
+    let year = nanos.div_euclid(CALENDAR_NANOS) * 400 + i128::from(Offset::UTC.to_datetime(instant).year());
+
+    let text = instant_text(instant);
+    let past_year = &text[4..];
+
+    if (0..=9999).contains(&year) {
+        format!("{year:04}{past_year}")
+    } else {
+        format!("{year:+07}{past_year}")
+    }
+}
+
 /// The digits of a fraction of a second in the text of a time: none for a whole second,
 /// else three, six or nine, the fewest that write its nanoseconds whole.
 fn fraction_digits(nanos: i32) -> usize {
@@ -146,26 +208,37 @@ fn fraction_digits(nanos: i32) -> usize {
 /// The text of a duration, as a decimal number of seconds: `-90.5`.
 /// It has a fraction only where the duration has one, so that a whole number of seconds stays an integer.
 pub(crate) fn seconds_text(duration: SignedDuration) -> String {
+    format!("{}{}", sign(duration), std_seconds_text(duration.unsigned_abs()))
+}
+
+/// The text of a duration of the standard library, as [`seconds_text`] writes one: `90.5`.
+pub(crate) fn std_seconds_text(duration: Duration) -> String {
     let (seconds, nanos) = (duration.as_secs(), duration.subsec_nanos());
 
     if nanos == 0 {
         return seconds.to_string();
     }
 
-    // Both parts have the sign of the duration, but the seconds lose it where they are zero.
-    let sign = if duration.is_negative() { "-" } else { "" };
-    let fraction = format!("{:09}", nanos.unsigned_abs());
+    let fraction = format!("{nanos:09}");
 
-    format!("{sign}{}.{}", seconds.unsigned_abs(), fraction.trim_end_matches('0'))
+    format!("{seconds}.{}", fraction.trim_end_matches('0'))
 }
 
 /// The text of a duration, as ISO 8601 writes one, in seconds alone: `-PT90.5S`.
 #[cfg(feature = "serde")]
 pub(crate) fn duration_text(duration: SignedDuration) -> String {
-    let seconds = seconds_text(duration);
-    let sign = if duration.is_negative() { "-" } else { "" };
+    format!("{}{}", sign(duration), std_duration_text(duration.unsigned_abs()))
+}
 
-    format!("{sign}PT{}S", seconds.trim_prefix('-'))
+/// The text of a duration of the standard library, as [`duration_text`] writes one: `PT90.5S`.
+#[cfg(feature = "serde")]
+pub(crate) fn std_duration_text(duration: Duration) -> String {
+    format!("PT{}S", std_seconds_text(duration))
+}
+
+/// What begins the text of a duration, before that of its absolute value.
+fn sign(duration: SignedDuration) -> &'static str {
+    if duration.is_negative() { "-" } else { "" }
 }
 
 /// The current wall-clock time as Unix-epoch milliseconds — the on-disk unit.
@@ -251,6 +324,94 @@ mod tests {
             (SignedDuration::MIN, "-9223372036854775808.999999999"),
         ] {
             assert_eq!(seconds_text(duration), seconds);
+        }
+    }
+
+    #[test]
+    fn a_duration_of_the_standard_library_is_written_in_seconds_too() {
+        for (duration, seconds) in [
+            (Duration::ZERO, "0"),
+            (Duration::from_hours(1), "3600"),
+            (Duration::from_millis(90_500), "90.5"),
+            (Duration::from_nanos(1), "0.000000001"),
+            (Duration::MAX, "18446744073709551615.999999999"),
+        ] {
+            assert_eq!(std_seconds_text(duration), seconds);
+
+            #[cfg(feature = "serde")]
+            assert_eq!(std_duration_text(duration), format!("PT{seconds}S"));
+        }
+    }
+
+    #[test]
+    fn a_time_of_the_standard_library_has_the_text_of_the_instant_that_it_is() {
+        let day = CALENDAR_NANOS / 146_097;
+        let (first, last) = (Timestamp::MIN.as_nanosecond(), Timestamp::MAX.as_nanosecond());
+
+        for nanos in [
+            0,
+            1,
+            -1,
+            250_000_000,
+            -750_000_000,
+            1_782_648_000_000_000_000,
+            // On either side of 400 years, then of the years 0 and 1.
+            CALENDAR_NANOS - 1,
+            CALENDAR_NANOS,
+            -CALENDAR_NANOS - 1,
+            -CALENDAR_NANOS,
+            -719_528 * day - 1,
+            -719_528 * day,
+            -719_162 * day - 1,
+            -719_162 * day,
+            first,
+            last,
+        ] {
+            let instant = Timestamp::from_nanosecond(nanos).unwrap();
+
+            assert_eq!(system_time_text(nanos), instant_text(instant));
+        }
+
+        // An instant of `jiff` ends before the first of these, whose year takes four digits still.
+        for (nanos, text) in [
+            (last + 1, "9999-12-30T22:00:01+00:00"),
+            (2_932_897 * day - 1, "9999-12-31T23:59:59.999999999+00:00"),
+            (2_932_897 * day, "+010000-01-01T00:00:00+00:00"),
+            (400_000_000_000 * 1_000_000_000, "+014645-06-30T15:06:40+00:00"),
+            (i128::MAX, "+5391559471918239498981-03-22T13:41:55.884105727+00:00"),
+            (i128::MIN, "-5391559471918239495042-10-11T10:18:04.115894272+00:00"),
+        ] {
+            assert_eq!(system_time_text(nanos), text);
+        }
+    }
+
+    #[test]
+    fn a_time_of_the_standard_library_goes_to_its_nanoseconds_and_back() {
+        // Windows counts by 100 nanoseconds, from the year 1601 on.
+        for nanos in [
+            0,
+            100,
+            -100,
+            1_000_000_000,
+            -1_000_000_000,
+            1_782_045_015_123_456_700,
+            -11_644_473_600_000_000_000,
+            400_000_000_000 * 1_000_000_000,
+        ] {
+            assert_eq!(nanos_since_epoch(system_time(nanos).unwrap()), nanos);
+        }
+
+        let second = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        assert_eq!(system_time(1_000_000_000), Some(second));
+        assert_eq!(
+            system_time(-1_000_000_000),
+            Some(SystemTime::UNIX_EPOCH - Duration::from_secs(1))
+        );
+
+        // Neither the seconds of any platform reach these times, nor those of a duration the last ones.
+        let past_all = i128::from(i64::MAX) * 1_000_000_000 + 1_000_000_000;
+        for nanos in [past_all, -past_all * 2, i128::MAX, i128::MIN] {
+            assert_eq!(system_time(nanos), None, "{nanos}");
         }
     }
 

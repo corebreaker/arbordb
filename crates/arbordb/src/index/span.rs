@@ -70,17 +70,20 @@ impl Span {
             return Ok(rows);
         };
 
+        let descending = columns[prefix.len()].direction() == Direction::Desc;
+
+        // Scalars of one type may go by several names, as the addresses of IPv4 and of IPv6 do:
+        // a range goes from either to the other, as far as an open one reaches from each.
         if let [Some(lower), Some(upper)] = scalars
             && ![lower, upper].contains(&&Scalar::Null)
             && lower.type_str() != upper.type_str()
+            && ordered::reach(lower, descending) != ordered::reach(upper, descending)
         {
             return Err(AdbError::TypeMismatch {
                 expected: lower.type_str(),
                 found:    upper.type_str(),
             });
         }
-
-        let descending = columns[prefix.len()].direction() == Direction::Desc;
 
         // What begins the keys of the rows whose column holds `scalar`,
         let at = |scalar: &Scalar| {

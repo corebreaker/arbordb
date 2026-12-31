@@ -15,7 +15,15 @@
 
 #![cfg(feature = "derive")]
 
-use std::{any::type_name, assert_matches, cell::Cell, collections::BTreeMap, fmt::Debug, sync::Arc};
+use std::{
+    any::type_name,
+    assert_matches,
+    cell::Cell,
+    collections::BTreeMap,
+    fmt::Debug,
+    ops::{Bound, Range, RangeFrom},
+    sync::Arc,
+};
 
 use arbordb::{
     access::{Reader, Writer},
@@ -246,6 +254,8 @@ fn an_untagged_enum_keeps_its_values_whatever_the_reason_why_none_of_the_parts_o
         left:  Some(1_i64),
         right: None,
     }]);
+    assert_keeps([Some(1_i64)..None, None..None]);
+    assert_keeps([options().., no_options()..]);
 
     // A choice may be tried within another one.
     assert_loads_back(Choice::<Choice<Options>>::First(Choice::Number(5)));
@@ -310,6 +320,8 @@ struct Profile {
     stored:    Stored,
     boxed:     Boxed<Options>,
     pair:      Pair<Options>,
+    range:     Range<Options>,
+    from:      RangeFrom<Option<i64>>,
     choice:    Choice<Options>,
 }
 
@@ -344,6 +356,8 @@ fn a_field_whose_parts_may_all_be_missing_loads_by_default_from_a_value_stored_b
                 left:  no_options(),
                 right: no_options(),
             },
+            range: no_options()..no_options(),
+            from: None..,
             choice: Choice::First(no_options()),
         }
     );
@@ -429,6 +443,32 @@ fn an_untagged_enum_loads_from_nothing_by_no_type_that_the_derive_does_not_see_t
         HeldByDefault {
             choice: no_choice(),
         }
+    );
+}
+
+#[test]
+fn a_result_or_a_bound_needs_its_object_even_where_what_it_holds_may_be_missing() {
+    // So an untagged enum keeps its values, whichever variant either is of.
+    assert_keeps([Ok(options()), Ok(no_options()), Err(Some(1_i64)), Err(None)]);
+    assert_keeps([
+        Bound::Included(options()),
+        Bound::Excluded(no_options()),
+        Bound::Unbounded,
+    ]);
+
+    // Nothing tells the variant where nothing stands, as for a derived enum with a tag.
+    let nothing = BTreeMap::<String, i64>::new();
+    assert_matches!(
+        load_from::<_, Held<Result<Options, Option<i64>>>>(&nothing),
+        Err(AdbError::PathNotFound(path)) if path.to_string() == "choice"
+    );
+    assert_matches!(
+        load_from::<_, Held<Bound<Options>>>(&nothing),
+        Err(AdbError::PathNotFound(path)) if path.to_string() == "choice"
+    );
+    assert_matches!(
+        load_from::<_, Held<Tagged>>(&nothing),
+        Err(AdbError::PathNotFound(path)) if path.to_string() == "choice"
     );
 }
 
@@ -579,6 +619,12 @@ fn a_type_looks_at_its_vnode_only_where_none_of_its_parts_must_be_there() {
     }));
     assert!(!looks_at_its_vnode(&Held {
         choice: Tagged::Unit,
+    }));
+    assert!(!looks_at_its_vnode(&Held {
+        choice: Ok::<_, Options>(options()),
+    }));
+    assert!(!looks_at_its_vnode(&Held {
+        choice: Bound::Included(options()),
     }));
 
     // An untagged enum must be there, unless one of its variants loads from nothing.

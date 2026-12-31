@@ -6,6 +6,7 @@
 use std::{
     assert_matches,
     collections::{BTreeMap, BTreeSet},
+    ops::Range,
     sync::Arc,
     thread::sleep,
     time::Duration,
@@ -13,7 +14,7 @@ use std::{
 
 use arbordb::{
     access::{self, Reader, Writer},
-    data::{AIdentifiable, AMut, DocumentMut, Leaf, LeafMut, MapMut, Scalar, SetMut},
+    data::{AIdentifiable, AMut, DocumentMut, IntervalMut, Leaf, LeafMut, MapMut, Scalar, SetMut, TaggedMut},
     entry::EntryKind,
     export::{JsonExporter, YamlExporter},
     index::{IndexColumn, IndexDef},
@@ -314,34 +315,46 @@ fn a_read_through_a_mutable_accessor_advances_the_access_time() {
         w.store("map", &map).unwrap();
         w.store("set", &BTreeSet::from([1i64, 2])).unwrap();
         w.store("document", &leaf(3)).unwrap();
+        w.store("range", &(4i64..5)).unwrap();
+        w.store("wide", &("x".repeat(100_000)..String::from("y"))).unwrap();
         w.commit().unwrap();
     }
-    let before = ["leaf", "map", "set", "document"].map(times);
+    let paths = ["leaf", "map", "set", "document", "range", "wide"];
+    let before = paths.map(times);
 
     sleep(Duration::from_millis(5));
 
     // A read through an accessor is an access of its value, as a `load` is; the commit persists it.
-    // So is a look-up in a set, which reads its elements in a copy of the file, and a value read whole.
+    // So is a look-up in a set, or the read of a range, which go to a copy of the file unless it is a large one,
+    // and a value read whole.
     {
         let w = t.write().unwrap();
         let leaf: LeafMut<'_, i64> = w.fetch_mut("leaf").unwrap().unwrap();
         let map: MapMut<'_, i64> = w.fetch_mut("map").unwrap().unwrap();
         let set: SetMut<'_, i64> = w.fetch_mut("set").unwrap().unwrap();
         let document: DocumentMut<'_> = w.fetch_mut("document").unwrap().unwrap();
+        let range: IntervalMut<'_, Range<i64>> = w.fetch_mut("range").unwrap().unwrap();
+        let wide: IntervalMut<'_, Range<String>> = w.fetch_mut("wide").unwrap().unwrap();
         assert_eq!(leaf.get().unwrap(), 1);
         assert_eq!(map.keys().unwrap(), ["key"]);
         assert!(set.contains(&2).unwrap());
         assert_eq!(document.get().unwrap(), self::leaf(3));
+        assert_eq!(range.get().unwrap(), 4..5);
+        assert_eq!(wide.get().unwrap().end, "y");
 
-        drop((leaf, map, set, document));
+        drop((leaf, map, set, document, range, wide));
         w.commit().unwrap();
     }
 
-    for (before, after) in before.into_iter().zip(["leaf", "map", "set", "document"].map(times)) {
-        assert_eq!(after.modified(), before.modified(), "a read modifies nothing");
+    for ((path, before), after) in paths.into_iter().zip(before).zip(paths.map(times)) {
+        assert_eq!(
+            after.modified(),
+            before.modified(),
+            "a read of `{path}` modifies nothing"
+        );
         assert!(
             after.accessed() > before.accessed(),
-            "a read through an accessor advances the access time"
+            "a read of `{path}` through an accessor advances the access time"
         );
     }
 }
@@ -358,9 +371,12 @@ fn a_write_through_a_mutable_accessor_does_not_bump_the_access_time() {
         w.store("leaf", &1i64).unwrap();
         w.store("map", &map).unwrap();
         w.store("document", &map).unwrap();
+        w.store("range", &(4i64..5)).unwrap();
+        w.store("result", &Ok::<i64, String>(6)).unwrap();
         w.commit().unwrap();
     }
-    let before = ["leaf", "map", "document"].map(times);
+    let paths = ["leaf", "map", "document", "range", "result"];
+    let before = paths.map(times);
 
     sleep(Duration::from_millis(5));
 
@@ -378,19 +394,25 @@ fn a_write_through_a_mutable_accessor_does_not_bump_the_access_time() {
         let document: DocumentMut<'_> = w.fetch_mut("document").unwrap().unwrap();
         document.set(&Value::List(vec![self::leaf(1)])).unwrap();
 
-        drop((leaf, map, document));
+        let range: IntervalMut<'_, Range<i64>> = w.fetch_mut("range").unwrap().unwrap();
+        range.set(&(5..6)).unwrap();
+
+        let result: TaggedMut<'_, Result<i64, String>> = w.fetch_mut("result").unwrap().unwrap();
+        result.set(&Err(String::from("no"))).unwrap();
+
+        drop((leaf, map, document, range, result));
         w.commit().unwrap();
     }
 
-    for (before, after) in before.into_iter().zip(["leaf", "map", "document"].map(times)) {
+    for ((path, before), after) in paths.into_iter().zip(before).zip(paths.map(times)) {
         assert!(
             after.modified() > before.modified(),
-            "a write through an accessor modifies its value"
+            "a write of `{path}` through an accessor modifies its value"
         );
         assert_eq!(
             after.accessed(),
             before.accessed(),
-            "a write does not bump the access time"
+            "a write of `{path}` does not bump the access time"
         );
     }
 }

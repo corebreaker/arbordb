@@ -9,6 +9,7 @@ use num_bigfloat::BigFloat;
 use super::tag;
 use crate::{
     data::Scalar,
+    net::{put_socket_addr_v4, put_socket_addr_v6},
     time::{day_number, instant_parts, time_parts},
 };
 
@@ -33,10 +34,13 @@ pub(crate) fn encode_scalar(out: &mut Vec<u8>, scalar: &Scalar, descending: bool
 ///
 /// It keeps to the scalars of one type, that of its bound, on the side that it leaves open too:
 /// the order of the types tells nothing of their values. `Null`, which is of none, stands below the scalars of any
-/// type, so that a range finds them all beside it.
+/// type, so that a range finds them all beside it. The addresses of IPv4 and those of IPv6 are of one type,
+/// `IpAddr`, or `SocketAddr` with a port, which orders those of IPv4 first.
 pub(crate) fn reach(bound: &Scalar, descending: bool) -> (u8, u8) {
     let (first, last) = match bound {
         Scalar::Null => (tag::NULL, u8::MAX),
+        Scalar::Ipv4Addr(_) | Scalar::Ipv6Addr(_) => (tag::IPV4_ADDR, tag::IPV6_ADDR),
+        Scalar::SocketAddrV4(_) | Scalar::SocketAddrV6(_) => (tag::SOCKET_ADDR_V4, tag::SOCKET_ADDR_V6),
         #[cfg(feature = "bigfloat-as-scalar")]
         Scalar::BigFloat(_) => (tag::BIG_FLOAT_NEG_INF, tag::BIG_FLOAT_NAN),
         _ => {
@@ -102,6 +106,29 @@ fn encode_ascending(out: &mut Vec<u8>, scalar: &Scalar) {
         }
         // Its total number of nanoseconds, which any duration has within 128 bits, has the order of the durations.
         Scalar::Duration(v) => signed(out, tag::DURATION, &v.as_nanos().to_be_bytes()),
+        // The parts of each of the scalars below, as storage holds them, go in the order of their values.
+        Scalar::StdDuration(v) => {
+            out.push(tag::STD_DURATION);
+            out.extend_from_slice(&v.as_secs().to_be_bytes());
+            out.extend_from_slice(&v.subsec_nanos().to_be_bytes());
+        }
+        Scalar::SystemTime(v) => signed(out, tag::SYSTEM_TIME, &v.to_be_bytes()),
+        Scalar::Ipv4Addr(v) => {
+            out.push(tag::IPV4_ADDR);
+            out.extend_from_slice(&v.octets());
+        }
+        Scalar::Ipv6Addr(v) => {
+            out.push(tag::IPV6_ADDR);
+            out.extend_from_slice(&v.octets());
+        }
+        Scalar::SocketAddrV4(v) => {
+            out.push(tag::SOCKET_ADDR_V4);
+            put_socket_addr_v4(out, *v);
+        }
+        Scalar::SocketAddrV6(v) => {
+            out.push(tag::SOCKET_ADDR_V6);
+            put_socket_addr_v6(out, v);
+        }
         // The links to one table stand together, in the order of the keys.
         Scalar::FKey(v) => {
             out.push(tag::FKEY);
@@ -334,7 +361,11 @@ fn encode_rational(out: &mut Vec<u8>, v: &BigRational) {
 
 #[cfg(test)]
 mod tests {
-    use std::cmp::Ordering;
+    use std::{
+        cmp::Ordering,
+        net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
+        time::Duration,
+    };
 
     use jiff::{
         civil::{date, time},
@@ -346,7 +377,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::{AKey, FKey, Value};
+    use crate::{data::AValue, AKey, FKey, Value};
 
     fn asc(scalar: &Scalar) -> Vec<u8> {
         let mut out = Vec::new();
@@ -505,6 +536,126 @@ mod tests {
         ]);
     }
 
+    #[test]
+    fn times_of_the_standard_library_order() {
+        assert_ordered(&[
+            Scalar::StdDuration(Duration::ZERO),
+            Scalar::StdDuration(Duration::from_nanos(1)),
+            Scalar::StdDuration(Duration::from_nanos(999_999_999)),
+            Scalar::StdDuration(Duration::from_secs(1)),
+            Scalar::StdDuration(Duration::from_secs(256)),
+            Scalar::StdDuration(Duration::MAX),
+        ]);
+        assert_ordered(&[
+            Scalar::SystemTime(i128::MIN),
+            Scalar::SystemTime(-1_000_000_000),
+            Scalar::SystemTime(-1),
+            Scalar::SystemTime(0),
+            Scalar::SystemTime(1),
+            Scalar::SystemTime(1_782_045_015_000_000_001),
+            Scalar::SystemTime(i128::MAX),
+        ]);
+    }
+
+    /// The addresses that a column of `IpAddr` holds, then those that one of `SocketAddr` does, in their order.
+    fn addresses() -> [Vec<Scalar>; 2] {
+        let link_local = Ipv6Addr::new(0xFE80, 0, 0, 0, 0, 0, 0, 1);
+        let ips = [
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            IpAddr::V4(Ipv4Addr::new(9, 255, 255, 255)),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0)),
+            IpAddr::V4(Ipv4Addr::BROADCAST),
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            IpAddr::V6(link_local),
+        ];
+        let sockets = [
+            SocketAddr::new(ips[1], u16::MAX),
+            SocketAddr::new(ips[2], 0),
+            SocketAddr::new(ips[2], 1),
+            SocketAddr::new(ips[2], 256),
+            SocketAddr::new(ips[4], u16::MAX),
+            SocketAddr::V6(SocketAddrV6::new(link_local, 80, 0, 0)),
+            SocketAddr::V6(SocketAddrV6::new(link_local, 80, 0, 256)),
+            SocketAddr::V6(SocketAddrV6::new(link_local, 80, 1, 0)),
+            SocketAddr::V6(SocketAddrV6::new(link_local, 256, 0, 0)),
+        ];
+        assert!(ips.is_sorted() && sockets.is_sorted());
+
+        [
+            ips.iter().map(IpAddr::to_scalar).collect(),
+            sockets.iter().map(SocketAddr::to_scalar).collect(),
+        ]
+    }
+
+    #[test]
+    fn addresses_order_those_of_ipv4_first() {
+        for addresses in addresses() {
+            assert_ordered(&addresses);
+        }
+    }
+
+    #[test]
+    fn a_range_of_addresses_reaches_those_of_either_version_and_nothing_else() {
+        let [ips, sockets] = addresses();
+
+        for (addresses, others) in [(&ips, &sockets), (&sockets, &ips)] {
+            let holds = |bound: &Scalar, other: &Scalar| {
+                let (first, last) = reach(bound, false);
+                let (last_down, first_down) = reach(bound, true);
+                assert_eq!((!first, !last), (first_down, last_down));
+
+                (first..=last).contains(&asc(other)[0])
+            };
+
+            for bound in addresses {
+                assert!(addresses.iter().all(|other| holds(bound, other)), "{bound:?}");
+                assert!(!others.iter().any(|other| holds(bound, other)), "{bound:?}");
+                assert!(!holds(bound, &Scalar::Null) && holds(&Scalar::Null, bound));
+            }
+        }
+    }
+
+    /// The keys of the scalars of the standard library: those of an index that this release filled stay as they are.
+    #[test]
+    fn the_scalars_of_the_standard_library_keep_their_keys() {
+        let ipv6 = Ipv6Addr::LOCALHOST;
+
+        for (scalar, key) in [
+            (
+                Scalar::StdDuration(Duration::from_millis(90_500)),
+                &[30, 0, 0, 0, 0, 0, 0, 0, 90, 29, 205, 101, 0][..],
+            ),
+            (
+                Scalar::SystemTime(1_782_045_015_000_000_001),
+                &[31, 128, 0, 0, 0, 0, 0, 0, 0, 24, 187, 24, 127, 220, 212, 166, 1],
+            ),
+            (
+                Scalar::SystemTime(-1),
+                &[
+                    31, 127, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                ],
+            ),
+            (Scalar::Ipv4Addr(Ipv4Addr::LOCALHOST), &[32, 127, 0, 0, 1]),
+            (
+                Scalar::Ipv6Addr(ipv6),
+                &[33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+            ),
+            (
+                Scalar::SocketAddrV4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8080)),
+                &[34, 127, 0, 0, 1, 31, 144],
+            ),
+            (
+                Scalar::SocketAddrV6(Box::new(SocketAddrV6::new(ipv6, 8080, 7, 3))),
+                &[
+                    35, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 31, 144, 0, 0, 0, 7, 0, 0, 0, 3,
+                ],
+            ),
+        ] {
+            assert_eq!(asc(&scalar), key, "{scalar:?}");
+        }
+    }
+
     /// The keys that ArborDb 1.0 wrote, which took its dates and its times from `chrono`:
     /// an index that it filled is read, and kept up to date, through the keys written here.
     #[test]
@@ -653,6 +804,38 @@ mod tests {
                 FKey::<Value>::recorded(&table, AKey::from(draw.number())).unwrap()
             },
             |v| Scalar::FKey(v.clone()),
+            Ord::cmp,
+        );
+    }
+
+    #[test]
+    fn scalars_of_the_standard_library_drawn_at_random_encode_in_their_order() {
+        assert_order_kept(
+            |draw| Duration::new(draw.number() as u64, (draw.number() % 1_000_000_000) as u32),
+            |&v| Scalar::StdDuration(v),
+            Ord::cmp,
+        );
+        assert_order_kept(|draw| draw.number() as i128, |&v| Scalar::SystemTime(v), Ord::cmp);
+
+        let ip = |draw: &mut Draw| {
+            if draw.half().is_multiple_of(2) {
+                IpAddr::V4(Ipv4Addr::from(draw.number() as u32))
+            } else {
+                IpAddr::V6(Ipv6Addr::from(draw.number()))
+            }
+        };
+        assert_order_kept(ip, IpAddr::to_scalar, Ord::cmp);
+        assert_order_kept(
+            |draw| {
+                let mut addr = SocketAddr::new(ip(draw), draw.number() as u16);
+                if let SocketAddr::V6(addr) = &mut addr {
+                    addr.set_flowinfo(draw.number() as u32);
+                    addr.set_scope_id(draw.number() as u32);
+                }
+
+                addr
+            },
+            SocketAddr::to_scalar,
             Ord::cmp,
         );
     }

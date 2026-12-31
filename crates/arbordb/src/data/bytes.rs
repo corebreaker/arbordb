@@ -35,6 +35,10 @@ impl AValue for Bytes {
             }),
         }
     }
+
+    fn from_scalar_owned(scalar: Scalar) -> AdbResult<Self> {
+        Vec::from_scalar_owned(scalar).map(Bytes)
+    }
 }
 
 impl AData for Bytes {
@@ -50,11 +54,11 @@ impl AData for Bytes {
     }
 
     fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
-        Self::from_scalar(&reader.leaf_at(at)?)
+        Self::from_scalar_owned(reader.leaf_at(at)?)
     }
 
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
-        enc.leaf(&self.to_scalar())
+        enc.bytes(&self.0)
     }
 }
 
@@ -80,6 +84,14 @@ mod tests {
         codec::{self, Depth},
         value::Value,
     };
+
+    #[test]
+    fn a_scalar_that_holds_bytes_gives_them_back() {
+        let bytes = Bytes(vec![1, 2, 3]);
+
+        assert_eq!(Bytes::from_scalar(&bytes.to_scalar()).unwrap(), bytes);
+        assert_eq!(Bytes::from_scalar_owned(bytes.to_scalar()).unwrap(), bytes);
+    }
 
     #[test]
     fn from_scalar_rejects_a_non_bytes_scalar() {

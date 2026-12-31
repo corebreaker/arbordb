@@ -13,7 +13,10 @@ use super::{AData, FieldNames};
 ///
 /// `#[derive(AData)]` implements it for each struct with named fields that it stores as an object,
 /// and requires it of the type of each `flatten` field, of a struct or of a struct variant.
-/// A pointer of the standard library is `AFlatten` where what it holds is (`Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`).
+/// A range is `AFlatten` as well (`Range<T>`, `RangeInclusive<T>`, `RangeFrom<T>`, `RangeTo<T>`):
+/// its bounds stand at the names `start` and `end`, among the fields of the struct that holds it.
+/// A pointer of the standard library is `AFlatten` where what it holds is (`Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<'_, T>`),
+/// and so is a wrapper that is stored as what it holds (`Reverse<T>`, `Wrapping<T>`, `Saturating<T>`).
 /// A field of any other type fails to compile:
 ///
 /// - a scalar or a list would replace the object, and the parent's other fields with it, whether the list is that of a
@@ -67,8 +70,8 @@ use super::{AData, FieldNames};
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be flattened: it is not stored as an object that merges into its parent's",
     label = "flattened here",
-    note = "`#[arbor(flatten)]` takes a struct with named fields, which `#[derive(AData)]` stores as an object, \
-            unless it is `positional`"
+    note = "`#[arbor(flatten)]` takes a range, or a struct with named fields, which `#[derive(AData)]` stores \
+            as an object, unless it is `positional`"
 )]
 pub trait AFlatten: AData {
     /// The names at which the type stores its fields, in the object of the struct or variant that flattens it,

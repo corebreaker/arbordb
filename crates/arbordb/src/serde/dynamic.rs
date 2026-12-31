@@ -10,7 +10,7 @@
 //! the scalars a self-describing format cannot distinguish are normalized on the way
 //! back — a JSON integer returns as [`U64`](Scalar::U64) or [`I64`](Scalar::I64),
 //! a float as [`F64`](Scalar::F64) — and the scalar types with no Serde primitive
-//! (uuid, date/time, duration, link, big numbers) serialize as strings and return as
+//! (uuid, date/time, duration, address, link, big numbers) serialize as strings and return as
 //! [`Str`](Scalar::Str). Width-preserving self-describing formats (CBOR, MessagePack)
 //! keep the exact integer width.
 
@@ -27,7 +27,8 @@ use serde::{
 use crate::{
     codec::capacity,
     data::Scalar,
-    time::{duration_text, instant_text, time_text},
+    net::socket_addr_v6_text,
+    time::{duration_text, instant_text, std_duration_text, system_time_text, time_text},
     value::Value,
 };
 
@@ -58,6 +59,12 @@ impl Serialize for Scalar {
             Scalar::Time(v) => serializer.serialize_str(&time_text(*v)),
             Scalar::DateTime(v) => serializer.serialize_str(&instant_text(*v)),
             Scalar::Duration(v) => serializer.serialize_str(&duration_text(*v)),
+            Scalar::StdDuration(v) => serializer.serialize_str(&std_duration_text(*v)),
+            Scalar::SystemTime(v) => serializer.serialize_str(&system_time_text(*v)),
+            Scalar::Ipv4Addr(v) => serializer.serialize_str(&v.to_string()),
+            Scalar::Ipv6Addr(v) => serializer.serialize_str(&v.to_string()),
+            Scalar::SocketAddrV4(v) => serializer.serialize_str(&v.to_string()),
+            Scalar::SocketAddrV6(v) => serializer.serialize_str(&socket_addr_v6_text(v)),
             Scalar::FKey(v) => v.serialize(serializer),
 
             #[cfg(feature = "bigint-as-scalar")]
@@ -213,7 +220,11 @@ impl<'de> Visitor<'de> for ValueVisitor {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{
+        collections::BTreeMap,
+        net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6},
+        time::Duration,
+    };
 
     use crate::{data::Scalar, value::Value};
 
@@ -273,6 +284,18 @@ mod tests {
                 "1970-01-01T00:00:00+00:00",
             ),
             (Scalar::Duration(jiff::SignedDuration::from_millis(-90_500)), "-PT90.5S"),
+            (Scalar::StdDuration(Duration::from_millis(90_500)), "PT90.5S"),
+            (Scalar::SystemTime(250_000_000), "1970-01-01T00:00:00.250+00:00"),
+            (Scalar::Ipv4Addr(Ipv4Addr::LOCALHOST), "127.0.0.1"),
+            (Scalar::Ipv6Addr(Ipv6Addr::LOCALHOST), "::1"),
+            (
+                Scalar::SocketAddrV4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 80)),
+                "127.0.0.1:80",
+            ),
+            (
+                Scalar::SocketAddrV6(Box::new(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 80, 7, 3))),
+                "[::1%3]:80?flowinfo=7",
+            ),
             (
                 Scalar::FKey("fkey:users:00000000-0000-0000-0000-000000000007".parse().unwrap()),
                 "fkey:users:00000000-0000-0000-0000-000000000007",

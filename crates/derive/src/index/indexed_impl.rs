@@ -96,11 +96,11 @@ pub(crate) fn indexed_impl(
 /// that it refuses. `stored`, an expression of type `Stored`, tells how the struct that declares them stores its
 /// values.
 ///
-/// A field that a column goes through must hold a derived struct, the only type whose fields the derive knows
+/// A field that a column goes through must hold a derived struct or a range, the only types whose fields are known
 /// (`stored`), or an option of one, or a type stored as one, as a `Box` of one is, but for a second such type
 /// in one column: a list, a map, an enum, a scalar, a type whose impl is written by hand,
 /// or a field that a function of the user's own stores (`store_with`, `with`), tells none.
-/// That struct must store the next field of the column.
+/// It must store the next field of the column.
 ///
 /// The last field must have a type that may be stored as a scalar other than `Null`.
 /// A struct, a list, a map and an `Option` of one of them never are, nor is an enum,
@@ -132,7 +132,7 @@ fn path_checks(stored: &TokenStream, column: &ColumnSpec) -> TokenStream {
             path[position - 1].span(),
             &format!(
                 "index column `{text}` goes through `{holder}`, of which the derive knows no field: \
-                 it knows those of a derived struct, of an option of one, \
+                 it knows those of a derived struct or of a range, of an option of one, \
                  and, once in a column, of a type stored as one (`into`) or of a pointer to one (`Box`)"
             ),
         ));

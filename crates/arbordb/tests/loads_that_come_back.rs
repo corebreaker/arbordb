@@ -19,13 +19,23 @@
 //! its `load` fails there, once it is further down than any value goes.
 //!
 //! A type leads back to itself behind a pointer: one written by hand in most of these tests,
-//! and those of the standard library, a `Box`, an `Rc`, an `Arc`, and a `Box` in a `Cow`, each in a test of its own.
+//! and those of the standard library, a `Box`, an `Rc`, an `Arc`, and a `Box` in a `Cow` or in a `Reverse`,
+//! each in a test of its own.
 //!
 //! The recursion that goes down into the value, through a list, a map or a field, is told in `recursive_types.rs`.
 
 #![cfg(feature = "derive")]
 
-use std::{assert_matches, borrow::Cow, collections::BTreeMap, fmt::Debug, rc::Rc, sync::Arc};
+use std::{
+    assert_matches,
+    borrow::Cow,
+    cmp::Reverse,
+    collections::BTreeMap,
+    fmt::Debug,
+    ops::{Bound, Range, RangeFrom},
+    rc::Rc,
+    sync::Arc,
+};
 
 use arbordb::{
     access::{Reader, Writer},
@@ -839,10 +849,78 @@ fn an_untagged_enum_ends_whatever_leads_back_to_it_where_nothing_stands() {
     assert_no_variant::<_, Operand>(&numbers([]));
 }
 
+/// A number, or what goes from one value of this type to another, or on from one.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(untagged)]
+enum Span {
+    Within(Boxed<Range<Span>>),
+    Since(Boxed<RangeFrom<Span>>),
+    At(i64),
+}
+
+#[test]
+fn an_untagged_enum_ends_where_a_range_that_holds_it_lacks_a_bound() {
+    let within = |start, end| Span::Within(boxed(start..end));
+    let since = |start| Span::Since(boxed(start..));
+
+    assert_loads_back(Span::At(1));
+    assert_loads_back(within(Span::At(1), since(within(Span::At(2), Span::At(3)))));
+    assert_loads_back((0..128).fold(Span::At(1), |span, _| since(span)));
+    assert_no_variant::<_, Span>(&numbers([]));
+    assert_no_variant::<_, Span>(&numbers([("end", 1)]));
+    assert_no_variant::<_, Span>(&true);
+}
+
+/// A number, or how a trial of one went, or a bound of one.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(untagged)]
+enum Trial {
+    Went(Result<Boxed<Trial>, Boxed<Trial>>),
+    Upto(Bound<Boxed<Trial>>),
+    At(i64),
+}
+
+#[test]
+fn an_untagged_enum_ends_where_no_name_tells_the_variant_of_a_result_or_of_a_bound_that_holds_it() {
+    let went = |trial, right| {
+        Trial::Went(match right {
+            true => Ok(boxed(trial)),
+            false => Err(boxed(trial)),
+        })
+    };
+    let upto = |trial| Trial::Upto(Bound::Included(boxed(trial)));
+
+    assert_loads_back(Trial::At(1));
+    assert_loads_back(Trial::Upto(Bound::Unbounded));
+    assert_loads_back(went(upto(went(Trial::At(1), true)), false));
+    assert_loads_back((0..128).fold(Trial::At(1), |trial, step| went(trial, step % 2 == 0)));
+    assert_no_variant::<_, Trial>(&numbers([]));
+    assert_no_variant::<_, Trial>(&numbers([("ok", 1)]));
+    assert_no_variant::<_, Trial>(&BTreeMap::from([(String::from("Ok"), numbers([]))]));
+    assert_no_variant::<_, Trial>(&true);
+}
+
 /// A struct that holds itself, whatever its value, and so has none.
 #[derive(AData, Debug)]
 struct Ring {
     next: Boxed<Ring>,
+}
+
+/// A type written by hand that holds itself at the bounds of a range, and so has no value either.
+#[derive(Debug)]
+struct Endless(Box<Range<Endless>>);
+
+impl AData for Endless {
+    type Mut<'t> = LeafMut<'t, i64>;
+    type Ref<'t> = Leaf<'t, i64>;
+
+    fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+        self.0.store(writer, at)
+    }
+
+    fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
+        Range::load(reader, at).map(|range| Self(Box::new(range)))
+    }
 }
 
 /// The same, with a field that must be there after it.
@@ -903,6 +981,7 @@ fn a_struct_that_leads_back_to_itself_where_nothing_stands_fails_to_load() {
     endless("NamedRing", load_from::<_, NamedRing>(&numbers([])).unwrap_err());
     endless("NamedRing", load_from::<_, NamedRing>(&1_i64).unwrap_err());
     endless("Chosen", load_from::<_, Choice>(&numbers([])).unwrap_err());
+    endless("Endless>", load_from::<_, Endless>(&numbers([])).unwrap_err());
 
     // A value that ends does so before, the deepest one included.
     let chosen = |choice| {
@@ -920,6 +999,13 @@ type InCow<T> = Cow<'static, Box<T>>;
 
 fn in_cow<T: Clone>(value: T) -> InCow<T> {
     Cow::Owned(Box::new(value))
+}
+
+/// A box in a `Reverse`, which tells of its `load` what the box does too.
+type InReverse<T> = Reverse<Box<T>>;
+
+fn in_reverse<T>(value: T) -> InReverse<T> {
+    Reverse(Box::new(value))
 }
 
 /// Declares, for each `$pointer` of the standard library, which `$new` makes,
@@ -1001,6 +1087,7 @@ behind_pointers! {
     Rc, Rc::new => a_type_that_leads_back_to_itself_behind_an_rc_ends,
     Arc, Arc::new => a_type_that_leads_back_to_itself_behind_an_arc_ends,
     InCow, in_cow => a_type_that_leads_back_to_itself_behind_a_box_in_a_cow_ends,
+    InReverse, in_reverse => a_type_that_leads_back_to_itself_behind_a_box_in_a_reverse_ends,
 }
 
 /// A task ordered by its level, which a type stored as the level may hold: the column reads the scalar there.

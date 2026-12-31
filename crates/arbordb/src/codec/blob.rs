@@ -2,31 +2,32 @@
 
 use std::ops::Deref;
 
+use crate::data::Needs;
+
 /// The bytes that store a value, as [`NodeEncoder::blob`](super::NodeEncoder::blob) writes them.
 ///
-/// It tells whether the value holds a link ([`FKey`](crate::FKey)), since the database that stores one must record so
-/// ([`DbInner::foreign_keys`](crate::db::DbInner::foreign_keys)):
-/// the encoder goes through each scalar anyway, where the bytes would tell it only once walked whole.
+/// It tells what the scalars of the value [need](Needs), which the database that stores it must record:
+/// the encoder goes through each of them anyway, where the bytes would tell it only once walked whole.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ValueBlob {
     /// The bytes, header included.
-    bytes:      Vec<u8>,
-    /// Whether a leaf of the value is a link.
-    holds_link: bool,
+    bytes: Vec<u8>,
+    /// What the scalars of the value need.
+    needs: Needs,
 }
 
 impl ValueBlob {
-    /// The blob that `bytes` make, of a value that holds a link when `holds_link`.
-    pub(super) fn new(bytes: Vec<u8>, holds_link: bool) -> Self {
+    /// The blob that `bytes` make, of a value whose scalars need `needs`.
+    pub(super) fn new(bytes: Vec<u8>, needs: Needs) -> Self {
         Self {
             bytes,
-            holds_link,
+            needs,
         }
     }
 
-    /// Whether the value holds a link to another one.
-    pub(crate) fn holds_link(&self) -> bool {
-        self.holds_link
+    /// What the scalars of the value need.
+    pub(crate) fn needs(&self) -> Needs {
+        self.needs
     }
 }
 

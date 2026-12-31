@@ -18,17 +18,25 @@ mod lists;
 mod loading;
 mod map;
 mod missing;
+mod needs;
 mod never;
+mod nonzero;
 mod opt;
+mod paths;
 mod pointers;
+mod ranges;
 mod refs;
 mod scalar;
 mod seq;
 mod set;
+mod standard;
 mod stored;
+mod tagged;
+mod text;
 mod tuple;
 mod unit;
 mod value;
+mod wrappers;
 
 // Big-number `AData` via a `Bytes` leaf, only when a type is as-data but not as-scalar.
 #[cfg(any(
@@ -41,7 +49,10 @@ mod bignum;
 #[cfg(any(feature = "rational-as-scalar", feature = "rational-as-data"))]
 pub mod rational;
 
-pub(crate) use self::encode::encode_data;
+pub(crate) use self::{
+    encode::encode_data,
+    needs::{Needs, NotedNeeds},
+};
 
 pub use crate::codec::NodeEncoder;
 
@@ -60,11 +71,13 @@ pub use self::{
     map::{AMapKey, Map, MapMut},
     missing::{object_or_nothing, within_reach},
     opt::{Opt, OptMut},
+    ranges::{Interval, IntervalMut},
     refs::{AIdentifiable, AMut, ARef},
     scalar::Scalar,
     seq::{Seq, SeqMut},
     set::{Set, SetMut},
     stored::{Stored, StoredField},
+    tagged::{Tagged, TaggedMut},
     tuple::{Tuple, TupleMut},
     value::AValue,
 };
