@@ -260,8 +260,16 @@ an `ArborXxx` accessor whose `get()` methods walk the bytes zero-copy → `Scala
 An `ArborXxxMut` accessor from `fetch_mut` reads the same way, borrowing its transaction's own entry for each read.
 It follows its `APath`, not the `AKey` it was opened on: once no file is there (removed, moved away),
 each of its reads and writes fails with `ValueNotFound`, and none recreates the file.
-*Write:* `store(apath, &T)` drives `AData::store` into a builder in memory, encodes what it built to one blob,
+*Write:* `store(apath, &T)` has `AData::encode_node` write the value into one blob,
 writes the file node and links it into its parent directory.
+The scalars, the containers and the derived types write their bytes straight away.
+By default, `encode_node` drives `AData::store` into a builder in memory, then encodes what it built
+(`data::encode_built`), and so does what holds a field that only a `Writer` takes (flattened, `store_with`, `with`):
+a derived struct, or a variant of an enum, for itself alone.
+`tests/written_bytes.rs` holds the two ways to the same bytes: a new form of the derive goes there.
+The crate of the user compiles this code, once for each variant,
+so one that holds nothing takes a single call of the library (`encode_unit`, `encode_tag`),
+and so does one that holds a single value under external tagging (`AData::encode_variant`).
 The builder (a new `MemTree`, over a `Tree`) refuses a write the value has no room for,
 and one that would replace a vnode an earlier write placed
 (a container, or a leaf: a second scalar there is `NodeWrittenTwice`):
