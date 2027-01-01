@@ -1,12 +1,13 @@
 version: 2.1
 
 # The full ArborDb gate, split across jobs so a failure names the offending check.
-# `format` needs nightly (the .rustfmt.toml uses nightly-only keys), so it runs on
-# the corebreaker devtools image; `lint` and `test` run on cimg/rust (ships clippy
-# and rustfmt), as `test-format-1` does, which runs the tests on databases of the
-# format that ArborDb 1.0.0 created, and `test-32-bits`, which runs them as a
-# platform of 32 bits does; `coverage` reuses the devtools image for its
-# coverage.sh/coveralls tooling.
+# `format` needs nightly (the .rustfmt.toml uses nightly-only keys, and nightly alone
+# lets a dependency be told private, for the compiler to refuse any type of redb in
+# the public API), so it runs on the corebreaker devtools image; `lint` and `test`
+# run on cimg/rust (ships clippy and rustfmt), as `test-format-1` does, which runs
+# the tests on databases of the format that ArborDb 1.0.0 created, and
+# `test-32-bits`, which runs them as a platform of 32 bits does; `coverage` reuses
+# the devtools image for its coverage.sh/coveralls tooling.
 
 jobs:
   format:
@@ -23,6 +24,9 @@ jobs:
       - run:
           name: Check formatting (nightly only)
           command: "cargo +nightly fmt --all --check"
+      - run:
+          name: Check that no type of redb shows in the public API (nightly only)
+          command: "cargo +nightly rustc -p arbordb --lib --all-features -- -Zunstable-options --extern priv:redb -D exported-private-dependencies"
 
   lint:
     docker:
