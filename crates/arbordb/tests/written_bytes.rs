@@ -1,6 +1,6 @@
 //! A derived type writes its bytes straight away, with no copy of the value in memory first,
 //! and they are those that its `store` comes to: an enum, whatever its tagging and the shape of its variants,
-//! and a struct.
+//! a struct, and a type stored as another one.
 //!
 //! Only a `Writer` takes a field that a function of the user's own stores (`store_with`, `with`), or a flattened one:
 //! the struct that holds it is built in memory first, with all that it holds,
@@ -429,4 +429,45 @@ fn the_bytes_of_a_struct_that_leaves_out_some_of_its_fields_are_those_that_its_s
         assert!(encodes_as_stored(&sparse).unwrap(), "{sparse:?}");
         assert!(encodes_as_stored(&tail).unwrap(), "{tail:?}");
     }
+}
+
+/// A type stored as an enum, which may hold it in turn.
+#[derive(AData, Clone, Debug, PartialEq)]
+#[arbor(from = "external::Shape<T>", into = "external::Shape<T>", bound = "T: AData + Clone")]
+struct Delegated<T>(external::Shape<T>);
+
+impl<T> From<external::Shape<T>> for Delegated<T> {
+    fn from(shape: external::Shape<T>) -> Self {
+        Self(shape)
+    }
+}
+
+impl<T> From<Delegated<T>> for external::Shape<T> {
+    fn from(delegated: Delegated<T>) -> Self {
+        delegated.0
+    }
+}
+
+#[test]
+fn a_type_stored_as_another_one_is_written_as_that_one_is() {
+    use external::Shape;
+
+    let numbers = [Shape::written(&5_i64), Shape::built(&5)].concat();
+    for shape in numbers {
+        assert!(encodes_as_stored(&Delegated(shape.clone())).unwrap(), "{shape:?}");
+        assert!(encodes_as_stored(&Shape::One(Delegated(shape))).unwrap());
+    }
+
+    with_writer(|w| {
+        assert_eq!(told(&stored(w, &Delegated(Shape::One(Told)))), ["written"]);
+        assert_eq!(
+            told(&stored(w, &Delegated(Shape::Two(1, Delegated(Shape::One(Told)))))),
+            ["written"]
+        );
+
+        // The other type is built in memory where it would be on its own.
+        for shape in Shape::built(&Told) {
+            assert_eq!(told(&stored(w, &Delegated(shape))), ["built"]);
+        }
+    });
 }

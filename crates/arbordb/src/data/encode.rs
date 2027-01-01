@@ -5,7 +5,7 @@
 //! (a `BTreeMap`-backed tree, one heap key per field) and then walk that tree a
 //! second time to encode it. [`encode_data`] instead drives the value's own
 //! [`AData::encode_node`] to emit the blob in a single children-first pass — no
-//! `Value`, no second walk. The scalars, the containers, the derived structs and enums override `encode_node` to take
+//! `Value`, no second walk. The scalars, the containers and the derived types override `encode_node` to take
 //! this path. A struct with a custom or flattened store falls back to the (still correct) default,
 //! which builds the value in memory first ([`encode_built`]), and so does a variant of an enum, for itself alone.
 //!

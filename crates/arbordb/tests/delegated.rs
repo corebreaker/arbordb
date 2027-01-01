@@ -10,7 +10,7 @@
 
 #![cfg(feature = "derive")]
 
-use arbordb::{AData, ArborDb};
+use arbordb::{data::encodes_as_stored, AData, ArborDb};
 
 /// A temperature stored as its hundredths of a degree, whose field carries a doc comment alone.
 #[derive(AData, Debug, Clone, PartialEq)]
@@ -144,6 +144,7 @@ fn a_type_stored_as_another_one_is_stored_and_loaded_as_that_type_whatever_its_s
         hundredths: 2150,
     };
 
+    assert!(encodes_as_stored(&temperature).unwrap());
     w.store("temperature", &temperature).unwrap();
     assert_eq!(w.load::<i64>("temperature").unwrap(), Some(2150));
     assert_eq!(w.load::<Temperature>("temperature").unwrap(), Some(temperature));
@@ -162,6 +163,7 @@ fn a_type_stored_as_another_one_is_stored_and_loaded_as_that_type_whatever_its_s
     ];
 
     for (name, shape, description) in shapes {
+        assert!(encodes_as_stored(&shape).unwrap());
         w.store(name, &shape).unwrap();
         assert_eq!(w.load::<String>(name).unwrap().as_deref(), Some(description));
         assert_eq!(w.load::<Shape>(name).unwrap(), Some(shape));
@@ -171,6 +173,7 @@ fn a_type_stored_as_another_one_is_stored_and_loaded_as_that_type_whatever_its_s
         float: 1.5,
     };
 
+    assert!(encodes_as_stored(&bits).unwrap());
     w.store("bits", &bits).unwrap();
     assert_eq!(w.load::<u32>("bits").unwrap(), Some(1.5f32.to_bits()));
     assert_eq!(w.load::<Bits>("bits").unwrap().map(u32::from), Some(1.5f32.to_bits()));
@@ -186,6 +189,7 @@ fn a_generic_type_stored_as_another_one_is_bounded_by_its_bound() {
         items: vec![1i64, 2, 3],
     };
 
+    assert!(encodes_as_stored(&stack).unwrap());
     w.store("stack", &stack).unwrap();
     assert_eq!(w.load::<Vec<i64>>("stack").unwrap(), Some(vec![1, 2, 3]));
     assert_eq!(w.load::<Stack<i64>>("stack").unwrap(), Some(stack));

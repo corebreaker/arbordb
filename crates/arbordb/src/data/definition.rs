@@ -239,7 +239,7 @@ pub trait AData: Sized {
     /// By default, it builds the value in memory through [`store`](Self::store), then writes the bytes of that one:
     /// an impl written by hand is right without an `encode_node` of its own.
     /// An override writes these bytes straight away, which takes less time.
-    /// The scalars and the types that hold others have one, and so does a derived struct or enum.
+    /// The scalars and the types that hold others have one, and so does a derived type.
     /// A derived struct keeps the default where one of its fields is flattened, or stored by a function of your own
     /// (`store_with`, `with`), and all that it holds is then built in memory with it.
     /// So does a variant of a derived enum, for itself alone.
