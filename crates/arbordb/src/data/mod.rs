@@ -22,6 +22,7 @@ mod needs;
 mod never;
 mod nonzero;
 mod opt;
+mod parts;
 mod paths;
 mod pointers;
 mod ranges;
@@ -71,6 +72,7 @@ pub use self::{
     map::{AMapKey, Map, MapMut},
     missing::{object_or_nothing, within_reach},
     opt::{Opt, OptMut},
+    parts::{encode_parts, store_parts, Parts, Tell},
     ranges::{Interval, IntervalMut},
     refs::{AIdentifiable, AMut, ARef},
     scalar::Scalar,

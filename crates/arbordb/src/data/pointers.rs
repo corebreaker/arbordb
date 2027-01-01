@@ -30,6 +30,7 @@ use super::{
     Seq,
     SeqMut,
     Stored,
+    Tell,
 };
 
 use crate::{
@@ -95,6 +96,10 @@ macro_rules! pointer_adata {
         #[diagnostic::do_not_recommend]
         impl<T: AFlatten> AFlatten for $pointer<T> {
             const NAMES: &'static FieldNames = T::NAMES;
+
+            fn tell_parts<'t, P: Tell<'t>>(&'t self, parts: &mut P) {
+                T::tell_parts(self, parts);
+            }
         }
 
         slice_adata!($pointer<[T]>, Self::from);
@@ -133,6 +138,10 @@ impl<T: AData + Clone> AData for Cow<'_, T> {
 #[diagnostic::do_not_recommend]
 impl<T: AFlatten + Clone> AFlatten for Cow<'_, T> {
     const NAMES: &'static FieldNames = T::NAMES;
+
+    fn tell_parts<'t, P: Tell<'t>>(&'t self, parts: &mut P) {
+        T::tell_parts(self, parts);
+    }
 }
 
 slice_adata!(Cow<'_, [T]>, Self::Owned, Clone);

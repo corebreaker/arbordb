@@ -156,6 +156,15 @@ impl MemTree {
         }
     }
 
+    /// A tree whose root, at `depth`, is a container that an earlier write placed: a list when `list`,
+    /// otherwise an object.
+    pub(crate) fn of_container(depth: Depth, list: bool) -> Self {
+        Self {
+            tree: RefCell::new(Tree::of_container(depth, list)),
+            rule: Cell::new(Rule::Build),
+        }
+    }
+
     /// The same tree, under the limit that an application may set to its database
     /// ([`ArborDbBuilder::max_depth`](crate::ArborDbBuilder::max_depth)):
     /// a vnode more than `max_depth` steps below the root is neither read nor written ([`TooDeep`](AdbError::TooDeep)).
@@ -181,6 +190,35 @@ impl MemTree {
     /// The tree that holds the value.
     pub(crate) fn into_tree(self) -> Tree {
         self.tree.into_inner()
+    }
+
+    /// Whether the object at the root has a field named `name`.
+    pub(crate) fn holds(&self, name: &str) -> bool {
+        self.tree.borrow().holds(name)
+    }
+
+    /// Whether `at` leads through a container that the one at the root holds.
+    pub(crate) fn leads_below(&self, at: &VPath) -> bool {
+        self.tree.borrow().leads_below(at)
+    }
+
+    /// What `edit` makes of the tree, each write of which takes the place of the vnode that it finds.
+    pub(crate) fn editing<T>(&self, edit: impl FnOnce(&Self) -> T) -> T {
+        let rule = self.rule.replace(Rule::Edit);
+        let made = edit(self);
+        self.rule.set(rule);
+
+        made
+    }
+
+    /// How many vnodes the container at the root holds.
+    pub(crate) fn len(&self) -> usize {
+        self.tree.borrow().len()
+    }
+
+    /// The vnodes that the tree holds.
+    pub(crate) fn tree(&mut self) -> &Tree {
+        self.tree.get_mut()
     }
 
     /// Emits the value into `enc`, and returns the offset of its root.

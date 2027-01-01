@@ -20,7 +20,12 @@
 //! - the elements of a list each take another index once one before them is removed, or once they make room for one:
 //!   the paths then forget all that they remember of the tree, whose id changes ([`TreeId`]).
 
-use std::{collections::BTreeMap, convert::Infallible, mem};
+use std::{
+    collections::{btree_map, BTreeMap},
+    convert::Infallible,
+    mem,
+    slice,
+};
 
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -66,6 +71,32 @@ pub(crate) enum Child {
     Leaf(Scalar),
     /// A container, by its number.
     Container(u32),
+}
+
+/// What a container of a [`Tree`] holds, one after the other, each with its name: an empty one in a list.
+#[derive(Clone)]
+pub(crate) enum Children<'t> {
+    /// The fields of an object, in the order of their names.
+    Fields(btree_map::Iter<'t, SmolStr, Child>),
+    /// The elements of a list, in order.
+    Elements(slice::Iter<'t, Child>),
+}
+
+impl Default for Children<'_> {
+    fn default() -> Self {
+        Self::Elements([].iter())
+    }
+}
+
+impl<'t> Iterator for Children<'t> {
+    type Item = (&'t str, &'t Child);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Fields(fields) => fields.next().map(|(name, child)| (name.as_str(), child)),
+            Self::Elements(elements) => elements.next().map(|child| ("", child)),
+        }
+    }
 }
 
 /// A vnode of a [`Tree`], wherever it stands.
@@ -205,8 +236,13 @@ impl Tree {
 
     /// The tree of an empty object, which stands at `depth`.
     pub(crate) fn new(depth: Depth) -> Self {
+        Self::of_container(depth, false)
+    }
+
+    /// The tree of an empty container, which stands at `depth`.
+    pub(crate) fn of_container(depth: Depth, list: bool) -> Self {
         let mut tree = Self::bare(depth);
-        tree.root = tree.add(Vnode::container(false));
+        tree.root = tree.add(Vnode::container(list));
 
         tree
     }
@@ -651,11 +687,39 @@ impl Tree {
     /// Emits the vnode that a container holds as `child`, and returns its offset:
     /// a scalar at once, for which [`encode_from`](Self::encode_from) would be one more call.
     #[inline]
-    fn encode_child(&self, child: &Child, enc: &mut NodeEncoder) -> AdbResult<u32> {
+    pub(crate) fn encode_child(&self, child: &Child, enc: &mut NodeEncoder) -> AdbResult<u32> {
         match child {
             Child::Leaf(scalar) => enc.leaf(scalar),
             Child::Container(number) => self.encode_from(self.vnode(*number), enc),
         }
+    }
+
+    /// How many vnodes the container at the root holds.
+    pub(crate) fn len(&self) -> usize {
+        match self.vnode(self.root) {
+            Vnode::Object(fields) => fields.len(),
+            Vnode::List(elements) => elements.len(),
+            Vnode::Leaf(_) => 0,
+        }
+    }
+
+    /// What the container at the root holds, in order.
+    pub(crate) fn children(&self) -> Children<'_> {
+        match self.vnode(self.root) {
+            Vnode::Object(fields) => Children::Fields(fields.iter()),
+            Vnode::List(elements) => Children::Elements(elements.iter()),
+            Vnode::Leaf(_) => Children::default(),
+        }
+    }
+
+    /// Whether the object at the root has a field named `name`.
+    pub(crate) fn holds(&self, name: &str) -> bool {
+        matches!(self.vnode(self.root), Vnode::Object(fields) if fields.contains_key(name))
+    }
+
+    /// Whether `at` leads through a container that the one at the root holds.
+    pub(crate) fn leads_below(&self, at: &VPath) -> bool {
+        self.above(at).steps > 0
     }
 
     /// Whether `node`, a vnode of a stored value, holds the value of this tree:
@@ -990,6 +1054,37 @@ mod tests {
         }
 
         Ok(false)
+    }
+
+    #[test]
+    fn the_root_tells_what_it_holds_and_the_paths_that_lead_through_it() {
+        let leaf = || Value::Leaf(Scalar::Null);
+        let list = || Value::List(vec![leaf(), leaf()]);
+        let object = Value::Node(BTreeMap::from([
+            (String::from("list"), list()),
+            (String::from("leaf"), leaf()),
+        ]));
+
+        for (value, names) in [(&leaf(), &[][..]), (&list(), &["", ""]), (&object, &["leaf", "list"])] {
+            let tree = built(value);
+
+            assert_eq!(tree.len(), names.len(), "{value:?}");
+            assert_eq!(tree.children().map(|(name, _)| name).collect::<Vec<_>>(), names);
+            assert_eq!(tree.holds("list"), names.contains(&"list"), "{value:?}");
+        }
+
+        let tree = built(&object);
+        for (at, leads_below) in [
+            ("", false),
+            ("leaf", false),
+            ("leaf[0]", false),
+            ("list", false),
+            ("list[0]", true),
+            ("list[2]", true),
+            ("none[0]", false),
+        ] {
+            assert_eq!(tree.leads_below(&VPath::parse(at).unwrap()), leads_below, "{at}");
+        }
     }
 
     #[test]

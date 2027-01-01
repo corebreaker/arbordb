@@ -6,6 +6,7 @@ use super::{
     NodeEncoder,
     Stored,
     StoredField,
+    Tell,
 };
 
 use crate::{
@@ -320,5 +321,18 @@ pub trait AData: Sized {
         let held = self.encode_node(enc)?;
 
         Ok(enc.object(&[(tag, held)]))
+    }
+
+    /// Tells the value to `parts`, as the part named `name` of a container ([`Tell::value`]): no name in a list.
+    ///
+    /// The derive makes this call for each field that its type stores, where the container holds one
+    /// that only a [`Writer`] takes. It is a method of the trait, as [`encode_variant`](Self::encode_variant) is,
+    /// for the compiler to report once a type that is not `AData`.
+    /// Public only so that the code the derive generates can make it from the user's crate;
+    /// it is **not** part of the stable API.
+    #[doc(hidden)]
+    #[inline]
+    fn tell_part<'t, P: Tell<'t>>(&'t self, name: &'t str, parts: &mut P) {
+        parts.value(name, self);
     }
 }

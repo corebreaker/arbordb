@@ -14,7 +14,7 @@ use std::{
     num::{Saturating, Wrapping},
 };
 
-use super::{AData, AFlatten, FieldNames, NodeEncoder, Stored};
+use super::{AData, AFlatten, FieldNames, NodeEncoder, Stored, Tell};
 
 use crate::{
     access::{Reader, Writer},
@@ -53,6 +53,10 @@ macro_rules! wrapper_adata {
         #[diagnostic::do_not_recommend]
         impl<T: AFlatten> AFlatten for $wrapper<T> {
             const NAMES: &'static FieldNames = T::NAMES;
+
+            fn tell_parts<'t, P: Tell<'t>>(&'t self, parts: &mut P) {
+                self.0.tell_parts(parts);
+            }
         }
     )+};
 }
