@@ -6,8 +6,9 @@
 //! second time to encode it. [`encode_data`] instead drives the value's own
 //! [`AData::encode_node`] to emit the blob in a single children-first pass — no
 //! `Value`, no second walk. The scalars, the containers and the derived types override `encode_node` to take
-//! this path. A struct with a custom or flattened store falls back to the (still correct) default,
-//! which builds the value in memory first ([`encode_built`]), and so does a variant of an enum, for itself alone.
+//! this path. What only a `Writer` takes, as what a function of the user's own stores,
+//! is built in memory first, and that alone ([`Parts`](super::Parts)).
+//! A type written by hand keeps the (still correct) default, which so builds the whole value ([`encode_built`]).
 //!
 //! An override must write the bytes that the default would: [`encodes_as_stored`] checks it,
 //! in the tests of this crate as in those of a type written by hand.
@@ -29,8 +30,9 @@ pub(crate) fn encode_data<T: AData>(value: &T, depth: Depth) -> AdbResult<ValueB
 /// Writes `value` into `enc` as its [`store`](AData::store) builds it, in memory first, and returns its offset:
 /// it is what [`AData::encode_node`] does by default.
 ///
-/// The derive has it write a variant that holds a flattened field, or one that a function of the user's own stores:
-/// the `encode_node` of the enum, which writes the others straight away, cannot call the one that it overrides.
+/// The derive has it write a newtype variant of an untagged enum whose element a function of the user's own stores:
+/// no container holds that element, and the `encode_node` of the enum, which writes the other variants straight away,
+/// cannot call the one that it overrides.
 /// Public only so that the code the derive generates can call it from the user's crate;
 /// it is **not** part of the stable API.
 #[doc(hidden)]

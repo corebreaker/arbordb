@@ -111,7 +111,7 @@ fn expand_struct(
     let adata = data::a_data_impl(name, &companions, &fields, positional, packed, generics, &checks);
     let accessors = accessors::accessors(&type_name, vis, &companions, &fields, generics);
     let desc = desc::desc_struct(vis, companions.desc_name(), &type_name, &field_names, positional);
-    let flatten = (!positional).then(|| flatten::flatten_impl(name, &fields, generics, &checks));
+    let flatten = (!positional).then(|| flatten::flatten_impl(name, &fields, packed, generics, &checks));
     let indexed = index::indexed_impl(name, &fields, container.indexes(), generics)?;
 
     Ok(quote::quote! {

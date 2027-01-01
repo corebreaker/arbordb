@@ -20,6 +20,8 @@
 //!
 //! At each stage, a function is answered as it would be at the last one,
 //! where the tree is what the `store` of the container would have built by then.
+//! `tests/functions_of_fields.rs` compares the two, and what is stored in the end, over scripts drawn at random.
+//! Any change here goes by that test: give it more `ROUNDS` to look further.
 
 use std::mem;
 

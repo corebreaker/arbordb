@@ -19,7 +19,7 @@ use crate::expand::expand;
 
 /// The definitions of structs, and of types stored as another one, which hold every attribute that these take.
 /// Each name that a definition holds is told from one that the derive writes by the `user` in it.
-const DEFINITIONS: [&str; 12] = [
+const DEFINITIONS: [&str; 14] = [
     r#"
         #[deprecated]
         #[arbor(rename_all = "camelCase")]
@@ -96,6 +96,16 @@ const DEFINITIONS: [&str; 12] = [
             user_size: UserSize,
         }
     "#,
+    r#"
+        #[repr(C, packed)]
+        struct UserPackedCustom {
+            user_kind: UserKind,
+            #[arbor(with = "user_codec")]
+            user_both: UserBoth,
+            #[arbor(flatten)]
+            user_audit: UserAudit,
+        }
+    "#,
     "struct UserNothing {}",
     r#"
         #[arbor(positional)]
@@ -123,6 +133,15 @@ const DEFINITIONS: [&str; 12] = [
             user_size: UserSize,
         }
     "#,
+    r#"
+        #[repr(C, packed)]
+        #[arbor(positional)]
+        struct UserPackedCustomList {
+            user_kind: UserKind,
+            #[arbor(with = "user_codec")]
+            user_both: UserBoth,
+        }
+    "#,
     "#[arbor(positional)] struct UserNoElement {}",
     r#"
         #[arbor(from = "UserRepr<UserT>", into = "UserRepr<UserT>")]
@@ -143,8 +162,8 @@ const TAGGINGS: [&str; 4] = [
 ];
 
 /// The variants whose attributes every tagging takes, which hold every one that an element or a field of theirs takes.
-/// `UserStruct` is built in memory to be stored, since it holds what a `Writer` alone takes (`encoding`),
-/// and `UserWrittenStruct` is not.
+/// `UserStruct` tells its fields one by one to be stored, since it holds what a `Writer` alone takes (`encoding`),
+/// and `UserWrittenStruct` does not.
 const VARIANTS: &str = r#"
     UserUnit,
     UserNewtype(UserId),

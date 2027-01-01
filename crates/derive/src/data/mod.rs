@@ -7,4 +7,4 @@ mod layout;
 mod list;
 mod object;
 
-pub(crate) use self::a_data_impl::a_data_impl;
+pub(crate) use self::{a_data_impl::a_data_impl, object::tell_parts};

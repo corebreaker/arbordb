@@ -1,6 +1,6 @@
 //! Functions that do not do what the derive asks of them: each error points at the attribute that gives the function.
 
-use arbordb::AData;
+use arbordb::{access::Writer, path::VPath, AData, AdbResult};
 
 /// A default of another type.
 fn text() -> String {
@@ -14,6 +14,11 @@ fn rest(n: &i64) -> i64 {
 
 /// A type that has no function.
 struct Bare;
+
+/// A store function of another type.
+fn store_text<W: Writer>(text: &String, writer: &W, at: &VPath) -> AdbResult<()> {
+    text.store(writer, at)
+}
 
 /// A module that stores, but does not load.
 mod halves {
@@ -32,6 +37,8 @@ struct Record {
     spent:  i64,
     #[arbor(with = "halves")]
     halved: i64,
+    #[arbor(store_with = "store_text")]
+    text:   i64,
     #[arbor(skip, default = "Bare::missing")]
     kept:   i64,
 }
@@ -41,6 +48,7 @@ struct Record {
 enum Choice {
     Loaded(i64, #[arbor(default = "text")] i64),
     Left(i64, #[arbor(skip, default = "text")] i64),
+    Stored(i64, #[arbor(store_with = "store_text")] i64),
 }
 
 fn main() {}

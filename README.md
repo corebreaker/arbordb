@@ -507,6 +507,12 @@ The derive supports a Serde-style attribute set under the `arbor` namespace:
   It needs its object as any other struct does: it fails to load from a scalar, from a `None` or from a list.
   A positional one needs its list as much.
 - **Custom (de)serialization:** `with = "module"`, `store_with = "path"`, `load_with = "path"`.
+  A function that stores a field takes its value, a `Writer` and the path `at` of the field.
+  It may read and write anywhere in the object or the list that holds the field, but no further:
+  `at.child_name("..")` leads there, where the fields declared before its own already stand.
+  Start from `at` each time, since the beginning of that path changes with the way the value is stored.
+  A function that keeps to its own field is the fastest:
+  where one goes to a field that already stands there, all of these are built in memory first.
 - **Whole-type conversion:** `from = "T"`, `into = "T"`, `try_from = "T"`.
   A `T` is stored and loaded in place of the type, which takes no other attribute but `bound`:
   `rename_all`, `tag`, `content`, `untagged`, `expecting`, `index` and `positional` fail to compile on it,

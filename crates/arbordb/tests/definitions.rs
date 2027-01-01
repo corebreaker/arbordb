@@ -85,8 +85,10 @@ fn int(value: i64) -> Value {
 mod functions {
     use arbordb::{
         access::{Reader, Writer},
+        data::Scalar,
         path::VPath,
         AData,
+        AdbError,
         AdbResult,
     };
 
@@ -108,6 +110,59 @@ mod functions {
     /// Loads a number stored doubled.
     pub fn reader<R: Reader>(from: &R, path: &VPath) -> AdbResult<i64> {
         Ok(i64::load(from, path)? / 2)
+    }
+
+    /// An error of the application, which converts to that of ArborDb.
+    pub enum Refusal {
+        Negative(i64),
+        Store(AdbError),
+    }
+
+    impl From<AdbError> for Refusal {
+        fn from(error: AdbError) -> Self {
+            Self::Store(error)
+        }
+    }
+
+    impl From<Refusal> for AdbError {
+        fn from(refusal: Refusal) -> Self {
+            match refusal {
+                Refusal::Negative(n) => Self::Conversion(format!("{n} is negative")),
+                Refusal::Store(error) => error,
+            }
+        }
+    }
+
+    /// Stores `n` unless it is negative, and returns it: a function may return any value, and any error that converts.
+    pub fn positive<W: Writer>(n: &i64, to: &W, path: &VPath) -> Result<i64, Refusal> {
+        if *n < 0 {
+            return Err(Refusal::Negative(*n));
+        }
+
+        n.store(to, path)?;
+
+        Ok(*n)
+    }
+
+    /// Stores `n` through a writer of any type.
+    pub fn through_any(n: &i64, to: &dyn Writer, path: &VPath) -> AdbResult<()> {
+        to.put_scalar(path, Scalar::I64(*n))
+    }
+
+    #[derive(AData, Debug, PartialEq)]
+    pub struct Checked {
+        #[arbor(store_with = "positive")]
+        pub n:   i64,
+        #[arbor(store_with = "through_any")]
+        pub any: i64,
+    }
+
+    #[derive(AData, Debug, PartialEq)]
+    pub enum CheckedChoice {
+        Pair(
+            #[arbor(store_with = "positive")] i64,
+            #[arbor(store_with = "through_any")] i64,
+        ),
     }
 
     #[derive(AData, Debug, PartialEq)]
@@ -144,6 +199,40 @@ fn an_attribute_gives_a_function_of_any_name() {
     stored_as(&Choice::Doubled(3), object([("Doubled", int(6))]));
     stored_as(&Choice::Kept(7, 1), object([("Kept", Value::List(vec![int(1)]))]));
     stored_as(&Choice::Spent(1, 0), object([("Spent", Value::List(vec![int(1)]))]));
+}
+
+#[test]
+fn an_attribute_gives_a_function_that_returns_what_it_will_or_takes_any_writer() {
+    use functions::{Checked, CheckedChoice};
+
+    stored_as(
+        &Checked {
+            n:   3,
+            any: 4,
+        },
+        object([("any", int(4)), ("n", int(3))]),
+    );
+    stored_as(
+        &CheckedChoice::Pair(3, 4),
+        object([("Pair", Value::List(vec![int(3), int(4)]))]),
+    );
+
+    // An error of its own refuses the value.
+    let table = ArborDb::create_in_memory().unwrap().open_table("t").unwrap();
+    let w = table.write().unwrap();
+
+    for refused in [
+        w.store(
+            "v",
+            &Checked {
+                n:   -1,
+                any: 4,
+            },
+        ),
+        w.store("v", &CheckedChoice::Pair(-1, 4)),
+    ] {
+        assert!(refused.unwrap_err().to_string().ends_with("-1 is negative"));
+    }
 }
 
 /// Items with the names of what the code of the derive binds: each is a value, which a pattern of its name would match.

@@ -8,7 +8,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Ident, LitStr};
 
-use crate::{field_type::FieldType, fields::Field, generics::Generics, refusal::refused_unless};
+use crate::{data::tell_parts, field_type::FieldType, fields::Field, generics::Generics, refusal::refused_unless};
 
 /// The types of the `#[arbor(flatten)]` fields among `fields`, of a struct or of a struct variant of an enum,
 /// each of which the type's impls require to be `AFlatten`.
@@ -20,6 +20,7 @@ pub(crate) fn flattened_types<'f>(fields: &'f [Field]) -> impl Iterator<Item = &
 /// a type that is not fails to compile, with an error pointing at it.
 /// The `store` asks it, rather than the where-clause of its impl: `ty` may ask for that impl in its turn,
 /// where it holds values of the type that flattens it ([`Generics::adata_where_flattening`]).
+/// It is that of a variant, or of a packed struct: any other struct has `AFlatten` tell the field ([`tell_parts`]).
 pub(crate) fn merge_checked(ty: &FieldType) -> TokenStream {
     let names = ty.names();
 
@@ -34,10 +35,17 @@ pub(crate) fn merge_checked(ty: &FieldType) -> TokenStream {
 /// where it takes their names.
 ///
 /// It declares the names at which the struct stores its fields, and the aliases from which they load,
-/// those of its flattened fields' types included,
-/// and stands beside the constants that hold `checks`, the assertions of [`shadowing_checks`] and [`alias_checks`]
+/// those of its flattened fields' types included, and tells its fields one by one ([`tell_parts`]).
+/// It stands beside the constants that hold `checks`, the assertions of [`shadowing_checks`] and [`alias_checks`]
 /// ([`check_constants`]).
-pub(crate) fn flatten_impl(name: &Ident, fields: &[Field], generics: &Generics, checks: &[TokenStream]) -> TokenStream {
+/// `packed` says whether the struct is (`packed::is_packed`).
+pub(crate) fn flatten_impl(
+    name: &Ident,
+    fields: &[Field],
+    packed: bool,
+    generics: &Generics,
+    checks: &[TokenStream],
+) -> TokenStream {
     let impl_generics = generics.adata_impl();
     let ty_generics = generics.adata_ty();
     let where_clause = generics.adata_where_flattening(flattened_types(fields));
@@ -59,12 +67,15 @@ pub(crate) fn flatten_impl(name: &Ident, fields: &[Field], generics: &Generics, 
     aliases.sort_unstable();
 
     let checked = check_constants(name, generics, &where_clause, checks);
+    let tell_parts = tell_parts(fields, packed, &names_checked(checks, generics));
 
     quote! {
         #[automatically_derived]
         impl #impl_generics ::arbordb::data::AFlatten for #name #ty_generics #where_clause {
             const NAMES: &'static ::arbordb::data::FieldNames =
                 &::arbordb::data::FieldNames::new(&[#(#own),*], &[#(#aliases),*], &[#(#flattened),*]);
+
+            #tell_parts
         }
 
         #checked
@@ -79,7 +90,7 @@ pub(crate) fn flatten_impl(name: &Ident, fields: &[Field], generics: &Generics, 
 /// A constant outside the impls cannot name the types of a generic type's fields:
 /// such a type has them in hidden associated constants of an impl of its own ([`check_ident`]),
 /// bounded by `where_clause`, as its `AData` impl is,
-/// which its `store` and its `load` evaluate once its type parameters are known ([`names_checked`]).
+/// which what stores it and what loads it evaluate once its type parameters are known ([`names_checked`]).
 pub(crate) fn check_constants(
     name: &Ident,
     generics: &Generics,
@@ -117,9 +128,12 @@ pub(crate) fn check_constants(
     }
 }
 
-/// The statements that have the `store` or the `load` of a generic struct or enum evaluate each of `checks`,
-/// its assertions, in the constant of its own that holds it ([`check_ident`]), once its type parameters are known:
+/// The statements that have a generic struct or enum evaluate each of `checks`, its assertions,
+/// in the constant of its own that holds it ([`check_ident`]), once its type parameters are known:
 /// a clash then fails `cargo build`, but not `cargo check`, which evaluates no constant of a generic item.
+/// They stand in its `load`, and in each function through which a value of it may be stored:
+/// the `tell_parts` of a struct, which its `store` and its `encode_node` both call, or its `store` where it is packed,
+/// and the `store` and the `encode_node` of an enum.
 /// Each constant is evaluated once per instantiation, so that a clash is reported once,
 /// whether the type is stored, loaded, or both.
 /// Nothing for a type that is not generic, whose checks are free constants ([`check_constants`]).
@@ -151,7 +165,7 @@ fn check_ident(index: usize) -> Ident {
 /// Each is spanned to the field it refuses, the later one of two flattened fields.
 /// None without a flattened field, nor for two fields of its own, which `fields::distinct_names` refuses.
 /// They are built once per type, for the constants that hold them ([`check_constants`])
-/// and for the `store` and `load` of a generic type, which evaluate them ([`names_checked`]).
+/// and for the functions of a generic type that evaluate them ([`names_checked`]).
 pub(crate) fn shadowing_checks(fields: &[Field]) -> Vec<TokenStream> {
     let flattened: Vec<&Field> = fields.iter().filter(|field| field.attrs().is_flatten()).collect();
     let mut checks = Vec::new();

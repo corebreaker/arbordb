@@ -77,9 +77,9 @@ pub(super) fn layout(fields: &[Field], packed: bool) -> Layout {
 }
 
 /// The `encode_node` of the struct, which writes the list of the fields that it stores.
-/// None where only a `Writer` takes one of them ([`encoding`]).
+/// None for a packed struct where only a `Writer` takes one of them: none of its fields can be told ([`encoding`]).
 fn encode_node(fields: &[Field], packed: bool) -> Option<TokenStream> {
-    if fields.iter().any(|field| field.attrs().needs_writer()) {
+    if packed && fields.iter().any(|field| field.attrs().needs_writer()) {
         return None;
     }
 

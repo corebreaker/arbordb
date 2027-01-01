@@ -25,7 +25,8 @@ use crate::{
 /// and it fails below the depth that a value reaches, rather than go down without end where nothing stands (`missing`).
 /// `packed` says whether the struct is (`packed::is_packed`), which has each of its fields read through a copy.
 /// `checks` are the assertions that no two fields sharing the struct's object are stored at one name
-/// (`flatten::shadowing_checks`), which the `store` and `load` of a generic struct evaluate.
+/// (`flatten::shadowing_checks`), which the `store` and `load` of a generic struct evaluate:
+/// its `store`, where it tells its fields, unless it is packed ([`tell_parts`](super::tell_parts)).
 pub(crate) fn a_data_impl(
     name: &Ident,
     companions: &Companions,
@@ -49,6 +50,7 @@ pub(crate) fn a_data_impl(
     let where_clause = generics.adata_where_flattening(flattened_types(fields));
     let accessor_ty = generics.accessor_ty();
     let checked = names_checked(checks, generics);
+    let store_checked = packed.then_some(&checked);
 
     // Without a flattened field, the `load` goes down into the value: it has nothing to note.
     let comes_back = any(flattened_types(fields), &quote! { COMES_BACK });
@@ -83,7 +85,7 @@ pub(crate) fn a_data_impl(
                 __writer: &__W,
                 __at: &::arbordb::path::VPath,
             ) -> ::arbordb::AdbResult<()> {
-                #checked
+                #store_checked
                 #store
 
                 ::core::result::Result::Ok(())

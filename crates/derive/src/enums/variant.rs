@@ -100,17 +100,6 @@ impl<'a> VariantInfo<'a> {
         self.other
     }
 
-    /// Whether the variant holds an element or a field that only a `Writer` takes
-    /// ([`FieldAttrs::needs_writer`](crate::attr::FieldAttrs::needs_writer)): its bytes then come from its `store`
-    /// (`encode`).
-    pub(super) fn needs_writer(&self) -> bool {
-        match &self.shape {
-            Shape::Unit => false,
-            Shape::Tuple(elements) => elements.iter().any(|element| element.attrs().needs_writer()),
-            Shape::Named(fields) => fields.iter().any(|field| field.attrs().needs_writer()),
-        }
-    }
-
     /// The element that the variant stores as its payload, if it is a newtype variant that stores its element:
     /// an untagged enum stores it bare, at its own vnode.
     /// None for any other variant, which an untagged enum stores as a `Null` leaf,

@@ -1,71 +1,113 @@
 error[E0425]: cannot find function `load` in module `halves`
-  --> tests/ui/definitions/functions.rs:33:20
+  --> tests/ui/definitions/functions.rs:38:20
    |
-27 | #[derive(AData)]
+32 | #[derive(AData)]
    |          ----- in this derive macro expansion
 ...
-33 |     #[arbor(with = "halves")]
+38 |     #[arbor(with = "halves")]
    |                    ^^^^^^^^ not found in `halves`
    |
    = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0308]: mismatched types
-  --> tests/ui/definitions/functions.rs:31:29
+  --> tests/ui/definitions/functions.rs:34:23
    |
-27 | #[derive(AData)]
+32 | #[derive(AData)]
    |          ----- in this derive macro expansion
-...
-31 |     #[arbor(skip_store_if = "rest", default)]
-   |                             ^^^^^^ expected `bool`, found `i64`
-   |
-   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0308]: mismatched types
-  --> tests/ui/definitions/functions.rs:29:23
-   |
-27 | #[derive(AData)]
-   |          ----- in this derive macro expansion
-28 | struct Record {
-29 |     #[arbor(default = "text")]
+33 | struct Record {
+34 |     #[arbor(default = "text")]
    |                       ^^^^^^ expected `i64`, found `String`
    |
    = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0599]: no associated function or constant named `missing` found for struct `Bare` in the current scope
-  --> tests/ui/definitions/functions.rs:35:29
+  --> tests/ui/definitions/functions.rs:42:29
    |
 16 | struct Bare;
    | ----------- associated function or constant `missing` not found for this struct
 ...
-35 |     #[arbor(skip, default = "Bare::missing")]
+42 |     #[arbor(skip, default = "Bare::missing")]
    |                             ^^^^^^^^^^^^^^^ associated function or constant not found in `Bare`
 
 error[E0308]: mismatched types
-  --> tests/ui/definitions/functions.rs:42:35
+  --> tests/ui/definitions/functions.rs:36:29
    |
-40 | #[derive(AData)]
+32 | #[derive(AData)]
    |          ----- in this derive macro expansion
-41 | enum Choice {
-42 |     Loaded(i64, #[arbor(default = "text")] i64),
+...
+36 |     #[arbor(skip_store_if = "rest", default)]
+   |                             ^^^^^^ expected `bool`, found `i64`
+   |
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0308]: mismatched types
+  --> tests/ui/definitions/functions.rs:40:26
+   |
+32 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+...
+40 |     #[arbor(store_with = "store_text")]
+   |                          ^^^^^^^^^^^^
+   |                          |
+   |                          expected `&String`, found `&i64`
+   |                          arguments to this function are incorrect
+   |
+   = note: expected reference `&String`
+              found reference `&i64`
+note: function defined here
+  --> tests/ui/definitions/functions.rs:19:4
+   |
+19 | fn store_text<W: Writer>(text: &String, writer: &W, at: &VPath) -> AdbResult<()> {
+   |    ^^^^^^^^^^            -------------
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0308]: mismatched types
+  --> tests/ui/definitions/functions.rs:51:38
+   |
+47 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+...
+51 |     Stored(i64, #[arbor(store_with = "store_text")] i64),
+   |                                      ^^^^^^^^^^^^
+   |                                      |
+   |                                      expected `&String`, found `&i64`
+   |                                      arguments to this function are incorrect
+   |
+   = note: expected reference `&String`
+              found reference `&i64`
+note: function defined here
+  --> tests/ui/definitions/functions.rs:19:4
+   |
+19 | fn store_text<W: Writer>(text: &String, writer: &W, at: &VPath) -> AdbResult<()> {
+   |    ^^^^^^^^^^            -------------
+   = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0308]: mismatched types
+  --> tests/ui/definitions/functions.rs:49:35
+   |
+47 | #[derive(AData)]
+   |          ----- in this derive macro expansion
+48 | enum Choice {
+49 |     Loaded(i64, #[arbor(default = "text")] i64),
    |                                   ^^^^^^ expected `i64`, found `String`
    |
    = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0308]: mismatched types
-  --> tests/ui/definitions/functions.rs:43:39
+  --> tests/ui/definitions/functions.rs:50:39
    |
-40 | #[derive(AData)]
+47 | #[derive(AData)]
    |          -----
    |          |
    |          arguments to this enum variant are incorrect
    |          in this derive macro expansion
 ...
-43 |     Left(i64, #[arbor(skip, default = "text")] i64),
+50 |     Left(i64, #[arbor(skip, default = "text")] i64),
    |                                       ^^^^^^ expected `i64`, found `String`
    |
 note: tuple variant defined here
-  --> tests/ui/definitions/functions.rs:43:5
+  --> tests/ui/definitions/functions.rs:50:5
    |
-43 |     Left(i64, #[arbor(skip, default = "text")] i64),
+50 |     Left(i64, #[arbor(skip, default = "text")] i64),
    |     ^^^^
    = note: this error originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
