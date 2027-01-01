@@ -1,19 +1,22 @@
-//! A derived struct writes its bytes straight away, with no copy of the value in memory first,
-//! and they are those that its `store` comes to.
+//! A derived type writes its bytes straight away, with no copy of the value in memory first,
+//! and they are those that its `store` comes to: an enum, whatever its tagging and the shape of its variants,
+//! and a struct.
 //!
 //! Only a `Writer` takes a field that a function of the user's own stores (`store_with`, `with`), or a flattened one:
-//! the struct that holds it is built in memory first, with all that it holds.
+//! the struct that holds it is built in memory first, with all that it holds,
+//! and so is the variant of an enum that does, for itself alone.
 //!
-//! What each type is stored as is told elsewhere: `derive.rs` among others.
+//! What each type is stored as is told elsewhere: `derive.rs` and `variant_fields.rs` among others.
 
 #![cfg(feature = "derive")]
 
 use arbordb::{
-    access::{Reader, Writer},
+    access::{MemTree, Reader, Writer},
     data::{encodes_as_stored, Leaf, LeafMut, NodeEncoder, Scalar},
     path::VPath,
     txn::WriteTxn,
     AData,
+    AdbError,
     AdbResult,
     ArborDb,
     Value,
@@ -106,6 +109,210 @@ fn is_zero(n: &i64) -> bool {
 /// Each way to leave out some of three numbers, or none, where a zero is one that `skip_store_if` leaves out.
 fn left_out() -> impl Iterator<Item = [i64; 3]> {
     (0..8).map(|ways: i64| [ways & 1, ways & 2, ways & 4])
+}
+
+/// Declares, in a module of its own for each tagging, an enum whose variants take every shape,
+/// and one that holds itself in some of them, with the tests of both.
+macro_rules! enums {
+    ($($tagging:ident $(#[$attribute:meta])?;)+) => {$(
+        mod $tagging {
+            use super::*;
+
+            /// An enum whose variants take every shape, each with a `T` where it has room for one.
+            #[derive(AData, Clone, Debug, PartialEq)]
+            $(#[$attribute])?
+            pub enum Shape<T> {
+                Unit,
+                NoElement(),
+                NoField {},
+                One(T),
+                OneSkipped(#[arbor(skip)] Scratch),
+                Two(i64, T),
+                Twelve(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, T),
+                Between(#[arbor(skip)] Scratch, i64, #[arbor(skip_store)] i64, T),
+                AllSkipped(#[arbor(skip)] Scratch, #[arbor(skip)] Scratch),
+                Tail(T, #[arbor(skip_store_if = "is_zero", default)] i64),
+                Named {
+                    zeta:  T,
+                    #[arbor(rename = "-n")]
+                    n:     i64,
+                    #[arbor(skip)]
+                    cache: Scratch,
+                    alpha: Option<T>,
+                },
+                Sparse {
+                    #[arbor(skip_store_if = "is_zero", default)]
+                    zeta:  i64,
+                    #[arbor(rename = "-n", skip_store_if = "is_zero", default)]
+                    n:     i64,
+                    #[arbor(skip_store_if = "is_zero", default)]
+                    alpha: i64,
+                },
+                Flattened {
+                    zeta: T,
+                    #[arbor(flatten)]
+                    meta: Meta,
+                },
+                Custom {
+                    zeta: T,
+                    #[arbor(with = "twice")]
+                    n:    i64,
+                },
+                CustomElement(T, #[arbor(store_with = "twice::store", load_with = "twice::load")] i64),
+            }
+
+            impl<T: Clone> Shape<T> {
+                /// Each variant whose bytes are written straight away, with `held` wherever it has room for it.
+                pub fn written(held: &T) -> Vec<Self> {
+                    let held = || held.clone();
+                    let sparse = left_out().map(|[zeta, n, alpha]| Self::Sparse {
+                        zeta,
+                        n,
+                        alpha,
+                    });
+
+                    [
+                        Self::Unit,
+                        Self::NoElement(),
+                        Self::NoField {},
+                        Self::One(held()),
+                        Self::OneSkipped(Scratch),
+                        Self::Two(1, held()),
+                        Self::Twelve(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, held()),
+                        Self::Between(Scratch, 1, 2, held()),
+                        Self::AllSkipped(Scratch, Scratch),
+                        Self::Tail(held(), 0),
+                        Self::Tail(held(), 1),
+                        Self::Named {
+                            zeta:  held(),
+                            n:     1,
+                            cache: Scratch,
+                            alpha: Some(held()),
+                        },
+                    ]
+                    .into_iter()
+                    .chain(sparse)
+                    .collect()
+                }
+
+                /// Each variant that is built in memory first, with `held` where it has room for it.
+                pub fn built(held: &T) -> Vec<Self> {
+                    vec![
+                        Self::Flattened {
+                            zeta: held.clone(),
+                            meta: Meta {
+                                kept:    1,
+                                created: 2,
+                            },
+                        },
+                        Self::Custom {
+                            zeta: held.clone(),
+                            n:    3,
+                        },
+                        Self::CustomElement(held.clone(), 4),
+                    ]
+                }
+            }
+
+            /// An enum that holds itself, in a newtype variant, a tuple one and a struct one.
+            #[derive(AData, Clone, Debug, PartialEq)]
+            $(#[$attribute])?
+            pub enum Chain {
+                End(i64),
+                One(Box<Chain>),
+                Two(i64, Box<Chain>),
+                Named { next: Box<Chain>, n: i64 },
+            }
+
+            /// A chain of `steps` variants, each of these in turn, down to a number.
+            fn chain(steps: usize) -> Chain {
+                (0..steps).fold(Chain::End(1), |next, step| match step % 3 {
+                    0 => Chain::One(Box::new(next)),
+                    1 => Chain::Two(1, Box::new(next)),
+                    _ => Chain::Named {
+                        next: Box::new(next),
+                        n:    1,
+                    },
+                })
+            }
+
+            #[test]
+            fn the_bytes_of_each_variant_are_those_that_its_store_comes_to() {
+                let numbers = [Shape::written(&5_i64), Shape::built(&5)].concat();
+                for shape in &numbers {
+                    assert!(encodes_as_stored(shape).unwrap(), "{shape:?}");
+                }
+
+                // Each of them within each of them, in a list, then in a struct variant of its own.
+                for shape in [Shape::written(&numbers), Shape::built(&numbers)].concat() {
+                    assert!(encodes_as_stored(&shape).unwrap(), "{shape:?}");
+                }
+
+                for steps in 0..9 {
+                    assert!(encodes_as_stored(&chain(steps)).unwrap(), "{steps} steps");
+                }
+            }
+
+            #[test]
+            fn a_variant_is_written_straight_away_but_for_one_that_holds_what_a_writer_alone_takes() {
+                with_writer(|w| {
+                    for shape in Shape::written(&Told) {
+                        let value = stored(w, &shape);
+                        assert!(told(&value).iter().all(|told| *told == "written"), "{value:?}");
+                    }
+
+                    for shape in Shape::built(&Told) {
+                        assert_eq!(told(&stored(w, &shape)), ["built"], "{shape:?}");
+
+                        // It is built for itself alone, whatever stands beside it, or holds it.
+                        let beside = vec![Shape::One(Told), shape, Shape::Two(1, Told)];
+                        assert_eq!(told(&stored(w, &beside)), ["written", "built", "written"]);
+                        assert_eq!(
+                            told(&stored(w, &Shape::Two(1, beside))),
+                            ["written", "built", "written"]
+                        );
+                    }
+
+                    // What it holds is built with it.
+                    for shape in Shape::built(&Shape::One(Told)) {
+                        assert_eq!(told(&stored(w, &shape)), ["built"], "{shape:?}");
+                    }
+                });
+            }
+
+            #[test]
+            fn a_variant_is_refused_as_deep_as_its_store_is() {
+                with_writer(|w| {
+                    let refused = |stored| match stored {
+                        Ok(()) => false,
+                        Err(AdbError::TooDeep { max_depth: 128 }) => true,
+                        Err(error) => panic!("{error}"),
+                    };
+                    let deep = |steps| {
+                        let chain = chain(steps);
+                        let deep = refused(chain.store(&MemTree::new(), &VPath::root()));
+                        assert_eq!(refused(w.store("v", &chain)), deep, "{steps} steps");
+
+                        deep
+                    };
+
+                    // A newtype variant takes no step of its own where nothing tags it.
+                    assert!(!deep(1) && deep(200));
+                    assert!((2..200).map(deep).is_sorted());
+                });
+            }
+        }
+    )+};
+}
+
+// Under internal tagging, the tag stands among the names of the fields, or the positions of the elements:
+// `-n` and `10` go before `1x`, `2` and `alpha` after it.
+enums! {
+    external;
+    internal #[arbor(tag = "1x")];
+    adjacent #[arbor(tag = "t", content = "c")];
+    adjacent_content_last #[arbor(tag = "c", content = "t")];
+    untagged #[arbor(untagged)];
 }
 
 /// A struct that writes each of its fields, whatever their attributes.

@@ -3,7 +3,7 @@
 //! and its payload, with the attributes of its elements or fields parsed.
 
 use proc_macro2::TokenStream;
-use quote::format_ident;
+use quote::{format_ident, quote};
 use syn::{Ident, LitStr, Variant};
 
 use super::{element::Element, repr::EnumRepr, shape::Shape};
@@ -67,9 +67,48 @@ impl<'a> VariantInfo<'a> {
         used(&self.variant.ident)
     }
 
+    /// The pattern of the variant, which binds each element or field that it stores ([`binding`]), and no other.
+    pub(super) fn pattern(&self) -> TokenStream {
+        let id = self.used_ident();
+
+        match &self.shape {
+            Shape::Unit => quote! { Self::#id },
+            Shape::Tuple(elements) => {
+                let patterns = elements.iter().map(Element::pattern);
+
+                quote! { Self::#id(#(#patterns),*) }
+            }
+            Shape::Named(fields) => {
+                let patterns = fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, field)| field.attrs().in_shape())
+                    .map(|(index, field)| {
+                        let ident = field.used_ident();
+                        let bind = binding(index);
+
+                        quote! { #ident: #bind }
+                    });
+
+                quote! { Self::#id { #(#patterns,)* .. } }
+            }
+        }
+    }
+
     /// Whether this is the `#[arbor(other)]` catch-all variant.
     pub(super) fn other(&self) -> bool {
         self.other
+    }
+
+    /// Whether the variant holds an element or a field that only a `Writer` takes
+    /// ([`FieldAttrs::needs_writer`](crate::attr::FieldAttrs::needs_writer)): its bytes then come from its `store`
+    /// (`encode`).
+    pub(super) fn needs_writer(&self) -> bool {
+        match &self.shape {
+            Shape::Unit => false,
+            Shape::Tuple(elements) => elements.iter().any(|element| element.attrs().needs_writer()),
+            Shape::Named(fields) => fields.iter().any(|field| field.attrs().needs_writer()),
+        }
     }
 
     /// The element that the variant stores as its payload, if it is a newtype variant that stores its element:

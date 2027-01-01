@@ -5,9 +5,9 @@
 //! (a `BTreeMap`-backed tree, one heap key per field) and then walk that tree a
 //! second time to encode it. [`encode_data`] instead drives the value's own
 //! [`AData::encode_node`] to emit the blob in a single children-first pass — no
-//! `Value`, no second walk. The scalars, containers, and simple derived structs
-//! override `encode_node` to take this path; anything with a custom or flattened
-//! store falls back to the (still correct) default, which builds the value in memory first.
+//! `Value`, no second walk. The scalars, the containers, the derived structs and enums override `encode_node` to take
+//! this path. A struct with a custom or flattened store falls back to the (still correct) default,
+//! which builds the value in memory first ([`encode_built`]), and so does a variant of an enum, for itself alone.
 //!
 //! An override must write the bytes that the default would: [`encodes_as_stored`] checks it,
 //! in the tests of this crate as in those of a type written by hand.
@@ -24,6 +24,47 @@ use crate::{
 /// [`Value`](crate::Value) tree — the fast path behind `WriteTxn::store`.
 pub(crate) fn encode_data<T: AData>(value: &T, depth: Depth) -> AdbResult<ValueBlob> {
     NodeEncoder::blob(depth, |enc| value.encode_node(enc))
+}
+
+/// Writes `value` into `enc` as its [`store`](AData::store) builds it, in memory first, and returns its offset:
+/// it is what [`AData::encode_node`] does by default.
+///
+/// The derive has it write a variant that holds a flattened field, or one that a function of the user's own stores:
+/// the `encode_node` of the enum, which writes the others straight away, cannot call the one that it overrides.
+/// Public only so that the code the derive generates can call it from the user's crate;
+/// it is **not** part of the stable API.
+#[doc(hidden)]
+pub fn encode_built<T: AData>(value: &T, enc: &mut NodeEncoder) -> AdbResult<u32> {
+    let writer = MemTree::rooted_at(enc.depth());
+
+    match value.store(&writer, &VPath::root()) {
+        Ok(()) => writer.encode(enc),
+        Err(error) => Ok(enc.refuse(error)),
+    }
+}
+
+/// Writes into `enc` the variant named `tag` that holds nothing, where the name of a variant is that of what it holds
+/// (external tagging), and returns its offset: that of the object which holds a `Null` leaf at this name.
+///
+/// The `encode_node` of a derived enum makes this call alone for such a variant, or that of [`encode_tag`]:
+/// it may have many of them, and the crate that derives it compiles the code of each.
+/// Public only so that the code the derive generates can call it from the user's crate;
+/// it is **not** part of the stable API.
+#[doc(hidden)]
+pub fn encode_unit(tag: &str, enc: &mut NodeEncoder) -> AdbResult<u32> {
+    ().encode_variant(tag, enc)
+}
+
+/// Writes into `enc` the variant named `tag` that holds nothing, where a text of its own tells this tag, at `name`
+/// (internal or adjacent tagging), and returns its offset: that of the object which holds that text alone.
+/// Public only so that the code the derive generates can call it from the user's crate;
+/// it is **not** part of the stable API.
+#[doc(hidden)]
+pub fn encode_tag(name: &str, tag: &str, enc: &mut NodeEncoder) -> AdbResult<u32> {
+    enc.begin()?;
+    let tag = enc.text(tag)?;
+
+    Ok(enc.object(&[(name, tag)]))
 }
 
 /// Whether [`AData::encode_node`] writes `value` as the bytes that its [`store`](AData::store) comes to, as it must.

@@ -63,7 +63,7 @@ pub use self::{
     definition::AData,
     document::{Document, DocumentMut},
     elements::{elements_at, elements_if_list, list_for},
-    encode::encodes_as_stored,
+    encode::{encode_built, encode_tag, encode_unit, encodes_as_stored},
     field_names::FieldNames,
     flatten::AFlatten,
     leaf::{Leaf, LeafMut},

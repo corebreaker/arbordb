@@ -116,7 +116,10 @@ impl NodeEncoder {
 
     /// Writes a leaf that holds `text`, as [`leaf`](Self::leaf) writes a [`Scalar::Str`],
     /// which would take a copy of it first.
-    pub(crate) fn text(&mut self, text: &str) -> AdbResult<u32> {
+    /// Public only so that the code the derive generates can write the tag of a variant from the user's crate;
+    /// it is **not** part of the stable API.
+    #[doc(hidden)]
+    pub fn text(&mut self, text: &str) -> AdbResult<u32> {
         self.leaf_of(|buf| Scalar::encode_text(buf, text))
     }
 

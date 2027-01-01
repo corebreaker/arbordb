@@ -255,12 +255,26 @@ mod derived {
         held: Stored,
     }
 
-    /// An enum, which writes its bytes through its `store`, as a type written by hand does.
+    /// A struct for a variant to flatten.
+    #[derive(AData)]
+    struct Meta {
+        created: i64,
+    }
+
+    /// An enum whose variants each write their bytes straight away,
+    /// but for the last one, which is built in memory first, since it flattens a struct.
     #[derive(AData)]
     enum Choice {
         Held(Stored),
         Beside(i64, Stored),
-        Named { held: Stored },
+        Named {
+            held: Stored,
+        },
+        Merged {
+            #[arbor(flatten)]
+            meta: Meta,
+            held: Vec<Stored>,
+        },
     }
 
     #[test]
@@ -291,6 +305,16 @@ mod derived {
                     held,
                 },
             )])
+        });
+        assert_refused_at(&w, "[1]/Merged/held[2]", |held| {
+            let merged = Choice::Merged {
+                meta: Meta {
+                    created: 1,
+                },
+                held: vec![Stored::Right, Stored::Right, held],
+            };
+
+            (true, merged)
         });
     }
 }

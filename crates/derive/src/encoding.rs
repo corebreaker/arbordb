@@ -8,7 +8,8 @@
 //! A field that only a `Writer` takes ([`FieldAttrs::needs_writer`]) has no such code.
 //! A function of the user's own writes it, and may read or write anywhere in the value;
 //! or it is flattened, and the derive does not see at which names its type stores its own fields,
-//! which go among those of its parent. So a struct that holds such a field keeps the default.
+//! which go among those of its parent. So whatever holds such a field keeps the default:
+//! a struct, or a variant of an enum, for itself alone.
 //!
 //! Each vnode here is an expression of type `u32`, its offset, which writes that vnode with all that it holds
 //! into the `__enc` of the scope around it, and returns on an error with `?`.
@@ -52,11 +53,34 @@ impl<'a> Held<'a> {
     }
 }
 
-/// The vnode of the value that `value` borrows, of the type `ty`.
-fn typed(ty: &FieldType, value: &TokenStream) -> TokenStream {
+impl From<TokenStream> for Held<'_> {
+    /// The vnode that the expression writes, which stands in every value.
+    fn from(vnode: TokenStream) -> Self {
+        Self {
+            vnode,
+            left_out: None,
+        }
+    }
+}
+
+/// The call that writes the value that `value` borrows, of the type `ty`, and returns what its `encode_node` does:
+/// the offset of its vnode, or an error.
+pub(crate) fn encoded(ty: &FieldType, value: &TokenStream) -> TokenStream {
     let data = ty.data();
 
-    quote_spanned! { on_type(ty) => #data::encode_node(#value, __enc)? }
+    quote_spanned! { on_type(ty) => #data::encode_node(#value, __enc) }
+}
+
+/// The vnode of the value that `value` borrows, of the type `ty`.
+pub(crate) fn typed(ty: &FieldType, value: &TokenStream) -> TokenStream {
+    let encoded = encoded(ty, value);
+
+    quote_spanned! { on_type(ty) => #encoded? }
+}
+
+/// The vnode of a leaf that holds `text`, a name of the definition.
+pub(crate) fn text(text: &str) -> TokenStream {
+    quote! { ::arbordb::data::NodeEncoder::text(__enc, #text)? }
 }
 
 /// The vnode of an object that holds each of `fields` at its name, whatever their order there.

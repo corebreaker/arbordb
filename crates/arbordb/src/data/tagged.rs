@@ -10,6 +10,7 @@
 use std::{marker::PhantomData, ops::Bound, sync::Arc};
 
 use super::{
+    encode::encode_unit,
     refs::{AIdentifiable, AMut, ARef},
     AData,
     NodeEncoder,
@@ -61,14 +62,6 @@ fn store_variant<D: AData, W: Writer>(tag: &str, content: &D, writer: &W, at: &V
     content.store(writer, &at.child_name(tag))
 }
 
-/// Writes the variant named `tag`, which holds `content`, into `enc`.
-fn encode_variant<D: AData>(tag: &str, content: &D, enc: &mut NodeEncoder) -> AdbResult<u32> {
-    enc.begin()?;
-    let content = content.encode_node(enc)?;
-
-    Ok(enc.object(&[(tag, content)]))
-}
-
 /// The name of the variant that stands at `at`: the first one that its object holds, as a derived enum reads it.
 fn tag_at<R: Reader>(reader: &R, at: &VPath) -> AdbResult<String> {
     let mut names = reader.keys_at(at)?.into_iter();
@@ -103,8 +96,8 @@ impl<T: AData, E: AData> AData for Result<T, E> {
 
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
         match self {
-            Ok(value) => encode_variant(OK, value, enc),
-            Err(error) => encode_variant(ERR, error, enc),
+            Ok(value) => value.encode_variant(OK, enc),
+            Err(error) => error.encode_variant(ERR, enc),
         }
     }
 
@@ -138,9 +131,9 @@ impl<T: AData> AData for Bound<T> {
 
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
         match self {
-            Self::Included(value) => encode_variant(INCLUDED, value, enc),
-            Self::Excluded(value) => encode_variant(EXCLUDED, value, enc),
-            Self::Unbounded => encode_variant(UNBOUNDED, &(), enc),
+            Self::Included(value) => value.encode_variant(INCLUDED, enc),
+            Self::Excluded(value) => value.encode_variant(EXCLUDED, enc),
+            Self::Unbounded => encode_unit(UNBOUNDED, enc),
         }
     }
 
