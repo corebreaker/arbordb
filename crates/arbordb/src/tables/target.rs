@@ -9,7 +9,7 @@ use redb::{Table, WriteTransaction};
 
 use super::{functions::record, Binding, TableNames, TableState};
 use crate::{
-    engine::{data_def, EntryBytes, META_TABLE},
+    engine::{data_def, EngineResult, EntryBytes, META_TABLE},
     error::AdbResult,
 };
 
@@ -74,7 +74,7 @@ impl Target {
     /// Opens the data table, within `txn`, the transaction that writes this target.
     /// It is opened here alone, since the engine then creates one that it does not hold, and the commit has to know it.
     pub(crate) fn open<'txn>(&self, txn: &'txn WriteTransaction) -> AdbResult<Table<'txn, u128, EntryBytes>> {
-        let data = txn.open_table(data_def(self.table.id()))?;
+        let data = txn.open_table(data_def(self.table.id())).engine()?;
         if let Some(fresh) = &self.fresh {
             fresh.opened.store(true, Ordering::Relaxed);
         }
@@ -114,7 +114,7 @@ impl Target {
         match self.created() {
             // The database records no name where a new table has its own for identifier.
             Some((table, _)) if table.id() != table.name() => {
-                let mut names = TableNames::load(&txn.open_table(META_TABLE)?)?;
+                let mut names = TableNames::load(&txn.open_table(META_TABLE).engine()?)?;
                 names.create(table.id(), table.name())?;
 
                 record(

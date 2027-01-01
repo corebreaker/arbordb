@@ -4,7 +4,7 @@
 use redb::ReadableTable;
 
 use super::{acl::Acl, functions::inode_key, node::Inode, InodeTable};
-use crate::{crypto::SIG_LEN, error::AdbResult, AKey};
+use crate::{crypto::SIG_LEN, engine::EngineResult, error::AdbResult, AKey};
 
 /// An a-node's inode, read for a protected write and held until both its integrity tags are known.
 ///
@@ -56,7 +56,9 @@ impl UnsealedInode {
     /// Writes the inode back as it stands, every section at once.
     /// Tags it held before are kept as they were, until a seal replaces them.
     pub(crate) fn write(self, inodes: &mut InodeTable) -> AdbResult<()> {
-        inodes.insert(self.key.as_slice(), self.inode.encode().as_slice())?;
+        inodes
+            .insert(self.key.as_slice(), self.inode.encode().as_slice())
+            .engine()?;
 
         Ok(())
     }
@@ -74,7 +76,7 @@ pub(crate) fn read_for_seal(
 ) -> AdbResult<UnsealedInode> {
     let key = inode_key(table, akey);
 
-    let mut inode = match inodes.get(key.as_slice())? {
+    let mut inode = match inodes.get(key.as_slice()).engine()? {
         Some(guard) => Inode::decode(guard.value())?,
         None => Inode::default(),
     };

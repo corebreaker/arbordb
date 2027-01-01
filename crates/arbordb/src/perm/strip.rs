@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     crypto::Signer,
-    engine::{data_def, META_TABLE},
+    engine::{data_def, EngineResult, META_TABLE},
     error::{AdbError, AdbResult},
     inode::{naming_group, read_for_seal, INODES_TABLE},
     tables::TableNames,
@@ -26,10 +26,10 @@ use crate::{
 /// one altered outside the library fails it with [`Tampered`](AdbError::Tampered),
 /// and the caller then drops `txn`, which takes back every ACL it changed.
 pub(crate) fn strip_group(txn: &WriteTransaction, key: &[u8], signer: &Signer, gid: u32) -> AdbResult<()> {
-    let mut inodes = txn.open_table(INODES_TABLE)?;
+    let mut inodes = txn.open_table(INODES_TABLE).engine()?;
 
     for (table, akeys) in naming_group(&inodes, gid)? {
-        let data = txn.open_table(data_def(&table))?;
+        let data = txn.open_table(data_def(&table)).engine()?;
 
         for akeys in akeys.chunks(MAX_BATCH) {
             let mut pending = Vec::with_capacity(akeys.len());
@@ -42,7 +42,7 @@ pub(crate) fn strip_group(txn: &WriteTransaction, key: &[u8], signer: &Signer, g
             let seals = {
                 let mut pages = Vec::with_capacity(akeys.len());
                 for &akey in akeys {
-                    let Some(page) = data.get(u128::from(akey))? else {
+                    let Some(page) = data.get(u128::from(akey)).engine()? else {
                         // no-coverage:start — an a-node's inode goes with its entry, so only a corrupted store fails
                         // this
                         return Err(AdbError::Corrupt(String::from(
@@ -84,7 +84,7 @@ pub(crate) fn strip_group(txn: &WriteTransaction, key: &[u8], signer: &Signer, g
 
 /// The tamper error naming the table whose identifier is `table`, as `txn` reads the names of the tables.
 fn tampered(txn: &WriteTransaction, table: &str) -> AdbResult<AdbError> {
-    let names = TableNames::load(&txn.open_table(META_TABLE)?)?;
+    let names = TableNames::load(&txn.open_table(META_TABLE).engine()?)?;
 
     Ok(AdbError::Tampered(format!(
         "integrity check failed for an a-node in table '{}'",

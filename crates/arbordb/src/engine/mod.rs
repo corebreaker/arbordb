@@ -1,5 +1,5 @@
-//! The storage-engine boundary. Everything that knows the concrete key-value
-//! engine (redb) lives here; nothing above this layer names a redb type.
+//! The storage-engine boundary: what opens the concrete key-value engine (redb), lays out the entries that it holds,
+//! and turns its errors into those of ArborDb. The layers above call it too, but no type of it leaves the crate.
 
 mod blob;
 mod database;
@@ -27,6 +27,7 @@ pub(crate) use self::{
         with_payload,
         Head,
     },
+    errors::EngineResult,
     format::Format,
     functions::{
         bootstrap_metadata,

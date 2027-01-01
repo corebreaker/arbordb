@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use redb::WriteTransaction;
 
 use crate::{
-    engine::{require_feature, META_TABLE},
+    engine::{require_feature, EngineResult, META_TABLE},
     error::AdbResult,
 };
 
@@ -39,7 +39,7 @@ impl Requirement {
             return Ok(false);
         }
 
-        let mut meta = txn.open_table(META_TABLE)?;
+        let mut meta = txn.open_table(META_TABLE).engine()?;
         require_feature(&mut meta, self.feature)?;
 
         Ok(true)

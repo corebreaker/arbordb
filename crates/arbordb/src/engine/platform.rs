@@ -12,6 +12,7 @@
 
 use redb::{ReadableTable, Table};
 
+use super::errors::EngineResult;
 use crate::{
     constants::META_USIZE_BITS_KEY,
     error::{AdbError, AdbResult},
@@ -19,7 +20,8 @@ use crate::{
 
 /// Records in `meta`, the metadata of a new database, that a `usize` has `bits` bits on the platform that creates it.
 pub(super) fn record(meta: &mut Table<'_, &'static str, &'static [u8]>, bits: u32) -> AdbResult<()> {
-    meta.insert(META_USIZE_BITS_KEY, bits.to_be_bytes().as_slice())?;
+    meta.insert(META_USIZE_BITS_KEY, bits.to_be_bytes().as_slice())
+        .engine()?;
 
     Ok(())
 }
@@ -28,7 +30,7 @@ pub(super) fn record(meta: &mut Table<'_, &'static str, &'static [u8]>, bits: u3
 pub(super) fn check<T>(meta: &T, bits: u32) -> AdbResult<()>
 where
     T: ReadableTable<&'static str, &'static [u8]>, {
-    let Some(guard) = meta.get(META_USIZE_BITS_KEY)? else {
+    let Some(guard) = meta.get(META_USIZE_BITS_KEY).engine()? else {
         return Ok(());
     };
 

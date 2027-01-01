@@ -13,7 +13,7 @@ use redb::{ReadOnlyTable, WriteTransaction};
 
 use super::{ArborDbBuilder, DbInner, Settings};
 use crate::{
-    engine::{self, EngineDb},
+    engine::{self, EngineDb, EngineResult},
     error::{AdbError, AdbResult},
     table::Table,
     tables::{self, TableNames},
@@ -151,8 +151,8 @@ impl ArborDb {
         // index-free database never touches the registry on a mutation, and the features
         // that the file already requires, so no commit records one of them again.
         let (has_indexes, features) = {
-            let txn = db.begin_read()?;
-            let meta = txn.open_table(engine::META_TABLE)?;
+            let txn = db.begin_read().engine()?;
+            let meta = txn.open_table(engine::META_TABLE).engine()?;
 
             (crate::index::registry::any(&meta)?, engine::required_features(&meta)?)
         };
@@ -160,7 +160,7 @@ impl ArborDb {
         // Current at the first epoch of the principals, from which the database starts.
         #[cfg(feature = "permissions")]
         let principal = {
-            let txn = db.begin_read()?;
+            let txn = db.begin_read().engine()?;
             let principal = if perm::store::is_protected(&txn)? {
                 // A guest carries the public verification key so its reads still verify
                 // each value's signature (it has no private key to seal one).
@@ -230,9 +230,9 @@ impl ArborDb {
         self.verify_table_names()?;
 
         let txn = self.inner.begin_read()?.txn;
-        let names = TableNames::load(&txn.open_table(engine::META_TABLE)?)?;
+        let names = TableNames::load(&txn.open_table(engine::META_TABLE).engine()?)?;
 
-        let mut names = tables::list(txn.list_tables()?, &names)?
+        let mut names = tables::list(txn.list_tables().engine()?, &names)?
             .into_values()
             .collect::<Vec<_>>();
 
@@ -313,7 +313,7 @@ impl ArborDb {
             });
         }
 
-        let mut names = TableNames::load(&txn.open_table(engine::META_TABLE)?)?;
+        let mut names = TableNames::load(&txn.open_table(engine::META_TABLE).engine()?)?;
         names.rename(&id, new_name);
         tables::record(
             &txn,
@@ -383,7 +383,7 @@ impl ArborDb {
 
         tables::delete(&txn, &id)?;
 
-        let mut names = TableNames::load(&txn.open_table(engine::META_TABLE)?)?;
+        let mut names = TableNames::load(&txn.open_table(engine::META_TABLE).engine()?)?;
         names.delete(&id);
         tables::record(
             &txn,
@@ -515,7 +515,7 @@ impl ArborDb {
         // A writer that held the write lock before this one may have drained the log meanwhile:
         // the transaction then commits no change.
         {
-            let mut inodes = txn.open_table(crate::inode::INODES_TABLE)?;
+            let mut inodes = txn.open_table(crate::inode::INODES_TABLE).engine()?;
             for (table, times) in self.inner.drain_access_log() {
                 for (akey, when) in times {
                     crate::inode::bump_access(&mut inodes, &table, akey, when)?;
@@ -552,7 +552,7 @@ impl ArborDb {
         // The session is current at the epoch of the principals of the snapshot it authenticates against.
         let snapshot = self.inner.begin_read()?;
         let session = {
-            let meta = snapshot.txn.open_table(engine::META_TABLE)?;
+            let meta = snapshot.txn.open_table(engine::META_TABLE).engine()?;
 
             perm::store::authenticate(&meta, user, password)?
         };
@@ -750,7 +750,7 @@ impl ArborDb {
         self.principal.latest(&self.inner).0.verify_table_names(|pubkey| {
             let txn = self.inner.begin_read()?.txn;
 
-            perm::store::verify_table_names(&txn.open_table(engine::META_TABLE)?, pubkey)
+            perm::store::verify_table_names(&txn.open_table(engine::META_TABLE).engine()?, pubkey)
         })
     }
 
@@ -791,7 +791,7 @@ impl ArborDb {
         list: impl FnOnce(&ReadOnlyTable<&'static str, &'static [u8]>) -> AdbResult<T>,
     ) -> AdbResult<T> {
         let snapshot = self.inner.begin_read()?;
-        let meta = snapshot.txn.open_table(engine::META_TABLE)?;
+        let meta = snapshot.txn.open_table(engine::META_TABLE).engine()?;
 
         self.principal.at(snapshot.principals, &meta)?.require_lister()?;
 
@@ -884,7 +884,7 @@ impl ArborDb {
     pub fn remove_user(&self, name: &str) -> AdbResult<()> {
         self.administer(|txn, principal, session| {
             let (uid, names) = {
-                let meta = txn.open_table(engine::META_TABLE)?;
+                let meta = txn.open_table(engine::META_TABLE).engine()?;
 
                 (perm::store::uid_of(&meta, name)?, TableNames::load(&meta)?)
             };
@@ -897,7 +897,7 @@ impl ArborDb {
             }
 
             // The user tables to sweep for values this user owns, as the transaction sees them.
-            let tables = tables::list(txn.list_tables()?, &names)?;
+            let tables = tables::list(txn.list_tables().engine()?, &names)?;
 
             // Reap the owned values in every table, taking them out of its indexes, then drop the record.
             for (id, name) in &tables {
@@ -909,7 +909,7 @@ impl ArborDb {
                 crate::txn::reap_owned_in(txn, &self.inner, table, uid, principal)?;
             }
 
-            let mut meta = txn.open_table(engine::META_TABLE)?;
+            let mut meta = txn.open_table(engine::META_TABLE).engine()?;
             perm::store::forget_user(&mut meta, session.key(), uid)
         })
     }

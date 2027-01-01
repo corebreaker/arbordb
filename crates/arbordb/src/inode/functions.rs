@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use redb::ReadableTable;
 
 use super::{node::Inode, datetime::NodeTimestamps, underlying_timestamps::UnderlyingTimestamps, InodeTable};
-use crate::{codec::put_bytes, error::AdbResult, AKey};
+use crate::{codec::put_bytes, engine::EngineResult, error::AdbResult, AKey};
 
 #[cfg(feature = "permissions")]
 use super::{acl::Acl, unsealed::read_for_seal};
@@ -34,13 +34,13 @@ pub(super) fn inode_key(table: &str, akey: AKey) -> Vec<u8> {
 pub(crate) fn touch(inodes: &mut InodeTable, table: &str, akey: AKey, now: i64) -> AdbResult<()> {
     let key = inode_key(table, akey);
 
-    let mut inode = match inodes.get(key.as_slice())? {
+    let mut inode = match inodes.get(key.as_slice()).engine()? {
         Some(guard) => Inode::decode(guard.value())?,
         None => Inode::default(),
     };
 
     inode.record_write(now);
-    inodes.insert(key.as_slice(), inode.encode().as_slice())?;
+    inodes.insert(key.as_slice(), inode.encode().as_slice()).engine()?;
     Ok(())
 }
 
@@ -62,7 +62,7 @@ pub(crate) fn stamp(inodes: &mut InodeTable, table: &str, akey: AKey, now: i64, 
 
 /// Drops a-node `akey`'s inode (called when the a-node itself is removed).
 pub(crate) fn forget(inodes: &mut InodeTable, table: &str, akey: AKey) -> AdbResult<()> {
-    inodes.remove(inode_key(table, akey).as_slice())?;
+    inodes.remove(inode_key(table, akey).as_slice()).engine()?;
 
     Ok(())
 }
@@ -71,7 +71,8 @@ pub(crate) fn forget(inodes: &mut InodeTable, table: &str, akey: AKey) -> AdbRes
 pub(crate) fn forget_table(inodes: &mut InodeTable, table: &str) -> AdbResult<()> {
     // The length of its name comes first in each key, so that no key of another table stands between these two.
     let [first, last] = [u128::MIN, u128::MAX].map(|akey| inode_key(table, AKey::from(akey)));
-    inodes.retain_in(first.as_slice()..=last.as_slice(), |_, _| false)?;
+    let rows = first.as_slice()..=last.as_slice();
+    inodes.retain_in(rows, |_, _| false).engine()?;
 
     Ok(())
 }
@@ -82,7 +83,7 @@ pub(crate) fn forget_table(inodes: &mut InodeTable, table: &str) -> AdbResult<()
 pub(crate) fn bump_access(inodes: &mut InodeTable, table: &str, akey: AKey, when: i64) -> AdbResult<()> {
     let key = inode_key(table, akey);
 
-    let Some(guard) = inodes.get(key.as_slice())? else {
+    let Some(guard) = inodes.get(key.as_slice()).engine()? else {
         return Ok(());
     };
 
@@ -101,7 +102,7 @@ pub(crate) fn bump_access(inodes: &mut InodeTable, table: &str, akey: AKey, when
         }
     }
 
-    inodes.insert(key.as_slice(), inode.encode().as_slice())?;
+    inodes.insert(key.as_slice(), inode.encode().as_slice()).engine()?;
 
     Ok(())
 }
@@ -110,7 +111,7 @@ pub(crate) fn bump_access(inodes: &mut InodeTable, table: &str, akey: AKey, when
 pub(crate) fn read_timestamps<R>(inodes: &R, table: &str, akey: AKey) -> AdbResult<Option<NodeTimestamps>>
 where
     R: ReadableTable<&'static [u8], &'static [u8]>, {
-    let Some(guard) = inodes.get(inode_key(table, akey).as_slice())? else {
+    let Some(guard) = inodes.get(inode_key(table, akey).as_slice()).engine()? else {
         return Ok(None);
     };
 
@@ -125,7 +126,7 @@ where
 pub(crate) fn read_acl<R>(inodes: &R, table: &str, akey: AKey) -> AdbResult<Option<Acl>>
 where
     R: ReadableTable<&'static [u8], &'static [u8]>, {
-    let Some(guard) = inodes.get(inode_key(table, akey).as_slice())? else {
+    let Some(guard) = inodes.get(inode_key(table, akey).as_slice()).engine()? else {
         return Ok(None);
     };
 
@@ -146,7 +147,7 @@ pub(crate) type Meta = (Option<Acl>, Option<[u8; 32]>, Option<[u8; SIG_LEN]>);
 pub(crate) fn read_meta<R>(inodes: &R, table: &str, akey: AKey) -> AdbResult<Meta>
 where
     R: ReadableTable<&'static [u8], &'static [u8]>, {
-    let Some(guard) = inodes.get(inode_key(table, akey).as_slice())? else {
+    let Some(guard) = inodes.get(inode_key(table, akey).as_slice()).engine()? else {
         return Ok((None, None, None));
     };
 
@@ -164,7 +165,8 @@ pub(crate) fn read_inode_bytes<R>(inodes: &R, table: &str, akey: AKey) -> AdbRes
 where
     R: ReadableTable<&'static [u8], &'static [u8]>, {
     Ok(inodes
-        .get(inode_key(table, akey).as_slice())?
+        .get(inode_key(table, akey).as_slice())
+        .engine()?
         .map(|guard| guard.value().to_vec()))
 }
 
@@ -179,8 +181,8 @@ pub(crate) fn restore_inode_bytes(
     let key = inode_key(table, akey);
 
     match bytes {
-        Some(bytes) => inodes.insert(key.as_slice(), bytes)?,
-        None => inodes.remove(key.as_slice())?,
+        Some(bytes) => inodes.insert(key.as_slice(), bytes).engine()?,
+        None => inodes.remove(key.as_slice()).engine()?,
     };
 
     Ok(())
@@ -201,7 +203,7 @@ pub(crate) fn decode_meta(bytes: &[u8]) -> AdbResult<Meta> {
 pub(crate) fn set_default_acl(inodes: &mut InodeTable, table: &str, akey: AKey, owner: u32) -> AdbResult<()> {
     let key = inode_key(table, akey);
 
-    let mut inode = match inodes.get(key.as_slice())? {
+    let mut inode = match inodes.get(key.as_slice()).engine()? {
         Some(guard) => Inode::decode(guard.value())?,
         None => Inode::default(),
     };
@@ -211,7 +213,7 @@ pub(crate) fn set_default_acl(inodes: &mut InodeTable, table: &str, akey: AKey, 
     }
 
     inode.set_acl(Acl::default_for(owner));
-    inodes.insert(key.as_slice(), inode.encode().as_slice())?;
+    inodes.insert(key.as_slice(), inode.encode().as_slice()).engine()?;
 
     Ok(())
 }
@@ -221,13 +223,13 @@ pub(crate) fn set_default_acl(inodes: &mut InodeTable, table: &str, akey: AKey, 
 pub(crate) fn set_acl(inodes: &mut InodeTable, table: &str, akey: AKey, acl: Acl) -> AdbResult<()> {
     let key = inode_key(table, akey);
 
-    let mut inode = match inodes.get(key.as_slice())? {
+    let mut inode = match inodes.get(key.as_slice()).engine()? {
         Some(guard) => Inode::decode(guard.value())?,
         None => Inode::default(),
     };
 
     inode.set_acl(acl);
-    inodes.insert(key.as_slice(), inode.encode().as_slice())?;
+    inodes.insert(key.as_slice(), inode.encode().as_slice()).engine()?;
 
     Ok(())
 }
@@ -237,13 +239,13 @@ pub(crate) fn set_acl(inodes: &mut InodeTable, table: &str, akey: AKey, acl: Acl
 pub(crate) fn seal_mac(inodes: &mut InodeTable, table: &str, akey: AKey, mac: [u8; 32]) -> AdbResult<()> {
     let key = inode_key(table, akey);
 
-    let mut inode = match inodes.get(key.as_slice())? {
+    let mut inode = match inodes.get(key.as_slice()).engine()? {
         Some(guard) => Inode::decode(guard.value())?,
         None => Inode::default(),
     };
 
     inode.set_mac(mac);
-    inodes.insert(key.as_slice(), inode.encode().as_slice())?;
+    inodes.insert(key.as_slice(), inode.encode().as_slice()).engine()?;
 
     Ok(())
 }
@@ -258,13 +260,13 @@ pub(crate) fn seal_sig(
 ) -> AdbResult<()> {
     let key = inode_key(table, akey);
 
-    let mut inode = match inodes.get(key.as_slice())? {
+    let mut inode = match inodes.get(key.as_slice()).engine()? {
         Some(guard) => Inode::decode(guard.value())?,
         None => Inode::default(),
     };
 
     inode.set_sig(sig);
-    inodes.insert(key.as_slice(), inode.encode().as_slice())?;
+    inodes.insert(key.as_slice(), inode.encode().as_slice()).engine()?;
 
     Ok(())
 }
@@ -276,8 +278,8 @@ pub(crate) fn seal_sig(
 pub(crate) fn naming_group(inodes: &InodeTable, gid: u32) -> AdbResult<BTreeMap<String, Vec<AKey>>> {
     let mut named: BTreeMap<String, Vec<AKey>> = BTreeMap::new();
 
-    for entry in inodes.iter()? {
-        let (key, value) = entry?;
+    for entry in inodes.iter().engine()? {
+        let (key, value) = entry.engine()?;
 
         if Inode::decode(value.value())?
             .acl()

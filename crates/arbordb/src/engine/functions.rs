@@ -7,6 +7,7 @@ use redb::{Key, ReadOnlyTable, ReadTransaction, ReadableTable, TableDefinition, 
 use super::{
     database::EngineDb,
     entry::{get_entry_kind, entry_split, EntryKind},
+    errors::{EngineError, EngineResult},
     features,
     format::{self, Format},
     platform,
@@ -50,7 +51,7 @@ where
     match txn.open_table(def) {
         Ok(table) => Ok(Some(table)),
         Err(TableError::TableDoesNotExist(_)) => Ok(None),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error.into_adb()),
     }
 }
 
@@ -64,7 +65,7 @@ where
 /// A database opened read-only refuses the write transaction, so that a fresh one fails to open.
 pub(crate) fn bootstrap_metadata(db: &EngineDb) -> AdbResult<&'static dyn Format> {
     {
-        let txn = db.begin_read()?;
+        let txn = db.begin_read().engine()?;
         let meta = open_existing(&txn, META_TABLE)?;
 
         // An existing database records its format version. Past it, reject a file that a wider platform created,
@@ -85,13 +86,14 @@ pub(crate) fn bootstrap_metadata(db: &EngineDb) -> AdbResult<&'static dyn Format
 
     let txn = db.begin_write()?;
     {
-        let mut meta = txn.open_table(META_TABLE)?;
-        meta.insert(META_FORMAT_VERSION_KEY, format::NEW_DATABASE.to_be_bytes().as_slice())?;
+        let mut meta = txn.open_table(META_TABLE).engine()?;
+        meta.insert(META_FORMAT_VERSION_KEY, format::NEW_DATABASE.to_be_bytes().as_slice())
+            .engine()?;
         format.record_platform(&mut meta)?;
 
         features::check(&meta)?;
     }
-    txn.commit()?;
+    txn.commit().engine()?;
 
     Ok(format)
 }
@@ -101,7 +103,7 @@ pub(crate) fn bootstrap_metadata(db: &EngineDb) -> AdbResult<&'static dyn Format
 fn recorded_format<R>(meta: &R) -> AdbResult<Option<&'static dyn Format>>
 where
     R: ReadableTable<&'static str, EntryBytes>, {
-    let Some(guard) = meta.get(META_FORMAT_VERSION_KEY)? else {
+    let Some(guard) = meta.get(META_FORMAT_VERSION_KEY).engine()? else {
         return Ok(None);
     };
 
@@ -117,7 +119,10 @@ where
 pub(crate) fn read_entry<R>(table: &R, akey: AKey) -> AdbResult<Option<Vec<u8>>>
 where
     R: ReadableTable<u128, EntryBytes>, {
-    Ok(table.get(u128::from(akey))?.map(|guard| guard.value().to_vec()))
+    Ok(table
+        .get(u128::from(akey))
+        .engine()?
+        .map(|guard| guard.value().to_vec()))
 }
 
 /// Hands `read` the entry of a-node `akey`, borrowed in place, out of the engine's page. `None` if the a-node is
@@ -129,7 +134,7 @@ pub(crate) fn with_entry<R, T>(
 ) -> AdbResult<Option<T>>
 where
     R: ReadableTable<u128, EntryBytes>, {
-    match table.get(u128::from(akey))? {
+    match table.get(u128::from(akey)).engine()? {
         Some(guard) => read(guard.value()).map(Some),
         None => Ok(None),
     }
@@ -141,7 +146,7 @@ where
     R: ReadableTable<u128, EntryBytes>, {
     // Read the kind tag straight from the borrowed page — never copy a whole
     // (possibly large) entry into an owned buffer just to read its leading byte.
-    match table.get(u128::from(akey))? {
+    match table.get(u128::from(akey)).engine()? {
         Some(guard) => Ok(Some(get_entry_kind(guard.value())?)),
         None => Ok(None),
     }
@@ -154,7 +159,7 @@ where
     R: ReadableTable<u128, EntryBytes>, {
     // Navigate the directory blob in place: read it borrowed, extract the one child
     // key, drop the guard — never copy a whole directory to read a single entry.
-    let Some(guard) = table.get(u128::from(parent))? else {
+    let Some(guard) = table.get(u128::from(parent)).engine()? else {
         return Ok(None);
     };
 

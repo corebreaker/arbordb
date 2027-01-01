@@ -59,6 +59,8 @@ RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps   # docs — publi
 RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps --document-private-items   # docs — private items
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items   # docs — private items, default features
 cargo +nightly fmt --check                        # formatter (nightly ONLY)
+cargo +nightly rustc -p arbordb --lib --all-features -- \
+    -Zunstable-options --extern priv:redb -D exported-private-dependencies   # no type of redb in the public API
 ```
 
 Big-number spot-check (once bignum lands): `--all-features` turns every `*-as-scalar` on,
@@ -524,7 +526,16 @@ Deferred to the end: the benchmark-comparison tool.
 
 ## Key invariants to preserve
 
-- **redb stays opaque.** Never let a `redb::` type appear in the public API.
+- **redb stays opaque.** Never let a `redb::` type appear in the public API,
+  so that a release may take another version of redb with no change for those who use ArborDb.
+  An impl of a public trait for a public type is public wherever it stands, even in a private module:
+  so `AdbError` implements `From` for no error of redb, and each call to redb takes `.engine()?` instead
+  (`engine::EngineResult`). A new kind of error of redb goes into `engine/errors.rs`.
+  The compiler holds the rule, in nightly alone, where a dependency may be told private (`--extern priv:redb`).
+  The loops that go through the rows of an index, or of a data table, read each one by reference,
+  where redb left it (`index/scan.rs`, `engine/directories.rs`):
+  a `?` would move it, and so copy each row, which costs a scan up to a third of its time.
+  Left alone: the error that `AdbError::Engine` holds in its box, which a program that names redb may downcast.
 - **`cargo +nightly fmt` only.** The `.rustfmt.toml` uses nightly-only keys that stable fmt silently ignores.
 - **`AKey` addresses a node (file or directory), not a scalar.**
   Navigation inside a file's value is always by `VPath` over the `ArchivedValue`, never by key.

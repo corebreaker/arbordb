@@ -16,6 +16,7 @@ use redb::{
     WriteTransaction,
 };
 
+use super::errors::{EngineError, EngineResult};
 use crate::error::{AdbError, AdbResult};
 
 /// The message with which a database opened read-only refuses every write.
@@ -49,7 +50,7 @@ pub(crate) enum EngineDb {
 impl EngineDb {
     /// Creates a database file at `path`, or opens the database already there, to be read and written.
     pub(crate) fn create(path: &Path) -> AdbResult<Self> {
-        Self::in_file(Database::create(path)?, path)
+        Self::in_file(Database::create(path).engine()?, path)
     }
 
     /// Opens the database file at `path`: to be read and written, where this process may write the file,
@@ -58,14 +59,16 @@ impl EngineDb {
     pub(crate) fn open(path: &Path) -> AdbResult<Self> {
         match Database::open(path) {
             Ok(db) => Self::in_file(db, path),
-            Err(error) if is_write_refused(&error) => Ok(Self::ReadOnly(ReadOnlyDatabase::open(path)?)),
-            Err(error) => Err(error.into()),
+            Err(error) if is_write_refused(&error) => Ok(Self::ReadOnly(ReadOnlyDatabase::open(path).engine()?)),
+            Err(error) => Err(error.into_adb()),
         }
     }
 
     /// Creates a database kept entirely in memory.
     pub(crate) fn create_in_memory() -> AdbResult<Self> {
-        let db = Database::builder().create_with_backend(InMemoryBackend::new())?;
+        let db = Database::builder()
+            .create_with_backend(InMemoryBackend::new())
+            .engine()?;
 
         Ok(Self::Writable {
             db,
@@ -94,6 +97,8 @@ impl EngineDb {
     }
 
     /// Begins a read transaction: a consistent snapshot of the database.
+    ///
+    /// The caller converts its error: converted here, each snapshot would be copied once more.
     pub(crate) fn begin_read(&self) -> Result<ReadTransaction, TransactionError> {
         match self {
             Self::Writable {
@@ -111,7 +116,7 @@ impl EngineDb {
             Self::Writable {
                 db,
                 ..
-            } => Ok(db.begin_write()?),
+            } => db.begin_write().engine(),
             Self::ReadOnly(_) => Err(Self::read_only_refusal()),
         }
     }
@@ -136,7 +141,7 @@ impl EngineDb {
         };
 
         let before = length(file.as_ref())?;
-        db.compact(CompactionMode::Maximum)?;
+        db.compact(CompactionMode::Maximum).engine()?;
 
         Ok(length(file.as_ref())? < before)
     }

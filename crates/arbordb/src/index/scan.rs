@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 use redb::ReadableTable;
 
 use super::{IndexId, Span};
-use crate::error::AdbResult;
+use crate::{engine::EngineResult, error::AdbResult};
 
 /// What a scan hands the key and the value of each row: it tells whether the scan goes on to the next one,
 /// and ends it with its first failure.
@@ -35,16 +35,18 @@ pub(crate) fn each_row_of<R>(
 ) -> AdbResult<()>
 where
     R: ReadableTable<&'static [u8], &'static [u8]>, {
-    let mut rows = index.range(rows.keys())?;
+    let mut rows = index.range(rows.keys()).engine()?;
     let mut next = || if backward { rows.next_back() } else { rows.next() };
 
-    while let Some(row) = next() {
-        let (key, value) = row?;
+    loop {
+        // The row is read where the engine left it: a `?` would move it, and so copy each one.
+        let row = next();
+        let Some(Ok((key, value))) = &row else {
+            return row.transpose().map(drop).engine();
+        };
 
         if visit(key.value(), value.value())?.is_break() {
-            break;
+            return Ok(());
         }
     }
-
-    Ok(())
 }

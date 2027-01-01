@@ -1,0 +1,87 @@
+error[E0277]: `?` couldn't convert the error to `AdbError`
+  --> tests/ui/engine/errors.rs:10:34
+   |
+ 9 | fn errors_of_a_database(db: &mut Database) -> AdbResult<()> {
+   |                                               ------------- expected `AdbError` because of this
+10 |     Database::create("file.redb")?;
+   |     -----------------------------^ the trait `From<DatabaseError>` is not implemented for `AdbError`
+   |     |
+   |     this can't be annotated with `?` because it has type `Result<_, DatabaseError>`
+   |
+   = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait
+
+error[E0277]: `?` couldn't convert the error to `AdbError`
+  --> tests/ui/engine/errors.rs:11:20
+   |
+ 9 | fn errors_of_a_database(db: &mut Database) -> AdbResult<()> {
+   |                                               ------------- expected `AdbError` because of this
+10 |     Database::create("file.redb")?;
+11 |     db.begin_read()?;
+   |        ------------^ the trait `From<TransactionError>` is not implemented for `AdbError`
+   |        |
+   |        this can't be annotated with `?` because it has type `Result<_, TransactionError>`
+   |
+   = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait
+
+error[E0277]: `?` couldn't convert the error to `AdbError`
+  --> tests/ui/engine/errors.rs:12:40
+   |
+ 9 | fn errors_of_a_database(db: &mut Database) -> AdbResult<()> {
+   |                                               ------------- expected `AdbError` because of this
+...
+12 |     db.compact(CompactionMode::Maximum)?;
+   |        --------------------------------^ the trait `From<CompactionError>` is not implemented for `AdbError`
+   |        |
+   |        this can't be annotated with `?` because it has type `Result<_, CompactionError>`
+   |
+   = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait
+
+error[E0277]: `?` couldn't convert the error to `AdbError`
+  --> tests/ui/engine/errors.rs:18:26
+   |
+17 | fn errors_of_a_transaction(mut txn: WriteTransaction) -> AdbResult<()> {
+   |                                                          ------------- expected `AdbError` because of this
+18 |     txn.open_table(TABLE)?;
+   |         -----------------^ the trait `From<TableError>` is not implemented for `AdbError`
+   |         |
+   |         this can't be annotated with `?` because it has type `Result<_, TableError>`
+   |
+   = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait
+
+error[E0277]: `?` couldn't convert the error to `AdbError`
+  --> tests/ui/engine/errors.rs:19:41
+   |
+17 | fn errors_of_a_transaction(mut txn: WriteTransaction) -> AdbResult<()> {
+   |                                                          ------------- expected `AdbError` because of this
+18 |     txn.open_table(TABLE)?;
+19 |     txn.set_durability(Durability::None)?;
+   |         --------------------------------^ the trait `From<SetDurabilityError>` is not implemented for `AdbError`
+   |         |
+   |         this can't be annotated with `?` because it has type `Result<_, SetDurabilityError>`
+   |
+   = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait
+
+error[E0277]: `?` couldn't convert the error to `AdbError`
+  --> tests/ui/engine/errors.rs:20:17
+   |
+17 | fn errors_of_a_transaction(mut txn: WriteTransaction) -> AdbResult<()> {
+   |                                                          ------------- expected `AdbError` because of this
+...
+20 |     txn.commit()?;
+   |         --------^ the trait `From<CommitError>` is not implemented for `AdbError`
+   |         |
+   |         this can't be annotated with `?` because it has type `Result<_, CommitError>`
+   |
+   = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait
+
+error[E0277]: `?` couldn't convert the error to `AdbError`
+  --> tests/ui/engine/errors.rs:26:21
+   |
+25 | fn error_of_a_table(table: &impl ReadableTable<&'static str, u32>) -> AdbResult<()> {
+   |                                                                       ------------- expected `AdbError` because of this
+26 |     table.get("key")?;
+   |           ----------^ the trait `From<StorageError>` is not implemented for `AdbError`
+   |           |
+   |           this can't be annotated with `?` because it has type `Result<_, StorageError>`
+   |
+   = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait

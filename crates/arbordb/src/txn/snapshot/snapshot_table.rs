@@ -25,6 +25,7 @@ use crate::{
         read_head,
         with_entry,
         Directories,
+        EngineResult,
         EntryBlob,
         EntryBytes,
         Format,
@@ -168,7 +169,7 @@ impl<'s> SnapshotTable<'s> {
         table: &'t ReadOnlyTable<u128, EntryBytes>,
         akey: AKey,
     ) -> AdbResult<Option<EntryBlob<'t>>> {
-        let Some(page) = table.get(u128::from(akey))? else {
+        let Some(page) = table.get(u128::from(akey)).engine()? else {
             return Ok(None);
         };
 
@@ -529,7 +530,7 @@ impl Grab for SnapshotTable<'_> {
     }
 
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>> {
-        let meta = self.snapshot.txn.open_table(META_TABLE)?;
+        let meta = self.snapshot.txn.open_table(META_TABLE).engine()?;
 
         registry::lookup(&meta, self.reads.table.id(), index)
     }
@@ -610,21 +611,21 @@ impl Grab for SnapshotTable<'_> {
 
     #[cfg(feature = "permissions")]
     fn gid_of(&self, group: &str) -> AdbResult<Option<u32>> {
-        let meta = self.snapshot.txn.open_table(META_TABLE)?;
+        let meta = self.snapshot.txn.open_table(META_TABLE).engine()?;
 
         perm::store::gid_of(&meta, group)
     }
 
     #[cfg(feature = "permissions")]
     fn user_name(&self, uid: u32) -> AdbResult<Option<String>> {
-        let meta = self.snapshot.txn.open_table(META_TABLE)?;
+        let meta = self.snapshot.txn.open_table(META_TABLE).engine()?;
 
         perm::store::name_of_user(&meta, uid)
     }
 
     #[cfg(feature = "permissions")]
     fn group_name(&self, gid: u32) -> AdbResult<Option<String>> {
-        let meta = self.snapshot.txn.open_table(META_TABLE)?;
+        let meta = self.snapshot.txn.open_table(META_TABLE).engine()?;
 
         perm::store::name_of_group(&meta, gid)
     }

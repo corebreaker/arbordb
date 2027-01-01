@@ -14,6 +14,7 @@
 
 use redb::{ReadableTable, Table};
 
+use super::errors::EngineResult;
 use crate::{
     codec::{self, Reader},
     constants::{
@@ -73,7 +74,7 @@ fn decode(bytes: &[u8]) -> AdbResult<Vec<String>> {
 pub(crate) fn list<T>(meta: &T) -> AdbResult<Vec<String>>
 where
     T: ReadableTable<&'static str, &'static [u8]>, {
-    match meta.get(META_REQUIRED_FEATURES_KEY)? {
+    match meta.get(META_REQUIRED_FEATURES_KEY).engine()? {
         Some(guard) => decode(guard.value()),
         None => Ok(Vec::new()),
     }
@@ -120,7 +121,7 @@ pub(crate) fn require(meta: &mut Table<'_, &'static str, &'static [u8]>, name: &
         codec::put_bytes(&mut buf, feature.as_bytes());
     }
 
-    meta.insert(META_REQUIRED_FEATURES_KEY, buf.as_slice())?;
+    meta.insert(META_REQUIRED_FEATURES_KEY, buf.as_slice()).engine()?;
 
     Ok(())
 }

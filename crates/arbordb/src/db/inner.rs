@@ -17,7 +17,7 @@ use super::{Requirement, Settings, Snapshot};
 use crate::{
     codec::Depth,
     constants::{FOREIGN_KEYS_FEATURE, STANDARD_SCALARS_FEATURE, UNIQUE_NULLS_DISTINCT_FEATURE},
-    engine::{data_def, open_existing, EngineDb, Format, META_TABLE},
+    engine::{data_def, open_existing, EngineDb, EngineResult, Format, META_TABLE},
     error::{AdbError, AdbResult},
     tables::{self, Binding, TableMap, TableNames, TableState, Target},
 };
@@ -200,7 +200,7 @@ impl DbInner {
     /// so that no commit moves the generation on meanwhile.
     fn snapshot(&self, db: &EngineDb) -> AdbResult<Snapshot> {
         Ok(Snapshot {
-            txn:                                        db.begin_read()?,
+            txn:                                        db.begin_read().engine()?,
             generation:                                 self.generation(),
             #[cfg(feature = "permissions")]
             principals:                                 self.principals(),
@@ -225,7 +225,7 @@ impl DbInner {
         // No commit changes the tables while this holds the version lock: what the snapshot tells of the name
         // is still so once the map holds it.
         let db = self.shared()?;
-        let id = tables::find(&db.begin_read()?, name)?;
+        let id = tables::find(&db.begin_read().engine()?, name)?;
 
         self.tables.add(name, id.as_deref())
     }
@@ -247,7 +247,7 @@ impl DbInner {
             return Ok(None);
         }
 
-        let names = TableNames::load(&txn.open_table(META_TABLE)?)?;
+        let names = TableNames::load(&txn.open_table(META_TABLE).engine()?)?;
         let name = names.name_of_held(id)?;
 
         // The table is bound to its name first, where no handle was opened on it yet.
@@ -270,7 +270,7 @@ impl DbInner {
         }
 
         let name = binding.name();
-        let id = TableNames::next_id(&txn.open_table(META_TABLE)?, name)?;
+        let id = TableNames::next_id(&txn.open_table(META_TABLE).engine()?, name)?;
 
         Ok(Target::fresh(self.tables.table(&id, name), Arc::clone(binding)))
     }
@@ -374,7 +374,7 @@ impl DbInner {
             let _guard = self.alone()?;
 
             let prepared = before()?;
-            txn.commit()?;
+            txn.commit().engine()?;
 
             (after(prepared), self.generation.fetch_add(1, Ordering::AcqRel) + 1)
         };

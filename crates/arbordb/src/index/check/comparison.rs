@@ -6,7 +6,7 @@ use redb::ReadableTable;
 
 use super::{IndexReport, SharedKey, StaleEntry};
 use crate::{
-    engine::EntryBytes,
+    engine::{EngineResult, EntryBytes},
     error::{AdbError, AdbResult},
     index::{
         key,
@@ -158,7 +158,7 @@ impl Comparison {
         } = self.repairable()?;
 
         for key in &surplus {
-            index.remove(key.as_slice())?;
+            index.remove(key.as_slice()).engine()?;
         }
 
         let mut keeps_null_distinct = false;

@@ -7,7 +7,7 @@ use redb::{ReadTransaction, TableHandle, UntypedTableHandle, WriteTransaction};
 use super::{names::Recorded, TableNames};
 use crate::{
     constants::{is_reserved_table_name, TABLE_ID_PREFIX},
-    engine::{data_def, open_existing, INDEX_TABLE, META_TABLE},
+    engine::{data_def, open_existing, EngineResult, INDEX_TABLE, META_TABLE},
     error::{AdbError, AdbResult},
     index::{maintenance, registry},
 };
@@ -46,7 +46,7 @@ pub(crate) fn is_table_id(id: &str) -> bool {
 /// A table that a damaged file lost still has its name, as long as an index of it is registered:
 /// it reads as an empty one, for a check of the index to tell what is missing.
 pub(crate) fn find(txn: &ReadTransaction, name: &str) -> AdbResult<Option<String>> {
-    let meta = txn.open_table(META_TABLE)?;
+    let meta = txn.open_table(META_TABLE).engine()?;
 
     match TableNames::find(&meta, name)? {
         Recorded::Table(id) => Ok(Some(id)),
@@ -83,21 +83,21 @@ pub(crate) fn list(
 /// Its caller [records](record) that no table has the identifier any more.
 pub(crate) fn delete(txn: &WriteTransaction, id: &str) -> AdbResult<()> {
     {
-        let mut meta = txn.open_table(META_TABLE)?;
+        let mut meta = txn.open_table(META_TABLE).engine()?;
 
         for entry in registry::for_table(&meta, id)? {
             registry::delete(&mut meta, id, entry.def().name())?;
 
             // The index table opens only for an index to purge, so that a database with none gains no `$index`.
-            maintenance::delete_all(&mut txn.open_table(INDEX_TABLE)?, &entry)?;
+            maintenance::delete_all(&mut txn.open_table(INDEX_TABLE).engine()?, &entry)?;
         }
     }
 
     #[cfg(feature = "entry-timestamps")]
-    inode::forget_table(&mut txn.open_table(INODES_TABLE)?, id)?;
+    inode::forget_table(&mut txn.open_table(INODES_TABLE).engine()?, id)?;
 
     // The engine takes the handle back before it deletes the table, which it checks to be one of values.
-    txn.delete_table(txn.open_table(data_def(id))?)?;
+    txn.delete_table(txn.open_table(data_def(id)).engine()?).engine()?;
 
     Ok(())
 }
@@ -111,7 +111,7 @@ pub(crate) fn record(
     #[cfg(feature = "permissions")] principal: &Principal,
     names: &TableNames,
 ) -> AdbResult<()> {
-    let mut meta = txn.open_table(META_TABLE)?;
+    let mut meta = txn.open_table(META_TABLE).engine()?;
     names.store(&mut meta)?;
 
     #[cfg(feature = "permissions")]

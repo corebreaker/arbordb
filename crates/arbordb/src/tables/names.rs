@@ -8,7 +8,7 @@ use super::functions::{check_name, is_table_id};
 use crate::{
     codec::{self, Reader},
     constants::{is_reserved_table_name, META_TABLE_NAMES_KEY, TABLE_ID_PREFIX, TABLE_NAMES_FEATURE},
-    engine::require_feature,
+    engine::{require_feature, EngineResult},
     error::{AdbError, AdbResult},
     index::registry::MetaTable,
 };
@@ -45,7 +45,7 @@ impl TableNames {
     pub(crate) fn load<M>(meta: &M) -> AdbResult<Self>
     where
         M: ReadableTable<&'static str, &'static [u8]>, {
-        match meta.get(META_TABLE_NAMES_KEY)? {
+        match meta.get(META_TABLE_NAMES_KEY).engine()? {
             Some(record) => Self::decode(record.value()),
             None => Ok(Self::default()),
         }
@@ -90,7 +90,8 @@ impl TableNames {
             return Ok(());
         };
 
-        meta.insert(META_TABLE_NAMES_KEY, self.encode(next)?.as_slice())?;
+        let record = self.encode(next)?;
+        meta.insert(META_TABLE_NAMES_KEY, record.as_slice()).engine()?;
 
         require_feature(meta, TABLE_NAMES_FEATURE)
     }
@@ -99,7 +100,7 @@ impl TableNames {
     pub(super) fn find<M>(meta: &M, name: &str) -> AdbResult<Recorded>
     where
         M: ReadableTable<&'static str, &'static [u8]>, {
-        let Some(record) = meta.get(META_TABLE_NAMES_KEY)? else {
+        let Some(record) = meta.get(META_TABLE_NAMES_KEY).engine()? else {
             return Ok(Recorded::Nothing);
         };
 
@@ -140,7 +141,7 @@ impl TableNames {
     pub(crate) fn next_id<M>(meta: &M, name: &str) -> AdbResult<String>
     where
         M: ReadableTable<&'static str, &'static [u8]>, {
-        match meta.get(META_TABLE_NAMES_KEY)? {
+        match meta.get(META_TABLE_NAMES_KEY).engine()? {
             Some(record) => Ok(format!("{TABLE_ID_PREFIX}{}", read(record.value())?.0)),
             None => Ok(name.to_string()),
         }

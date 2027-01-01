@@ -30,7 +30,7 @@ use redb::ReadableTable;
 use super::names::{next_name, Names};
 use crate::{
     codec::ArchivedDir,
-    engine::{child_of, entry_split, EntryBytes, EntryKind, Reached},
+    engine::{child_of, entry_split, EngineResult, EntryBytes, EntryKind, Reached},
     error::{AdbError, AdbResult},
     path::{is_step, APath},
     AKey,
@@ -251,7 +251,7 @@ impl Pattern {
     where
         R: ReadableTable<u128, EntryBytes>, {
         // Borrowed in place: only the names of the children that it takes are copied.
-        let Some(entry) = data.get(u128::from(akey))? else {
+        let Some(entry) = data.get(u128::from(akey)).engine()? else {
             return Ok(Vec::new());
         };
 
