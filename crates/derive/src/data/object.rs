@@ -2,14 +2,14 @@
 //! or, flattened, the fields of its type beside those of the struct.
 
 use proc_macro2::TokenStream;
-use quote::{quote, quote_spanned};
+use quote::quote;
 
 use super::{borrowed::borrowed, layout::Layout};
 use crate::{
-    field_code::{load_field, store_field, store_unless},
+    encoding::{self, Held},
+    field_code::{load_field, store_field},
     fields::Field,
     missing::object_checked,
-    place::on_type,
     stored,
 };
 
@@ -45,49 +45,19 @@ pub(super) fn layout(fields: &[Field], packed: bool) -> Layout {
     }
 }
 
-/// The `encode_node` of the struct, which emits its fields in stored-name order (the order a `BTreeMap` — and so the
-/// `Value` default — would), children first, then the object vnode.
-/// A `skip_store_if` field is pushed conditionally; the remaining entries stay sorted, which `object` requires.
-///
-/// None where a field is flattened, which merges another value's fields into this object and so needs a runtime merge,
-/// or has a custom `store_with`, which is a `Writer`-based store, not a blob emission.
+/// The `encode_node` of the struct, which writes the object of the fields that it stores.
+/// None where only a `Writer` takes one of them ([`encoding`]).
 fn encode_node(fields: &[Field], packed: bool) -> Option<TokenStream> {
-    let mut sorted: Vec<&Field> = fields.iter().filter(|field| field.attrs().in_shape()).collect();
-    let simple = sorted
-        .iter()
-        .all(|field| !field.attrs().is_flatten() && field.attrs().store_fn().is_none());
-
-    if !simple {
+    if fields.iter().any(|field| field.attrs().needs_writer()) {
         return None;
     }
 
-    sorted.sort_by(|a, b| a.name().cmp(b.name()));
+    let held = fields.iter().filter(|field| field.attrs().in_shape()).map(|field| {
+        let vnode = Held::field(field.ty(), field.attrs(), borrowed(field, packed));
 
-    let count = sorted.len();
-    let pushes = sorted.iter().map(|field| {
-        let (ty, stored) = (field.ty(), field.name());
-        let (data, value) = (ty.data(), borrowed(field, packed));
-
-        let emit = quote_spanned! { on_type(ty) =>
-            let __off = #data::encode_node(#value, __enc)?;
-            ::std::vec::Vec::push(&mut __entries, (#stored, __off));
-        };
-
-        store_unless(field.attrs().skip_store_if(), &value, emit)
+        (field.name().to_string(), vnode)
     });
+    let object = encoding::object(held.collect());
 
-    Some(quote! {
-        fn encode_node(
-            &self,
-            __enc: &mut ::arbordb::data::NodeEncoder,
-        ) -> ::arbordb::AdbResult<::core::primitive::u32> {
-            ::arbordb::data::NodeEncoder::begin(__enc)?;
-
-            let mut __entries: ::std::vec::Vec<(&::core::primitive::str, ::core::primitive::u32)> =
-                ::std::vec::Vec::with_capacity(#count);
-            #(#pushes)*
-
-            ::core::result::Result::Ok(::arbordb::data::NodeEncoder::object(__enc, &__entries))
-        }
-    })
+    Some(encoding::encode_node(&quote! { ::core::result::Result::Ok(#object) }))
 }

@@ -213,21 +213,23 @@ impl NodeEncoder {
 
         self.depth = self.depth.above();
 
-        // The bytes of the names come first, then the vnode.
-        let mut records: Vec<(u32, u32, u32)> = Vec::with_capacity(entries.len());
-        for (name, child_off) in entries {
-            let name_off = self.offset();
+        // The bytes of the names come first, one after the other, then the vnode.
+        let mut name_off = self.offset();
+        for (name, _) in entries {
             self.buf.extend_from_slice(name.as_bytes());
-            records.push((name_off, name.len() as u32, *child_off));
         }
 
         let off = self.offset();
         self.buf.push(NODE);
-        put_u32(&mut self.buf, records.len() as u32);
-        for (name_off, name_len, child_off) in records {
+        put_u32(&mut self.buf, entries.len() as u32);
+        for (name, child_off) in entries {
+            let name_len = name.len() as u32;
+
             put_u32(&mut self.buf, name_off);
             put_u32(&mut self.buf, name_len);
-            put_u32(&mut self.buf, child_off);
+            put_u32(&mut self.buf, *child_off);
+
+            name_off += name_len;
         }
 
         if let Some(refused) = &mut self.refused {

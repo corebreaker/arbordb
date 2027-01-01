@@ -254,4 +254,11 @@ impl FieldAttrs {
     pub(crate) fn is_flatten(&self) -> bool {
         self.flatten
     }
+
+    /// Whether only a `Writer` takes the field, which has then no bytes that the derive writes straight away
+    /// (`encoding`): a function of the user's own stores it, or it is flattened.
+    /// A field that is never stored is neither ([`unused_on_field`]).
+    pub(crate) fn needs_writer(&self) -> bool {
+        self.store_with.is_some() || self.flatten
+    }
 }
