@@ -10,6 +10,7 @@ use super::{super::IndexId, IndexEntry};
 use crate::{
     codec::{self, Reader},
     constants::META_INDEX_REGISTRY_KEY,
+    engine::EngineResult,
     error::{AdbError, AdbResult},
     index::{definitions::IndexDef, requirement},
     tables::TableNames,
@@ -60,7 +61,7 @@ impl RegistryRepository {
 
     /// Loads the registry, or an empty one when the metadata key is absent.
     fn load<T: ReadableTable<&'static str, &'static [u8]>>(meta: &T) -> AdbResult<Self> {
-        match meta.get(META_INDEX_REGISTRY_KEY)? {
+        match meta.get(META_INDEX_REGISTRY_KEY).engine()? {
             Some(guard) => Self::decode(guard.value()),
             None => Ok(Self::default()),
         }
@@ -94,7 +95,9 @@ impl RegistryRepository {
 
     /// Persists the registry back to its single metadata value.
     fn store(&self, meta: &mut MetaTable<'_>) -> AdbResult<()> {
-        meta.insert(META_INDEX_REGISTRY_KEY, self.encode()?.as_slice())?;
+        let record = self.encode()?;
+        meta.insert(META_INDEX_REGISTRY_KEY, record.as_slice()).engine()?;
+
         Ok(())
     }
 
@@ -134,7 +137,7 @@ impl RegistryRepository {
         table: &str,
         name: &str,
     ) -> AdbResult<bool> {
-        let Some(guard) = meta.get(META_INDEX_REGISTRY_KEY)? else {
+        let Some(guard) = meta.get(META_INDEX_REGISTRY_KEY).engine()? else {
             return Ok(false);
         };
 
@@ -163,7 +166,7 @@ impl RegistryRepository {
     /// "has any index" fast-path flag, so an index-free database skips the registry
     /// read on every mutation.
     pub(crate) fn any<T: ReadableTable<&'static str, &'static [u8]>>(meta: &T) -> AdbResult<bool> {
-        let Some(guard) = meta.get(META_INDEX_REGISTRY_KEY)? else {
+        let Some(guard) = meta.get(META_INDEX_REGISTRY_KEY).engine()? else {
             return Ok(false);
         };
 

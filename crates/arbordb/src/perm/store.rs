@@ -29,7 +29,7 @@ use crate::{
         META_TABLE_NAMES_SIG_KEY,
         META_USERS_KEY,
     },
-    engine::{data_def, required_features, require_feature, META_TABLE},
+    engine::{data_def, required_features, require_feature, EngineResult, META_TABLE},
     error::{AdbError, AdbResult},
     inode::{read_for_seal, INODES_TABLE},
     tables::{self, TableNames},
@@ -95,7 +95,7 @@ struct Users {
 
 impl Users {
     fn load<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) -> AdbResult<Self> {
-        match meta.get(META_USERS_KEY)? {
+        match meta.get(META_USERS_KEY).engine()? {
             Some(guard) => Self::decode(guard.value()),
             None => Ok(Self {
                 next_uid: 2,
@@ -177,7 +177,7 @@ impl Users {
     }
 
     fn store(&self, meta: &mut MetaTable<'_>) -> AdbResult<()> {
-        meta.insert(META_USERS_KEY, self.encode().as_slice())?;
+        meta.insert(META_USERS_KEY, self.encode().as_slice()).engine()?;
 
         Ok(())
     }
@@ -201,7 +201,7 @@ struct Groups {
 
 impl Groups {
     fn load<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) -> AdbResult<Self> {
-        match meta.get(META_GROUPS_KEY)? {
+        match meta.get(META_GROUPS_KEY).engine()? {
             Some(guard) => Self::decode(guard.value()),
             None => Ok(Self {
                 next_gid: 2,
@@ -246,7 +246,7 @@ impl Groups {
     }
 
     fn store(&self, meta: &mut MetaTable<'_>) -> AdbResult<()> {
-        meta.insert(META_GROUPS_KEY, self.encode().as_slice())?;
+        meta.insert(META_GROUPS_KEY, self.encode().as_slice()).engine()?;
 
         Ok(())
     }
@@ -281,14 +281,15 @@ fn split_secrets(plaintext: &[u8]) -> AdbResult<([u8; KEY_LEN], [u8; SEED_LEN])>
 /// writes one. Bound into the control-plane MAC so a swap of it is detected at auth.
 fn read_pubkey_bytes<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) -> AdbResult<Vec<u8>> {
     Ok(meta
-        .get(META_PUBKEY_KEY)?
+        .get(META_PUBKEY_KEY)
+        .engine()?
         .map_or_default(|guard| guard.value().to_vec()))
 }
 
 /// The public verification key of a protected database, which the snapshot `txn` reads in the clear. A
 /// guest handle carries it to verify each value's signature.
 pub(crate) fn load_pubkey(txn: &ReadTransaction) -> AdbResult<[u8; PUBKEY_LEN]> {
-    pubkey_of(&txn.open_table(META_TABLE)?)
+    pubkey_of(&txn.open_table(META_TABLE).engine()?)
 }
 
 /// The public verification key that `meta` stores in the clear, which a guest verifies each value's signature with.
@@ -304,7 +305,7 @@ fn pubkey_of<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) -> AdbResu
 
 /// The current control-plane epoch (0 when the database has never sealed one).
 fn read_epoch<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) -> AdbResult<u64> {
-    match meta.get(META_EPOCH_KEY)? {
+    match meta.get(META_EPOCH_KEY).engine()? {
         Some(guard) => {
             let bytes: [u8; 8] = guard
                 .value()
@@ -324,12 +325,16 @@ fn read_epoch<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R) -> AdbRes
 fn control_mac<R>(meta: &R, key: &[u8], epoch: u64) -> AdbResult<[u8; integrity::MAC_LEN]>
 where
     R: ReadableTable<&'static str, &'static [u8]>, {
-    let users = meta.get(META_USERS_KEY)?.map_or_default(|guard| guard.value().to_vec());
+    let users = meta
+        .get(META_USERS_KEY)
+        .engine()?
+        .map_or_default(|guard| guard.value().to_vec());
     let groups = meta
-        .get(META_GROUPS_KEY)?
+        .get(META_GROUPS_KEY)
+        .engine()?
         .map_or_default(|guard| guard.value().to_vec());
     let pubkey = read_pubkey_bytes(meta)?;
-    let table_names = meta.get(META_TABLE_NAMES_KEY)?;
+    let table_names = meta.get(META_TABLE_NAMES_KEY).engine()?;
 
     Ok(integrity::mac_control(
         key,
@@ -348,8 +353,8 @@ fn seal_control(meta: &mut MetaTable<'_>, key: &[u8]) -> AdbResult<()> {
     let epoch = read_epoch(&*meta)? + 1;
     let mac = control_mac(&*meta, key, epoch)?;
 
-    meta.insert(META_EPOCH_KEY, epoch.to_be_bytes().as_slice())?;
-    meta.insert(META_CONTROL_MAC_KEY, mac.as_slice())?;
+    meta.insert(META_EPOCH_KEY, epoch.to_be_bytes().as_slice()).engine()?;
+    meta.insert(META_CONTROL_MAC_KEY, mac.as_slice()).engine()?;
 
     Ok(())
 }
@@ -360,7 +365,7 @@ fn seal_control(meta: &mut MetaTable<'_>, key: &[u8]) -> AdbResult<()> {
 fn verify_control<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R, key: &[u8]) -> AdbResult<()> {
     let expected = control_mac(meta, key, read_epoch(meta)?)?;
 
-    match meta.get(META_CONTROL_MAC_KEY)? {
+    match meta.get(META_CONTROL_MAC_KEY).engine()? {
         Some(guard) if integrity::ct_eq(guard.value(), &expected) => Ok(()),
         _ => Err(AdbError::Tampered(String::from(
             "the permission store failed its integrity check",
@@ -372,11 +377,12 @@ fn verify_control<R: ReadableTable<&'static str, &'static [u8]>>(meta: &R, key: 
 /// ([`verify_table_names`]). It signs nothing where it records none.
 fn sign_table_names(meta: &mut MetaTable<'_>, signer: &Signer) -> AdbResult<()> {
     let signature = meta
-        .get(META_TABLE_NAMES_KEY)?
+        .get(META_TABLE_NAMES_KEY)
+        .engine()?
         .map(|names| integrity::sign_table_names(signer, names.value()));
 
     if let Some(signature) = signature {
-        meta.insert(META_TABLE_NAMES_SIG_KEY, signature.as_slice())?;
+        meta.insert(META_TABLE_NAMES_SIG_KEY, signature.as_slice()).engine()?;
     }
 
     Ok(())
@@ -397,8 +403,8 @@ pub(crate) fn seal_table_names(meta: &mut MetaTable<'_>, session: &Session) -> A
 pub(crate) fn verify_table_names<R>(meta: &R, pubkey: &[u8; PUBKEY_LEN]) -> AdbResult<()>
 where
     R: ReadableTable<&'static str, &'static [u8]>, {
-    let names = meta.get(META_TABLE_NAMES_KEY)?;
-    let signature = meta.get(META_TABLE_NAMES_SIG_KEY)?;
+    let names = meta.get(META_TABLE_NAMES_KEY).engine()?;
+    let signature = meta.get(META_TABLE_NAMES_SIG_KEY).engine()?;
 
     let is_sound = match (&names, &signature) {
         (None, None) => true,
@@ -421,7 +427,7 @@ where
 /// Whether the database that the snapshot `txn` reads has a permission system
 /// (it records `permissions` as required).
 pub(crate) fn is_protected(txn: &ReadTransaction) -> AdbResult<bool> {
-    let meta = txn.open_table(META_TABLE)?;
+    let meta = txn.open_table(META_TABLE).engine()?;
 
     Ok(required_features(&meta)?.iter().any(|feature| feature == "permissions"))
 }
@@ -566,10 +572,10 @@ impl Promotion {
         let tables;
 
         {
-            let mut meta = txn.open_table(META_TABLE)?;
-            tables = tables::list(txn.list_tables()?, &TableNames::load(&meta)?)?;
+            let mut meta = txn.open_table(META_TABLE).engine()?;
+            tables = tables::list(txn.list_tables().engine()?, &TableNames::load(&meta)?)?;
 
-            if meta.get(META_USERS_KEY)?.is_some() {
+            if meta.get(META_USERS_KEY).engine()?.is_some() {
                 return Err(AdbError::CannotAccess("the database is already protected".into()));
             }
 
@@ -614,7 +620,7 @@ impl Promotion {
             // Store the public verification key in the clear *before* sealing the control
             // plane, which binds it — a later swap of it then fails verification at auth.
             // It binds as well the names of the tables, which a guest verifies on their own.
-            meta.insert(META_PUBKEY_KEY, pubkey.as_slice())?;
+            meta.insert(META_PUBKEY_KEY, pubkey.as_slice()).engine()?;
             sign_table_names(&mut meta, &signer)?;
             seal_control(&mut meta, &key)?;
         }
@@ -623,13 +629,14 @@ impl Promotion {
         // pre-existing a-node, so authenticated reads verify and non-root data has an owner.
         // Each table's a-nodes are sealed as one batch, across threads under `parallel`.
         {
-            let mut inodes = txn.open_table(INODES_TABLE)?;
+            let mut inodes = txn.open_table(INODES_TABLE).engine()?;
             for table in tables.keys() {
                 let rows: Vec<(AKey, Vec<u8>)> = {
-                    let data = txn.open_table(data_def(table))?;
-                    data.iter()?
+                    let data = txn.open_table(data_def(table)).engine()?;
+                    data.iter()
+                        .engine()?
                         .map(|row| {
-                            let (akey, entry) = row?;
+                            let (akey, entry) = row.engine()?;
 
                             Ok((AKey::from(akey.value()), entry.value().to_vec()))
                         })
@@ -675,7 +682,7 @@ impl Promotion {
 /// Replaces the keyring entry of the user of `session` with `entry`, which wraps the secrets under its new password,
 /// within `txn`.
 pub(crate) fn change_user_password(txn: &WriteTransaction, session: &Session, entry: KeyringEntry) -> AdbResult<()> {
-    let mut meta = txn.open_table(META_TABLE)?;
+    let mut meta = txn.open_table(META_TABLE).engine()?;
     let mut users = Users::load(&meta)?;
 
     let record = users
@@ -713,7 +720,7 @@ pub(crate) fn add_user(
     name: &str,
     create_group: bool,
 ) -> AdbResult<()> {
-    let mut meta = txn.open_table(META_TABLE)?;
+    let mut meta = txn.open_table(META_TABLE).engine()?;
     let mut users = Users::load(&meta)?;
 
     if users.users.iter().any(|candidate| candidate.name == name) {
@@ -753,7 +760,7 @@ pub(crate) fn add_user(
 
 /// Adds an empty group `name` within `txn`; `key` seals the change.
 pub(crate) fn add_group(txn: &WriteTransaction, key: &[u8], name: &str) -> AdbResult<()> {
-    let mut meta = txn.open_table(META_TABLE)?;
+    let mut meta = txn.open_table(META_TABLE).engine()?;
     let mut groups = Groups::load(&meta)?;
 
     if groups.groups.iter().any(|group| group.name == name) {
@@ -773,7 +780,7 @@ pub(crate) fn add_group(txn: &WriteTransaction, key: &[u8], name: &str) -> AdbRe
 /// Renames user `old` to `new` within `txn`; `key` seals the change.
 /// The built-in master and guest users cannot be renamed.
 pub(crate) fn rename_user(txn: &WriteTransaction, key: &[u8], old: &str, new: &str) -> AdbResult<()> {
-    let mut meta = txn.open_table(META_TABLE)?;
+    let mut meta = txn.open_table(META_TABLE).engine()?;
     let mut users = Users::load(&meta)?;
 
     if users.users.iter().any(|candidate| candidate.name == new) {
@@ -800,7 +807,7 @@ pub(crate) fn rename_user(txn: &WriteTransaction, key: &[u8], old: &str, new: &s
 /// Renames group `old` to `new` within `txn`; `key` seals the change.
 /// The built-in master and super groups cannot be renamed.
 pub(crate) fn rename_group(txn: &WriteTransaction, key: &[u8], old: &str, new: &str) -> AdbResult<()> {
-    let mut meta = txn.open_table(META_TABLE)?;
+    let mut meta = txn.open_table(META_TABLE).engine()?;
     let mut groups = Groups::load(&meta)?;
 
     if groups.groups.iter().any(|group| group.name == new) {
@@ -827,7 +834,7 @@ pub(crate) fn rename_group(txn: &WriteTransaction, key: &[u8], old: &str, new: &
 /// Adds `user` to `group` within `txn` (idempotent); `key` seals the change.
 /// A frozen user (the guest) cannot be assigned.
 pub(crate) fn assign(txn: &WriteTransaction, key: &[u8], user: &str, group: &str) -> AdbResult<()> {
-    let mut meta = txn.open_table(META_TABLE)?;
+    let mut meta = txn.open_table(META_TABLE).engine()?;
     let mut users = Users::load(&meta)?;
     let groups = Groups::load(&meta)?;
 
@@ -859,7 +866,7 @@ pub(crate) fn assign(txn: &WriteTransaction, key: &[u8], user: &str, group: &str
 
 /// Removes `user` from `group` within `txn` (idempotent); `key` seals the change.
 pub(crate) fn unassign(txn: &WriteTransaction, key: &[u8], user: &str, group: &str) -> AdbResult<()> {
-    let mut meta = txn.open_table(META_TABLE)?;
+    let mut meta = txn.open_table(META_TABLE).engine()?;
     let mut users = Users::load(&meta)?;
     let groups = Groups::load(&meta)?;
 
@@ -1000,7 +1007,7 @@ where
 /// which the seal would otherwise make pass for a write of its own: the caller then drops `txn`, which changes nothing.
 pub(crate) fn remove_group(txn: &WriteTransaction, session: &Session, name: &str) -> AdbResult<()> {
     let gid = {
-        let mut meta = txn.open_table(META_TABLE)?;
+        let mut meta = txn.open_table(META_TABLE).engine()?;
         let mut groups = Groups::load(&meta)?;
 
         let gid = groups

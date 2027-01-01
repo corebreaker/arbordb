@@ -24,6 +24,7 @@ use redb::{ReadableTable, Table};
 use super::{names::Names, row, IndexDef, IndexId, IndexJournal, Nulls, key};
 use crate::{
     data::Scalar,
+    engine::EngineResult,
     error::{AdbError, AdbResult},
     AKey,
 };
@@ -135,7 +136,7 @@ impl PhysicalEntry {
     where
         R: ReadableTable<&'static [u8], &'static [u8]>, {
         for key in [Some(self.key()), self.legacy_key()].into_iter().flatten() {
-            if index.get(key)?.is_some_and(|held| held.value() == self.value) {
+            if index.get(key).engine()?.is_some_and(|held| held.value() == self.value) {
                 return Ok(Some(key));
             }
         }
@@ -158,7 +159,7 @@ impl PhysicalEntry {
         journal: Option<&mut IndexJournal>,
     ) -> AdbResult<()> {
         if self.collides()
-            && let Some(existing) = index.get(self.key.as_slice())?
+            && let Some(existing) = index.get(self.key.as_slice()).engine()?
             && !self.is_led_to_by(existing.value())
         {
             return Err(AdbError::UniqueViolation {
@@ -166,7 +167,7 @@ impl PhysicalEntry {
             });
         }
 
-        let before = index.insert(self.key.as_slice(), self.value.as_slice())?;
+        let before = index.insert(self.key.as_slice(), self.value.as_slice()).engine()?;
         IndexJournal::record(journal, &self.key, before);
 
         Ok(())
@@ -185,7 +186,7 @@ impl PhysicalEntry {
             return self.remove_owned(index, &self.key, journal);
         }
 
-        let before = index.remove(self.key.as_slice())?;
+        let before = index.remove(self.key.as_slice()).engine()?;
         IndexJournal::record(journal.as_deref_mut(), &self.key, before);
 
         match self.legacy_key() {
@@ -204,7 +205,7 @@ impl PhysicalEntry {
         key: &[u8],
         journal: Option<&mut IndexJournal>,
     ) -> AdbResult<()> {
-        let Some(before) = index.remove(key)? else {
+        let Some(before) = index.remove(key).engine()? else {
             return Ok(());
         };
 
@@ -214,7 +215,7 @@ impl PhysicalEntry {
             let other = before.value().to_vec();
 
             drop(before);
-            index.insert(key, other.as_slice())?;
+            index.insert(key, other.as_slice()).engine()?;
         }
 
         Ok(())

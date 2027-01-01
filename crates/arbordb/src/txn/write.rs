@@ -25,7 +25,7 @@ use crate::{
     data::{AData, AMut, ARef, AValue, Needs, NotedNeeds, Scalar},
     db::DbInner,
     durability::Durability,
-    engine::{entry_split, Entry, EntryBlob, EntryKind, Format, INDEX_TABLE, META_TABLE},
+    engine::{entry_split, EngineResult, Entry, EntryBlob, EntryKind, Format, INDEX_TABLE, META_TABLE},
     error::{AdbError, AdbResult},
     index::{
         maintenance,
@@ -75,15 +75,15 @@ pub(crate) fn reap_owned_in(
 ) -> AdbResult<()> {
     // An index-free database (the common case) skips the registry read entirely.
     let indexes = if inner.has_any_index() {
-        let meta = txn.open_table(META_TABLE)?;
+        let meta = txn.open_table(META_TABLE).engine()?;
 
         registry::for_table(&meta, table.id)?
     } else {
         Vec::new()
     };
 
-    let mut data = txn.open_table(data_def(table.id))?;
-    let mut inodes = txn.open_table(INODES_TABLE)?;
+    let mut data = txn.open_table(data_def(table.id)).engine()?;
+    let mut inodes = txn.open_table(INODES_TABLE).engine()?;
     // Reaping writes straight through the engine (buffering off), so each unlink lands at once,
     // and every directory it changes is sealed once, at the end.
     let dirs = WriteBuffer::new(false);
@@ -95,7 +95,7 @@ pub(crate) fn reap_owned_in(
     if indexes.is_empty() {
         ctx.reap(&owned)?;
     } else {
-        let mut index = txn.open_table(INDEX_TABLE)?;
+        let mut index = txn.open_table(INDEX_TABLE).engine()?;
 
         for value in &owned {
             maintenance::delete(ctx.data(), &mut index, &indexes, &value.path, None)?;
@@ -789,13 +789,13 @@ impl WriteTxn {
         let path = path.into_arbor_path()?;
 
         let new_uid = {
-            let meta = self.txn.open_table(META_TABLE)?;
+            let meta = self.txn.open_table(META_TABLE).engine()?;
             perm::store::uid_of(&meta, owner)?
         }
         .ok_or_else(|| AdbError::CannotAccess(format!("no user named '{owner}'")))?;
 
         let mut data = self.target.open(&self.txn)?;
-        let mut inodes = self.txn.open_table(INODES_TABLE)?;
+        let mut inodes = self.txn.open_table(INODES_TABLE).engine()?;
         let mut ctx = Context::new(
             &mut data,
             &mut inodes,
@@ -812,7 +812,7 @@ impl WriteTxn {
     /// Resolves a group name to its id, erroring if no such group exists.
     #[cfg(feature = "permissions")]
     fn require_gid(&self, group: &str) -> AdbResult<u32> {
-        let meta = self.txn.open_table(META_TABLE)?;
+        let meta = self.txn.open_table(META_TABLE).engine()?;
 
         perm::store::gid_of(&meta, group)?.ok_or_else(|| AdbError::CannotAccess(format!("no group named '{group}'")))
     }
@@ -832,7 +832,7 @@ impl WriteTxn {
         };
 
         let mut data = self.target.open(&self.txn)?;
-        let mut inodes = self.txn.open_table(INODES_TABLE)?;
+        let mut inodes = self.txn.open_table(INODES_TABLE).engine()?;
         let mut ctx = Context::new(
             &mut data,
             &mut inodes,
@@ -860,7 +860,7 @@ impl WriteTxn {
         let gid = self.require_gid(group)?;
 
         let mut data = self.target.open(&self.txn)?;
-        let mut inodes = self.txn.open_table(INODES_TABLE)?;
+        let mut inodes = self.txn.open_table(INODES_TABLE).engine()?;
         let mut ctx = Context::new(
             &mut data,
             &mut inodes,
@@ -882,7 +882,7 @@ impl WriteTxn {
         let gid = self.require_gid(group)?;
 
         let mut data = self.target.open(&self.txn)?;
-        let mut inodes = self.txn.open_table(INODES_TABLE)?;
+        let mut inodes = self.txn.open_table(INODES_TABLE).engine()?;
         let mut ctx = Context::new(
             &mut data,
             &mut inodes,
@@ -1011,7 +1011,7 @@ impl WriteTxn {
 
     /// Loads the table's registered indexes (empty when it has none).
     fn indexes(&self) -> AdbResult<Vec<IndexEntry>> {
-        let meta = self.txn.open_table(META_TABLE)?;
+        let meta = self.txn.open_table(META_TABLE).engine()?;
 
         registry::for_table(&meta, self.target.id())
     }
@@ -1050,7 +1050,7 @@ impl WriteTxn {
         self.mutations.fetch_add(1, Ordering::Relaxed);
 
         #[cfg(feature = "entry-timestamps")]
-        let mut inodes = self.txn.open_table(INODES_TABLE)?;
+        let mut inodes = self.txn.open_table(INODES_TABLE).engine()?;
 
         if indexes.is_empty() {
             let mut ctx = cfg_select! {
@@ -1099,7 +1099,7 @@ impl WriteTxn {
             }
         }
 
-        let mut index = self.txn.open_table(INDEX_TABLE)?;
+        let mut index = self.txn.open_table(INDEX_TABLE).engine()?;
 
         // A unique index may refuse what the mutation lands only once it is applied:
         // the journals then record every write it makes, so that a refusal takes them all back.
@@ -1354,7 +1354,7 @@ impl WriteTxn {
                 let mut data = target.open(&txn)?;
 
                 #[cfg(feature = "entry-timestamps")]
-                let mut inodes = txn.open_table(INODES_TABLE)?;
+                let mut inodes = txn.open_table(INODES_TABLE).engine()?;
 
                 let mut ctx = cfg_select! {
                     feature = "permissions" => Context::new(
@@ -1388,7 +1388,7 @@ impl WriteTxn {
         {
             let batch = inner.drain_access_log();
             if !batch.is_empty() {
-                let mut inodes = txn.open_table(INODES_TABLE)?;
+                let mut inodes = txn.open_table(INODES_TABLE).engine()?;
                 for (table, times) in batch {
                     for (akey, when) in times {
                         inode::bump_access(&mut inodes, &table, akey, when)?;
@@ -1415,7 +1415,7 @@ impl WriteTxn {
 
         // Apply this transaction's durability to the engine commit (the default is
         // full/`Immediate`; a relaxed level trades recent-commit crash-safety for speed).
-        txn.set_durability(durability.to_engine())?;
+        txn.set_durability(durability.to_engine()).engine()?;
 
         inner.commit(txn, &target)?;
 

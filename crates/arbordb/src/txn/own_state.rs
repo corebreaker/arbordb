@@ -30,6 +30,7 @@ use crate::{
         read_head,
         with_entry,
         Directories,
+        EngineResult,
         EntryBlob,
         EntryBytes,
         EntryKind,
@@ -117,7 +118,7 @@ impl<'w> OwnState<'w> {
             return Ok(inodes);
         }
 
-        let opened = self.writer.txn().open_table(INODES_TABLE)?;
+        let opened = self.writer.txn().open_table(INODES_TABLE).engine()?;
 
         Ok(self.inodes.get_or_init(|| opened))
     }
@@ -190,7 +191,7 @@ impl<'w> OwnState<'w> {
             }
 
             // Any other is read in place, out of the engine's page.
-            let Some(page) = self.data.get(u128::from(akey))? else {
+            let Some(page) = self.data.get(u128::from(akey)).engine()? else {
                 return Ok(None);
             };
 
@@ -419,7 +420,7 @@ impl Grab for OwnState<'_> {
         }
 
         // Any other entry is the engine's, borrowed in place for the span of the read.
-        Ok(self.data.get(u128::from(akey))?.map(EntryBlob::page))
+        Ok(self.data.get(u128::from(akey)).engine()?.map(EntryBlob::page))
     }
 
     fn entry_kind(&self, akey: AKey) -> AdbResult<Option<EntryKind>> {
@@ -446,13 +447,13 @@ impl Grab for OwnState<'_> {
     }
 
     fn lookup_index(&self, index: &str) -> AdbResult<Option<IndexEntry>> {
-        let meta = self.writer.txn().open_table(META_TABLE)?;
+        let meta = self.writer.txn().open_table(META_TABLE).engine()?;
 
         registry::lookup(&meta, self.writer.target().id(), index)
     }
 
     fn scan_index(&self, rows: &Span, backward: bool, visit: &mut RowVisitor<'_>) -> AdbResult<()> {
-        let index_table = self.writer.txn().open_table(INDEX_TABLE)?;
+        let index_table = self.writer.txn().open_table(INDEX_TABLE).engine()?;
 
         scan::each_row_of(&index_table, rows, backward, visit)
     }
@@ -522,21 +523,21 @@ impl Grab for OwnState<'_> {
 
     #[cfg(feature = "permissions")]
     fn gid_of(&self, group: &str) -> AdbResult<Option<u32>> {
-        let meta = self.writer.txn().open_table(META_TABLE)?;
+        let meta = self.writer.txn().open_table(META_TABLE).engine()?;
 
         perm::store::gid_of(&meta, group)
     }
 
     #[cfg(feature = "permissions")]
     fn user_name(&self, uid: u32) -> AdbResult<Option<String>> {
-        let meta = self.writer.txn().open_table(META_TABLE)?;
+        let meta = self.writer.txn().open_table(META_TABLE).engine()?;
 
         perm::store::name_of_user(&meta, uid)
     }
 
     #[cfg(feature = "permissions")]
     fn group_name(&self, gid: u32) -> AdbResult<Option<String>> {
-        let meta = self.writer.txn().open_table(META_TABLE)?;
+        let meta = self.writer.txn().open_table(META_TABLE).engine()?;
 
         perm::store::name_of_group(&meta, gid)
     }

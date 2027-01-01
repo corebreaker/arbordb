@@ -6,7 +6,7 @@ use redb::{ReadTransaction, ReadableTable, WriteTransaction};
 
 use crate::{
     db::DbInner,
-    engine::{data_def, open_existing, INDEX_TABLE, META_TABLE},
+    engine::{data_def, open_existing, EngineResult, INDEX_TABLE, META_TABLE},
     error::{AdbError, AdbResult},
     index::{
         check::Comparison,
@@ -242,7 +242,7 @@ impl Table {
     /// The definition of the named index on this table, if it exists.
     pub fn index_def(&self, name: &str) -> AdbResult<Option<IndexDef>> {
         let (snapshot, table) = self.inner.begin_read_of(&self.binding)?;
-        let meta = snapshot.txn.open_table(META_TABLE)?;
+        let meta = snapshot.txn.open_table(META_TABLE).engine()?;
 
         Ok(registry::lookup(&meta, table.id(), name)?.map(|entry| entry.into_def()))
     }
@@ -251,7 +251,7 @@ impl Table {
     /// record's table and name, never a full definition).
     pub fn has_index(&self, name: &str) -> AdbResult<bool> {
         let (snapshot, table) = self.inner.begin_read_of(&self.binding)?;
-        let meta = snapshot.txn.open_table(META_TABLE)?;
+        let meta = snapshot.txn.open_table(META_TABLE).engine()?;
 
         registry::has(&meta, table.id(), name)
     }
@@ -307,7 +307,7 @@ impl Table {
     /// and leaves it to the reads of a transaction to verify their integrity.
     pub fn check_index(&self, name: &str) -> AdbResult<IndexReport> {
         let (txn, table) = self.begin_check()?;
-        let entry = registered(&txn.open_table(META_TABLE)?, table.id(), name)?;
+        let entry = registered(&txn.open_table(META_TABLE).engine()?, table.id(), name)?;
 
         check(&txn, &table, &entry)
     }
@@ -319,7 +319,7 @@ impl Table {
     /// Under `permissions`, it refuses whom `check_index` refuses, even where the table has no index.
     pub fn check_indexes(&self) -> AdbResult<Vec<IndexReport>> {
         let (txn, table) = self.begin_check()?;
-        let entries = registry::for_table(&txn.open_table(META_TABLE)?, table.id())?;
+        let entries = registry::for_table(&txn.open_table(META_TABLE).engine()?, table.id())?;
 
         entries.iter().map(|entry| check(&txn, &table, entry)).collect()
     }
@@ -361,11 +361,11 @@ impl Table {
         let target = self.inner.target(&txn, &self.binding)?;
 
         let (report, keeps_null_distinct) = {
-            let mut meta = txn.open_table(META_TABLE)?;
+            let mut meta = txn.open_table(META_TABLE).engine()?;
             let entry = registered(&meta, target.id(), name)?;
 
             let data = target.open(&txn)?;
-            let mut index = txn.open_table(INDEX_TABLE)?;
+            let mut index = txn.open_table(INDEX_TABLE).engine()?;
 
             let comparison = Comparison::new(&entry, Some(&data), Some(&index))?;
             if !entry.holds_names() {
@@ -483,7 +483,7 @@ impl Table {
         // Register each definition; on a fresh creation recover the entry (it carries the new id)
         // so the back-fill below can build its keys.
         let fresh = {
-            let mut meta = txn.open_table(META_TABLE)?;
+            let mut meta = txn.open_table(META_TABLE).engine()?;
             let mut fresh = Vec::new();
 
             for def in defs {
@@ -538,7 +538,7 @@ impl Table {
 
             self.inner.commit(txn, target)?;
         } else {
-            txn.commit()?;
+            txn.commit().engine()?;
         }
 
         if recorded {
@@ -573,7 +573,7 @@ impl Table {
         let target = self.inner.target(&txn, &self.binding)?;
 
         let removed = {
-            let mut meta = txn.open_table(META_TABLE)?;
+            let mut meta = txn.open_table(META_TABLE).engine()?;
             let mut removed = 0;
 
             for name in names {
@@ -584,7 +584,7 @@ impl Table {
                     #[cfg(feature = "permissions")]
                     principal.require_index_manager()?;
 
-                    let mut index = txn.open_table(INDEX_TABLE)?;
+                    let mut index = txn.open_table(INDEX_TABLE).engine()?;
                     maintenance::delete_all(&mut index, &entry)?;
                     removed += 1;
                 }
@@ -593,7 +593,7 @@ impl Table {
             removed
         };
 
-        txn.commit()?;
+        txn.commit().engine()?;
 
         Ok(removed)
     }
@@ -627,7 +627,7 @@ fn backfill(txn: &WriteTransaction, target: &Target, entries: &[IndexEntry]) -> 
     }
 
     let data = target.open(txn)?;
-    let mut index = txn.open_table(INDEX_TABLE)?;
+    let mut index = txn.open_table(INDEX_TABLE).engine()?;
 
     maintenance::insert(&data, &mut index, entries, &APath::root(), None)
 }

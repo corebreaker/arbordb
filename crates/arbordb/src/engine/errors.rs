@@ -3,24 +3,51 @@
 //! Kept in one place so the concrete engine (redb) never leaks into the public
 //! API — every engine error surfaces as an opaque [`AdbError::Engine`],
 //! but the one that a caller mends by itself: a transaction that keeps a compaction from running.
+//!
+//! They go through traits of the crate, never through `From`: an impl of it for [`AdbError`] is public
+//! wherever it stands, so a program could turn an error of redb into an [`AdbError`],
+//! and would no longer compile once ArborDb takes another version of redb.
 
 use redb::{CommitError, CompactionError, DatabaseError, SetDurabilityError, StorageError, TableError, TransactionError};
 
-use crate::error::AdbError;
+use crate::error::{AdbError, AdbResult};
 
-macro_rules! from_engine_error {
+/// An error of the engine.
+pub(super) trait EngineError {
+    /// The error of ArborDb that tells of it.
+    fn into_adb(self) -> AdbError;
+}
+
+/// What a call to the engine returns.
+pub(crate) trait EngineResult<T> {
+    /// What the call gave, or the error of ArborDb that tells of that of the engine: `table.get(key).engine()?`.
+    fn engine(self) -> AdbResult<T>;
+}
+
+impl<T, E: EngineError> EngineResult<T> for Result<T, E> {
+    // With `inline` alone, the compiler inlines it later, and copies once more each table that a call opens.
+    #[inline(always)]
+    fn engine(self) -> AdbResult<T> {
+        match self {
+            Ok(done) => Ok(done),
+            Err(error) => Err(error.into_adb()),
+        }
+    }
+}
+
+macro_rules! opaque_engine_errors {
     ($($err:ty),+ $(,)?) => {
         $(
-            impl From<$err> for AdbError {
-                fn from(error: $err) -> Self {
-                    AdbError::engine(error)
+            impl EngineError for $err {
+                fn into_adb(self) -> AdbError {
+                    AdbError::engine(self)
                 }
             }
         )+
     };
 }
 
-from_engine_error!(
+opaque_engine_errors!(
     DatabaseError,
     TransactionError,
     TableError,
@@ -29,9 +56,9 @@ from_engine_error!(
     SetDurabilityError
 );
 
-impl From<CompactionError> for AdbError {
-    fn from(error: CompactionError) -> Self {
-        match error {
+impl EngineError for CompactionError {
+    fn into_adb(self) -> AdbError {
+        match self {
             CompactionError::TransactionInProgress => AdbError::TransactionInProgress,
             // A failure of the storage, or a savepoint, which ArborDb never makes.
             error => AdbError::engine(error),

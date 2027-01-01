@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use redb::AccessGuard;
 
 use super::physical::IndexTable;
-use crate::error::AdbResult;
+use crate::{engine::EngineResult, error::AdbResult};
 
 /// The rows of the `$index` table that a mutation changed, each with the value it held before the mutation first
 /// changed it, or `None` when it held none: what taking the mutation back puts in place.
@@ -39,8 +39,8 @@ impl IndexJournal {
     pub(crate) fn undo(self, index: &mut IndexTable<'_>) -> AdbResult<()> {
         for (key, before) in self.rows {
             match before {
-                Some(value) => index.insert(key.as_slice(), value.as_slice())?,
-                None => index.remove(key.as_slice())?,
+                Some(value) => index.insert(key.as_slice(), value.as_slice()).engine()?,
+                None => index.remove(key.as_slice()).engine()?,
             };
         }
 

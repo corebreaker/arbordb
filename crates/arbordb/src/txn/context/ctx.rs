@@ -5,7 +5,7 @@ use smol_str::SmolStr;
 
 use crate::{
     codec::ArchivedDir,
-    engine::{entry_split, read_entry, with_parent, EntryBytes, EntryKind, Format},
+    engine::{entry_split, read_entry, with_parent, EngineResult, EntryBytes, EntryKind, Format},
     error::{AdbError, AdbResult},
     path::APath,
     AKey,
@@ -277,8 +277,8 @@ impl<'txn, 'a> Context<'txn, 'a> {
         );
 
         match held.entry {
-            Some(entry) => self.data.insert(key, entry.as_slice())?,
-            None => self.data.remove(key)?,
+            Some(entry) => self.data.insert(key, entry.as_slice()).engine()?,
+            None => self.data.remove(key).engine()?,
         };
 
         #[cfg(feature = "entry-timestamps")]
@@ -300,7 +300,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
 
     /// Writes an a-node's entry blob to the engine, leaving its inode to the caller.
     fn write_entry(&mut self, akey: AKey, entry: &[u8]) -> AdbResult<()> {
-        self.data.insert(u128::from(akey), entry)?;
+        self.data.insert(u128::from(akey), entry).engine()?;
 
         // A direct engine write supersedes any buffered edit of this a-node, so a
         // later buffer-first read does not return the stale buffered bytes. Lock-free
@@ -438,7 +438,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
             let mut pages = Vec::with_capacity(akeys.len());
             for &akey in akeys {
                 // A removed a-node leaves the unsealed set, so each one sealed here has an entry.
-                let Some(page) = self.data.get(u128::from(akey))? else {
+                let Some(page) = self.data.get(u128::from(akey)).engine()? else {
                     // no-coverage:start
                     return Err(AdbError::Corrupt(String::from("sealing an a-node with no entry")));
                     // no-coverage:stop
@@ -526,7 +526,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
     /// Removes an a-node's entry blob together with its inode.
     pub(super) fn remove_entry(&mut self, akey: AKey) -> AdbResult<()> {
         self.hold(akey)?;
-        self.data.remove(u128::from(akey))?;
+        self.data.remove(u128::from(akey)).engine()?;
 
         // The a-node is gone, its inode and ACL with it: nothing it passed holds any longer.
         #[cfg(feature = "permissions")]
@@ -588,7 +588,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
             return Ok(true);
         }
 
-        Ok(self.data.get(u128::from(akey))?.is_some())
+        Ok(self.data.get(u128::from(akey)).engine()?.is_some())
     }
 
     /// Fetches `akey`'s entry, verifies its integrity tag (for a keyed principal),
@@ -606,7 +606,7 @@ impl<'txn, 'a> Context<'txn, 'a> {
             return f(&entry).map(Some);
         }
 
-        let Some(guard) = self.data.get(u128::from(akey))? else {
+        let Some(guard) = self.data.get(u128::from(akey)).engine()? else {
             return Ok(None);
         };
 

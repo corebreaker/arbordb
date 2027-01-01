@@ -95,6 +95,7 @@ impl TableReads {
     /// Whether a-node `akey` has already been `Access`-authorized for the snapshot's principal
     /// (see [`access_ok`](Self::access_ok)).
     #[cfg(feature = "permissions")]
+    #[inline]
     pub(super) fn access_memoed(&self, akey: AKey) -> bool {
         lock(&self.access_ok).contains(&akey)
     }
@@ -108,6 +109,7 @@ impl TableReads {
     /// Whether a-node `akey`'s blob has already been integrity-verified in this
     /// snapshot (see [`verified`](Self::verified)).
     #[cfg(feature = "permissions")]
+    #[inline]
     pub(super) fn verify_memoed(&self, akey: AKey) -> bool {
         lock(&self.verified).contains(&akey)
     }

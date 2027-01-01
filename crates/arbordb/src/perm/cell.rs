@@ -32,7 +32,7 @@ use super::{
 };
 use crate::{
     db::{DbInner, Snapshot},
-    engine::META_TABLE,
+    engine::{EngineResult, META_TABLE},
     error::{AdbError, AdbResult},
 };
 
@@ -149,7 +149,7 @@ impl PrincipalCell {
     /// that of its epoch, as [`at_with`](Self::at_with) finds it.
     /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) once the user of the handle was removed.
     pub(crate) fn in_snapshot(&self, snapshot: &Snapshot) -> AdbResult<Arc<Principal>> {
-        self.at_with(snapshot.principals, || Ok(snapshot.txn.open_table(META_TABLE)?))
+        self.at_with(snapshot.principals, || snapshot.txn.open_table(META_TABLE).engine())
     }
 
     /// The principal current now: the last one, where no change committed since it,
@@ -169,7 +169,7 @@ impl PrincipalCell {
     /// A write checks its principal before it begins, and confirms it here once it holds the write lock.
     /// It fails with [`PermissionDenied`](AdbError::PermissionDenied) once the user of the handle was removed.
     pub(crate) fn within(&self, inner: &DbInner, txn: &WriteTransaction) -> AdbResult<Arc<Principal>> {
-        self.at_with(inner.principals(), || Ok(txn.open_table(META_TABLE)?))
+        self.at_with(inner.principals(), || txn.open_table(META_TABLE).engine())
     }
 
     /// The principal of the handle, brought up to date where it can be, and whether its user was removed:

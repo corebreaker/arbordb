@@ -36,7 +36,7 @@ use super::{
 use crate::{
     codec::{ArchivedNode, ArchivedValue, Depth},
     data::Scalar,
-    engine::{entry_split, EntryBytes, EntryKind},
+    engine::{entry_split, EngineResult, EntryBytes, EntryKind},
     error::AdbResult,
     path::APath,
     AKey,
@@ -108,7 +108,7 @@ where
 /// Removes every physical entry belonging to `entry`, across all indexed entities.
 /// Call when an index is dropped.
 pub(crate) fn delete_all(index: &mut IndexTable<'_>, entry: &IndexEntry) -> AdbResult<()> {
-    index.retain_in(Span::of(entry.id()).keys(), |_, _| false)?;
+    index.retain_in(Span::of(entry.id()).keys(), |_, _| false).engine()?;
 
     Ok(())
 }
@@ -135,7 +135,7 @@ where
     let def = index.def();
 
     // Borrowed in place: only the scalars of the columns are kept.
-    let entry = data.get(u128::from(entity))?;
+    let entry = data.get(u128::from(entity)).engine()?;
     let value = match &entry {
         Some(entry) => match entry_split(entry.value())? {
             (EntryKind::File, value) => Some(value),

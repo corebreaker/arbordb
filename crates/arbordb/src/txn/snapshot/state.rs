@@ -18,7 +18,7 @@ use super::TableReads;
 
 use crate::{
     db::{DbInner, Snapshot},
-    engine::{data_def, open_existing, META_TABLE},
+    engine::{data_def, open_existing, EngineResult, META_TABLE},
     error::AdbResult,
     tables::TableNames,
     txn::lock::lock,
@@ -112,7 +112,7 @@ impl SnapshotState {
     /// The name that the table whose identifier is `id` has in this version of the database, which holds it.
     pub(super) fn name_of_held(&self, id: &str) -> AdbResult<String> {
         // The state of the table tells its last name, which it may have taken since the snapshot began.
-        let names = TableNames::load(&self.txn.open_table(META_TABLE)?)?;
+        let names = TableNames::load(&self.txn.open_table(META_TABLE).engine()?)?;
 
         Ok(names.name_of(id).to_string())
     }

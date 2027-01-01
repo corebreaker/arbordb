@@ -7,6 +7,7 @@ use smol_str::SmolStr;
 
 use super::{
     entry::{entry_split, get_entry_kind, Head},
+    errors::EngineResult,
     functions::EntryBytes,
     EntryKind,
 };
@@ -41,15 +42,13 @@ pub(crate) fn directories_of<R>(table: &R) -> AdbResult<HashSet<AKey>>
 where
     R: ReadableTable<u128, EntryBytes>, {
     let mut directories = HashSet::new();
-    let mut rows = table.iter()?;
+    let mut rows = table.iter().engine()?;
 
     loop {
         // The row is read where the engine left it: a `?` would move it, and so copy each one.
         let row = rows.next();
         let Some(Ok((akey, entry))) = &row else {
-            row.transpose()?;
-
-            return Ok(directories);
+            return row.transpose().map(|_| directories).engine();
         };
 
         if let Ok(EntryKind::Dir) = get_entry_kind(entry.value()) {
