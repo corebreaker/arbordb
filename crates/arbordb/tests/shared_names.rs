@@ -523,6 +523,7 @@ fn a_generic_type_whose_flattened_type_shadows_a_field_or_the_tag_fails_to_build
 
     cases.pass("tests/ui/names/generic/distinct.rs");
     cases.compile_fail("tests/ui/names/generic/shadowed.rs");
+    cases.compile_fail("tests/ui/names/generic/packed_shadowed.rs");
     cases.compile_fail("tests/ui/names/generic/variant_shadowed.rs");
     cases.compile_fail("tests/ui/names/generic/aliased.rs");
 }

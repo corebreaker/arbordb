@@ -6,6 +6,7 @@ use super::{
     NodeEncoder,
     Stored,
     StoredField,
+    Tell,
 };
 
 use crate::{
@@ -240,9 +241,9 @@ pub trait AData: Sized {
     /// an impl written by hand is right without an `encode_node` of its own.
     /// An override writes these bytes straight away, which takes less time.
     /// The scalars and the types that hold others have one, and so does a derived type.
-    /// A derived struct keeps the default where one of its fields is flattened, or stored by a function of your own
-    /// (`store_with`, `with`), and all that it holds is then built in memory with it.
-    /// So does a variant of a derived enum, for itself alone.
+    /// What a function of your own stores there (`store_with`, `with`) is built in memory first, and that alone,
+    /// but for what the function asks for beyond its own field: the fields stored before it are then built too.
+    /// So are the fields of a flattened type written by hand.
     ///
     /// An override MUST write the very bytes that the default would: what a container holds before the container,
     /// the elements of a list in order, and the fields of an object in the order of their names.
@@ -320,5 +321,18 @@ pub trait AData: Sized {
         let held = self.encode_node(enc)?;
 
         Ok(enc.object(&[(tag, held)]))
+    }
+
+    /// Tells the value to `parts`, as the part named `name` of a container ([`Tell::value`]): no name in a list.
+    ///
+    /// The derive makes this call for each field that its type stores, where the container holds one
+    /// that only a [`Writer`] takes. It is a method of the trait, as [`encode_variant`](Self::encode_variant) is,
+    /// for the compiler to report once a type that is not `AData`.
+    /// Public only so that the code the derive generates can make it from the user's crate;
+    /// it is **not** part of the stable API.
+    #[doc(hidden)]
+    #[inline]
+    fn tell_part<'t, P: Tell<'t>>(&'t self, name: &'t str, parts: &mut P) {
+        parts.value(name, self);
     }
 }

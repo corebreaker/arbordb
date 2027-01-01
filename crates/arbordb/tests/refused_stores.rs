@@ -261,8 +261,19 @@ mod derived {
         created: i64,
     }
 
-    /// An enum whose variants each write their bytes straight away,
-    /// but for the last one, which is built in memory first, since it flattens a struct.
+    /// Stores a value as its type does.
+    fn as_it_is<T: AData, W: Writer>(value: &T, writer: &W, at: &VPath) -> AdbResult<()> {
+        value.store(writer, at)
+    }
+
+    /// Stores `n`, whatever it is answered about what was stored before it.
+    fn looking_around<W: Writer>(n: &i64, writer: &W, at: &VPath) -> AdbResult<()> {
+        let _ = writer.value_at(&at.child_name(".."));
+
+        n.store(writer, at)
+    }
+
+    /// An enum whose variants each write their bytes straight away, but for what functions store in the last ones.
     #[derive(AData)]
     enum Choice {
         Held(Stored),
@@ -275,6 +286,17 @@ mod derived {
             meta: Meta,
             held: Vec<Stored>,
         },
+        Handed {
+            rank: i64,
+            #[arbor(store_with = "as_it_is")]
+            held: Stored,
+        },
+        LookedAt {
+            held: Stored,
+            #[arbor(store_with = "looking_around")]
+            rank: i64,
+        },
+        Elements(#[arbor(store_with = "as_it_is")] i64, Stored),
     }
 
     #[test]
@@ -316,5 +338,18 @@ mod derived {
 
             (true, merged)
         });
+
+        // A function is refused for what it stores, and its container for what stands beside it.
+        assert_refused_at(&w, "[0]/Handed/held", |held| {
+            vec![Choice::Handed {
+                rank: 1,
+                held,
+            }]
+        });
+        assert_refused_at(&w, "LookedAt/held", |held| Choice::LookedAt {
+            held,
+            rank: 1,
+        });
+        assert_refused_at(&w, "Elements[1]", |held| Choice::Elements(1, held));
     }
 }

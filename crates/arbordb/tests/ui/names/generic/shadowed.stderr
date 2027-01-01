@@ -18,8 +18,8 @@ error[E0080]: evaluation panicked: field `created` is stored at the name "create
 11 |     created: i64,
    |     ^^^^^^^ evaluation of `Wrap::<Named>::__ARBORDB_SHADOWING_CHECK_1` failed here
 
-note: the above error was encountered while instantiating `fn <Wrap<Named> as AData>::store::<MemTree>`
- --> src/data/encode.rs
+note: the above error was encountered while instantiating `fn <Wrap<Named> as AFlatten>::tell_parts::<'_, arbordb::data::Parts<'_>>`
+ --> src/data/parts/container.rs
   |
-  |     match value.store(&writer, &VPath::root()) {
-  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |     value.tell_parts(&mut parts);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

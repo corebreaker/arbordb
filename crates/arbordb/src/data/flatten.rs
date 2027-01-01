@@ -1,6 +1,6 @@
 //! The [`AFlatten`] marker: the types that an `#[arbor(flatten)]` field may hold.
 
-use super::{AData, FieldNames};
+use super::{AData, FieldNames, Tell};
 
 /// A type that an `#[arbor(flatten)]` field may hold:
 /// one stored as an object, whose fields merge into the object of the struct, or of the struct variant,
@@ -82,4 +82,16 @@ pub trait AFlatten: AData {
     /// it is **not** part of the stable API.
     #[doc(hidden)]
     const NAMES: &'static FieldNames = &FieldNames::NONE;
+
+    /// Tells the fields of the value to `parts`, those of the object that it merges into.
+    ///
+    /// The derive writes it, for the fields of its struct to be written straight away among those of its parent
+    /// ([`Tell`]), as ArborDb does for its own types.
+    /// By default, [`store`](AData::store) writes them: nothing else tells those of a type written by hand.
+    /// Public only so that the code the derive generates can define it in the user's crate;
+    /// it is **not** part of the stable API.
+    #[doc(hidden)]
+    fn tell_parts<'t, P: Tell<'t>>(&'t self, parts: &mut P) {
+        parts.merge(|writer, at| self.store(writer, at));
+    }
 }

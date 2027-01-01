@@ -24,7 +24,7 @@ use std::{
 
 use arbordb::{
     access::{self, MemTree, Reader, Writer},
-    data::{AIdentifiable, AMut, DocumentMut, IntervalMut, MapMut, OptMut, SeqMut, SetMut, TaggedMut},
+    data::{AFlatten, AIdentifiable, AMut, DocumentMut, IntervalMut, Map, MapMut, OptMut, SeqMut, SetMut, TaggedMut},
     path::VPath,
     txn::WriteTxn,
     AData,
@@ -274,7 +274,7 @@ fn listed(depth: u32) -> Listed {
     (0..depth / 4).fold(holding(Vec::new()), |value, _| holding(vec![(1, [value])]))
 }
 
-/// A struct whose flattened part holds the next one: its `store` builds the value in memory.
+/// A struct whose flattened part holds the next one.
 #[derive(AData, Clone, Debug, PartialEq)]
 struct Flattened {
     n:    i64,
@@ -298,6 +298,104 @@ fn flattened(depth: u32) -> Flattened {
 
     (0..depth / 2).fold(holding(Vec::new()), |value, _| holding(vec![value]))
 }
+
+/// A value that holds the next one where a `Writer` alone takes it, or beside what it alone takes.
+#[derive(AData, Clone, Debug, PartialEq)]
+enum Handed {
+    End(i64),
+    /// In a field that a function stores.
+    Stored {
+        n:    i64,
+        #[arbor(store_with = "as_it_is")]
+        next: Boxed<Handed>,
+    },
+    /// In a type written by hand, which the variant flattens.
+    Merged {
+        n:    i64,
+        #[arbor(flatten)]
+        hand: Hand,
+    },
+    /// Beside a field that a function stores.
+    Beside {
+        #[arbor(store_with = "as_it_is")]
+        n:    i64,
+        next: Boxed<Handed>,
+    },
+    /// Before a field whose function looks at it.
+    LookedAt {
+        next: Boxed<Handed>,
+        #[arbor(store_with = "looking_around")]
+        n:    i64,
+    },
+}
+
+/// Stores a value as its type does.
+fn as_it_is<T: AData, W: Writer>(value: &T, writer: &W, at: &VPath) -> AdbResult<()> {
+    value.store(writer, at)
+}
+
+/// Stores `n`, once it has looked at what was stored before it.
+fn looking_around<W: Writer>(n: &i64, writer: &W, at: &VPath) -> AdbResult<()> {
+    assert_eq!(writer.keys_at(&at.child_name(".."))?, ["next"]);
+
+    n.store(writer, at)
+}
+
+/// A type written by hand for another one to flatten, which holds the next value.
+#[derive(Clone, Debug, PartialEq)]
+struct Hand(Boxed<Handed>);
+
+impl AData for Hand {
+    type Mut<'t> = MapMut<'t, Handed>;
+    type Ref<'t> = Map<'t, Handed>;
+
+    fn store<W: Writer>(&self, writer: &W, at: &VPath) -> AdbResult<()> {
+        writer.ensure_container(at, false)?;
+        self.0.store(writer, &at.child_name("next"))
+    }
+
+    fn load<R: Reader>(reader: &R, at: &VPath) -> AdbResult<Self> {
+        Boxed::load(reader, &at.child_name("next")).map(Self)
+    }
+}
+
+impl AFlatten for Hand {}
+
+/// Values that hold one another, each as `hold` has it.
+fn handed(depth: u32, hold: fn(Boxed<Handed>) -> Handed) -> Handed {
+    (0..depth / 2).fold(Handed::End(1), |value, _| hold(boxed(value)))
+}
+
+/// Makes a [`Handed`] of the depth that it is given.
+type MakeHanded = fn(u32) -> Handed;
+
+/// Each way for a [`Handed`] to hold the next one.
+const HANDED: [(&str, MakeHanded); 4] = [
+    ("a part that a function stores", |depth| {
+        handed(depth, |next| Handed::Stored {
+            n: 1,
+            next,
+        })
+    }),
+    ("a flattened type written by hand", |depth| {
+        handed(depth, |next| Handed::Merged {
+            n:    1,
+            hand: Hand(next),
+        })
+    }),
+    ("a part beside one that a function stores", |depth| {
+        handed(depth, |next| Handed::Beside {
+            n: 1,
+            next,
+        })
+    }),
+    ("a part that a function looks at", |depth| {
+        handed(depth, |next| Handed::LookedAt {
+            next,
+            n: 1,
+        })
+    }),
+];
 
 /// A list stored as another type, which leads back to it: each `load` of one is noted while it runs.
 #[derive(AData, Clone, Debug, PartialEq)]
@@ -521,6 +619,9 @@ fn a_store_costs_as_much_more_as_the_value_is_deeper() {
         assert_stores_in_proportion("a positional struct, an array and a tuple", listed);
         assert_stores_in_proportion("a flattened struct", flattened);
         assert_stores_in_proportion("a dynamic value", dynamic);
+        for (name, make) in HANDED {
+            assert_stores_in_proportion(name, make);
+        }
 
         // An accessor that takes no other type puts one in place of the whole file, which goes as deep.
         assert_in_proportion("DocumentMut::set", |depth| {

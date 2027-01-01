@@ -264,9 +264,20 @@ each of its reads and writes fails with `ValueNotFound`, and none recreates the 
 writes the file node and links it into its parent directory.
 The scalars, the containers and the derived types write their bytes straight away.
 By default, `encode_node` drives `AData::store` into a builder in memory, then encodes what it built
-(`data::encode_built`), and so does what holds a field that only a `Writer` takes (flattened, `store_with`, `with`):
-a derived struct, or a variant of an enum, for itself alone.
-`tests/written_bytes.rs` holds the two ways to the same bytes: a new form of the derive goes there.
+(`data::encode_built`).
+In a derived type, what only a `Writer` takes is built so, and that alone:
+a field that a function of the user's own stores (`store_with`, `with`), or a flattened type written by hand.
+The struct that holds it, or the payload of the variant, tells its parts to a `data::Parts`,
+in the order of its `store`, and that one writes the bytes of them all once they have come.
+A function may go anywhere in that container, from which its path starts:
+where it asks for a part told before its own, all those are built, and it finds there what `store` would have left.
+`tests/functions_of_fields.rs` compares what it is answered, and what is stored, with what a `MemTree` gives.
+A packed struct, whose fields no reference may point at, and an untagged newtype variant, which no container holds,
+are built whole where one of their parts is flattened, or stored by a function.
+`tests/written_bytes.rs` holds the two ways to the same bytes, and tells which parts are built:
+a new form of the derive goes there.
+A struct stored as an object tells its fields in one place (`AFlatten::tell_parts`, hidden),
+for its `store` and for whatever flattens it, and for its `encode_node` where it holds such a part.
 The crate of the user compiles this code, once for each variant,
 so one that holds nothing takes a single call of the library (`encode_unit`, `encode_tag`),
 and so does one that holds a single value under external tagging (`AData::encode_variant`).
@@ -708,10 +719,13 @@ Deferred to the end: the benchmark-comparison tool.
   as one that compared each name of a struct with each of another did for two wide structs.
   The derive checks that no two names clash, nor an alias meets a name,
   each check in a constant of its own, so that every clash is reported: beside the impl, evaluated at once,
-  or, for a generic struct, hidden in an impl of its own,
-  whose constants its `store` and `load` evaluate once its parameters are known (`cargo build`, not `cargo check`).
+  or, for a generic struct, hidden in an impl of its own, whose constants what stores it and what loads it evaluate
+  once its parameters are known (`flatten::names_checked`; `cargo build`, not `cargo check`).
+  The derived impl tells the fields of the struct one by one too (`AFlatten::tell_parts`, hidden),
+  so that they are written straight away among those of the parent.
   A hand-written impl declares no name: only the builder's refusals catch a field it shadows,
   and two containers of one kind merge there.
+  Nor does it tell its fields: its `store` has them built in memory first, as that of a packed struct does.
 - **A read ends with a value or an error, never with the process, whatever the bytes that the entries hold.**
   `AdbError::Corrupt` stands for those that cannot be decoded: an ordinary open checks none of them,
   and a file may come from anyone. What a read would trust in them is checked in one place,
@@ -945,7 +959,8 @@ Deferred to the end: the benchmark-comparison tool.
   So the impls ask there `AData` of each parameter, or what `bound` says instead,
   and `AFlatten` of one that is flattened itself (`Generics::adata_where_flattening`).
   They ask it of any other flattened type in their bodies, where they already hold:
-  in `store` (`flatten::merge_checked`) and in `AFlatten::NAMES`.
+  in `AFlatten::NAMES`, where they tell its fields (`tell_parts`),
+  and in the `store` of an enum, or of a packed struct (`flatten::merge_checked`).
   One that depends on a parameter must then be `AFlatten` by the bounds of the definition alone,
   or the definition fails to compile, whatever the parameter is where the type is used.
   Those that the derive adds are enough for a `History<T>`. A type that is `AFlatten` where `T` is needs `T: AFlatten`,
@@ -1036,8 +1051,10 @@ Deferred to the end: the benchmark-comparison tool.
   Left alone: an `encode_node` written by hand that fails, whose error is passed on as it is.
 - **A test on a `MemTree` proves what a database does.**
   It is public for the tests of an `AData` written by hand,
-  and `WriteTxn::store` builds each value that it cannot encode straight away in one, with no wrapper.
-  A new one refuses a second write at a vnode, as that store does;
+  and `WriteTxn::store` builds in one, with no wrapper, each value whose type has no `encode_node` of its own.
+  A function that stores a field of a derived type writes through a `data::Parts` there (see the "Write" flow),
+  which must answer as a `MemTree` would.
+  A new `MemTree` refuses a second write at a vnode, as that store does;
   one made from a `Value` replaces what is there, as a `MutCursor` does in its file:
   a change to how either answers goes into the other, and the tests of `mut_cursor.rs` compare the two.
   `data::encodes_as_stored` tells whether an `encode_node` writes the bytes that the `store` of its type comes to:

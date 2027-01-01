@@ -16,7 +16,7 @@ pub(super) struct Layout {
     /// The initializer of each field in `load`, one after the other.
     pub(super) loads:       TokenStream,
     /// The `encode_node` of the struct, which writes its bytes straight away (`encoding`).
-    /// None where only a `Writer` takes one of its fields: the struct keeps the default of the trait,
+    /// None for a packed struct where only a `Writer` takes one of its fields: it keeps the default of the trait,
     /// which goes through `store`, and is always right, but not as fast.
     pub(super) encode_node: Option<TokenStream>,
 }

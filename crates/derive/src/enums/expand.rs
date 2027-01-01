@@ -70,7 +70,7 @@ pub(crate) fn expand_enum(
     let missing = missing::constants(|constant| may_be_missing(&variants, &repr, constant), None);
 
     let store_body = store_body(&variants, &repr);
-    let encode_node = encode_node(&variants, &repr);
+    let encode_node = encode_node(&variants, &repr, &checked);
     let load_body = load_body(
         &variants,
         &repr,

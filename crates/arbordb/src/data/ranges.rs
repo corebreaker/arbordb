@@ -25,6 +25,7 @@ use super::{
     NodeEncoder,
     Stored,
     StoredField,
+    Tell,
 };
 
 use crate::{
@@ -183,6 +184,12 @@ macro_rules! ranges {
 
         impl<T: AData> AFlatten for $range<T> {
             const NAMES: &'static FieldNames = &FieldNames::new(&[$(stringify!($bound)),+], &[], &[]);
+
+            fn tell_parts<'t, P: Tell<'t>>(&'t self, parts: &mut P) {
+                let $held = self;
+
+                $(parts.value(stringify!($bound), $value);)+
+            }
         }
 
         impl<'t, T: AData> Interval<'t, $range<T>> {

@@ -178,18 +178,23 @@ impl NodeEncoder {
     ///
     /// Panics where there is no container to end.
     pub fn list(&mut self, children: &[u32]) -> u32 {
+        self.list_of(children.iter().copied())
+    }
+
+    /// Ends, as a list, the container that began last, as [`list`](Self::list) does.
+    pub(crate) fn list_of(&mut self, mut children: impl ExactSizeIterator<Item = u32> + Clone) -> u32 {
         self.depth = self.depth.above();
 
         let off = self.offset();
         self.buf.push(LIST);
         put_u32(&mut self.buf, children.len() as u32);
-        for child in children {
-            put_u32(&mut self.buf, *child);
+        for child in children.clone() {
+            put_u32(&mut self.buf, child);
         }
 
         if let Some(refused) = &mut self.refused {
             refused.held_by(off, |held| {
-                let index = children.iter().position(|child| *child == held)?;
+                let index = children.position(|child| child == held)?;
 
                 Some(Segment::Index(index as u64))
             });
@@ -208,38 +213,44 @@ impl NodeEncoder {
     /// Panics where there is no container to end,
     /// and, in a build with debug assertions, where the names are out of order, or one is there twice.
     pub fn object(&mut self, entries: &[(&str, u32)]) -> u32 {
+        self.object_of(entries.iter().copied())
+    }
+
+    /// Ends, as an object, the container that began last, as [`object`](Self::object) does.
+    pub(crate) fn object_of<'n>(&mut self, mut entries: impl ExactSizeIterator<Item = (&'n str, u32)> + Clone) -> u32 {
         debug_assert!(
-            entries.is_sorted_by(|(name, _), (next, _)| name < next),
+            entries.clone().is_sorted_by(|(name, _), (next, _)| name < next),
             "the fields of an object go in the order of their names, each there once: {:?}",
-            entries.iter().map(|(name, _)| name).collect::<Vec<_>>()
+            entries.clone().map(|(name, _)| name).collect::<Vec<_>>()
         );
 
         self.depth = self.depth.above();
 
         // The bytes of the names come first, one after the other, then the vnode.
+        // A `for` would look at each name twice, the second time to tell whether the entries end there.
         let mut name_off = self.offset();
-        for (name, _) in entries {
-            self.buf.extend_from_slice(name.as_bytes());
-        }
+        entries
+            .clone()
+            .for_each(|(name, _)| self.buf.extend_from_slice(name.as_bytes()));
 
         let off = self.offset();
         self.buf.push(NODE);
         put_u32(&mut self.buf, entries.len() as u32);
-        for (name, child_off) in entries {
+        entries.clone().for_each(|(name, child_off)| {
             let name_len = name.len() as u32;
 
             put_u32(&mut self.buf, name_off);
             put_u32(&mut self.buf, name_len);
-            put_u32(&mut self.buf, *child_off);
+            put_u32(&mut self.buf, child_off);
 
             name_off += name_len;
-        }
+        });
 
         if let Some(refused) = &mut self.refused {
             refused.held_by(off, |held| {
-                let (name, _) = entries.iter().find(|(_, child)| *child == held)?;
+                let (name, _) = entries.find(|(_, child)| *child == held)?;
 
-                Some(Segment::Name((*name).into()))
+                Some(Segment::Name(name.into()))
             });
         }
 

@@ -12,7 +12,7 @@ use super::{
 };
 
 use crate::{
-    encoding::{self, encoded, list, object, text, typed, Held},
+    encoding::{self, encoded, list, object, Held},
     place::on_type,
 };
 
@@ -51,13 +51,12 @@ impl<'v> Payload<'v> {
         }
     }
 
-    /// The vnode of the payload, where it stands on its own: the element, the list of the elements,
-    /// or the object of the fields.
-    fn vnode(self) -> TokenStream {
+    /// The payload, where it stands on its own: the element, the list of the elements, or the object of the fields.
+    fn held(self) -> Held<'v> {
         match self {
-            Self::Element(element) => typed(element.ty(), &element.binding().into_token_stream()),
-            Self::Elements(elements) => list(elements.into_iter().map(held_element).collect()),
-            Self::Fields(fields) => object(fields),
+            Self::Element(element) => held_element(element),
+            Self::Elements(elements) => Held::Payload(list(elements.into_iter().map(held_element).collect())),
+            Self::Fields(fields) => Held::Payload(object(fields)),
         }
     }
 
@@ -77,19 +76,23 @@ impl<'v> Payload<'v> {
     }
 }
 
-/// The vnode of `element`, which its variant stores.
-fn held_element<'v>(element: &'v Element) -> Held<'v> {
+/// `element`, which its variant stores.
+fn held_element<'v>(element: &'v Element<'v>) -> Held<'v> {
     Held::field(element.ty(), element.attrs(), element.binding().into_token_stream())
 }
 
-/// The `encode_node` of the enum, which writes the variant that `self` is.
+/// The `encode_node` of the enum, which writes the variant that `self` is, after the statements `checked`.
 /// None where no variant is written straight away, as in an enum that has none: the default of the trait does as much.
 ///
-/// A variant that holds a field which only a `Writer` takes is built in memory first, as that default builds any value
-/// ([`encoding`]): that variant alone, whatever the others hold.
-pub(super) fn encode_node(variants: &[VariantInfo], repr: &EnumRepr) -> Option<TokenStream> {
-    let (built, written): (Vec<&VariantInfo>, Vec<&VariantInfo>) =
-        variants.iter().partition(|info| info.needs_writer());
+/// A variant that an untagged enum stores bare, and whose element a function of the user's own stores,
+/// is built in memory first, as that default builds any value: no container holds the element ([`encoding`]).
+pub(super) fn encode_node(variants: &[VariantInfo], repr: &EnumRepr, checked: &TokenStream) -> Option<TokenStream> {
+    let is_built = |info: &&VariantInfo| {
+        let bare = info.bare_element().filter(|_| repr.is_untagged());
+
+        bare.is_some_and(|element| element.attrs().needs_writer())
+    };
+    let (built, written): (Vec<&VariantInfo>, Vec<&VariantInfo>) = variants.iter().partition(is_built);
 
     if written.is_empty() {
         return None;
@@ -112,6 +115,8 @@ pub(super) fn encode_node(variants: &[VariantInfo], repr: &EnumRepr) -> Option<T
     });
 
     Some(encoding::encode_node(&quote! {
+        #checked
+
         match self {
             #(#arms)*
             #built
@@ -141,7 +146,7 @@ fn encoded_variant(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
         (None, EnumRepr::Untagged) => quote! {
             ::arbordb::data::NodeEncoder::leaf(__enc, &::arbordb::data::Scalar::Null)
         },
-        (Some(Payload::Element(element)), EnumRepr::External) => {
+        (Some(Payload::Element(element)), EnumRepr::External) if !element.attrs().needs_writer() => {
             let (ty, value) = (element.ty(), element.binding());
             let data = ty.data();
 
@@ -161,22 +166,19 @@ fn encoded_variant(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
 /// The vnode of a variant that holds `payload`, with its `tag` where the representation has it.
 fn tagged(tag: &str, payload: Payload, repr: &EnumRepr) -> TokenStream {
     match repr {
-        EnumRepr::External => object(vec![(tag.to_string(), payload.vnode().into())]),
+        EnumRepr::External => object(vec![(tag.to_string(), payload.held())]),
         EnumRepr::Adjacent {
             tag: name,
             content,
-        } => object(vec![
-            (name.clone(), text(tag).into()),
-            (content.clone(), payload.vnode().into()),
-        ]),
+        } => object(vec![(name.clone(), Held::Tag(tag)), (content.clone(), payload.held())]),
         EnumRepr::Internal {
             tag: name,
         } => {
-            let mut held = payload.beside_tag();
-            held.push((name.clone(), text(tag).into()));
+            let mut held = vec![(name.clone(), Held::Tag(tag))];
+            held.extend(payload.beside_tag());
 
             object(held)
         }
-        EnumRepr::Untagged => payload.vnode(),
+        EnumRepr::Untagged => payload.held().vnode(),
     }
 }
