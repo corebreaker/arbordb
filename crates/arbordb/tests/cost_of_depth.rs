@@ -405,6 +405,8 @@ fn assert_stores_in_proportion<T: AData + Clone + std::fmt::Debug + PartialEq>(n
     assert_in_proportion(&format!("store of {name}"), |depth| {
         let (table, value) = (table(depth + 4), make(depth));
         let w = table.write().unwrap();
+        // The first one also has the storage of the database grow, by steps larger than what a value costs.
+        w.store("v", &value).unwrap();
 
         asked(|| w.store("v", &value).unwrap())
     });

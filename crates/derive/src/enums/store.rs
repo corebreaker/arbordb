@@ -6,7 +6,6 @@
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::Ident;
 
 use super::{
     element::Element,
@@ -73,44 +72,35 @@ fn vacate() -> TokenStream {
 
 /// The `match self` store arm for one variant.
 fn store_arm(info: &VariantInfo, repr: &EnumRepr) -> TokenStream {
-    let id = info.used_ident();
+    let pattern = info.pattern();
     let tag = info.tag();
 
-    match info.shape() {
-        Shape::Unit => {
-            let unit = repr.unit_store(tag);
+    let store = match info.shape() {
+        Shape::Unit => repr.unit_store(tag),
+        Shape::Tuple(elements) => tuple_store(tag, elements, repr),
+        Shape::Named(fields) => named_store(tag, fields, repr),
+    };
 
-            quote! {
-                Self::#id => {
-                    #unit
-                }
-            }
+    quote! {
+        #pattern => {
+            #store
         }
-        Shape::Tuple(elements) => tuple_store_arm(&id, tag, elements, repr),
-        Shape::Named(fields) => named_store_arm(&id, tag, fields, repr),
     }
 }
 
-/// The store arm of a tuple variant: its tag, then each element it stores, at its position in the payload.
+/// The statements that store a tuple variant: its tag, then each element it stores, at its position in the payload.
 /// A newtype variant stores its element as its payload, any other a list of its elements,
 /// which internal tagging keys by position beside the tag instead.
 /// A newtype variant whose element it never stores is stored as a unit variant is, as Serde does.
-fn tuple_store_arm(id: &Ident, tag: &str, elements: &[Element], repr: &EnumRepr) -> TokenStream {
+fn tuple_store(tag: &str, elements: &[Element], repr: &EnumRepr) -> TokenStream {
     let newtype = elements.len() == 1;
 
     if newtype && elements[0].position().is_none() {
-        let unit = repr.unit_store(tag);
-
-        return quote! {
-            Self::#id(_) => {
-                #unit
-            }
-        };
+        return repr.unit_store(tag);
     }
 
     let tag_store = repr.tag_store(tag);
     let payload = repr.payload_store(tag);
-    let patterns = elements.iter().map(Element::pattern);
     let stores = elements.iter().map(|element| element.store(repr, newtype));
 
     let list = repr.stores_list(newtype).then(|| {
@@ -120,33 +110,19 @@ fn tuple_store_arm(id: &Ident, tag: &str, elements: &[Element], repr: &EnumRepr)
     });
 
     quote! {
-        Self::#id(#(#patterns),*) => {
-            #tag_store
-            let __payload: &::arbordb::path::VPath = #payload;
-            #list
-            #(#stores)*
-        }
+        #tag_store
+        let __payload: &::arbordb::path::VPath = #payload;
+        #list
+        #(#stores)*
     }
 }
 
-/// The store arm of a struct variant: its tag, then each field it stores, as a field of a struct is,
+/// The statements that store a struct variant: its tag, then each field it stores, as a field of a struct is,
 /// into the object of its payload, which internal tagging shares with the tag.
-fn named_store_arm(id: &Ident, tag: &str, fields: &[Field], repr: &EnumRepr) -> TokenStream {
+fn named_store(tag: &str, fields: &[Field], repr: &EnumRepr) -> TokenStream {
     let tag_store = repr.tag_store(tag);
     let payload = repr.payload_store(tag);
     let object = quote! { __payload };
-
-    // Only the fields in shape are bound: the others are never stored.
-    let patterns = fields
-        .iter()
-        .enumerate()
-        .filter(|(_, field)| field.attrs().in_shape())
-        .map(|(index, field)| {
-            let ident = field.used_ident();
-            let bind = binding(index);
-
-            quote! { #ident: #bind }
-        });
 
     let stores = fields.iter().enumerate().map(|(index, field)| {
         let bind = binding(index);
@@ -164,11 +140,9 @@ fn named_store_arm(id: &Ident, tag: &str, fields: &[Field], repr: &EnumRepr) -> 
     };
 
     quote! {
-        Self::#id { #(#patterns,)* .. } => {
-            #tag_store
-            let __payload: &::arbordb::path::VPath = #payload;
-            #ensure
-            #(#stores)*
-        }
+        #tag_store
+        let __payload: &::arbordb::path::VPath = #payload;
+        #ensure
+        #(#stores)*
     }
 }

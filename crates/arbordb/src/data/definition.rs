@@ -1,6 +1,7 @@
 //! The [`AData`] composite trait.
 
 use super::{
+    encode::encode_built,
     refs::{AMut, ARef},
     NodeEncoder,
     Stored,
@@ -8,7 +9,7 @@ use super::{
 };
 
 use crate::{
-    access::{MemTree, Reader, Writer},
+    access::{Reader, Writer},
     error::AdbResult,
     path::VPath,
 };
@@ -70,7 +71,7 @@ use crate::{
 /// The never type stands for what cannot be, as an argument of a generic type.
 ///
 /// An impl written by hand needs the accessors of the type, a [`store`](Self::store) and a [`load`](Self::load).
-/// [`MemTree`] tests them with no database: its docs show such an impl.
+/// [`MemTree`](crate::access::MemTree) tests them with no database: its docs show such an impl.
 /// An [`encode_node`](Self::encode_node) may come later, for a store that takes less time.
 pub trait AData: Sized {
     /// Write accessor produced by `WriteTxn::fetch_mut` (an `ArborXxxMut` or
@@ -189,6 +190,11 @@ pub trait AData: Sized {
 
     /// Writes `self` at `at`, through `writer`, in place of the vnode there, if any.
     ///
+    /// It writes a vnode whatever the value: one that wrote none would leave the vnode that it finds, if any,
+    /// and have [`WriteTxn::store`](crate::txn::WriteTxn::store) put an empty object there.
+    /// So a type that may hold nothing writes a `Null` leaf where it does, as an `Option` does,
+    /// and a field that a struct, or a variant, may leave out takes `skip_store_if`.
+    ///
     /// A scalar, `None`, a derived enum, a `Result` and a `Bound` take the place of that vnode whole,
     /// and so do a list and a map: one that finds a container of its kind there, holding more than it stores,
     /// clears it first, so that none of the elements past its length, nor of the fields it does not hold, survives.
@@ -233,8 +239,10 @@ pub trait AData: Sized {
     /// By default, it builds the value in memory through [`store`](Self::store), then writes the bytes of that one:
     /// an impl written by hand is right without an `encode_node` of its own.
     /// An override writes these bytes straight away, which takes less time.
-    /// The scalars and the types that hold others have one, and so does a derived struct,
-    /// unless one of its fields is flattened, or stored by a function of your own (`store_with`).
+    /// The scalars and the types that hold others have one, and so does a derived type.
+    /// A derived struct keeps the default where one of its fields is flattened, or stored by a function of your own
+    /// (`store_with`, `with`), and all that it holds is then built in memory with it.
+    /// So does a variant of a derived enum, for itself alone.
     ///
     /// An override MUST write the very bytes that the default would: what a container holds before the container,
     /// the elements of a list in order, and the fields of an object in the order of their names.
@@ -295,11 +303,22 @@ pub trait AData: Sized {
     /// # }
     /// ```
     fn encode_node(&self, enc: &mut NodeEncoder) -> AdbResult<u32> {
-        let writer = MemTree::rooted_at(enc.depth());
+        encode_built(self, enc)
+    }
 
-        match self.store(&writer, &VPath::root()) {
-            Ok(()) => writer.encode(enc),
-            Err(error) => Ok(enc.refuse(error)),
-        }
+    /// Writes into `enc` the variant named `tag` that holds `self` alone, as a newtype one does under external tagging,
+    /// and returns its offset: that of the object which holds `self` at this name.
+    ///
+    /// The `encode_node` of a derived enum calls it for each such variant, as those of a `Result` and of a `Bound` do.
+    /// It is a method, rather than a function that asks for a `T: AData`:
+    /// where the type of an element is not `AData`, the compiler would report it once more, at the call of that
+    /// function. Public only so that the code the derive generates can call it from the user's crate;
+    /// it is **not** part of the stable API.
+    #[doc(hidden)]
+    fn encode_variant(&self, tag: &str, enc: &mut NodeEncoder) -> AdbResult<u32> {
+        enc.begin()?;
+        let held = self.encode_node(enc)?;
+
+        Ok(enc.object(&[(tag, held)]))
     }
 }

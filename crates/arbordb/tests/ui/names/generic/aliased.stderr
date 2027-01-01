@@ -19,10 +19,10 @@ error[E0080]: evaluation panicked: a field of the flattened field `inner` has th
    |     ^^^^^ evaluation of `Wrap::<Named>::__ARBORDB_SHADOWING_CHECK_3` failed here
 
 note: the above error was encountered while instantiating `fn <Wrap<Named> as AData>::store::<MemTree>`
- --> src/data/definition.rs
+ --> src/data/encode.rs
   |
-  |         match self.store(&writer, &VPath::root()) {
-  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |     match value.store(&writer, &VPath::root()) {
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error[E0080]: evaluation panicked: a field of the flattened field `inner` of variant `V` has the alias "kind", the name of the tag: where it is missing, it would load the tag
   --> tests/ui/names/generic/aliased.rs:24:9
@@ -39,7 +39,7 @@ note: erroneous constant encountered
    = note: this note originates in the derive macro `AData` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 note: the above error was encountered while instantiating `fn <Tagged<Sorted> as AData>::store::<MemTree>`
- --> src/data/definition.rs
+ --> src/data/encode.rs
   |
-  |         match self.store(&writer, &VPath::root()) {
-  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |     match value.store(&writer, &VPath::root()) {
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

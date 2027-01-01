@@ -129,3 +129,51 @@ help: consider annotating `Opaque` with `#[derive(Default)]`
 20 + #[derive(Default)]
 21 | struct Opaque;
    |
+
+error[E0277]: the trait bound `Opaque: Known` is not satisfied
+  --> tests/ui/definitions/types.rs:42:11
+   |
+42 |     Alone(Cell<Opaque>),
+   |           ^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Known` is not implemented for `Opaque`
+  --> tests/ui/definitions/types.rs:20:1
+   |
+20 | struct Opaque;
+   | ^^^^^^^^^^^^^
+help: this trait has no implementations, consider adding one
+  --> tests/ui/definitions/types.rs:8:1
+   |
+ 8 | trait Known {}
+   | ^^^^^^^^^^^
+note: required for `Cell<Opaque>` to implement `AData`
+  --> tests/ui/definitions/types.rs:13:8
+   |
+12 | #[arbor(bound = "T: Known")]
+   |                 ---------- unsatisfied trait bound
+13 | struct Cell<T> {
+   |        ^^^^^^^
+
+error[E0277]: the trait bound `Opaque: Known` is not satisfied
+  --> tests/ui/definitions/types.rs:49:11
+   |
+49 |     Alone(Cell<Opaque>),
+   |           ^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Known` is not implemented for `Opaque`
+  --> tests/ui/definitions/types.rs:20:1
+   |
+20 | struct Opaque;
+   | ^^^^^^^^^^^^^
+help: this trait has no implementations, consider adding one
+  --> tests/ui/definitions/types.rs:8:1
+   |
+ 8 | trait Known {}
+   | ^^^^^^^^^^^
+note: required for `Cell<Opaque>` to implement `AData`
+  --> tests/ui/definitions/types.rs:13:8
+   |
+12 | #[arbor(bound = "T: Known")]
+   |                 ---------- unsatisfied trait bound
+13 | struct Cell<T> {
+   |        ^^^^^^^

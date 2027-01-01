@@ -671,6 +671,9 @@ impl AData for Frame {
 }
 ```
 
+A `store` writes something whatever the value: a type that may hold nothing writes a `Null` leaf there,
+as an `Option` does, through `writer.put_scalar(at, Scalar::Null)`.
+
 Its tests need no database: a `MemTree` holds a value in memory, for `store` to write, and for `load` to read.
 
 ```rust

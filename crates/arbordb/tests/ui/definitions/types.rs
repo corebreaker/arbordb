@@ -36,4 +36,17 @@ enum Choice {
     Field { stored: Cell<Opaque> },
 }
 
+/// A variant that holds its element alone, at the name of its tag.
+#[derive(AData)]
+enum Tagged {
+    Alone(Cell<Opaque>),
+}
+
+/// The same, beside its tag.
+#[derive(AData)]
+#[arbor(tag = "tag", content = "content")]
+enum Beside {
+    Alone(Cell<Opaque>),
+}
+
 fn main() {}

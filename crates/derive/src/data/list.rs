@@ -10,9 +10,10 @@ use quote::{quote, quote_spanned};
 
 use super::{borrowed::borrowed, layout::Layout};
 use crate::{
+    encoding::{self, Held},
     field_code::store_value,
     fields::Field,
-    place::{moved, on, on_type},
+    place::{moved, on},
     positions::{list_checked, load_at},
     stored,
 };
@@ -75,39 +76,17 @@ pub(super) fn layout(fields: &[Field], packed: bool) -> Layout {
     }
 }
 
-/// The `encode_node` of the struct, which emits its fields in declaration order, children first, then the list vnode.
-/// None where a field has a custom `store_with`, which is a `Writer`-based store, not a blob emission.
+/// The `encode_node` of the struct, which writes the list of the fields that it stores.
+/// None where only a `Writer` takes one of them ([`encoding`]).
 fn encode_node(fields: &[Field], packed: bool) -> Option<TokenStream> {
-    if positioned(fields).any(|(_, field)| field.attrs().store_fn().is_some()) {
+    if fields.iter().any(|field| field.attrs().needs_writer()) {
         return None;
     }
 
-    let held = held(fields, packed);
-    let count = positioned(fields).count();
-    let offsets = positioned(fields).map(|(position, field)| {
-        let (ty, value) = (field.ty(), borrowed(field, packed));
-        let data = ty.data();
-        let emit = quote_spanned! { on_type(ty) => #data::encode_node(#value, __enc)? };
+    let held = positioned(fields).map(|(_, field)| Held::field(field.ty(), field.attrs(), borrowed(field, packed)));
+    let list = encoding::list(held.collect());
 
-        match field.attrs().skip_store_if() {
-            Some(_) => quote! { if __len > #position { #emit } else { 0 } },
-            None => emit,
-        }
-    });
-
-    Some(quote! {
-        fn encode_node(
-            &self,
-            __enc: &mut ::arbordb::data::NodeEncoder,
-        ) -> ::arbordb::AdbResult<::core::primitive::u32> {
-            ::arbordb::data::NodeEncoder::begin(__enc)?;
-
-            #held
-            let __offsets: [::core::primitive::u32; #count] = [#(#offsets),*];
-
-            ::core::result::Result::Ok(::arbordb::data::NodeEncoder::list(__enc, &__offsets[..__len]))
-        }
-    })
+    Some(encoding::encode_node(&quote! { ::core::result::Result::Ok(#list) }))
 }
 
 /// The fields among `fields` that the struct stores, each after its position.

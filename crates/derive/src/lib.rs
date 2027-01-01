@@ -16,6 +16,7 @@ mod convert;
 mod data;
 mod derived_name;
 mod desc;
+mod encoding;
 mod enums;
 mod expand;
 mod field_code;

@@ -29,6 +29,7 @@
 //! that need no name ([`element`]).
 
 mod element;
+mod encode;
 mod expand;
 mod load;
 mod repr;

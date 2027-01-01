@@ -143,6 +143,8 @@ const TAGGINGS: [&str; 4] = [
 ];
 
 /// The variants whose attributes every tagging takes, which hold every one that an element or a field of theirs takes.
+/// `UserStruct` is built in memory to be stored, since it holds what a `Writer` alone takes (`encoding`),
+/// and `UserWrittenStruct` is not.
 const VARIANTS: &str = r#"
     UserUnit,
     UserNewtype(UserId),
@@ -168,6 +170,13 @@ const VARIANTS: &str = r#"
         user_audit: UserAudit,
         #[arbor(flatten)]
         user_place: UserPlace,
+    },
+    UserWrittenStruct {
+        user_id: UserId,
+        #[arbor(skip_store)]
+        user_cache: UserCache,
+        #[arbor(skip_store_if = "user_is_empty")]
+        user_text: UserText,
     },
     UserEmptyStruct {},
 "#;

@@ -6,7 +6,7 @@
 //! so structs of any kind, enums and unions are all accepted. No `ArborXxx` /
 //! `ArborXxxDesc` is generated; the accessors ARE `U`'s,
 //! and so is `AData::STORED`: an index column on a field of the type reads what `U` stores,
-//! or goes through it to a field of `U`.
+//! or goes through it to a field of `U`. The `encode_node` of the type is that of `U` too.
 //!
 //! `U` may hold the type in its turn, at its own vnode, as an untagged enum does in a newtype variant,
 //! or below it, as a struct does in a field.
@@ -33,6 +33,7 @@ use crate::{
         table::{unused_on_type, TypeShape, STORED_AS_ANOTHER},
         ContainerAttrs,
     },
+    encoding::encode_node,
     generics::Generics,
     loading,
     place::on,
@@ -115,11 +116,19 @@ pub(crate) fn convert_impl(
         const STORED: ::arbordb::data::Stored = <#into_ty as ::arbordb::data::AData>::STORED_OR_DELEGATED;
         const STORED_OR_DELEGATED: ::arbordb::data::Stored = ::arbordb::data::Stored::Any;
     };
-    let store_body = quote_spanned! { on(into_ty) =>
+    let target = quote_spanned! { on(into_ty) =>
         let __target: #into_ty = ::core::convert::Into::into(::core::clone::Clone::clone(self));
+    };
+    let store_body = quote_spanned! { on(into_ty) =>
+        #target
 
         <#into_ty as ::arbordb::data::AData>::store(&__target, __writer, __at)
     };
+    let encode_node = encode_node(&quote_spanned! { on(into_ty) =>
+        #target
+
+        <#into_ty as ::arbordb::data::AData>::encode_node(&__target, __enc)
+    });
 
     let may_come_back = quote_spanned! { on(source) => <#source as ::arbordb::data::AData>::COMES_BACK };
     let may_be_missing = quote_spanned! { on(source) =>
@@ -150,6 +159,8 @@ pub(crate) fn convert_impl(
                 #noted
                 #load_body
             }
+
+            #encode_node
         }
     })
 }
