@@ -41,16 +41,21 @@ pub(crate) fn directories_of<R>(table: &R) -> AdbResult<HashSet<AKey>>
 where
     R: ReadableTable<u128, EntryBytes>, {
     let mut directories = HashSet::new();
+    let mut rows = table.iter()?;
 
-    for row in table.iter()? {
-        let (akey, entry) = row?;
+    loop {
+        // The row is read where the engine left it: a `?` would move it, and so copy each one.
+        let row = rows.next();
+        let Some(Ok((akey, entry))) = &row else {
+            row.transpose()?;
+
+            return Ok(directories);
+        };
 
         if let Ok(EntryKind::Dir) = get_entry_kind(entry.value()) {
             directories.insert(AKey::from(akey.value()));
         }
     }
-
-    Ok(directories)
 }
 
 /// The name under which the directory of `entry` holds the a-node `akey`,

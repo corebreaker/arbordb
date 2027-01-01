@@ -38,13 +38,17 @@ where
     let mut rows = index.range(rows.keys())?;
     let mut next = || if backward { rows.next_back() } else { rows.next() };
 
-    while let Some(row) = next() {
-        let (key, value) = row?;
+    loop {
+        // The row is read where the engine left it: a `?` would move it, and so copy each one.
+        let row = next();
+        let Some(Ok((key, value))) = &row else {
+            row.transpose()?;
+
+            return Ok(());
+        };
 
         if visit(key.value(), value.value())?.is_break() {
-            break;
+            return Ok(());
         }
     }
-
-    Ok(())
 }
