@@ -143,6 +143,11 @@ name = "enums"
 harness = false
 required-features = ["derive"]
 
+[[bench]]
+name = "fields"
+harness = false
+required-features = ["derive"]
+
 # `scaling` drives the dynamic `Value` API directly, so — unlike the rest — it needs
 # no derive feature.
 [[bench]]

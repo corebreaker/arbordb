@@ -7,6 +7,8 @@
 //! benches use a `#[derive(AData)]` entity), so they run with `cargo bench
 //! --features derive`.
 //!
+//! `enums` and `fields` compare ways to define one type, and each of them is run through [`store_and_load`].
+//!
 //! Every database of the suite lives in memory, and every write commits there with no durability
 //! (see [`begin_write`]).
 //!
@@ -14,6 +16,10 @@
 //! allowance.
 
 #![allow(dead_code)]
+
+use std::hint::black_box;
+
+use criterion::{measurement::WallTime, BenchmarkGroup, BenchmarkId, Throughput};
 
 use arbordb::{txn::WriteTxn, AData, ArborDb, Durability, Table};
 
@@ -54,6 +60,38 @@ impl User {
 /// yet the engine would write down, at each durable commit, what it would need after one.
 pub fn begin_write(table: &Table) -> WriteTxn {
     table.write().expect("begin write").with_durability(Durability::None)
+}
+
+/// Values in the list that [`store_and_load`] stores, then loads.
+const LISTED: usize = 256;
+
+/// What a run of [`store_and_load`] goes through, for a group to tell the time that each value takes.
+pub const LIST: Throughput = Throughput::Elements(LISTED as u64);
+
+/// Benches, under `name`, the `store` of a list of values, each of which `sample` gives, and its `load`.
+pub fn store_and_load<T: AData>(group: &mut BenchmarkGroup<'_, WallTime>, name: &str, sample: impl Fn(usize) -> T) {
+    let values: Vec<T> = (0..LISTED).map(sample).collect();
+    let db = ArborDb::create_in_memory().expect("db");
+    let table = db.open_table("lists").expect("table");
+
+    let store = || {
+        let w = begin_write(&table);
+        w.store("list", black_box(&values)).expect("store");
+        w.commit().expect("commit");
+    };
+
+    store();
+
+    group.bench_function(BenchmarkId::new("store", name), |b| b.iter(store));
+
+    group.bench_function(BenchmarkId::new("load", name), |b| {
+        b.iter(|| {
+            let r = table.read().expect("read");
+            let values: Option<Vec<T>> = r.load(black_box("list")).expect("load");
+
+            black_box(values);
+        })
+    });
 }
 
 /// An in-memory database holding `count` users at `users/{i}`, written in a single

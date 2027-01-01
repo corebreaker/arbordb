@@ -14,24 +14,11 @@
 
 mod common;
 
-use std::hint::black_box;
+use criterion::{criterion_group, criterion_main, Criterion};
 
-use criterion::{
-    criterion_group,
-    criterion_main,
-    measurement::WallTime,
-    BenchmarkGroup,
-    BenchmarkId,
-    Criterion,
-    Throughput,
-};
+use arbordb::AData;
 
-use arbordb::{AData, ArborDb};
-
-use common::begin_write;
-
-/// Values in the list that is stored, then loaded: the time of one of them is told by the throughput.
-const N: usize = 256;
+use common::{store_and_load, LIST};
 
 /// Declares the same enum under each representation, in a module of its own.
 macro_rules! events {
@@ -93,35 +80,9 @@ impl From<Level> for u64 {
     }
 }
 
-/// Stores the list of the `N` values that `sample` gives, then loads it.
-fn store_and_load<T: AData>(group: &mut BenchmarkGroup<'_, WallTime>, name: &str, sample: impl Fn(usize) -> T) {
-    let values: Vec<T> = (0..N).map(sample).collect();
-    let db = ArborDb::create_in_memory().expect("db");
-    let table = db.open_table("lists").expect("table");
-
-    let store = || {
-        let w = begin_write(&table);
-        w.store("list", black_box(&values)).expect("store");
-        w.commit().expect("commit");
-    };
-
-    store();
-
-    group.bench_function(BenchmarkId::new("store", name), |b| b.iter(store));
-
-    group.bench_function(BenchmarkId::new("load", name), |b| {
-        b.iter(|| {
-            let r = table.read().expect("read");
-            let values: Option<Vec<T>> = r.load(black_box("list")).expect("load");
-
-            black_box(values);
-        })
-    });
-}
-
 fn enums(c: &mut Criterion) {
     let mut group = c.benchmark_group("enums");
-    group.throughput(Throughput::Elements(N as u64));
+    group.throughput(LIST);
 
     store_and_load(&mut group, "external", external::Event::sample);
     store_and_load(&mut group, "internal", internal::Event::sample);
