@@ -21,7 +21,7 @@
 //! a database that never exports its key is still fully write-protected (a guest
 //! cannot write), but its guest reads should be treated as untrusted.
 
-use std::path::Path;
+use std::{fs, path::Path};
 
 use crate::{
     access::{Reader, Writer},
@@ -60,11 +60,12 @@ impl PublicKey {
         self.bytes
     }
 
-    /// Reads a key previously saved by [`write_key`](Self::write_key). Errors if the
-    /// file cannot be read or does not hold exactly one key.
+    /// Reads a key previously saved by [`write_key`](Self::write_key).
+    ///
+    /// It fails by [`Io`](AdbError::Io) where the system cannot read the file, as a missing one,
+    /// and by [`Corrupt`](AdbError::Corrupt) where the file does not hold exactly one key.
     pub fn read_key(path: impl AsRef<Path>) -> AdbResult<Self> {
-        let bytes = std::fs::read(path.as_ref())
-            .map_err(|e| AdbError::CannotAccess(format!("reading the public key failed: {e}")))?;
+        let bytes = fs::read(path.as_ref()).map_err(AdbError::Io)?;
 
         let bytes: [u8; PUBKEY_LEN] = bytes
             .as_slice()
@@ -77,9 +78,10 @@ impl PublicKey {
     }
 
     /// Writes the raw key bytes to `path`, truncating any existing file.
+    ///
+    /// It fails by [`Io`](AdbError::Io) where the system cannot write it.
     pub fn write_key(&self, path: impl AsRef<Path>) -> AdbResult<()> {
-        std::fs::write(path.as_ref(), self.bytes)
-            .map_err(|e| AdbError::CannotAccess(format!("writing the public key failed: {e}")))
+        fs::write(path.as_ref(), self.bytes).map_err(AdbError::Io)
     }
 }
 

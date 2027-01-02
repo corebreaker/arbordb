@@ -5,7 +5,7 @@
 
 #![cfg(feature = "permissions")]
 
-use std::{assert_matches, collections::BTreeMap, path::PathBuf};
+use std::{assert_matches, collections::BTreeMap, io::ErrorKind, path::PathBuf};
 
 use arbordb::{
     acl::{AclClass, Rights},
@@ -352,12 +352,12 @@ fn a_public_key_refuses_a_missing_or_malformed_source() {
     let key_path = dir.path().join("key.pub");
 
     // No file, a file of the wrong length, or a directory in the file's place.
-    assert_matches!(PublicKey::read_key(&key_path), Err(AdbError::CannotAccess(_)));
+    assert_matches!(PublicKey::read_key(&key_path), Err(AdbError::Io(error)) if error.kind() == ErrorKind::NotFound);
     std::fs::write(&key_path, [0u8; 3]).unwrap();
     assert_matches!(PublicKey::read_key(&key_path), Err(AdbError::Corrupt(_)));
     assert_matches!(
         PublicKey::from_bytes([0; 32]).write_key(dir.path()),
-        Err(AdbError::CannotAccess(_))
+        Err(AdbError::Io(_))
     );
 
     // A bytes scalar of the wrong length, or no leaf where the key should be.

@@ -9,7 +9,6 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc,
         Mutex,
-        PoisonError,
     },
 };
 
@@ -197,7 +196,7 @@ impl PathCache {
             return Ok(None);
         }
 
-        let mut held = cache.lock().map_err(Self::poisoned)?;
+        let mut held = cache.lock().map_err(AdbError::poisoned)?;
 
         Ok(held.get(generation, key).map(read))
     }
@@ -216,7 +215,7 @@ impl PathCache {
             return Ok(());
         }
 
-        let retired = cache.lock().map_err(Self::poisoned)?.put(generation, key, value);
+        let retired = cache.lock().map_err(AdbError::poisoned)?.put(generation, key, value);
         self.newest.fetch_max(generation, Ordering::AcqRel);
 
         drop(retired);
@@ -228,13 +227,6 @@ impl PathCache {
     /// lock is poisoned).
     fn retire_one<K: Hash + Eq, V>(cache: &Mutex<Generational<K, V>>, generation: u64) -> Retired<K, V> {
         cache.lock().ok().and_then(|mut held| held.retire(generation))
-    }
-
-    /// Maps a poisoned cache lock to an [`AdbError`].
-    fn poisoned<T>(_: PoisonError<T>) -> AdbError {
-        // no-coverage:start — only runs if a lock was poisoned by a panicking holder
-        AdbError::CannotAccess(String::from("a cache lock was poisoned"))
-        // no-coverage:stop
     }
 
     /// The number of cached blobs and their total weight (see
@@ -261,6 +253,11 @@ impl PathCache {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        assert_matches,
+        panic::{self, AssertUnwindSafe},
+    };
+
     use super::*;
 
     fn blob(len: usize) -> Arc<[u8]> {
@@ -386,5 +383,27 @@ mod tests {
         assert_eq!(cache.get_path(1, &path).unwrap(), None);
         cache.put_path(1, APath::parse("b").unwrap(), AKey::from(3)).unwrap();
         assert_eq!(cache.paths.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_cache_that_a_panic_left_by_halves_asks_for_the_database_to_be_opened_again() {
+        let cache = caches(100, 1_000);
+        let akey = AKey::from(1);
+
+        let panicked = panic::catch_unwind(AssertUnwindSafe(|| {
+            let _held = cache.kinds.lock().unwrap();
+            panic!("the cache is changed by halves");
+        }));
+        assert!(panicked.is_err());
+
+        for _ in 0..2 {
+            assert_matches!(cache.get_kind(1, akey), Err(AdbError::ReopenRequired));
+            assert_matches!(cache.put_kind(1, akey, EntryKind::File), Err(AdbError::ReopenRequired));
+        }
+
+        // The others still serve, and a commit retires what they hold.
+        cache.put_blob(1, akey, blob(8)).unwrap();
+        cache.retire(2);
+        assert_eq!(cache.blob_usage(), (0, 0));
     }
 }

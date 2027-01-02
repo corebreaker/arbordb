@@ -57,11 +57,7 @@ impl TableMap {
 
     /// Locks the bindings.
     fn names(&self) -> AdbResult<MutexGuard<'_, Names>> {
-        self.names
-            .lock()
-            // no-coverage:start — only runs if the lock was poisoned by a panicking holder
-            .map_err(|_| AdbError::CannotAccess(String::from("the lock of the tables was poisoned")))
-        // no-coverage:stop
+        self.names.lock().map_err(AdbError::poisoned)
     }
 
     /// The binding of `name`, or `None` where the map does not hold it.

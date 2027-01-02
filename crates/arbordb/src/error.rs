@@ -1,6 +1,6 @@
 //! Error and result types for the public API.
 
-use std::{error::Error, io};
+use std::{error::Error, io, sync::PoisonError};
 
 use crate::{
     index::{IndexReport, SharedKey},
@@ -31,7 +31,7 @@ pub enum AdbError {
     #[error("the database is already open, in this program or in another one")]
     AlreadyOpen,
 
-    /// The system failed an access to the file of the database.
+    /// The system failed an access to the file of the database, or to that of a public key (`PublicKey::read_key`).
     /// The [kind](io::Error::kind) of the error tells what happened, whatever the language of the system:
     /// [`NotFound`](io::ErrorKind::NotFound) where the file is missing, or a directory that leads to it,
     /// [`PermissionDenied`](io::ErrorKind::PermissionDenied) where the system refuses the access,
@@ -53,7 +53,7 @@ pub enum AdbError {
     NotADatabase,
 
     /// An earlier failure stopped the database: an access to its file failed ([`Io`](Self::Io)),
-    /// or the storage engine panicked. The same call would fail again, however often it is made.
+    /// or a call panicked in the middle of a change. The same call would fail again, however often it is made.
     ///
     /// Drop every handle, table and transaction of the database, then open it again.
     #[error("an earlier failure stopped the database, which must be closed, then opened again")]
@@ -356,6 +356,15 @@ impl AdbError {
     where
         E: Error + Send + Sync + 'static, {
         AdbError::Engine(Box::new(error))
+    }
+
+    /// The error of a call that needs a lock which a panic left poisoned, as one within a commit:
+    /// what the lock guards may be changed by halves, until the database is opened again.
+    // Each look-up in a cache takes a lock: the release of a poisoned one stays out of its way.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn poisoned<T>(_: PoisonError<T>) -> Self {
+        Self::ReopenRequired
     }
 
     /// This error, told by a store that took the vnode at `base` for the root of its value:

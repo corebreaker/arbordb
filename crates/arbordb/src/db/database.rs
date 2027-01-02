@@ -950,6 +950,7 @@ mod tests {
         assert_matches,
         collections::BTreeMap,
         io::{self, ErrorKind},
+        panic::{self, AssertUnwindSafe},
         sync::{
             atomic::{AtomicI64, Ordering},
             Mutex,
@@ -1036,6 +1037,8 @@ mod tests {
         room:    AtomicU64,
         /// How many more times the disk writes the file, sizes it or syncs it, before it fails each time.
         changes: AtomicI64,
+        /// Whether it panics as the engine writes the file.
+        panics:  AtomicBool,
     }
 
     impl Disk {
@@ -1046,6 +1049,7 @@ mod tests {
                 synced:  Mutex::new(file),
                 room:    AtomicU64::new(u64::MAX),
                 changes: AtomicI64::new(i64::MAX),
+                panics:  AtomicBool::new(false),
             })
         }
 
@@ -1068,6 +1072,17 @@ mod tests {
             }
 
             Ok(())
+        }
+
+        /// Has the engine panic in the middle of `commit`, as it writes the file.
+        /// It does so nowhere else, where the store of a value may already have it size the file, and sync it.
+        #[track_caller]
+        fn panic_in(&self, commit: impl FnOnce() -> AdbResult<()>) {
+            self.panics.store(true, Ordering::Relaxed);
+            let committed = panic::catch_unwind(AssertUnwindSafe(commit));
+            assert!(committed.is_err(), "the commit wrote nothing");
+
+            self.panics.store(false, Ordering::Relaxed);
         }
 
         /// Opens the database that the disk holds, or creates one there.
@@ -1121,6 +1136,8 @@ mod tests {
         }
 
         fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
+            assert!(!self.0.panics.load(Ordering::Relaxed), "the disk is gone");
+
             self.0.change()?;
 
             let start = offset as usize;
@@ -1373,6 +1390,72 @@ mod tests {
         }
 
         assert!(kept > 0 && lost > 0, "{kept} kept, {lost} lost");
+    }
+
+    /// The commit holds locks of the database as it panics: each call that needs one of them fails.
+    #[test]
+    fn a_commit_that_panics_stops_the_database_until_it_is_opened_again() {
+        /// A call that commits.
+        type Commit = fn(&ArborDb, &Table) -> AdbResult<()>;
+
+        fn store(table: &Table, path: &str) -> AdbResult<()> {
+            let w = table.write()?;
+            w.store(path, &text(0))?;
+
+            w.commit()
+        }
+
+        // A deletion holds the lock of the tables as well.
+        let commits: [(&str, Commit); 2] = [
+            ("a store", |_, table| store(table, "other")),
+            ("a deletion", |db, _| db.delete_table("gone").map(drop)),
+        ];
+
+        for (of, commit) in commits {
+            let disk = Disk::new(Vec::new());
+            let db = disk.open();
+            let table = db.open_table("t").unwrap();
+            for table in [&table, &db.open_table("gone").unwrap()] {
+                store(table, "text").unwrap();
+            }
+
+            disk.panic_in(|| commit(&db, &table));
+
+            // The disk is there again, and changes nothing about it.
+            let calls = [
+                ("read", table.read().map(drop)),
+                ("write", table.write().map(drop)),
+                ("open_table", db.open_table("new").map(drop)),
+                ("list_tables", db.list_tables().map(drop)),
+                ("rename_table", db.rename_table("t", "u")),
+                ("compact", db.compact().map(drop)),
+            ];
+            for (call, answer) in calls {
+                assert_matches!(answer, Err(AdbError::ReopenRequired), "{call} after {of}");
+            }
+
+            // Opened again, it holds each commit that succeeded.
+            drop((db, table));
+            let r = disk.open().open_table("t").unwrap().read().unwrap();
+            assert_eq!(r.load("text").unwrap(), Some(text(0)), "{of}");
+        }
+    }
+
+    #[test]
+    fn a_call_that_waits_for_a_commit_that_panics_asks_for_the_database_to_be_opened_again() {
+        let disk = Disk::new(Vec::new());
+        let db = disk.open();
+        let table = db.open_table("t").unwrap();
+
+        let panicking = |txn: WriteTransaction| {
+            let target = db.inner.target(&txn, &db.inner.binding("t").unwrap()).unwrap();
+            drop(target.open(&txn).unwrap());
+
+            disk.panic_in(|| db.inner.commit(txn, &target));
+        };
+
+        let waiting = while_it_waits(&db, panicking, || table.write().map(drop));
+        assert_matches!(waiting, Err(AdbError::ReopenRequired));
     }
 
     #[test]

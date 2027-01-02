@@ -114,21 +114,13 @@ impl DbInner {
     /// The engine's database, for a transaction to begin on it:
     /// the guard shares the version lock with those that begin meanwhile.
     fn shared(&self) -> AdbResult<RwLockReadGuard<'_, Arc<EngineDb>>> {
-        self.db
-            .read()
-            // no-coverage:start — only runs if the lock was poisoned by a panicking holder
-            .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))
-        // no-coverage:stop
+        self.db.read().map_err(AdbError::poisoned)
     }
 
     /// The engine's database, with the version lock for this caller alone:
     /// no snapshot begins, and no commit moves the generation on, before the guard is dropped.
     fn alone(&self) -> AdbResult<RwLockWriteGuard<'_, Arc<EngineDb>>> {
-        self.db
-            .write()
-            // no-coverage:start — only runs if the lock was poisoned by a panicking holder
-            .map_err(|_| AdbError::CannotAccess(String::from("the version lock was poisoned")))
-        // no-coverage:stop
+        self.db.write().map_err(AdbError::poisoned)
     }
 
     /// Whether a writer waits for the one that lives, as it does once it shares the engine's database
