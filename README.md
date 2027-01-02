@@ -30,6 +30,8 @@ rather than shredding every scalar into its own keyed node.
 - **One blob per value, read zero-copy.** A value is serialized into a single blob laid out with offset tables;
   ArborDb's own codec (an rkyv-style but bespoke,
   unaligned reader) navigates to a field and reads it in place — no decode of the whole value, no alignment requirement.
+- **Each field name once.** However many structs a list or a map holds, their value has the name of each field once,
+  and tells where each part stands in as few bytes as it can: there is nothing to declare, and no schema to keep.
 - **Partial reads that don't scale with the value.** Reaching one field or one list element is a jump straight
   to it, so it stays ~flat as the value grows — where a decode-the-whole-blob store grows linearly
   (over 300× behind at 10 240 list elements). See [Benchmarks](#benchmarks).
@@ -312,7 +314,7 @@ fn main() -> arbordb::AdbResult<()> {
 - **An option** loads as `None` from a `Null` leaf, whatever it holds: so do a `Some(())` and a `Some(None)`.
 - **A range** does what a derived struct with its bounds for fields does.
   An index column goes to one of them (`columns(period.start)`),
-  and [`flatten`](#attributes) puts them among the fields of the type that holds the range.
+  and [`flatten`](#arbor-attributes) puts them among the fields of the type that holds the range.
   Its accessors open each of them (`start()`, `end()`), and `set` changes them all in one write.
   Nothing stored tells a `Range` from a `RangeInclusive`: a field that goes from one to the other
   loads the values stored before, and takes their `end` in, or leaves it out.
@@ -434,9 +436,11 @@ fn main() -> arbordb::AdbResult<()> {
 
 ### Positional structs
 
-A struct is stored as an object, which holds the name of each of its fields.
-In a list of many small structs, these names may weigh more than what they name:
-`#[arbor(positional)]` stores the struct as the list of its fields instead, in the order of their declaration.
+A struct is stored as an object, which tells its fields by their names.
+The structs of a value that have the same fields share their names:
+in a long list of them, the names weigh next to nothing.
+But in a value that is one small struct, they may weigh as much as what they name.
+`#[arbor(positional)]` stores the struct as the list of its fields instead, in the order of their declaration:
 
 ```rust
 use arbordb::AData;
@@ -455,7 +459,9 @@ struct Sample {
 }
 ```
 
-Six hundred such samples take 66 KB, where they take 125 KB as objects.
+Stored on its own, such a sample takes 76 bytes, where it takes 130 as an object.
+A list of six hundred takes 44 KB either way, but for a database that [ArborDb 1.0](#databases-of-arbordb-10) created,
+where each object holds the names of its own fields: 66 KB there, rather than 126.
 
 The order of the fields is then all that tells them apart, in every value that is stored:
 
@@ -1584,7 +1590,7 @@ a disk may have changed them, and an application may open a file that anyone mad
 
 - **Checked as they are read.** An ordinary open checks no entry.
   A read trusts no count and no offset that it finds in one: the memory that it takes, and the time,
-  keep to the size of the entries that it reads.
+  grow no faster than the size of the entries that it reads.
 - **An accessor checks what it reads.** It may read a sound field of a value that is corrupted elsewhere.
   Once its reads have taken several times the bytes of the value, it checks the whole of it,
   and each of its reads fails from then on where the value is corrupted.
@@ -1670,9 +1676,12 @@ such as a new index, a [renamed table](#tables), a [link](#links),
 or a duration, a time or an address [of the standard library](#types-of-the-standard-library):
 it then records what it requires, and 1.0 refuses it (`AdbError::FeatureRequired`).
 
-A new database is of a later format, where the entry of each file, and of each directory, records which one holds it,
-so that a [key](#keys) leads to its path at once: in a database of 1.0, a pass over the whole table finds that path.
-ArborDb 1.0 refuses to open a new one (`AdbError::SchemaMismatch`).
+A new database is of a later format, which ArborDb 1.0 refuses to open (`AdbError::SchemaMismatch`):
+
+- **A [key](#keys) leads to its path at once,** since the entry of each file, and of each directory,
+  records which one holds it: in a database of 1.0, a pass over the whole table finds that path.
+- **A value takes less room,** since its objects share the names of their fields, where each has its own in one of 1.0:
+  a list of a thousand structs of five numbers takes 50 KB, rather than 160.
 
 Once you have upgraded, [check the indexes](#check-and-repair) that 1.0 maintained.
 
@@ -1761,8 +1770,9 @@ w.commit()?;
 let shorter = db.compact()?;
 ```
 
-Once 50 000 small values are loaded, `compact` takes their file from 36 MB down to 14 in a tenth of a second;
-once four of five of them are removed, it takes it from 71 MB down to 4.
+Once 50 000 values of some 200 bytes are loaded,
+`compact` takes their file from 36 MB down to 15 in a tenth of a second;
+once four of five of them are removed, it takes it from 71 MB down to 6.
 
 - **It needs the database to itself.** While a transaction is open, a snapshot or a write,
   it fails (`AdbError::TransactionInProgress`), and changes nothing: it waits for none of them to end.
@@ -1856,9 +1866,9 @@ through a long-lived write transaction, and through a mutable accessor opened on
 | List length | Entry size | Warm   | Cold    | Write txn | Mutable accessor |
 |-------------|------------|--------|---------|-----------|------------------|
 | 16          | 0.2 KiB    | 112 ns | 1.21 µs | 763 ns    | 634 ns           |
-| 256         | 3.5 KiB    | 112 ns | 1.26 µs | 765 ns    | 634 ns           |
-| 4 096       | 56 KiB     | 112 ns | 2.28 µs | 840 ns    | 674 ns           |
-| 8 192       | 112 KiB    | 167 ns | 1.24 µs | 836 ns    | 672 ns           |
+| 256         | 2.8 KiB    | 112 ns | 1.26 µs | 765 ns    | 634 ns           |
+| 4 096       | 44 KiB     | 112 ns | 2.28 µs | 840 ns    | 674 ns           |
+| 8 192       | 96 KiB     | 167 ns | 1.24 µs | 836 ns    | 672 ns           |
 
 Within the limit, a warm read stays flat and the cold one pays for the copy;
 past it, the cold read stays flat and every warm one pays for the engine lookup instead.
