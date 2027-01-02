@@ -806,6 +806,8 @@ Deferred to the end: the benchmark-comparison tool.
   The 128 steps that it has by default fit in 1 MiB, the stack of a main thread on Windows,
   in a build that is not optimized: the heaviest shape measured there,
   the Serde `load` of a chain of structs in options, would go 140 steps deep, and an optimized build six times further.
+  `tests/max_depth.rs` stores and loads such values on a stack of that size. What a walk that calls itself holds there
+  counts once for each step down, and so does, in a build that is not optimized, each function that is always in line.
   `codec::Depth` carries the limit with the steps taken so far, from `DbInner::root_depth` down to each check:
   `ArchivedNode::child` for a walk over a stored value, `ArchivedNode::is_within_reach` for the vnode at the end
   of a path, which `follow` reaches whatever the limit, `NodeEncoder` for a store,

@@ -38,17 +38,23 @@ use arbordb::{
 /// the default one, that one, and a higher one.
 const LIMITS: [u32; 5] = [0, 1, 7, 128, 1_000];
 
-/// Runs `test` on a stack that holds a value as deep as the highest of the [`LIMITS`],
-/// in a build that is not optimized: that of a thread of the test harness, 2 MiB, does not.
-fn on_a_large_stack(test: impl FnOnce() + Send) {
+/// Runs `test` on a stack of `mebibytes`. Where it needs a larger one, the process ends, and tells so of that thread.
+fn on_a_stack_of(mebibytes: usize, test: impl FnOnce() + Send) {
     thread::scope(|scope| {
         thread::Builder::new()
-            .stack_size(32 << 20)
+            .name(format!("on a stack of {mebibytes} MiB"))
+            .stack_size(mebibytes << 20)
             .spawn_scoped(scope, test)
             .unwrap()
             .join()
             .unwrap();
     });
+}
+
+/// Runs `test` on a stack that holds a value as deep as the highest of the [`LIMITS`],
+/// in a build that is not optimized: that of a thread of the test harness, 2 MiB, does not.
+fn on_a_large_stack(test: impl FnOnce() + Send) {
+    on_a_stack_of(32, test);
 }
 
 /// The table `t` of a new database, which takes a value `max` steps deep.
@@ -174,6 +180,62 @@ fn a_dynamic_value_goes_as_deep_as_the_limit_wherever_it_is_stored_from() {
                 nested(max)
             );
         }
+    });
+}
+
+#[test]
+fn a_value_as_deep_as_the_default_limit_fits_the_smallest_stack() {
+    // That of a main thread on Windows, in a build that is not optimized, as the docs of `max_depth` promise.
+    let value = nested(128);
+    let table = ArborDb::create_in_memory().unwrap().open_table("t").unwrap();
+
+    on_a_stack_of(1, || {
+        let w = table.write().unwrap();
+        w.store_value("v", &value).unwrap();
+        assert_eq!(w.load_value("v").unwrap().as_ref(), Some(&value));
+
+        // As a type, then through an accessor, which compares the value with the one in its file, then adds to it.
+        w.store("v", &value).unwrap();
+        assert_eq!(w.load("v").unwrap().as_ref(), Some(&value));
+        {
+            let document: DocumentMut<'_> = w.fetch_mut("v").unwrap().unwrap();
+            document.set(&value).unwrap();
+            document.list().push(&Value::default()).unwrap();
+        }
+        w.commit().unwrap();
+    });
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn a_serde_value_as_deep_as_the_default_limit_fits_the_smallest_stack() {
+    use serde::{Deserialize, Serialize};
+
+    /// The shape by which the docs of `max_depth` tell how deep a stack goes.
+    #[derive(Debug, Deserialize, PartialEq, Serialize)]
+    struct Link {
+        id:   i64,
+        next: Option<Box<Link>>,
+    }
+
+    // The `None` of the last link stands 128 steps down.
+    let chain = (0..127).fold(
+        Link {
+            id:   0,
+            next: None,
+        },
+        |link, id| Link {
+            id,
+            next: Some(Box::new(link)),
+        },
+    );
+    let table = ArborDb::create_in_memory().unwrap().open_table("t").unwrap();
+
+    on_a_stack_of(1, || {
+        let w = table.write().unwrap();
+        w.store_serde_value("v", &chain).unwrap();
+        assert_eq!(w.load_serde_value::<Link>("v").unwrap().as_ref(), Some(&chain));
+        w.commit().unwrap();
     });
 }
 
@@ -719,6 +781,21 @@ mod typed {
                     "{endless}"
                 );
             }
+        });
+    }
+
+    #[test]
+    fn a_typed_value_as_deep_as_the_default_limit_fits_the_smallest_stack() {
+        let (value, chain) = (nested(128), chain(128));
+        let table = ArborDb::create_in_memory().unwrap().open_table("t").unwrap();
+
+        on_a_stack_of(1, || {
+            let w = table.write().unwrap();
+            w.store("v", &value).unwrap();
+            w.store("chain", &chain).unwrap();
+            assert_eq!(w.load("v").unwrap().as_ref(), Some(&value));
+            assert_eq!(w.load("chain").unwrap().as_ref(), Some(&chain));
+            w.commit().unwrap();
         });
     }
 
