@@ -6,12 +6,16 @@
 //!
 //! - a value whose offsets lead back to the vnode that holds them, or many of them to the same one;
 //! - a count that the bytes after it have no room for;
+//! - a long name that more objects share than a store has them share;
 //! - a value nested deeper than a stack goes, which is sound, and [`AdbError::TooDeep`] past the limit of the database;
 //! - directories that make no tree: one that holds itself, or many names that lead to the same one.
 //!
 //! A read that trusted them would overflow the stack, ask for more memory than there is, or never end.
 //! It does so whatever the limit that the application sets, or were there none:
 //! what a store and a read of a sound value answer around it is told in `max_depth.rs`.
+//!
+//! A value is laid out in one of two versions, which its own bytes tell: a read takes either,
+//! whatever the format of the database, and so each of these tests goes through both.
 
 mod older_indexes;
 mod raw_entries;
@@ -29,7 +33,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{Database, ReadableTable, TableDefinition};
 use tempfile::TempDir;
 
 use arbordb::{
@@ -49,9 +53,6 @@ use arbordb::{
 
 use raw_entries::{directory, file, is_file, payload_at, RECORDS_PARENTS, ROOT};
 
-/// The table `t`: the entry of each a-node, by its key.
-const DATA: TableDefinition<u128, &'static [u8]> = TableDefinition::new("t");
-
 /// The records of the whole database.
 const METADATA: TableDefinition<&'static str, &'static [u8]> = TableDefinition::new("$metadata");
 
@@ -61,59 +62,156 @@ const INDEX: TableDefinition<&'static [u8], &'static [u8]> = TableDefinition::ne
 /// How deep a value may be nested in the database of an application that sets no limit, then in one that allows any.
 const LIMITS: [u32; 2] = [128, u32::MAX];
 
+/// The versions of the layout of a value.
+const VERSIONS: [u8; 2] = [1, 2];
+
+/// How many fields an object of version 2 has at most for its list of them to hold the print of each name.
+const FEW: usize = 62;
+
 /// The bytes of a value, laid out vnode by vnode as a store does, but for where the offsets lead.
-struct Blob(Vec<u8>);
+///
+/// In version 2, each number takes four bytes, for an offset to lead anywhere, where a store takes as few as it may.
+struct Blob {
+    /// The version of the layout.
+    version: u8,
+    /// What is laid out so far.
+    written: Vec<u8>,
+}
 
 impl Blob {
-    /// The header alone: the version of the format, then the offset of the root, still to tell.
-    fn new() -> Self {
-        Self(vec![1, 0, 0, 0, 0])
+    /// The header alone: the version of the layout, then the offset of the root, still to tell.
+    fn new(version: u8) -> Self {
+        Self {
+            version,
+            written: vec![version, 0, 0, 0, 0],
+        }
     }
 
     /// The offset of what comes next.
     fn next(&self) -> u32 {
-        self.0.len() as u32
+        self.written.len() as u32
     }
 
     fn u32(&mut self, n: usize) {
-        self.0.extend((n as u32).to_be_bytes());
+        self.written.extend((n as u32).to_be_bytes());
     }
 
     /// Bytes that no vnode holds, such as the name of a field, returning their offset.
     fn bytes(&mut self, bytes: &[u8]) -> u32 {
         let at = self.next();
-        self.0.extend(bytes);
+        self.written.extend(bytes);
 
         at
     }
 
+    /// A leaf: the tag of its scalar, which a byte of its own stands before, or a bit of that one, then `scalar`.
+    fn leaf(&mut self, tag: u8, scalar: &[u8]) -> u32 {
+        let at = match self.version {
+            1 => self.bytes(&[0, tag]),
+            _ => self.bytes(&[0x80 | tag]),
+        };
+        self.bytes(scalar);
+
+        at
+    }
+
+    fn null(&mut self) -> u32 {
+        self.leaf(0, &[])
+    }
+
     fn text(&mut self, text: &str) -> u32 {
-        let at = self.bytes(&[0, 14]);
-        self.u32(text.len());
-        self.0.extend(text.as_bytes());
+        // In version 2, the tag tells how many bytes the length takes: here, four.
+        let tag = if self.version == 1 { 14 } else { 39 };
+        let at = self.leaf(tag, &(text.len() as u32).to_be_bytes());
+        self.bytes(text.as_bytes());
 
         at
     }
 
     /// A list of what stands at `elements`.
     fn list(&mut self, elements: &[u32]) -> u32 {
-        let at = self.bytes(&[1]);
+        let at = self.bytes(&[if self.version == 1 { 1 } else { 0x1F }]);
         self.u32(elements.len());
         for element in elements {
-            self.u32(*element as usize);
+            self.child(at, *element);
         }
 
         at
     }
 
+    /// Where the vnode at `child` stands, for the container at `holder`:
+    /// its offset, or, in version 2, how far before the container.
+    fn child(&mut self, holder: u32, child: u32) {
+        let told = match self.version {
+            1 => child,
+            _ => holder.wrapping_sub(child),
+        };
+
+        self.u32(told as usize);
+    }
+
     /// An object of `fields`: the offset and the length of the name of each, and the offset of its vnode.
+    /// In version 2, where the length takes one byte, the list of its fields stands before it.
     fn object(&mut self, fields: &[(u32, usize, u32)]) -> u32 {
+        if self.version > 1 {
+            let names: Vec<(u32, usize)> = fields.iter().map(|(name, len, _)| (*name, *len)).collect();
+            let vnodes: Vec<u32> = fields.iter().map(|(.., vnode)| *vnode).collect();
+            let names = self.borrowed_names(&names);
+
+            return self.sharing(names, &vnodes);
+        }
+
         let at = self.bytes(&[2]);
         self.u32(fields.len());
         for (name, len, vnode) in fields {
             self.u32(*name as usize);
             self.u32(*len);
-            self.u32(*vnode as usize);
+            self.child(at, *vnode);
+        }
+
+        at
+    }
+
+    /// A list of fields of version 2, whose names stand elsewhere, each at its offset, and of its length.
+    fn borrowed_names(&mut self, names: &[(u32, usize)]) -> u32 {
+        let at = if names.len() > FEW {
+            let at = self.bytes(&[0x0F]);
+            self.u32(names.len());
+
+            at
+        } else {
+            let prints = names
+                .iter()
+                .map(|(name, len)| print(&self.written[*name as usize..][..*len]));
+
+            self.bytes(&[&[0x07, names.len() as u8], &prints.collect::<Vec<_>>()[..]].concat())
+        };
+
+        for (_, len) in names {
+            self.bytes(&[u8::try_from(*len).unwrap()]);
+        }
+        for (name, _) in names {
+            self.u32(*name as usize);
+        }
+
+        at
+    }
+
+    /// A list of fields of version 2 of the single name `name`, which it holds itself.
+    fn own_name(&mut self, name: &str) -> u32 {
+        let at = self.bytes(&[0x03, 1, print(name.as_bytes())]);
+        self.u32(name.len());
+        self.bytes(name.as_bytes());
+
+        at
+    }
+
+    /// An object of version 2, the list of whose fields stands at `names`, and their vnodes at `vnodes`.
+    fn sharing(&mut self, names: u32, vnodes: &[u32]) -> u32 {
+        let at = self.bytes(&[0x2F]);
+        self.u32(names as usize);
+        for vnode in vnodes {
+            self.child(at, *vnode);
         }
 
         at
@@ -121,10 +219,30 @@ impl Blob {
 
     /// The blob, whose root is at `root`.
     fn rooted_at(mut self, root: u32) -> Vec<u8> {
-        self.0[1..5].copy_from_slice(&root.to_be_bytes());
+        self.written[1..5].copy_from_slice(&root.to_be_bytes());
 
-        self.0
+        self.written
     }
+}
+
+/// The byte that tells `name` from most others in a list of fields of version 2, which the stored values hold:
+/// it is made of the first bytes of the name, of its last ones, and of its length.
+fn print(name: &[u8]) -> u8 {
+    let word = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .rev()
+            .fold(0_u64, |word, byte| word << 8 | u64::from(*byte))
+    };
+    let (first, last) = match name.len() {
+        0 => (0, 0),
+        len @ 1..4 => (word(&[name[0], name[len / 2]]), word(&name[len - 1..])),
+        len @ 4..8 => (word(&name[..4]), word(&name[len - 4..])),
+        len => (word(&name[..8]), word(&name[len - 8..])),
+    };
+    let mixed = first ^ last.rotate_left(29) ^ name.len() as u64;
+
+    mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15).to_be_bytes()[0]
 }
 
 /// The key of the first child of a directory, from its entry.
@@ -187,27 +305,12 @@ impl Stored {
 
     /// Every entry of the table `t`.
     fn entries(&self) -> BTreeMap<u128, Vec<u8>> {
-        let db = Database::open(&self.path).unwrap();
-        let table = db.begin_read().unwrap().open_table(DATA).unwrap();
-        let entries = table.iter().unwrap().map(|entry| entry.unwrap());
-
-        entries
-            .map(|(akey, entry)| (akey.value(), entry.value().to_vec()))
-            .collect()
+        raw_entries::entries(&self.path, "t")
     }
 
     /// Puts `entries` in the table `t`, each in place of the one that has its key.
     fn put(&self, entries: impl IntoIterator<Item = (u128, Vec<u8>)>) {
-        let db = Database::open(&self.path).unwrap();
-        let txn = db.begin_write().unwrap();
-        {
-            let mut table = txn.open_table(DATA).unwrap();
-            for (akey, entry) in entries {
-                table.insert(akey, entry.as_slice()).unwrap();
-            }
-        }
-
-        txn.commit().unwrap();
+        raw_entries::put(&self.path, "t", entries);
     }
 
     /// Has `edit` alter the key and the value of the last row of the index of the table `t`, which most tests give one.
@@ -356,13 +459,15 @@ const ARRAY_READS: &[(&str, Operation)] = &[
     ("load of a positional struct", |table| {
         table.read()?.load::<Listed>("v").map(drop)
     }),
-    ("element of an array", |table| {
-        let array: Array<'_, String, 1> = table.read()?.fetch("v")?.unwrap();
-        let [text] = array.elements();
-
-        text.get().map(drop)
-    }),
 ];
+
+/// A read of the only element of the value at `v`, which asks nothing of the list that holds it.
+const ELEMENT_READ: &[(&str, Operation)] = &[("element of an array", |table| {
+    let array: Array<'_, String, 1> = table.read()?.fetch("v")?.unwrap();
+    let [text] = array.elements();
+
+    text.get().map(drop)
+})];
 
 /// Each read of the whole value at `v`, an object of texts, and a write that decodes it.
 const OBJECT_READS: &[(&str, Operation)] = &[
@@ -409,31 +514,44 @@ fn assert_unreadable(what: &str, blob: &[u8], reads: &[&[(&str, Operation)]]) {
 
 #[test]
 fn a_value_that_holds_itself_is_corrupt() {
-    // A list whose element is itself.
-    let mut blob = Blob::new();
-    let list = blob.next();
-    blob.list(&[list]);
+    // How far past the list the object of the second value stands: past the name, and the list of its fields.
+    for (version, past) in VERSIONS.into_iter().zip([10, 18]) {
+        // A list whose element is itself.
+        let mut blob = Blob::new(version);
+        let list = blob.next();
+        blob.list(&[list]);
 
-    let blob = blob.rooted_at(list);
-    assert_unreadable("a list in itself", &blob, &[WHOLE_READS, LIST_READS, ARRAY_READS]);
+        let blob = blob.rooted_at(list);
+        assert_unreadable(
+            "a list in itself",
+            &blob,
+            &[WHOLE_READS, LIST_READS, ARRAY_READS, ELEMENT_READ],
+        );
 
-    let stored = Stored::of(&blob);
-    assert_corrupt("one step down", stored.table().read().unwrap().get("v", "[0]"));
+        let stored = Stored::of(&blob);
+        assert_corrupt("one step down", stored.table().read().unwrap().get("v", "[0]"));
 
-    // An object whose field is a list, whose element is the object:
-    // the list stands before the object, as it would in a sound value.
-    let mut blob = Blob::new();
-    let list = blob.next();
-    blob.list(&[list + 10]);
-    let name = blob.bytes(b"k");
-    let object = blob.object(&[(name, 1, list)]);
-    assert_eq!(object, list + 10);
+        // An object whose field is a list, whose element is the object:
+        // the list stands before the object, as it would in a sound value.
+        let mut blob = Blob::new(version);
+        let list = blob.next();
+        blob.list(&[list + past]);
+        let name = blob.bytes(b"k");
+        let object = blob.object(&[(name, 1, list)]);
+        assert_eq!(object, list + past);
 
-    assert_unreadable("an object in itself", &blob.rooted_at(object), &[WHOLE_READS]);
+        assert_unreadable("an object in itself", &blob.rooted_at(object), &[WHOLE_READS]);
+    }
 }
 
 #[test]
 fn a_query_that_an_index_leads_to_a_corrupted_value_is_corrupt() {
+    VERSIONS.into_iter().for_each(assert_query_is_corrupt);
+}
+
+/// Asserts that a query that loads a corrupted value, laid out in `version`, fails, and that no other does.
+#[track_caller]
+fn assert_query_is_corrupt(version: u8) {
     let stored = Stored::new(|db| {
         let table = db.open_table("t").unwrap();
         table.create_index(&index("*", false)).unwrap();
@@ -442,7 +560,7 @@ fn a_query_that_an_index_leads_to_a_corrupted_value_is_corrupt() {
 
     // The value was sound when it was indexed. It is now a list whose element is itself.
     let v = first_child(&stored.entries()[&ROOT]);
-    let mut blob = Blob::new();
+    let mut blob = Blob::new(version);
     let list = blob.next();
     blob.list(&[list]);
     stored.put([(v, file(ROOT, &blob.rooted_at(list)))]);
@@ -639,6 +757,13 @@ fn a_query_reads_nothing_past_its_range_nor_past_its_limit() {
 
 #[test]
 fn a_value_whose_indexed_column_is_corrupted_stays_until_its_index_is_deleted() {
+    VERSIONS.into_iter().for_each(assert_stays_until_its_index_is_deleted);
+}
+
+/// Asserts that a value laid out in `version`, the indexed column of which is corrupted, is neither replaced
+/// nor removed until its index is deleted.
+#[track_caller]
+fn assert_stays_until_its_index_is_deleted(version: u8) {
     let stored = Stored::new(|db| {
         let table = db.open_table("t").unwrap();
         table.create_index(&index("*", false)).unwrap();
@@ -647,7 +772,7 @@ fn a_value_whose_indexed_column_is_corrupted_stays_until_its_index_is_deleted() 
 
     // An object whose field `x` leads nowhere: nothing tells which entry the index holds for it.
     let v = first_child(&stored.entries()[&ROOT]);
-    let mut blob = Blob::new();
+    let mut blob = Blob::new(version);
     let name = blob.bytes(b"x");
     let object = blob.object(&[(name, 1, u32::MAX)]);
     stored.put([(v, file(ROOT, &blob.rooted_at(object)))]);
@@ -671,18 +796,42 @@ fn a_value_whose_indexed_column_is_corrupted_stays_until_its_index_is_deleted() 
 
 #[test]
 fn an_offset_that_leads_out_of_the_value_is_corrupt() {
-    for off in [1_000, u32::MAX] {
-        let mut blob = Blob::new();
+    for (version, off) in VERSIONS
+        .into_iter()
+        .flat_map(|version| [1_000, u32::MAX].map(|off| (version, off)))
+    {
+        let mut blob = Blob::new(version);
         let list = blob.list(&[off]);
         assert_unreadable("a list", &blob.rooted_at(list), &[WHOLE_READS, LIST_READS]);
 
-        let mut blob = Blob::new();
+        let mut blob = Blob::new(version);
         let name = blob.bytes(b"k");
         let object = blob.object(&[(name, 1, off)]);
         assert_unreadable("an object", &blob.rooted_at(object), &[WHOLE_READS]);
 
+        // The list of its fields, which no vnode is, or the name that it borrows.
+        if version == 2 {
+            let mut blob = Blob::new(version);
+            let text = blob.text("ab");
+            let object = blob.sharing(off, &[text]);
+            assert_unreadable(
+                "an object of no list",
+                &blob.rooted_at(object),
+                &[WHOLE_READS, OBJECT_READS],
+            );
+
+            let mut blob = Blob::new(version);
+            let name = blob.bytes(b"k");
+            let text = blob.text("ab");
+            let names = blob.borrowed_names(&[(name, 1)]);
+            let object = blob.sharing(names, &[text]);
+            let mut blob = blob.rooted_at(object);
+            blob[object as usize - 4..][..4].copy_from_slice(&off.to_be_bytes());
+            assert_unreadable("an object of no name", &blob, &[WHOLE_READS, OBJECT_READS]);
+        }
+
         // The root itself.
-        let mut blob = Blob::new();
+        let mut blob = Blob::new(version);
         blob.text("ab");
         assert_unreadable(
             "nothing",
@@ -696,20 +845,40 @@ fn an_offset_that_leads_out_of_the_value_is_corrupt() {
 fn a_count_that_the_bytes_have_no_room_for_is_corrupt() {
     // One more entry than there is, or more than any memory holds.
     for count in [2, 1 << 31, u32::MAX] {
-        let mut blob = Blob::new();
-        let text = blob.text("ab");
-        let list = blob.list(&[text]);
-        let mut blob = blob.rooted_at(list);
-        blob[list as usize + 1..][..4].copy_from_slice(&count.to_be_bytes());
-        assert_unreadable("a list", &blob, &[WHOLE_READS, LIST_READS, ARRAY_READS]);
+        for version in VERSIONS {
+            let mut blob = Blob::new(version);
+            let text = blob.text("ab");
+            let list = blob.list(&[text]);
+            let mut blob = blob.rooted_at(list);
+            blob[list as usize + 1..][..4].copy_from_slice(&count.to_be_bytes());
+            assert_unreadable("a list", &blob, &[WHOLE_READS, LIST_READS, ARRAY_READS]);
 
-        let mut blob = Blob::new();
-        let text = blob.text("ab");
-        let name = blob.bytes(b"k");
-        let object = blob.object(&[(name, 1, text)]);
-        let mut blob = blob.rooted_at(object);
-        blob[object as usize + 1..][..4].copy_from_slice(&count.to_be_bytes());
-        assert_unreadable("an object", &blob, &[WHOLE_READS, OBJECT_READS]);
+            // The element itself is sound: a read of it alone may find it, as it does in version 2.
+            let element = Stored::of(&blob).table().read().unwrap().get("v", "[0]");
+            match version {
+                1 => assert_corrupt("its element", element),
+                _ => assert_eq!(element.unwrap(), Some(Scalar::Str(String::from("ab")))),
+            }
+
+            // In version 2, the list of the fields tells how many there are:
+            // in one byte, or in four where they are many.
+            for fields in [1, FEW + 1] {
+                let mut blob = Blob::new(version);
+                let entries: Vec<(u32, usize, u32)> = (0..fields)
+                    .map(|n| (blob.bytes(format!("{n:02}").as_bytes()), 2, blob.text("ab")))
+                    .collect();
+                let at = blob.next() as usize + 1;
+                let object = blob.object(&entries);
+                let mut blob = blob.rooted_at(object);
+
+                if version == 1 || fields > FEW {
+                    blob[at..][..4].copy_from_slice(&count.max(fields as u32 + 1).to_be_bytes());
+                } else {
+                    blob[at] = u8::try_from(count).unwrap_or(u8::MAX);
+                }
+                assert_unreadable(&format!("an object of {fields}"), &blob, &[WHOLE_READS, OBJECT_READS]);
+            }
+        }
 
         // The children of a directory.
         let stored = Stored::holding(&["d/v"]);
@@ -732,8 +901,14 @@ fn a_count_that_the_bytes_have_no_room_for_is_corrupt() {
 
 #[test]
 fn a_vnode_that_many_offsets_lead_to_is_read_once() {
+    VERSIONS.into_iter().for_each(assert_each_vnode_is_read_once);
+}
+
+/// Asserts that a read fails where many offsets lead to one vnode, or to one name, of a value laid out in `version`.
+#[track_caller]
+fn assert_each_vnode_is_read_once(version: u8) {
     // Ten lists, each of which holds the next one ten times over: ten billion texts, for about 500 bytes.
-    let mut blob = Blob::new();
+    let mut blob = Blob::new(version);
     let mut root = blob.text("ab");
     for _ in 0..10 {
         root = blob.list(&[root; 10]);
@@ -742,13 +917,13 @@ fn a_vnode_that_many_offsets_lead_to_is_read_once() {
     assert_unreadable("lists of one list", &blob.rooted_at(root), &[WHOLE_READS]);
 
     // The same text ten thousand times: 640 MiB of them.
-    let mut blob = Blob::new();
+    let mut blob = Blob::new(version);
     let text = blob.text(&"x".repeat(64 << 10));
     let list = blob.list(&[text; 10_000]);
     assert_unreadable("a list of one text", &blob.rooted_at(list), &[WHOLE_READS, LIST_READS]);
 
     // As many of its elements as a type has: 64 MiB of them.
-    let mut blob = Blob::new();
+    let mut blob = Blob::new(version);
     let text = blob.text(&"x".repeat(64 << 10));
     let list = blob.list(&[text; 1_000]);
     let array = Stored::of(&blob.rooted_at(list))
@@ -758,11 +933,12 @@ fn a_vnode_that_many_offsets_lead_to_is_read_once() {
         .load::<[String; 1_000]>("v");
     assert_corrupt("an array of one text", array);
 
-    // An object whose fields all have the bytes of one name.
-    let mut blob = Blob::new();
+    // An object whose fields all have the bytes of one name, whose length takes one byte in version 2.
+    let len = if version == 1 { 64 << 10 } else { 255 };
+    let mut blob = Blob::new(version);
     let text = blob.text("ab");
-    let name = blob.bytes("x".repeat(64 << 10).as_bytes());
-    let object = blob.object(&[(name, 64 << 10, text); 10_000]);
+    let name = blob.bytes("x".repeat(len).as_bytes());
+    let object = blob.object(&[(name, len, text); 10_000]);
     assert_unreadable(
         "an object of one name",
         &blob.rooted_at(object),
@@ -770,10 +946,10 @@ fn a_vnode_that_many_offsets_lead_to_is_read_once() {
     );
 
     // A list of one object, whose names are read again at each element.
-    let mut blob = Blob::new();
+    let mut blob = Blob::new(version);
     let text = blob.text("ab");
-    let name = blob.bytes("x".repeat(64 << 10).as_bytes());
-    let object = blob.object(&[(name, 64 << 10, text)]);
+    let name = blob.bytes("x".repeat(len).as_bytes());
+    let object = blob.object(&[(name, len, text)]);
     let list = blob.list(&[object; 10_000]);
 
     let stored = Stored::of(&blob.rooted_at(list));
@@ -783,6 +959,42 @@ fn a_vnode_that_many_offsets_lead_to_is_read_once() {
         .unwrap()
         .load::<Vec<BTreeMap<String, String>>>("v");
     assert_corrupt("a list of one map", maps);
+}
+
+#[test]
+fn a_name_that_more_objects_share_than_a_store_has_them_share_is_corrupt() {
+    // A list of maps, each of which has a text of its own at the same key of 64 KiB, which stands once.
+    let maps = |count| {
+        let mut blob = Blob::new(2);
+        let names = blob.own_name(&"x".repeat(64 << 10));
+        let maps: Vec<u32> = (0..count)
+            .map(|_| {
+                let text = blob.text("ab");
+
+                blob.sharing(names, &[text])
+            })
+            .collect();
+        let list = blob.list(&maps);
+
+        blob.rooted_at(list)
+    };
+    let load: Operation = |table| {
+        let maps = table.read()?.load::<Vec<BTreeMap<String, String>>>("v")?.unwrap();
+        assert!(maps.iter().all(|map| map.values().eq(["ab"])));
+
+        Ok(())
+    };
+
+    // Ten thousand of them would make 640 MiB of names out of 260 KiB.
+    assert_unreadable("many maps", &maps(10_000), &[WHOLE_READS, &[("load of maps", load)]]);
+
+    // A store has as many as ten share it.
+    let stored = Stored::of(&maps(10));
+    let table = stored.table();
+    load(&table).unwrap();
+    for (name, read) in WHOLE_READS {
+        assert!(read(&table).is_ok(), "{name}");
+    }
 }
 
 #[test]
@@ -833,8 +1045,11 @@ fn assert_too_deep<T: Debug>(what: &str, result: AdbResult<T>) {
 #[test]
 fn a_value_that_a_stack_would_not_hold_is_read_down_to_the_limit() {
     // A store of ArborDb 1.0.0 went as deep as the stack of its thread, which may have been larger than any here.
-    for depth in [129, 100_000] {
-        let mut blob = Blob::new();
+    for (version, depth) in VERSIONS
+        .into_iter()
+        .flat_map(|version| [129, 100_000].map(|depth| (version, depth)))
+    {
+        let mut blob = Blob::new(version);
         let mut root = blob.text("ab");
         for _ in 0..depth {
             root = blob.list(&[root]);
@@ -869,24 +1084,49 @@ fn a_value_that_a_stack_would_not_hold_is_read_down_to_the_limit() {
     }
 }
 
-/// Reads and writes a tree for each bit of an entry, where that bit is flipped, in a database that has an index or
-/// none: the entry of a file, then that of the directory that holds it. It takes a value one step deep alone,
-/// less than that of the file, then one as deep as each of the [`LIMITS`].
-fn assert_every_read_ends(index: Option<IndexDef>) {
-    // `{ "k": ["ab", {}, null], "x": 1 }`, at `v` in a directory that holds an empty one as well, `e`.
-    let mut blob = Blob::new();
-    let elements = [blob.text("ab"), blob.object(&[]), blob.bytes(&[0, 0])];
+/// The bytes of `{ "k": ["ab", {}, null], "x": 1 }`, laid out in `version`, where each number takes four bytes.
+fn by_hand(version: u8) -> Vec<u8> {
+    let mut blob = Blob::new(version);
+    let elements = [blob.text("ab"), blob.object(&[]), blob.null()];
     let list = blob.list(&elements);
-    let number = blob.bytes(&[0, 7, 1]);
+    let number = blob.leaf(7, &[1]);
     let names = blob.bytes(b"kx");
     let object = blob.object(&[(names, 1, list), (names + 1, 1, number)]);
-    let value = blob.rooted_at(object);
 
-    // The entries of the `n`th tree, with the bit `flip` of one of them flipped.
+    blob.rooted_at(object)
+}
+
+/// The bytes that a store makes of the same value.
+fn by_a_store() -> Vec<u8> {
+    let text = Value::Leaf(Scalar::Str(String::from("ab")));
+    let list = Value::List(vec![text, Value::new_empty_node(), Value::Leaf(Scalar::Null)]);
+    let number = Value::Leaf(Scalar::U8(1));
+    let value = Value::Node(BTreeMap::from([(String::from("k"), list), (String::from("x"), number)]));
+
+    // It is the value that the tests lay out by hand.
+    for version in VERSIONS {
+        let stored = Stored::of(&by_hand(version)).table().read().unwrap().load_value("v");
+        assert_eq!(stored.unwrap().as_ref(), Some(&value));
+    }
+
+    let stored = Stored::new(|db| {
+        within(&db.open_table("t").unwrap(), |w| w.store_value("v", &value)).unwrap();
+    });
+    let entry = stored.entries().into_values().find(|entry| is_file(entry)).unwrap();
+
+    entry[payload_at(&entry)..].to_vec()
+}
+
+/// Reads and writes a tree for each bit of an entry, where that bit is flipped, in a database that has an index or
+/// none: the entry of a file, which holds `value`, then that of the directory that holds it.
+/// It takes a value one step deep alone, less than that of the file, then one as deep as each of the [`LIMITS`].
+fn assert_every_read_ends(value: &[u8], index: Option<&IndexDef>) {
+    // The entries of the `n`th tree, with the bit `flip` of one of them flipped: the file stands at `v`,
+    // in a directory that holds an empty one as well, `e`.
     let tree = |n: u128, (altered, bit): (usize, usize)| {
         let akeys = [(n << 8) + 1, n << 8, (n << 8) + 2];
         let mut entries = [
-            file(akeys[1], &value),
+            file(akeys[1], value),
             directory(ROOT, &[("e", akeys[2]), ("v", akeys[0])]),
             directory(akeys[1], &[]),
         ];
@@ -895,7 +1135,7 @@ fn assert_every_read_ends(index: Option<IndexDef>) {
         akeys.into_iter().zip(entries)
     };
 
-    let file_len = file(0, &value).len();
+    let file_len = file(0, value).len();
     let directory_len = directory(0, &[("e", 0), ("v", 0)]).len();
     let flips: Vec<(usize, usize)> = [file_len, directory_len]
         .into_iter()
@@ -910,7 +1150,7 @@ fn assert_every_read_ends(index: Option<IndexDef>) {
         let table = db.open_table("t").unwrap();
         within(&table, |w| w.store_value("v", &nested(1))).unwrap();
 
-        if let Some(index) = &index {
+        if let Some(index) = index {
             table.create_index(index).unwrap();
         }
     });
@@ -965,12 +1205,19 @@ fn assert_reads_end(table: &Table, name: &str) {
 
 #[test]
 fn every_read_ends_whichever_bit_of_an_entry_flips() {
-    assert_every_read_ends(None);
+    for version in VERSIONS {
+        assert_every_read_ends(&by_hand(version), None);
+    }
+}
+
+#[test]
+fn every_read_ends_whichever_bit_of_an_entry_that_a_store_wrote_flips() {
+    assert_every_read_ends(&by_a_store(), None);
 }
 
 #[test]
 fn every_read_ends_whichever_bit_of_an_indexed_entry_flips() {
-    assert_every_read_ends(Some(index("*/*", false)));
+    assert_every_read_ends(&by_a_store(), Some(&index("*/*", false)));
 }
 
 #[test]
@@ -979,8 +1226,8 @@ fn every_read_by_a_key_ends_whichever_bit_of_an_entry_flips() {
     const V: u128 = 2;
 
     // The value `null` at `d/v`: the entries of the file, of the directory that holds it, then of the root.
-    let mut blob = Blob::new();
-    let null = blob.bytes(&[0, 0]);
+    let mut blob = Blob::new(1);
+    let null = blob.null();
     let entries = [
         (V, file(D, &blob.rooted_at(null))),
         (D, directory(ROOT, &[("v", V)])),

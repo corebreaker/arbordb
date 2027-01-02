@@ -81,7 +81,7 @@ mod tests {
     use super::*;
     use crate::{
         access::ArchivedReader,
-        codec::{self, Depth},
+        codec::{self, Depth, Layout},
         value::Value,
     };
 
@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn load_reports_an_absent_path() {
-        let entry = codec::encode(&Value::Node(BTreeMap::new()), Depth::default()).unwrap();
+        let entry = codec::encode(&Value::Node(BTreeMap::new()), Layout::NEWEST, Depth::default()).unwrap();
         let reader = ArchivedReader::new(entry, 0, Depth::default()).unwrap();
         let missing = VPath::root().child_name("b");
 

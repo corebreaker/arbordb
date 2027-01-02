@@ -106,7 +106,7 @@ impl Reader for InPlace<'_> {
 
     #[inline(always)]
     fn len_at(&self, at: &VPath) -> AdbResult<usize> {
-        self.read_at(at, NodeKind::List, |node| node.len_if_list())
+        self.read_at(at, NodeKind::List, ArchivedNode::len_if_list)
     }
 
     #[inline(always)]
@@ -143,13 +143,13 @@ impl Reader for InPlace<'_> {
 mod tests {
     use super::*;
     use crate::{
-        codec::{encode, ArchivedValue, Depth},
+        codec::{encode, ArchivedValue, Depth, Layout},
         path::TreeIds,
     };
 
     #[test]
     fn a_read_in_place_tells_how_deep_the_database_takes_a_value() {
-        let blob = encode(&Value::default(), Depth::default()).unwrap();
+        let blob = encode(&Value::default(), Layout::NEWEST, Depth::default()).unwrap();
         let (meter, ids) = (Meter::default(), TreeIds::default());
 
         for max in [0, 1, 128, 200] {

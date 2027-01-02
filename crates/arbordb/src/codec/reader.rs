@@ -3,7 +3,7 @@
 //! length against the remaining buffer, so a truncated or malformed blob surfaces
 //! as [`AdbError::Corrupt`] instead of a panic.
 
-use super::bounds::room;
+use super::{bounds::room, numbers::split_number};
 use crate::error::{AdbError, AdbResult};
 
 /// A forward-only cursor over a byte buffer used during decoding.
@@ -61,8 +61,32 @@ impl<'a> Reader<'a> {
 
     /// Reads a length-prefixed byte run written by [`super::put_bytes`].
     pub(crate) fn bytes(&mut self) -> AdbResult<&'a [u8]> {
-        let n = self.u32()? as usize;
-        let (read, left) = self.left.split_at_checked(n).ok_or_else(ended)?;
+        let len = self.u32()? as usize;
+
+        self.run(len)
+    }
+
+    /// Reads a byte run behind its length, which takes one byte.
+    #[inline]
+    pub(crate) fn short_bytes(&mut self) -> AdbResult<&'a [u8]> {
+        let len = self.u8()?;
+
+        self.run(usize::from(len))
+    }
+
+    /// Reads a byte run behind its length, which takes `width` bytes, 1 to 4.
+    #[inline(never)]
+    pub(crate) fn bytes_behind(&mut self, width: usize) -> AdbResult<&'a [u8]> {
+        let (len, left) = split_number(self.left, width).ok_or_else(ended)?;
+        self.left = left;
+
+        self.run(len as usize)
+    }
+
+    /// Reads the `len` bytes that come next.
+    #[inline]
+    fn run(&mut self, len: usize) -> AdbResult<&'a [u8]> {
+        let (read, left) = self.left.split_at_checked(len).ok_or_else(ended)?;
         self.left = left;
 
         Ok(read)

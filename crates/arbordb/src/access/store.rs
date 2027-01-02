@@ -537,7 +537,9 @@ mod tests {
         // The value of a file whose entry holds that many bytes.
         let text = |len| Value::Leaf(Scalar::Str("x".repeat(len)));
         let filling = |bytes| {
-            let value = text(bytes - entry_len(&text(0)));
+            // What an entry holds beside its text, whose length takes as many bytes as that of one a little shorter.
+            let head = entry_len(&text(bytes)) - bytes;
+            let value = text(bytes - head);
             assert_eq!(entry_len(&value), bytes);
 
             value

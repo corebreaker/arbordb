@@ -1,5 +1,7 @@
 //! Each way to store a scalar in a database, for the tests of the features that the database requires once it holds
-//! one that ArborDb 1.0.0 cannot read.
+//! one that ArborDb 1.0.0 cannot read, and of the bytes that it holds whatever the call that wrote them.
+
+#![allow(dead_code)] // Each test file takes what it needs of them.
 
 use std::{
     ops::{Bound, Range},
@@ -51,10 +53,12 @@ pub fn commit(path: &Path, write: impl FnOnce(&WriteTxn)) {
 /// A value whose parts each take a scalar in another way, and which holds none that ArborDb 1.0.0 lacks:
 /// the text `wide` takes `width` bytes.
 pub fn readable(width: usize) -> Value {
+    // One of them tells its length, or four of them in a database of the format of ArborDb 1.0.
+    let length = if cfg!(arbordb_format_1) { 4 } else { 1 };
+
     object([
         ("narrow", text("x")),
-        // Four of them tell its length.
-        ("wide", text(&"x".repeat(width - 4))),
+        ("wide", text(&"x".repeat(width - length))),
         ("none", Value::Leaf(Scalar::Null)),
         ("list", Value::List(Vec::new())),
     ])
@@ -101,13 +105,13 @@ pub fn at(name: &str) -> VPath {
 }
 
 /// A call that stores a scalar in the value at `v`, which [`readable`] is before.
-type Store<T> = fn(&WriteTxn, scalar: &T);
+pub type Store<T> = fn(&WriteTxn, scalar: &T);
 
 /// The case of [`stores`] that patches the bytes of the scalar in place.
 const IN_PLACE: &str = "over a leaf of its width";
 
 /// Each way to store a scalar, by the name of its case.
-fn stores<T: AData + AValue + Clone + Ord>() -> Vec<(&'static str, Store<T>)> {
+pub fn stores<T: AData + AValue + Clone + Ord>() -> Vec<(&'static str, Store<T>)> {
     vec![
         ("a value", |w, scalar| w.store("v", scalar).unwrap()),
         ("in an option", |w, scalar| w.store("v", &Some(scalar.clone())).unwrap()),

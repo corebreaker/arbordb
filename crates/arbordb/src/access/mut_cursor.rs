@@ -165,7 +165,8 @@ impl<'t> MutCursor<'t> {
 
     /// Re-encodes `value` and writes it back to the file.
     fn write(&self, value: &Tree) -> AdbResult<()> {
-        self.txn.store_blob_at(&self.apath, &value.blob()?)
+        self.txn
+            .store_blob_at(&self.apath, &value.blob(self.txn.value_layout())?)
     }
 
     /// Sets `scalar` at `at` in the file's value, or in the draft while one is open,
@@ -384,7 +385,7 @@ mod tests {
             ArchivedReader,
             MemTree,
         },
-        codec::{encode, Depth, NodeEncoder},
+        codec::{encode, Depth, Layout, NodeEncoder},
         data::{AData, AIdentifiable, AMut, Map, MapMut},
         error::AdbError,
         ArborDb,
@@ -843,7 +844,7 @@ mod tests {
             // a scalar put in place of a wider one leaves none of its bytes behind.
             let assert_stored = || {
                 let stored = w.read_value_at(&path, None, |root| Ok((root.to_value()?, root.blob_len())));
-                let encoded = encode(&edited, Depth::default()).unwrap().len();
+                let encoded = encode(&edited, w.value_layout(), Depth::default()).unwrap().len();
                 assert_eq!(stored.unwrap(), (edited.clone(), encoded), "{edit:?}");
             };
 
@@ -943,7 +944,7 @@ mod tests {
     fn a_handle_has_the_cursor_that_it_holds_read_a_vnode_whole() {
         // Three elements that share their bytes: a cursor that reads the list whole refuses to go through them again.
         // The reads that a handle would make in its place, one for each vnode, would find nothing wrong there.
-        let shared = NodeEncoder::blob(Depth::default(), |enc| {
+        let shared = NodeEncoder::blob(Layout::NEWEST, Depth::default(), |enc| {
             enc.begin()?;
             let text = enc.leaf(&Scalar::Str("x".repeat(100)))?;
 

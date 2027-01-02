@@ -32,7 +32,7 @@ use smol_str::SmolStr;
 
 use super::{unexpected::stopped, Reader};
 use crate::{
-    codec::{ArchivedNode, Depth, NodeEncoder, Unread, ValueBlob},
+    codec::{capacity, ArchivedNode, Depth, Layout, NodeEncoder, Unread, ValueBlob},
     data::Scalar,
     error::{AdbError, AdbResult},
     path::{position, Arrival, Segment, TreeId, TreeIds, VPath, Vnodes},
@@ -312,22 +312,26 @@ impl Tree {
 
     /// The vnode of a stored value, for a container to hold, once each container below it is added,
     /// on a walk that may still read `unread`.
-    fn add_stored(&mut self, node: ArchivedNode<'_>, unread: &Unread) -> AdbResult<Child> {
+    fn add_stored<'a>(&mut self, node: ArchivedNode<'a>, unread: &Unread<'a>) -> AdbResult<Child> {
         let container = match node.kind()? {
             NodeKind::Leaf => return node.scalar(unread).map(Child::Leaf),
             NodeKind::List => {
-                let stored = node.elements(unread)?;
+                let mut stored = node.elements();
+                stored.open(unread)?;
 
-                let mut elements = Vec::with_capacity(stored.len());
-                for element in stored {
+                let mut elements = Vec::with_capacity(capacity::<Child>(stored.len()));
+                for element in &mut stored {
                     elements.push(self.add_stored(element?, unread)?);
                 }
 
                 Vnode::List(elements)
             }
             NodeKind::Object => {
+                let mut stored = node.fields(unread);
+                stored.open()?;
+
                 let mut fields = BTreeMap::new();
-                for field in node.fields(unread)? {
+                for field in &mut stored {
                     let (name, child) = field?;
                     fields.insert(SmolStr::from(name), self.add_stored(child, unread)?);
                 }
@@ -644,9 +648,9 @@ impl Tree {
         }
     }
 
-    /// The bytes that store the value.
-    pub(crate) fn blob(&self) -> AdbResult<ValueBlob> {
-        NodeEncoder::blob(self.depth, |enc| self.encode(enc))
+    /// The bytes that store the value, laid out as `layout`.
+    pub(crate) fn blob(&self, layout: Layout) -> AdbResult<ValueBlob> {
+        NodeEncoder::blob(layout, self.depth, |enc| self.encode(enc))
     }
 
     /// Emits the value into `enc`, and returns the offset of its root:
@@ -734,24 +738,25 @@ impl Tree {
 
     /// Whether `node` holds `vnode`, with all that it holds, on a walk that may still read `unread`.
     /// Each scalar of the tree is encoded into `scratch`, a buffer reused from leaf to leaf.
-    fn is_held_from(
+    fn is_held_from<'a>(
         &self,
         vnode: &Vnode,
-        node: ArchivedNode<'_>,
-        unread: &Unread,
+        node: ArchivedNode<'a>,
+        unread: &Unread<'a>,
         scratch: &mut Vec<u8>,
     ) -> AdbResult<bool> {
         match (vnode, node.kind()?) {
             (Vnode::Leaf(scalar), _) => node.holds_scalar(scalar, unread, scratch),
             (Vnode::List(elements), NodeKind::List) => {
-                let stored = node.elements(unread)?;
-                if stored.len() != elements.len() {
+                let mut all = node.elements();
+                all.open(unread)?;
+                if all.len() != elements.len() {
                     return Ok(false);
                 }
 
                 // Asked for one by one, rather than zipped: a pair would move each stored one through memory.
                 let mut elements = elements.iter();
-                for stored in stored {
+                for stored in &mut all {
                     let stored = stored?;
                     let held = elements
                         .next()
@@ -765,14 +770,15 @@ impl Tree {
                 Ok(true)
             }
             (Vnode::Object(fields), NodeKind::Object) => {
-                let stored = node.fields(unread)?;
-                if stored.len() != fields.len() {
+                let mut all = node.fields(unread);
+                all.open()?;
+                if all.len() != fields.len() {
                     return Ok(false);
                 }
 
                 // Both are sorted by name.
                 let mut fields = fields.iter();
-                for stored in stored {
+                for stored in &mut all {
                     let (stored_name, stored) = stored?;
                     let held = fields
                         .next()
@@ -793,11 +799,11 @@ impl Tree {
     /// Whether `node` holds the vnode that a container holds as `child`:
     /// a scalar is compared at once, for which [`is_held_from`](Self::is_held_from) would be one more call.
     #[inline]
-    fn is_child_held_by(
+    fn is_child_held_by<'a>(
         &self,
         child: &Child,
-        node: ArchivedNode<'_>,
-        unread: &Unread,
+        node: ArchivedNode<'a>,
+        unread: &Unread<'a>,
         scratch: &mut Vec<u8>,
     ) -> AdbResult<bool> {
         match child {
@@ -1091,7 +1097,7 @@ mod tests {
     fn a_path_leads_to_the_same_vnode_as_in_a_value_after_each_edit_of_the_tree_it_was_followed_down() {
         for steps in [0, 15, 30] {
             let (value, paths, edits) = each_edit(steps);
-            let blob = encode(&value, Depth::default()).unwrap();
+            let blob = encode(&value, Layout::NEWEST, Depth::default()).unwrap();
 
             for edit in &edits {
                 // The tree of the bytes that store the value, and that of the value itself.
@@ -1126,8 +1132,8 @@ mod tests {
 
                 assert_eq!(told(made), told(edit.on(&mut value)), "{edit:?}");
                 assert_eq!(
-                    tree.blob().unwrap(),
-                    encode(&value, Depth::default()).unwrap(),
+                    tree.blob(Layout::NEWEST).unwrap(),
+                    encode(&value, Layout::NEWEST, Depth::default()).unwrap(),
                     "{edit:?}"
                 );
 
@@ -1147,14 +1153,14 @@ mod tests {
         let mut value = Value::new_empty_node();
         while value
             .subtree(&VPath::root())
-            .is_some_and(|value| encode(value, Depth::default()).unwrap().len() < 200)
+            .is_some_and(|value| encode(value, Layout::NEWEST, Depth::default()).unwrap().len() < 200)
         {
             let _ = edits.draw(&value).on(&mut value);
         }
 
-        let sound = encode(&value, Depth::default()).unwrap();
+        let sound = encode(&value, Layout::NEWEST, Depth::default()).unwrap();
         let tree = read(&sound, Depth::default()).unwrap();
-        assert_eq!(tree.blob().unwrap(), sound);
+        assert_eq!(tree.blob(Layout::NEWEST).unwrap(), sound);
 
         // Whichever bit of the bytes flips, and wherever the database stops.
         let depths = [Depth::default(), Depth::root(3)];
@@ -1201,7 +1207,7 @@ mod tests {
             ("nan", Value::Leaf(Scalar::F64(f64::NAN))),
         ]);
 
-        let blob = encode(&value, Depth::default()).unwrap();
+        let blob = encode(&value, Layout::NEWEST, Depth::default()).unwrap();
         let root = ArchivedValue::new(&blob, Depth::default()).unwrap().root();
 
         // The value it was encoded from, a NaN included, though a NaN is not equal to itself, and its parts as well.
@@ -1265,7 +1271,7 @@ mod tests {
         // Two lists of the same elements, each of which stands in the blob on its own, or once for them all.
         for (times, sound) in [(1, true), (10, false)] {
             let elements = Value::List(vec![Value::Leaf(Scalar::Str("x".repeat(100))); times]);
-            let blob = NodeEncoder::blob(Depth::default(), |enc| {
+            let blob = NodeEncoder::blob(Layout::NEWEST, Depth::default(), |enc| {
                 enc.begin()?;
                 let text = enc.leaf(&Scalar::Str("x".repeat(100)))?;
 
@@ -1291,7 +1297,7 @@ mod tests {
 
             tree.put(&deepest, tree.reach(&deepest), Vnode::container(false))
                 .unwrap();
-            let before = tree.blob().unwrap();
+            let before = tree.blob(Layout::NEWEST).unwrap();
 
             for refused in [
                 tree.put(&deeper, tree.reach(&deeper), Vnode::Leaf(Scalar::Null)),
@@ -1300,7 +1306,7 @@ mod tests {
                 assert_matches!(refused, Err(AdbError::TooDeep { max_depth }) if max_depth == max);
             }
 
-            assert_eq!(tree.blob().unwrap(), before);
+            assert_eq!(tree.blob(Layout::NEWEST).unwrap(), before);
         }
     }
 }

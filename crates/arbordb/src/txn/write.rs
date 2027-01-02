@@ -21,7 +21,7 @@ use super::{
 
 use crate::{
     access::{MutCursor, Writer},
-    codec::{encode, ArchivedNode, ArchivedValue, Depth, ValueBlob},
+    codec::{encode, ArchivedNode, ArchivedValue, Depth, Layout, ValueBlob},
     data::{AData, AMut, ARef, AValue, Needs, NotedNeeds, Scalar},
     db::DbInner,
     durability::Durability,
@@ -291,6 +291,11 @@ impl WriteTxn {
         self.inner.root_depth()
     }
 
+    /// The version of the layout that the format of the database has each value written in.
+    pub(crate) fn value_layout(&self) -> Layout {
+        self.format().value_layout()
+    }
+
     /// The write-back cache of the directories and files this transaction changed.
     pub(super) fn dirs(&self) -> &WriteBuffer {
         &self.dirs
@@ -348,7 +353,7 @@ impl WriteTxn {
         // Encode straight into the value blob through the typed direct encoder,
         // bypassing the intermediate `Value` tree and its second walk.
         let path = path.into_arbor_path()?;
-        let blob = crate::data::encode_data(value, self.root_depth())?;
+        let blob = crate::data::encode_data(value, self.value_layout(), self.root_depth())?;
 
         self.store_blob_at(&path, &blob)
     }
@@ -365,7 +370,7 @@ impl WriteTxn {
         value: &T,
     ) -> AdbResult<()> {
         let path = path.into_arbor_path()?;
-        let blob = crate::serde::to_blob(value, self.root_depth())?;
+        let blob = crate::serde::to_blob(value, self.value_layout(), self.root_depth())?;
 
         self.store_blob_at(&path, &blob)
     }
@@ -380,7 +385,7 @@ impl WriteTxn {
 
     /// Stores `value` as a file at an already-parsed access path.
     pub(crate) fn store_value_at(&self, path: &APath, value: &Value) -> AdbResult<()> {
-        self.store_blob_at(path, &encode(value, self.root_depth())?)
+        self.store_blob_at(path, &encode(value, self.value_layout(), self.root_depth())?)
     }
 
     /// Stores an already-encoded value blob at an already-parsed access path — the
@@ -459,9 +464,12 @@ impl WriteTxn {
         #[cfg(feature = "permissions")]
         state.authorize(akey, Rights::Modify)?;
 
-        Self::accessor_entry(&state, path, akey, |entry| {
-            Ok(Draft::new(entry.into_edit(), state.root_depth()))
-        })
+        Self::accessor_entry(&state, path, akey, |entry| Ok(self.draft_of(entry)))
+    }
+
+    /// The [`Draft`] of `entry`, the entry of a file.
+    fn draft_of(&self, entry: EntryBlob<'_>) -> Draft {
+        Draft::new(entry.into_edit(), self.value_layout(), self.root_depth())
     }
 
     /// Takes a [`Draft`] as [`open_draft_at`](Self::open_draft_at) does, for an operation of a mutable accessor
@@ -472,9 +480,7 @@ impl WriteTxn {
         let state = self.own_state()?;
         let akey = self.accessor_target(&state, path, hint)?;
 
-        Self::accessor_entry(&state, path, akey, |entry| {
-            Ok(Draft::new(entry.into_edit(), state.root_depth()))
-        })
+        Self::accessor_entry(&state, path, akey, |entry| Ok(self.draft_of(entry)))
     }
 
     /// Takes a [`Draft`] as [`open_draft_at`](Self::open_draft_at) does, for an operation of a mutable accessor
@@ -499,7 +505,7 @@ impl WriteTxn {
             #[cfg(feature = "entry-timestamps")]
             state.record_access(akey);
 
-            Ok(Some(Draft::new(entry.into_edit(), state.root_depth())))
+            Ok(Some(self.draft_of(entry)))
         })
     }
 
@@ -1547,7 +1553,7 @@ mod tests {
 
     #[test]
     fn patch_scalar_replaces_a_same_width_leaf_in_place() {
-        let mut entry = file_entry(None, &encode(&user(30), Depth::default()).unwrap());
+        let mut entry = file_entry(None, &encode(&user(30), Layout::NEWEST, Depth::default()).unwrap());
         let len_before = entry.len();
         let age = VPath::root().child_name("age");
 
@@ -1562,7 +1568,7 @@ mod tests {
 
     #[test]
     fn patch_scalar_declines_a_width_change_or_non_leaf() {
-        let mut entry = file_entry(None, &encode(&user(30), Depth::default()).unwrap());
+        let mut entry = file_entry(None, &encode(&user(30), Layout::NEWEST, Depth::default()).unwrap());
 
         // A width change (a wider scalar than the I64 there, or a narrower one, which would leave bytes of it behind),
         // a non-leaf path (the object root), and an absent field all decline, leaving the caller to re-encode.

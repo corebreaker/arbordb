@@ -299,10 +299,11 @@ fn a_predicate_is_asked_once_for_each_store_and_leaves_the_last_field_out_alone(
         note: None,
     };
 
-    // Each is stored four times: straight and through a writer, in memory first, then in the file.
+    // Each is stored five times: in memory, straight in each layout of a value, then through a writer;
+    // and in the file, straight, then through a writer.
     assert_stored(&w, &noted, &list([int(1), text("first")]));
     assert_stored(&w, &bare, &list([int(2)]));
-    assert_eq!(ASKED.get(), 8);
+    assert_eq!(ASKED.get(), 10);
 }
 
 /// A point, as the first version of an application stores it.

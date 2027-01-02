@@ -6,19 +6,24 @@ use redb::Table;
 
 use super::Format;
 use crate::{
+    codec::Layout,
     engine::{platform, Directories, EntryBytes, EntryKind},
     error::{AdbError, AdbResult},
     AKey,
 };
 
 /// The format of the databases that this release creates: each entry records the parent of its a-node,
-/// and the metadata record the platform.
+/// the metadata record the platform, and the objects of a value share the names of their fields.
 #[derive(Debug)]
 pub(super) struct Format2;
 
 impl Format for Format2 {
     fn recorded_parent(&self, parent: AKey) -> Option<AKey> {
         Some(parent)
+    }
+
+    fn value_layout(&self) -> Layout {
+        Layout::V2
     }
 
     /// It goes up from the a-node, each entry telling the next one, and reads no more of them than their heads.

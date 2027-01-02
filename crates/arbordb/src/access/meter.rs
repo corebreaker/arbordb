@@ -15,7 +15,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::{
-    codec::{ArchivedNode, Reader, Unread},
+    codec::{ArchivedLeaf, ArchivedNode, Unread},
     data::Scalar,
     error::AdbResult,
     value::Value,
@@ -67,11 +67,11 @@ impl Meter {
         }
     }
 
-    /// The scalar that `leaf`, the reader of a leaf, stands before, once its bytes are counted.
+    /// The scalar of `leaf`, once its bytes are counted.
     #[inline]
-    pub(super) fn decode(&self, mut leaf: Reader<'_>) -> AdbResult<Scalar> {
-        let scalar = Scalar::decode(&mut leaf);
-        self.count(leaf.position());
+    pub(super) fn decode(&self, mut leaf: ArchivedLeaf<'_>) -> AdbResult<Scalar> {
+        let scalar = leaf.scalar();
+        self.count(leaf.taken());
 
         scalar
     }
@@ -107,14 +107,14 @@ mod tests {
 
     use super::*;
     use crate::{
-        codec::{ArchivedValue, Depth, NodeEncoder},
+        codec::{ArchivedValue, Depth, Layout, NodeEncoder},
         error::AdbError,
         path::VPath,
     };
 
     /// The bytes of a list of `len` elements, each offset of which leads to the same text of a thousand bytes.
     fn list(len: usize) -> Vec<u8> {
-        NodeEncoder::blob(Depth::default(), |enc| {
+        NodeEncoder::blob(Layout::NEWEST, Depth::default(), |enc| {
             enc.begin()?;
             let text = enc.leaf(&Scalar::Str("x".repeat(1_000)))?;
 
@@ -157,7 +157,7 @@ mod tests {
 
         // So is one that goes deeper than the database takes a value: beside the text, two hundred lists,
         // one in the other.
-        let deep = NodeEncoder::blob(Depth::unlimited(), |enc| {
+        let deep = NodeEncoder::blob(Layout::NEWEST, Depth::unlimited(), |enc| {
             enc.begin()?;
             let text = enc.leaf(&Scalar::Str("x".repeat(1_000)))?;
 
@@ -191,19 +191,28 @@ mod tests {
         assert_eq!(whole(&list(3), &first, 1_000), passed(&list(3), 1_000));
 
         // A list of a hundred bytes or so, in a corrupted value: each read takes the bytes of its elements too.
-        let numbers = NodeEncoder::blob(Depth::default(), |enc| {
-            enc.begin()?;
-            enc.begin()?;
-            let numbers: Vec<_> = (0..10).map(|n| enc.leaf(&Scalar::I64(n)).unwrap()).collect();
-            let numbers = enc.list(&numbers);
-
-            Ok(enc.list(&[numbers; 100]))
-        });
-
         // For each of them, the byte of its kind, that of its type, eight for the number, and four for its offset,
-        // beside five for the list; one byte more counts for the read itself.
-        let taken = 10 * (1 + 1 + 8 + 4) + 5 + 1;
-        assert_eq!(whole(&numbers.unwrap(), &first, 10_000), LEAST / taken + 1);
+        // beside five for the list; or, in version 2, one byte for its kind and its type, and one for where it stands,
+        // beside one for the list. One byte more counts for the read itself.
+        for (layout, taken) in [
+            (Layout::V1, 10 * (1 + 1 + 8 + 4) + 5 + 1),
+            (Layout::V2, 10 * (1 + 8 + 1) + 1 + 1),
+        ] {
+            let numbers = NodeEncoder::blob(layout, Depth::default(), |enc| {
+                enc.begin()?;
+                enc.begin()?;
+                let numbers: Vec<_> = (0..10).map(|n| enc.leaf(&Scalar::I64(n)).unwrap()).collect();
+                let numbers = enc.list(&numbers);
+
+                Ok(enc.list(&[numbers; 100]))
+            });
+
+            assert_eq!(
+                whole(&numbers.unwrap(), &first, 10_000),
+                LEAST / taken + 1,
+                "{layout:?}"
+            );
+        }
 
         // One that is refused counts as well, for what it took: all the bytes, where they would be read twice.
         let twice = list(100);

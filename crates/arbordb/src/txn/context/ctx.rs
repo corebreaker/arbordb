@@ -4,7 +4,7 @@ use redb::ReadableTable;
 use smol_str::SmolStr;
 
 use crate::{
-    codec::ArchivedDir,
+    codec::{ArchivedDir, Layout},
     engine::{entry_split, read_entry, with_parent, EngineResult, EntryBytes, EntryKind, Format},
     error::{AdbError, AdbResult},
     path::APath,
@@ -54,7 +54,7 @@ pub(in super::super) struct Context<'txn, 'a> {
     /// The data table this mutation writes a-node entries through.
     data: &'a mut DataTable<'txn>,
 
-    /// The on-disk format of the database: what the entry of an a-node records.
+    /// The on-disk format of the database: what the entry of an a-node records, and how its value is laid out.
     format: &'static dyn Format,
 
     /// The per-a-node metadata table, kept in step with `data`.
@@ -231,6 +231,11 @@ impl<'txn, 'a> Context<'txn, 'a> {
     /// What the entry of an a-node records of `parent`, the directory that holds it (see [`Format`]).
     pub(super) fn recorded_parent(&self, parent: AKey) -> Option<AKey> {
         self.format.recorded_parent(parent)
+    }
+
+    /// The version of the layout that each value is written in (see [`Format`]).
+    pub(super) fn value_layout(&self) -> Layout {
+        self.format.value_layout()
     }
 
     /// Records this mutation's read of the content of a-node `akey`, a file's value or a directory's children,

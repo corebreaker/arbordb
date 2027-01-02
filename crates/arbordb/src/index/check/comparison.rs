@@ -257,7 +257,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        codec::{encode, encode_dir, Depth},
+        codec::{encode, encode_dir, Depth, Layout},
         data::Scalar,
         engine::{data_def, dir_entry, file_entry, INDEX_TABLE, META_TABLE},
         index::{registry, IndexColumn, IndexDef},
@@ -314,7 +314,10 @@ mod tests {
         let mut data = txn.open_table(data_def("t")).unwrap();
         for (_, akey, age) in users {
             let user = Value::Node(BTreeMap::from([(String::from("age"), Value::Leaf(Scalar::I64(*age)))]));
-            let entry = file_entry(Some(AKey::ROOT), &encode(&user, Depth::default()).unwrap());
+            let entry = file_entry(
+                Some(AKey::ROOT),
+                &encode(&user, Layout::NEWEST, Depth::default()).unwrap(),
+            );
 
             data.insert(u128::from(*akey), entry.as_slice()).unwrap();
         }

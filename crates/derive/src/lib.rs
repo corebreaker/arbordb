@@ -47,7 +47,8 @@ use proc_macro::TokenStream;
 ///
 /// A struct is stored as an object, which holds the name of each field.
 /// One marked `#[arbor(positional)]` is stored as the list of its fields instead, in declaration order,
-/// which spares their names: a list of many small structs takes far less room so.
+/// which spares their names: a value that is one small struct takes far less room so.
+/// In a list of many of them, the names weigh next to nothing already, since a value holds each of them once.
 /// Its accessors, its descriptor and its indexes name its fields all the same.
 /// The order of the fields then tells them apart in every value stored:
 ///

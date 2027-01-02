@@ -9,7 +9,7 @@ use super::{
 };
 
 use crate::{
-    codec::{decode, encode, ArchivedValue, Depth},
+    codec::{decode, encode, put_leaf, ArchivedValue, Depth, Layout},
     data::Scalar,
     engine::{entry_split, file_entry, with_payload, EntryKind},
     error::{AdbError, AdbResult},
@@ -158,17 +158,24 @@ pub(in crate::txn) fn put_scalar_into(
     #[cfg(feature = "permissions")]
     ctx.check(akey, Rights::Modify)?;
 
-    set_scalar_in(&mut entry, path, at, scalar, depth)?;
+    set_scalar_in(&mut entry, path, at, scalar, ctx.value_layout(), depth)?;
 
     ctx.put_file_edit(akey, entry)
 }
 
 /// Sets `scalar` at `at` in `entry`, the entry of the file at `path`, the root of whose value stands at `depth`:
 /// patched in place when it keeps the byte width of the leaf there — no decode, no re-encode —,
-/// otherwise decoded, set, and re-encoded.
+/// otherwise decoded, set, and re-encoded, in the layout `layout`.
 /// A value with no room for the scalar at `at` refuses it, as [`Value::try_set_value`] does,
 /// and the entry of a directory with [`AdbError::CannotAccess`]: either way, `entry` is left as it was.
-fn set_scalar_in(entry: &mut Vec<u8>, path: &APath, at: &VPath, scalar: &Scalar, depth: Depth) -> AdbResult<()> {
+fn set_scalar_in(
+    entry: &mut Vec<u8>,
+    path: &APath,
+    at: &VPath,
+    scalar: &Scalar,
+    layout: Layout,
+    depth: Depth,
+) -> AdbResult<()> {
     // Fast path: a leaf that keeps its width is patched in place — every other
     // offset in the blob stays valid, so nothing is re-encoded.
     if patch_scalar(entry, at, scalar, depth)? {
@@ -185,7 +192,7 @@ fn set_scalar_in(entry: &mut Vec<u8>, path: &APath, at: &VPath, scalar: &Scalar,
     };
 
     value.try_set_value(at, Value::Leaf(scalar.clone()), depth)?;
-    *entry = with_payload(entry, &encode(&value, depth)?)?;
+    *entry = with_payload(entry, &encode(&value, layout, depth)?)?;
 
     Ok(())
 }
@@ -241,42 +248,62 @@ pub(in crate::txn) fn put_edited_file_into(
 /// directory, an absent or non-leaf path, or a width change) — the caller then
 /// re-encodes.
 pub(in crate::txn) fn patch_scalar(entry: &mut [u8], at: &VPath, scalar: &Scalar, depth: Depth) -> AdbResult<bool> {
-    let mut encoded = Vec::new();
-    scalar.encode(&mut encoded);
-
-    let Some(start) = patchable(entry, at, encoded.len(), depth, None)? else {
+    let Some(patch) = Patch::new(entry, at, scalar, depth, None)? else {
         return Ok(false);
     };
 
-    entry[start..start + encoded.len()].copy_from_slice(&encoded);
+    patch.apply(entry);
 
     Ok(true)
 }
 
-/// Where the encoded scalar of the leaf at `at` starts in `entry`, the entry of a file, if it takes `width` bytes:
-/// another one of that width may then overwrite it, which leaves every offset of the blob valid.
-/// `None` where the fast path does not apply: a directory, an absent or non-leaf path, or another width.
-///
-/// `tree` tells the value from any other, for the paths of many writes to remember where its vnodes stand
-/// (see [`ArchivedNode::navigate_in`](crate::codec::ArchivedNode::navigate_in)).
-pub(in crate::txn) fn patchable(
-    entry: &[u8],
-    at: &VPath,
-    width: usize,
-    depth: Depth,
-    tree: Option<TreeState<'_>>,
-) -> AdbResult<Option<usize>> {
-    let (kind, payload) = entry_split(entry)?;
-    if kind != EntryKind::File {
-        return Ok(None);
+/// A leaf that takes the place of another one of the same width, in the entry of a file:
+/// every vnode of the value stays where it stands.
+pub(in crate::txn) struct Patch {
+    /// Where the leaf starts in the entry.
+    start: usize,
+    /// The bytes of the one that takes its place.
+    leaf:  Vec<u8>,
+}
+
+impl Patch {
+    /// The one that has the leaf at `at` in `entry`, the entry of a file, hold `scalar`.
+    /// `None` where the fast path does not apply: a directory, an absent or non-leaf path, or another width.
+    ///
+    /// It is written in the layout of the leaf there, which an earlier release may have written.
+    ///
+    /// `tree` tells the value from any other, for the paths of many writes to remember where its vnodes stand
+    /// (see [`ArchivedNode::navigate_in`](crate::codec::ArchivedNode::navigate_in)).
+    pub(in crate::txn) fn new(
+        entry: &[u8],
+        at: &VPath,
+        scalar: &Scalar,
+        depth: Depth,
+        tree: Option<TreeState<'_>>,
+    ) -> AdbResult<Option<Self>> {
+        let (kind, payload) = entry_split(entry)?;
+        if kind != EntryKind::File {
+            return Ok(None);
+        }
+
+        let Some(span) = ArchivedValue::new(payload, depth)?.leaf_span(at, tree)? else {
+            return Ok(None);
+        };
+
+        let mut leaf = Vec::with_capacity(span.len);
+        put_leaf(&mut leaf, span.layout, scalar);
+
+        // The span is relative to the payload; the entry prefixes it with its head, so shift past that one.
+        Ok((leaf.len() == span.len).then_some(Self {
+            start: entry.len() - payload.len() + span.start,
+            leaf,
+        }))
     }
 
-    let span = ArchivedValue::new(payload, depth)?.leaf_scalar_span(at, tree)?;
-
-    // The span is relative to the payload; the entry prefixes it with its head, so shift past that one.
-    Ok(span
-        .filter(|(_, len)| *len == width)
-        .map(|(start, _)| (entry.len() - payload.len()) + start))
+    /// Writes it in `entry`, or in a copy of it.
+    pub(in crate::txn) fn apply(&self, entry: &mut [u8]) {
+        entry[self.start..][..self.leaf.len()].copy_from_slice(&self.leaf);
+    }
 }
 
 /// Removes the a-node at `path` (a non-root path) and its subtree. Returns whether

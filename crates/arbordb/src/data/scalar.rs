@@ -84,6 +84,13 @@ mod tag {
     pub(super) const IPV6_ADDR: u8 = 33;
     pub(super) const SOCKET_ADDR_V4: u8 = 34;
     pub(super) const SOCKET_ADDR_V6: u8 = 35;
+
+    // A text, then bytes, whose length takes 1 byte, or 2, 3 or 4, each of which has a tag of its own, in that order.
+    // Only a leaf of the second version of the layout of a value holds them.
+    pub(super) const SHORT_STR: u8 = 36;
+    pub(super) const SHORT_STR_LAST: u8 = 39;
+    pub(super) const SHORT_BYTES: u8 = 40;
+    pub(super) const SHORT_BYTES_LAST: u8 = 43;
 }
 
 /// A persisted scalar value: the content of a leaf vnode.
@@ -270,6 +277,18 @@ impl Scalar {
         codec::put_bytes(buf, bytes);
     }
 
+    /// The tag of a text whose length takes `width` bytes, 1 to 4: the length follows, then the text.
+    #[inline]
+    pub(crate) fn short_text_tag(width: usize) -> u8 {
+        tag::SHORT_STR + (width - 1) as u8
+    }
+
+    /// The tag of bytes whose length takes `width` bytes, 1 to 4: the length follows, then the bytes.
+    #[inline]
+    pub(crate) fn short_bytes_tag(width: usize) -> u8 {
+        tag::SHORT_BYTES + (width - 1) as u8
+    }
+
     /// Appends the exact (round-trippable) storage encoding of this scalar.
     pub(crate) fn encode(&self, buf: &mut Vec<u8>) {
         match self {
@@ -403,15 +422,15 @@ impl Scalar {
         }
     }
 
-    /// Whether `encoded` starts with the encoding of [`Null`](Scalar::Null).
+    /// Whether `tag` is that of [`Null`](Scalar::Null).
     #[cfg(feature = "serde")]
-    pub(crate) fn is_encoded_null(encoded: &[u8]) -> bool {
-        encoded.first() == Some(&tag::NULL)
+    pub(crate) fn is_null_tag(tag: u8) -> bool {
+        tag == tag::NULL
     }
 
-    /// Decodes a scalar previously written by [`Scalar::encode`].
-    pub(crate) fn decode(r: &mut Reader<'_>) -> AdbResult<Scalar> {
-        let tag = r.u8()?;
+    /// Decodes the scalar whose tag is `tag`, from what follows it in `r`:
+    /// one written by [`Scalar::encode`], or a text or bytes behind a short length.
+    pub(crate) fn decode(tag: u8, r: &mut Reader<'_>) -> AdbResult<Scalar> {
         let scalar = match tag {
             tag::NULL => Scalar::Null,
             tag::BOOL => Scalar::Bool(r.u8()? != 0),
@@ -427,14 +446,15 @@ impl Scalar {
             tag::U128 => Scalar::U128(u128::from_be_bytes(r.array()?)),
             tag::F32 => Scalar::F32(f32::from_be_bytes(r.array()?)),
             tag::F64 => Scalar::F64(f64::from_be_bytes(r.array()?)),
-            tag::STR => {
-                let bytes = r.bytes()?;
-                let s = std::str::from_utf8(bytes)
-                    .map_err(|_| AdbError::Corrupt("invalid utf-8 in string scalar".into()))?;
-
-                Scalar::Str(s.to_string())
-            }
+            tag::STR => Self::decode_text(r.bytes()?)?,
             tag::BYTES => Scalar::Bytes(r.bytes()?.to_vec()),
+            tag::SHORT_STR => Self::decode_text(r.short_bytes()?)?,
+            tag::SHORT_STR..=tag::SHORT_STR_LAST => {
+                Self::decode_text(r.bytes_behind(usize::from(tag - tag::SHORT_STR) + 1)?)?
+            }
+            tag::SHORT_BYTES..=tag::SHORT_BYTES_LAST => {
+                Scalar::Bytes(r.bytes_behind(usize::from(tag - tag::SHORT_BYTES) + 1)?.to_vec())
+            }
             tag::UUID => Scalar::Uuid(Uuid::from_bytes(r.array()?)),
             tag::DATE => Scalar::Date(decode_date(r)?),
             tag::TIME => Scalar::Time(decode_time(r)?),
@@ -477,6 +497,15 @@ impl Scalar {
         };
 
         Ok(scalar)
+    }
+
+    /// The [`Str`](Scalar::Str) that holds `bytes`, a text.
+    #[inline]
+    fn decode_text(bytes: &[u8]) -> AdbResult<Scalar> {
+        let text =
+            std::str::from_utf8(bytes).map_err(|_| AdbError::Corrupt("invalid utf-8 in string scalar".into()))?;
+
+        Ok(Scalar::Str(text.to_string()))
     }
 
     /// Decodes a [`SocketAddrV6`](Scalar::SocketAddrV6), past its tag.
@@ -539,17 +568,37 @@ mod tests {
     use jiff::civil::{date, time};
 
     use super::*;
-    use crate::AKey;
+    use crate::{
+        codec::{Depth, Layout},
+        AKey,
+        Value,
+    };
+
+    /// The scalar that `bytes` hold, its tag first.
+    fn decoded(bytes: &[u8]) -> AdbResult<Scalar> {
+        let mut reader = Reader::new(bytes);
+        let tag = reader.u8()?;
+        let scalar = Scalar::decode(tag, &mut reader)?;
+
+        assert!(reader.is_empty(), "trailing bytes for {scalar:?}");
+
+        Ok(scalar)
+    }
 
     fn roundtrip(scalar: Scalar) {
         let mut buf = Vec::new();
         scalar.encode(&mut buf);
 
-        let mut reader = Reader::new(&buf);
-        let decoded = Scalar::decode(&mut reader).expect("decode");
+        assert_eq!(decoded(&buf).unwrap(), scalar);
 
-        assert!(reader.is_empty(), "trailing bytes for {scalar:?}");
-        assert_eq!(scalar, decoded);
+        // In a leaf too, whose second version takes a bit of the tag for itself: no tag may have it.
+        assert!(buf[0] < 0x80, "{scalar:?}");
+        let value = Value::Leaf(scalar);
+        for layout in Layout::ALL {
+            let blob = codec::encode(&value, layout, Depth::default()).unwrap();
+
+            assert_eq!(codec::decode(&blob, Depth::default()).unwrap(), value, "{layout:?}");
+        }
     }
 
     #[test]
@@ -635,7 +684,7 @@ mod tests {
 
             // One that is cut short is none.
             for len in 0..bytes.len() {
-                let refused = Scalar::decode(&mut Reader::new(&bytes[..len]));
+                let refused = decoded(&bytes[..len]);
 
                 assert_matches!(refused, Err(AdbError::Corrupt(_)), "{len} bytes of {scalar:?}");
             }
@@ -680,7 +729,7 @@ mod tests {
             scalar.encode(&mut buf);
 
             assert_eq!(buf, bytes, "{scalar:?}");
-            assert_eq!(Scalar::decode(&mut Reader::new(bytes)).unwrap(), scalar);
+            assert_eq!(decoded(bytes).unwrap(), scalar);
         }
     }
 
@@ -701,7 +750,7 @@ mod tests {
                 &[19, 0, 11, 60, 73, 0, 1, 81, 127, 59, 154, 202, 0],
             ),
         ] {
-            let refused = Scalar::decode(&mut Reader::new(bytes));
+            let refused = decoded(bytes);
 
             assert_matches!(refused, Err(AdbError::Corrupt(_)), "{what}");
         }
@@ -751,10 +800,7 @@ mod tests {
 
     #[test]
     fn decode_rejects_an_unknown_tag() {
-        let mut reader = Reader::new(&[0xFF]);
-        let err = Scalar::decode(&mut reader).unwrap_err();
-
-        assert_matches!(err, AdbError::Corrupt(_));
+        assert_matches!(decoded(&[0xFF]), Err(AdbError::Corrupt(_)));
     }
 
     #[test]
@@ -762,7 +808,7 @@ mod tests {
         let mut buf = vec![tag::STR];
         codec::put_bytes(&mut buf, &[0xFF, 0xFE]);
 
-        let err = Scalar::decode(&mut Reader::new(&buf)).unwrap_err();
+        let err = decoded(&buf).unwrap_err();
         assert_matches!(err, AdbError::Corrupt(_));
     }
 
@@ -774,14 +820,14 @@ mod tests {
 
         for table in [&b""[..], b"$metadata", b"\xFF\xFE"] {
             let bytes = encoded(tag::FKEY, &[&(table.len() as u32).to_be_bytes(), table, &[0; 16]]);
-            let refused = Scalar::decode(&mut Reader::new(&bytes));
+            let refused = decoded(&bytes);
 
             assert_matches!(refused, Err(AdbError::Corrupt(_)), "{table:?}");
         }
 
         // One that is cut short, or whose table is longer than the bytes left.
         for len in 0..stored.len() {
-            let refused = Scalar::decode(&mut Reader::new(&stored[..len]));
+            let refused = decoded(&stored[..len]);
 
             assert_matches!(refused, Err(AdbError::Corrupt(_)), "{len} bytes");
         }
@@ -826,7 +872,7 @@ mod tests {
         ];
 
         for bytes in cases {
-            let refused = Scalar::decode(&mut Reader::new(&bytes));
+            let refused = decoded(&bytes);
 
             assert_matches!(refused, Err(AdbError::Corrupt(_)), "{bytes:?}");
         }
@@ -882,7 +928,7 @@ mod tests {
             encoded(tag::BIG_RATIONAL, &[&[0, 0, 0, 1, 1], &[0, 0, 0, 1, 0]]),
             encoded(tag::BIG_RATIONAL, &[&[0; 4], &[0; 4]]),
         ] {
-            let refused = Scalar::decode(&mut Reader::new(&bytes));
+            let refused = decoded(&bytes);
 
             assert_matches!(refused, Err(AdbError::Corrupt(_)), "{bytes:?}");
         }
@@ -903,7 +949,7 @@ mod tests {
         let mut buf = Vec::new();
         Scalar::BigFloat(FLOAT_NAN).encode(&mut buf);
 
-        let decoded = Scalar::decode(&mut Reader::new(&buf)).expect("decode");
+        let decoded = decoded(&buf).expect("decode");
         assert_matches!(decoded, Scalar::BigFloat(f) if f.is_nan());
     }
 }
