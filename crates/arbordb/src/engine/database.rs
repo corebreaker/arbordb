@@ -78,7 +78,7 @@ impl EngineDb {
 
     /// The database `db`, which the engine has just opened, to be read and written, in the file at `path`.
     fn in_file(db: Database, path: &Path) -> AdbResult<Self> {
-        let file = File::open(path).map_err(AdbError::engine)?;
+        let file = File::open(path).map_err(AdbError::Io)?;
 
         Ok(Self::Writable {
             db,
@@ -153,7 +153,7 @@ fn length(file: Option<&File>) -> AdbResult<u64> {
         return Ok(0);
     };
 
-    Ok(file.metadata().map_err(AdbError::engine)?.len())
+    Ok(file.metadata().map_err(AdbError::Io)?.len())
 }
 
 /// Whether `error` is the refusal of the system to let this process write a database file:
@@ -207,7 +207,7 @@ mod tests {
         drop(File::open(&path).unwrap());
 
         // A second open fails, rather than fall back to a read-only one.
-        assert_matches!(EngineDb::open(&path).map(drop), Err(AdbError::Engine(_)));
+        assert_matches!(EngineDb::open(&path).map(drop), Err(AdbError::AlreadyOpen));
     }
 
     #[test]

@@ -85,7 +85,9 @@ fn tells_of_the_read(error: &AdbError) -> bool {
         error,
         AdbError::Corrupt(_)
             | AdbError::Engine(_)
+            | AdbError::Io(_)
             | AdbError::PermissionDenied(_)
+            | AdbError::ReopenRequired
             | AdbError::SchemaMismatch(_)
             | AdbError::Tampered(_)
             | AdbError::TooDeep { .. }
@@ -95,7 +97,7 @@ fn tells_of_the_read(error: &AdbError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
+    use std::{assert_matches, io};
 
     use super::*;
     use crate::{
@@ -216,5 +218,16 @@ mod tests {
                 max_depth: 128,
             }
         );
+
+        // Nor is one whose file the system fails to read, or that an earlier failure keeps from being read.
+        for failure in [
+            AdbError::Io(io::Error::other("the disk is gone")),
+            AdbError::ReopenRequired,
+        ] {
+            let told = failure.to_string();
+            let errors = of_another_type().into_iter().chain([failure, corrupt("second")]);
+
+            assert_eq!(error_at("amount", errors, None).to_string(), told);
+        }
     }
 }

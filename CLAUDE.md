@@ -536,6 +536,29 @@ Deferred to the end: the benchmark-comparison tool.
   where redb left it (`index/scan.rs`, `engine/directories.rs`):
   a `?` would move it, and so copy each row, which costs a scan up to a third of its time.
   Left alone: the error that `AdbError::Engine` holds in its box, which a program that names redb may downcast.
+- **An application tells what failed by a variant of `AdbError`, never by an error of redb, nor by a text.**
+  `engine/errors.rs` alone translates the errors of redb on which it can act:
+  `AlreadyOpen`, `Io`, which holds the error of the system, `NotADatabase`,
+  `RepairRequired`, where a process that may not write the file finds it as a program that stopped left it,
+  `ReopenRequired`, for each call that an earlier failure keeps from the file,
+  and `Corrupt`, for a damaged page, or a file cut short, as for an entry.
+  A wrong translation is worse than none: an application may restore a backup over what it is told is corrupted.
+  redb takes for a damage two things that are none, and its text alone tells them apart:
+  a file in a later version of its format (`SchemaMismatch`), and its own state, lost in a commit that panicked
+  (`ReopenRequired`). It also makes two errors that look like those of the system:
+  `InvalidData`, for a file that holds no database, and `UnexpectedEof`, for one that ends too early.
+  Tests have the engine itself make each of the four, so that they fail where another version of redb does otherwise.
+  What fails outside redb is told alike. A lock of ArborDb that a panic left poisoned,
+  as the version lock by a commit, fails each call that needs it by a `ReopenRequired` (`AdbError::poisoned`),
+  and a file that ArborDb reads or writes itself, as that of a `PublicKey`, fails by an `Io`.
+  But `AdbError` has no `From<io::Error>`:
+  a `?` would take a failure of any file of the application for one of its database.
+  These are left alone, as an `Engine`, but for the last two, which no error tells:
+  - a value of more than 3 GiB, and a table whose types are not those that ArborDb gives it;
+  - a transaction that redb refuses to commit once one of its operations failed, whose own error told why;
+  - a damaged page on which redb panics, or ends the process, by a second panic in a destructor;
+  - one of the last commit, where a program stopped with the database open:
+    the repair takes that commit for an interrupted one, and goes back to the one before.
 - **`cargo +nightly fmt` only.** The `.rustfmt.toml` uses nightly-only keys that stable fmt silently ignores.
 - **`AKey` addresses a node (file or directory), not a scalar.**
   Navigation inside a file's value is always by `VPath` over the `ArchivedValue`, never by key.

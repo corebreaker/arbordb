@@ -1326,6 +1326,10 @@ impl WriteTxn {
 
     /// Commits the transaction, making its changes durable and advancing the
     /// database generation (so cached resolutions from earlier snapshots retire).
+    ///
+    /// A commit that the system fails, as on a full disk ([`Io`](crate::AdbError::Io)), stops the database.
+    /// It may have been written all the same, and whole: open the database again, then look for its changes
+    /// before you make them once more.
     pub fn commit(self) -> AdbResult<()> {
         let WriteTxn {
             mut txn,

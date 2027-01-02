@@ -66,8 +66,9 @@ impl ArborDb {
     /// To start from an empty database, remove the file first.
     ///
     /// Unlike `open`, it never opens a file read-only: where the system refuses to let this process write the file,
-    /// it fails, as it does on a file that holds no database, which it leaves as it is,
-    /// or on a database that another handle, or a transaction, holds open.
+    /// it fails ([`Io`](AdbError::Io)), as it does where the directory of the file is missing,
+    /// on a file that holds no database, which it leaves as it is ([`NotADatabase`](AdbError::NotADatabase)),
+    /// or on a database that another handle, or a transaction, holds open ([`AlreadyOpen`](AdbError::AlreadyOpen)).
     pub fn create(path: impl AsRef<Path>) -> AdbResult<Self> {
         Self::builder().create(path)
     }
@@ -89,7 +90,35 @@ impl ArborDb {
     /// and so does every handle that shares its database, a clone or one authenticated from it,
     /// but each refuses every write, whatever its principal ([`is_readonly`](Self::is_readonly)).
     /// Such a file must hold a database that ArborDb created, and that its last writer closed cleanly:
-    /// recording the format of a fresh database, or repairing one, would write the file.
+    /// recording the format of a fresh database, or repairing one ([`RepairRequired`](AdbError::RepairRequired)),
+    /// would write the file.
+    ///
+    /// An open that fails tells why, for the application to act on it: this program or another one has the database
+    /// open ([`AlreadyOpen`](AdbError::AlreadyOpen)), the system finds no file there, or refuses even to read it
+    /// ([`Io`](AdbError::Io)), or the file holds no database ([`NotADatabase`](AdbError::NotADatabase)),
+    /// or a damaged one ([`Corrupt`](AdbError::Corrupt)).
+    ///
+    /// ```
+    /// use std::io::ErrorKind;
+    ///
+    /// use arbordb::{AdbError, ArborDb};
+    /// # let dir = tempfile::tempdir().unwrap();
+    /// # let path = dir.path().join("db.redb");
+    ///
+    /// // `create` alone would do as much, but tell nothing of a first start.
+    /// let (db, first_start) = match ArborDb::open(&path) {
+    ///     Err(AdbError::Io(error)) if error.kind() == ErrorKind::NotFound => {
+    ///         (ArborDb::create(&path)?, true)
+    ///     }
+    ///     opened => (opened?, false),
+    /// };
+    /// assert!(first_start);
+    ///
+    /// // Until this handle is dropped, nothing else opens the database.
+    /// assert!(matches!(ArborDb::open(&path), Err(AdbError::AlreadyOpen)));
+    /// # drop(db);
+    /// # Ok::<(), AdbError>(())
+    /// ```
     pub fn open(path: impl AsRef<Path>) -> AdbResult<Self> {
         Self::builder().open(path)
     }
@@ -454,9 +483,9 @@ impl ArborDb {
     ///
     /// A large deletion leaves free space enough in the file for the compaction to work in.
     /// Where there is little, as after a bulk load, the file first grows, to about twice its length at most.
-    /// On a disk that has no room for it, the call fails and loses nothing, but the database,
+    /// On a disk that has no room for it, the call fails ([`Io`](AdbError::Io)) and loses nothing, but the database,
     /// as after any failure of its disk, refuses every write, and every read that needs the disk,
-    /// until it is opened again.
+    /// until it is opened again ([`ReopenRequired`](AdbError::ReopenRequired)).
     /// A process that ends in the middle of a compaction loses nothing either.
     /// Once the call returns, each commit made before it is durable,
     /// even with [`Durability::None`](crate::Durability::None).
@@ -921,11 +950,17 @@ mod tests {
         assert_matches,
         collections::BTreeMap,
         io::{self, ErrorKind},
-        sync::{atomic::Ordering, Mutex, OnceLock, Weak},
+        panic::{self, AssertUnwindSafe},
+        sync::{
+            atomic::{AtomicI64, Ordering},
+            Mutex,
+            OnceLock,
+            Weak,
+        },
         thread,
     };
 
-    use redb::{backends::InMemoryBackend, BackendError, Database, StorageBackend, WriteTransaction};
+    use redb::{backends::InMemoryBackend, BackendError, Builder, Database, StorageBackend, WriteTransaction};
 
     use super::*;
     use crate::{
@@ -995,20 +1030,26 @@ mod tests {
     #[derive(Debug)]
     struct Disk {
         /// The file.
-        file:   Mutex<Vec<u8>>,
+        file:    Mutex<Vec<u8>>,
         /// What a crash would leave of it: the file as the last sync found it.
-        synced: Mutex<Vec<u8>>,
+        synced:  Mutex<Vec<u8>>,
         /// How long the file may be.
-        room:   AtomicU64,
+        room:    AtomicU64,
+        /// How many more times the disk writes the file, sizes it or syncs it, before it fails each time.
+        changes: AtomicI64,
+        /// Whether it panics as the engine writes the file.
+        panics:  AtomicBool,
     }
 
     impl Disk {
         /// A disk that holds `file`, and has room for whatever the engine asks for.
         fn new(file: Vec<u8>) -> Arc<Self> {
             Arc::new(Self {
-                file:   Mutex::new(file.clone()),
-                synced: Mutex::new(file),
-                room:   AtomicU64::new(u64::MAX),
+                file:    Mutex::new(file.clone()),
+                synced:  Mutex::new(file),
+                room:    AtomicU64::new(u64::MAX),
+                changes: AtomicI64::new(i64::MAX),
+                panics:  AtomicBool::new(false),
             })
         }
 
@@ -1024,11 +1065,36 @@ mod tests {
             self.room.store(length as u64, Ordering::Relaxed);
         }
 
+        /// Counts one more change of the file, or fails it once the disk made as many as it may.
+        fn change(&self) -> Result<(), BackendError> {
+            if self.changes.fetch_sub(1, Ordering::Relaxed) <= 0 {
+                return Err(BackendError::Io(io::Error::other("the disk is gone")));
+            }
+
+            Ok(())
+        }
+
+        /// Has the engine panic in the middle of `commit`, as it writes the file.
+        /// It does so nowhere else, where the store of a value may already have it size the file, and sync it.
+        #[track_caller]
+        fn panic_in(&self, commit: impl FnOnce() -> AdbResult<()>) {
+            self.panics.store(true, Ordering::Relaxed);
+            let committed = panic::catch_unwind(AssertUnwindSafe(commit));
+            assert!(committed.is_err(), "the commit wrote nothing");
+
+            self.panics.store(false, Ordering::Relaxed);
+        }
+
         /// Opens the database that the disk holds, or creates one there.
         fn open(self: &Arc<Self>) -> ArborDb {
+            self.open_by(&Database::builder())
+        }
+
+        /// Opens it as [`open`](Self::open) does, by `builder`.
+        fn open_by(self: &Arc<Self>, builder: &Builder) -> ArborDb {
             let storage = Mounted(Arc::clone(self));
 
-            wrap(Database::builder().create_with_backend(storage).unwrap())
+            wrap(builder.create_with_backend(storage).unwrap())
         }
     }
 
@@ -1053,12 +1119,16 @@ mod tests {
                 return Err(BackendError::Io(io::Error::from(ErrorKind::StorageFull)));
             }
 
+            self.0.change()?;
+
             self.0.file.lock().unwrap().resize(len as usize, 0);
 
             Ok(())
         }
 
         fn sync_data(&self) -> Result<(), BackendError> {
+            self.0.change()?;
+
             let file = self.0.file.lock().unwrap();
             self.0.synced.lock().unwrap().clone_from(&file);
 
@@ -1066,6 +1136,10 @@ mod tests {
         }
 
         fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
+            assert!(!self.0.panics.load(Ordering::Relaxed), "the disk is gone");
+
+            self.0.change()?;
+
             let start = offset as usize;
             self.0.file.lock().unwrap()[start..start + data.len()].copy_from_slice(data);
 
@@ -1081,6 +1155,11 @@ mod tests {
         };
 
         ArborDb::wrap(engine, Settings::default()).unwrap()
+    }
+
+    /// The text `n`, of some ten kilobytes: a few of them fill a [`Disk`].
+    fn text(n: usize) -> String {
+        format!("text {n}, ").repeat(1_000)
     }
 
     /// A database in a [`Watched`] storage, with what the storage notes.
@@ -1205,10 +1284,6 @@ mod tests {
         /// How many texts the database holds.
         const TEXTS: usize = 40;
 
-        fn text(n: usize) -> String {
-            format!("text {n}, ").repeat(1_000)
-        }
-
         let disk = Disk::new(Vec::new());
         let db = disk.open();
         let table = db.open_table("t").unwrap();
@@ -1222,13 +1297,13 @@ mod tests {
         // The file has no free space left once it is compact, so that another compaction makes it grow first.
         db.compact().unwrap();
         disk.fill();
-        assert_matches!(db.compact(), Err(AdbError::Engine(_)));
+        assert_matches!(db.compact(), Err(AdbError::Io(error)) if error.kind() == ErrorKind::StorageFull);
 
         // The database then refuses every write, whatever room the disk has again.
         // A read finds what it would find otherwise, or fails.
         disk.room.store(u64::MAX, Ordering::Relaxed);
-        assert_matches!(table.write().map(drop), Err(AdbError::Engine(_)));
-        assert_matches!(db.compact(), Err(AdbError::Engine(_)));
+        assert_matches!(table.write().map(drop), Err(AdbError::ReopenRequired));
+        assert_matches!(db.compact(), Err(AdbError::ReopenRequired));
 
         // Opened again, it holds every text, and compacts.
         drop((db, table));
@@ -1239,6 +1314,148 @@ mod tests {
         for n in 0..TEXTS {
             assert_eq!(r.load(format!("texts/{n}")).unwrap(), Some(text(n)));
         }
+    }
+
+    #[test]
+    fn a_commit_that_the_disk_has_no_room_for_stops_the_database_until_it_is_opened_again() {
+        let disk = Disk::new(Vec::new());
+
+        // With no cache, the engine reads each page from the disk.
+        let db = disk.open_by(Database::builder().set_cache_size(0));
+        let table = db.open_table("t").unwrap();
+
+        let commit = |n: usize| {
+            let w = table.write()?;
+            w.store(format!("texts/{n}"), &text(n))?;
+
+            w.commit()
+        };
+
+        commit(0).unwrap();
+        disk.fill();
+        let (failed, error) = (1..).find_map(|n| commit(n).err().map(|error| (n, error))).unwrap();
+        assert_matches!(error, AdbError::Io(error) if error.kind() == ErrorKind::StorageFull);
+
+        // Whatever room the disk has again, each call that needs it asks for the database to be opened again.
+        disk.room.store(u64::MAX, Ordering::Relaxed);
+        for _ in 0..2 {
+            assert_matches!(commit(failed), Err(AdbError::ReopenRequired));
+
+            let read = table.read().and_then(|r| r.load::<String>("texts/0"));
+            assert_matches!(read, Err(AdbError::ReopenRequired));
+        }
+
+        // Opened again, it holds each commit that succeeded.
+        drop((db, table));
+        let r = disk.open().open_table("t").unwrap().read().unwrap();
+        for n in 0..failed {
+            assert_eq!(r.load(format!("texts/{n}")).unwrap(), Some(text(n)));
+        }
+    }
+
+    #[test]
+    fn a_commit_that_failed_is_there_whole_or_not_at_all_once_the_database_is_open_again() {
+        let (mut kept, mut lost) = (0, 0);
+
+        // Whichever change of the file fails, until the commit has all those that it asks for.
+        for changes in 0.. {
+            let disk = Disk::new(Vec::new());
+            let table = disk.open().open_table("t").unwrap();
+
+            let w = table.write().unwrap();
+            w.store("text", &text(0)).unwrap();
+            w.store("copy", &text(0)).unwrap();
+            disk.changes.store(changes, Ordering::Relaxed);
+            let committed = w.commit();
+
+            drop(table);
+            disk.changes.store(i64::MAX, Ordering::Relaxed);
+            let r = disk.open().open_table("t").unwrap().read().unwrap();
+            let held = ["text", "copy"].map(|path| r.load::<String>(path).unwrap());
+            let whole = [Some(text(0)), Some(text(0))];
+
+            let Err(error) = committed else {
+                assert_eq!(held, whole);
+                break;
+            };
+
+            // The caller cannot tell one from the other: the error is the same.
+            assert_matches!(error, AdbError::Io(_), "after {changes} changes");
+            if held == whole {
+                kept += 1;
+            } else {
+                assert_eq!(held, [None, None]);
+                lost += 1;
+            }
+        }
+
+        assert!(kept > 0 && lost > 0, "{kept} kept, {lost} lost");
+    }
+
+    /// The commit holds locks of the database as it panics: each call that needs one of them fails.
+    #[test]
+    fn a_commit_that_panics_stops_the_database_until_it_is_opened_again() {
+        /// A call that commits.
+        type Commit = fn(&ArborDb, &Table) -> AdbResult<()>;
+
+        fn store(table: &Table, path: &str) -> AdbResult<()> {
+            let w = table.write()?;
+            w.store(path, &text(0))?;
+
+            w.commit()
+        }
+
+        // A deletion holds the lock of the tables as well.
+        let commits: [(&str, Commit); 2] = [
+            ("a store", |_, table| store(table, "other")),
+            ("a deletion", |db, _| db.delete_table("gone").map(drop)),
+        ];
+
+        for (of, commit) in commits {
+            let disk = Disk::new(Vec::new());
+            let db = disk.open();
+            let table = db.open_table("t").unwrap();
+            for table in [&table, &db.open_table("gone").unwrap()] {
+                store(table, "text").unwrap();
+            }
+
+            disk.panic_in(|| commit(&db, &table));
+
+            // The disk is there again, and changes nothing about it.
+            let calls = [
+                ("read", table.read().map(drop)),
+                ("write", table.write().map(drop)),
+                ("open_table", db.open_table("new").map(drop)),
+                ("list_tables", db.list_tables().map(drop)),
+                ("rename_table", db.rename_table("t", "u")),
+                ("compact", db.compact().map(drop)),
+            ];
+            for (call, answer) in calls {
+                assert_matches!(answer, Err(AdbError::ReopenRequired), "{call} after {of}");
+            }
+
+            // Opened again, it holds each commit that succeeded.
+            drop((db, table));
+            let r = disk.open().open_table("t").unwrap().read().unwrap();
+            assert_eq!(r.load("text").unwrap(), Some(text(0)), "{of}");
+        }
+    }
+
+    #[test]
+    fn a_call_that_waits_for_a_commit_that_panics_asks_for_the_database_to_be_opened_again() {
+        let disk = Disk::new(Vec::new());
+        let db = disk.open();
+        let table = db.open_table("t").unwrap();
+
+        let panicking = |txn: WriteTransaction| {
+            let target = db.inner.target(&txn, &db.inner.binding("t").unwrap()).unwrap();
+            drop(target.open(&txn).unwrap());
+
+            disk.panic_in(|| db.inner.commit(txn, &target));
+        };
+
+        let waiting = while_it_waits(&db, panicking, || table.write().map(drop));
+        assert_matches!(waiting, Err(AdbError::ReopenRequired));
     }
 
     #[test]

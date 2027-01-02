@@ -11,12 +11,9 @@
 //! The system lets a privileged user write a read-only file all the same:
 //! there, the database opens to be written, and the tests check that instead.
 
-use std::{
-    assert_matches,
-    collections::BTreeMap,
-    fs::{self, OpenOptions, Permissions},
-    path::{Path, PathBuf},
-};
+mod read_only_file;
+
+use std::{assert_matches, collections::BTreeMap, io::ErrorKind, path::PathBuf};
 
 use arbordb::{
     index::{AIndexed, IndexColumn, IndexDef},
@@ -26,6 +23,8 @@ use arbordb::{
     ArborDb,
     Table,
 };
+
+use read_only_file::ReadOnlyFile;
 
 /// A note: a count, which an index keys.
 type Note = BTreeMap<String, i64>;
@@ -53,42 +52,6 @@ struct Plain;
 impl AIndexed for Plain {
     fn index_defs(_: &str) -> Vec<IndexDef> {
         Vec::new()
-    }
-}
-
-/// The file of a database, which the system keeps read-only for as long as this guard lives.
-struct ReadOnlyFile {
-    /// The path of the file.
-    path:     PathBuf,
-    /// The permissions of the file before it was made read-only, which the guard gives back.
-    original: Permissions,
-}
-
-impl ReadOnlyFile {
-    /// Makes the file at `path` read-only.
-    fn new(path: &Path) -> Self {
-        let original = fs::metadata(path).unwrap().permissions();
-
-        let mut read_only = original.clone();
-        read_only.set_readonly(true);
-        fs::set_permissions(path, read_only).unwrap();
-
-        Self {
-            path: path.to_path_buf(),
-            original,
-        }
-    }
-
-    /// Whether the system refuses to let the process write the file, as it does unless the process is privileged.
-    fn refuses_writes(&self) -> bool {
-        OpenOptions::new().write(true).open(&self.path).is_err()
-    }
-}
-
-impl Drop for ReadOnlyFile {
-    fn drop(&mut self) {
-        // Every system then lets the file be removed with its directory.
-        let _ = fs::set_permissions(&self.path, self.original.clone());
     }
 }
 
@@ -213,7 +176,7 @@ fn create_never_opens_read_only_a_file_that_the_process_may_not_write() {
 
     // `create` fails where `open` opens the database read-only.
     let refused = ArborDb::create(&path).err();
-    assert_matches!(refused, Some(AdbError::Engine(_)));
+    assert_matches!(refused, Some(AdbError::Io(error)) if error.kind() == ErrorKind::PermissionDenied);
     assert!(ArborDb::open(&path).unwrap().is_readonly());
 }
 
