@@ -9,7 +9,7 @@ use crate::error::{AdbError, AdbResult};
 /// Borrows `len` bytes of `blob` at `off`, or a [`Corrupt`](AdbError::Corrupt)
 /// error if that range runs past the end.
 #[inline]
-fn slice(blob: &[u8], off: usize, len: usize) -> AdbResult<&[u8]> {
+pub(super) fn slice(blob: &[u8], off: usize, len: usize) -> AdbResult<&[u8]> {
     off.checked_add(len)
         .and_then(|end| blob.get(off..end))
         .ok_or_else(truncated)
@@ -18,7 +18,7 @@ fn slice(blob: &[u8], off: usize, len: usize) -> AdbResult<&[u8]> {
 /// The refusal to read past the end of a blob.
 #[cold]
 #[inline(never)]
-fn truncated() -> AdbError {
+pub(super) fn truncated() -> AdbError {
     AdbError::Corrupt("blob is truncated".into())
 }
 
@@ -61,6 +61,12 @@ pub(super) fn walk_name<'a>(blob: &'a [u8], entry: &[u8], unread: &Unread) -> Ad
     let name = read_name(blob, entry)?;
     unread.take(name.len())?;
 
+    text(name)
+}
+
+/// The text that `name`, the bytes of a name, holds.
+#[inline]
+pub(super) fn text(name: &[u8]) -> AdbResult<&str> {
     std::str::from_utf8(name).map_err(|_| AdbError::Corrupt("invalid utf-8 in a name".into()))
 }
 

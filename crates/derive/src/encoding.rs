@@ -151,6 +151,20 @@ pub(crate) fn object(mut fields: Vec<(String, Held)>) -> TokenStream {
     // As `str` compares them, which is how the bytes of an object hold them.
     fields.sort_unstable_by(|(name, _), (next, _)| name.cmp(next));
 
+    if fields.iter().all(|(_, held)| held.left_out().is_none()) {
+        let names = fields.iter().map(|(name, _)| name);
+        let vnodes = fields.iter().map(|(_, held)| held.vnode());
+
+        return quote! {
+            {
+                ::arbordb::data::NodeEncoder::begin(__enc)?;
+                let __held = [#(#vnodes),*];
+
+                ::arbordb::data::NodeEncoder::object_named(__enc, &[#(#names),*], &__held)
+            }
+        };
+    }
+
     let vnodes = fields.iter().map(|(name, held)| {
         let vnode = held.vnode();
 

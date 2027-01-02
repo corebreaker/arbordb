@@ -6,19 +6,24 @@ use redb::Table;
 
 use super::Format;
 use crate::{
+    codec::Layout,
     engine::{Directories, EntryBytes},
     error::{AdbError, AdbResult},
     AKey,
 };
 
 /// The format of the databases that ArborDb 1.0.0 created: no entry records the parent of its a-node,
-/// and nothing tells of the platform.
+/// nothing tells of the platform, and each value is written as ArborDb 1.0.0 reads it.
 #[derive(Debug)]
 pub(super) struct Format1;
 
 impl Format for Format1 {
     fn recorded_parent(&self, _parent: AKey) -> Option<AKey> {
         None
+    }
+
+    fn value_layout(&self) -> Layout {
+        Layout::V1
     }
 
     /// It looks for the a-node in each directory, from the root down, until it finds the one that holds it.

@@ -160,13 +160,13 @@ mod tests {
     use super::*;
     use crate::{
         access::ArchivedReader,
-        codec::{self, Depth},
+        codec::{self, Depth, Layout},
         value::Value,
     };
 
     #[test]
     fn an_absent_optional_value_is_none() {
-        let entry = codec::encode(&Value::Node(BTreeMap::new()), Depth::default()).unwrap();
+        let entry = codec::encode(&Value::Node(BTreeMap::new()), Layout::NEWEST, Depth::default()).unwrap();
         let reader = Arc::new(ArchivedReader::new(entry, 0, Depth::default()).unwrap());
 
         // No vnode at all where the value would sit, not even a null leaf.

@@ -101,6 +101,20 @@ pub fn entries(path: &Path, table: &str) -> BTreeMap<u128, Vec<u8>> {
         .collect()
 }
 
+/// Puts `entries` in the table `table` of the database file at `path`, each in place of the one that has its key.
+pub fn put(path: &Path, table: &str, entries: impl IntoIterator<Item = (u128, Vec<u8>)>) {
+    let db = Database::open(path).unwrap();
+    let txn = db.begin_write().unwrap();
+    {
+        let mut table = txn.open_table(TableDefinition::<u128, &[u8]>::new(table)).unwrap();
+        for (akey, entry) in entries {
+            table.insert(akey, entry.as_slice()).unwrap();
+        }
+    }
+
+    txn.commit().unwrap();
+}
+
 /// Asserts that the directories of `entries` make a tree, which holds each of their a-nodes once,
 /// and that each entry records the parent of its a-node, or none of them does, as `recorded` tells.
 #[track_caller]

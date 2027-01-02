@@ -15,16 +15,16 @@
 
 use crate::{
     access::MemTree,
-    codec::{Depth, NodeEncoder, ValueBlob},
+    codec::{Depth, Layout, NodeEncoder, ValueBlob},
     data::AData,
     error::AdbResult,
     path::VPath,
 };
 
-/// Encodes `value`, whose root stands at `depth`, straight into a value blob, bypassing the intermediate
-/// [`Value`](crate::Value) tree — the fast path behind `WriteTxn::store`.
-pub(crate) fn encode_data<T: AData>(value: &T, depth: Depth) -> AdbResult<ValueBlob> {
-    NodeEncoder::blob(depth, |enc| value.encode_node(enc))
+/// Encodes `value`, whose root stands at `depth`, straight into a value blob laid out as `layout`,
+/// bypassing the intermediate [`Value`](crate::Value) tree — the fast path behind `WriteTxn::store`.
+pub(crate) fn encode_data<T: AData>(value: &T, layout: Layout, depth: Depth) -> AdbResult<ValueBlob> {
+    NodeEncoder::blob(layout, depth, |enc| value.encode_node(enc))
 }
 
 /// Writes `value` into `enc` as its [`store`](AData::store) builds it, in memory first, and returns its offset:
@@ -91,8 +91,15 @@ pub fn encode_tag(name: &str, tag: &str, enc: &mut NodeEncoder) -> AdbResult<u32
 pub fn encodes_as_stored<T: AData>(value: &T) -> AdbResult<bool> {
     let stored = MemTree::new();
     value.store(&stored, &VPath::root())?;
+    let stored = stored.into_tree();
 
-    Ok(encode_data(value, Depth::default())? == stored.into_tree().blob()?)
+    for layout in Layout::ALL {
+        if encode_data(value, layout, Depth::default())? != stored.blob(layout)? {
+            return Ok(false);
+        }
+    }
+
+    Ok(true)
 }
 
 #[cfg(test)]

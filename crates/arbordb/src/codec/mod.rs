@@ -12,11 +12,15 @@ mod bounds;
 mod depth;
 mod dir;
 mod encoder;
+mod fields;
 mod layout;
+mod leaf;
+mod numbers;
 mod putters;
 mod read;
 mod reader;
 mod refused;
+mod shared;
 mod walk;
 
 #[cfg(test)]
@@ -29,6 +33,8 @@ pub(crate) use self::{
     depth::{Depth, DEFAULT_MAX_DEPTH},
     dir::{ArchivedDir, encode_dir},
     encoder::encode,
+    layout::Layout,
+    leaf::{put_leaf, ArchivedLeaf},
     putters::{put_bytes, put_u32},
     reader::Reader,
 };

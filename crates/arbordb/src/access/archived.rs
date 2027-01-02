@@ -119,7 +119,7 @@ mod tests {
     use super::*;
     use crate::{
         access::edits::{assert_remembers, far_down},
-        codec,
+        codec::{self, Layout},
     };
 
     fn vp(s: &str) -> VPath {
@@ -128,7 +128,7 @@ mod tests {
 
     /// The bytes that store `value`.
     fn entry(value: &Value) -> Vec<u8> {
-        codec::encode(value, Depth::default()).unwrap().to_vec()
+        codec::encode(value, Layout::NEWEST, Depth::default()).unwrap().to_vec()
     }
 
     fn reader(value: &Value) -> ArchivedReader<Vec<u8>> {

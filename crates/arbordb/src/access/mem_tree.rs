@@ -357,7 +357,7 @@ mod tests {
             edits::{assert_remembers, each_edit, far_down, innermost, reads, told, Edit},
             ArchivedReader,
         },
-        codec::encode,
+        codec::{encode, Layout},
     };
 
     fn vp(s: &str) -> VPath {
@@ -430,7 +430,7 @@ mod tests {
     fn a_tree_made_from_a_value_reads_it_as_a_stored_one_is_read_and_holds_the_whole_of_it() {
         for steps in [0, 15, 30] {
             let (value, paths, _) = each_edit(steps);
-            let blob = encode(&value, Depth::default()).unwrap().to_vec();
+            let blob = encode(&value, Layout::NEWEST, Depth::default()).unwrap().to_vec();
 
             // Under a limit that the value stays within, then under each one that stops a read on the way down.
             for max in [128].into_iter().chain(0..steps as u32 + 3) {
@@ -455,7 +455,7 @@ mod tests {
         let fields = Value::Node(names.map(|name| (String::from(name), Value::new_empty_list())).into());
         let value = Value::Node([(String::from(".."), fields.clone())].into());
 
-        let blob = encode(&value, Depth::default()).unwrap().to_vec();
+        let blob = encode(&value, Layout::NEWEST, Depth::default()).unwrap().to_vec();
         let stored = ArchivedReader::new(blob.as_slice(), 0, Depth::default()).unwrap();
         let tree = MemTree::from(value.clone());
 

@@ -280,7 +280,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        codec::{encode, encode_dir, Depth},
+        codec::{encode, encode_dir, Depth, Layout},
         data::Scalar,
         engine::{data_def, dir_entry, file_entry},
         value::Value,
@@ -335,7 +335,10 @@ mod tests {
         let mut data = txn.open_table(data_def("t")).unwrap();
 
         let [alice, bob, carol, users, staff] = [(); 5].map(|()| AKey::generate());
-        let file = file_entry(None, &encode(&Value::Leaf(Scalar::Null), Depth::default()).unwrap());
+        let file = file_entry(
+            None,
+            &encode(&Value::Leaf(Scalar::Null), Layout::NEWEST, Depth::default()).unwrap(),
+        );
         for akey in [alice, bob, carol] {
             data.insert(u128::from(akey), file.as_slice()).unwrap();
         }

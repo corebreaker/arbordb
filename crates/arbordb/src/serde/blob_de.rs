@@ -2,8 +2,8 @@
 //! [`ArchivedNode`] cursor, with no intermediate [`Value`](crate::value::Value) tree.
 //!
 //! It walks the archived blob in place: a leaf feeds the matching scalar to the
-//! visitor, a list drives a `visit_seq` jumping element offsets, an object drives a
-//! `visit_map` over the name-sorted entry table. The enum shape matches the rest of
+//! visitor, a list drives a `visit_seq` over its elements, an object drives a
+//! `visit_map` over its fields, in the order of their names. The enum shape matches the rest of
 //! the crate's Serde support: a unit variant is a string leaf, every other variant a
 //! one-field object `{ variant: payload }`.
 //!
@@ -70,14 +70,14 @@ struct BlobDeserializer<'a, 'u> {
     /// The cursor at the vnode being read.
     node:     ArchivedNode<'a>,
     /// The bytes that the walk over the blob may still read.
-    unread:   &'u Unread,
+    unread:   &'u Unread<'a>,
     /// What the type being read may still open at this vnode.
     wrappers: Wrappers,
 }
 
 impl<'a, 'u> BlobDeserializer<'a, 'u> {
     /// A deserializer at `node`, on a walk that may still read `unread`.
-    fn new(node: ArchivedNode<'a>, unread: &'u Unread) -> Self {
+    fn new(node: ArchivedNode<'a>, unread: &'u Unread<'a>) -> Self {
         Self {
             node,
             unread,
@@ -91,6 +91,46 @@ impl<'a, 'u> BlobDeserializer<'a, 'u> {
             wrappers: self.wrappers.open()?,
             ..self
         })
+    }
+
+    // A type that holds itself comes back to the two functions below at each step down, which so take as little
+    // of the stack as they can: there is one for each kind of container, and the visitor is lent what reads it,
+    // a copy of which each call on the way would keep otherwise.
+
+    /// Has `visitor` read a list, the vnode being read.
+    fn visit_list<'de, V: Visitor<'de>>(self, visitor: V) -> AdbResult<V::Value> {
+        let mut list = SeqReader {
+            elements: self.node.elements(),
+            unread:   self.unread,
+        };
+        list.elements.open(self.unread)?;
+
+        visitor.visit_seq(&mut list)
+    }
+
+    /// Has `visitor` read an object, the vnode being read.
+    fn visit_object<'de, V: Visitor<'de>>(self, visitor: V) -> AdbResult<V::Value> {
+        let mut object = MapReader {
+            fields: self.node.fields(self.unread),
+            unread: self.unread,
+            value:  None,
+        };
+        object.fields.open()?;
+
+        visitor.visit_map(&mut object)
+    }
+
+    /// The name and the vnode of the only field of the object being read, which holds a variant of an enum.
+    ///
+    /// It is read apart, so that nothing of what reads it stays on the stack while the variant is read.
+    fn only_field(&self) -> AdbResult<(&'a str, ArchivedNode<'a>)> {
+        let mut fields = self.node.fields(self.unread);
+        fields.open()?;
+
+        match (fields.next(), fields.next()) {
+            (Some(field), None) => field,
+            _ => Err(de::Error::custom("expected a one-field object for an enum variant")),
+        }
     }
 }
 
@@ -106,15 +146,8 @@ impl<'de> Deserializer<'de> for BlobDeserializer<'_, '_> {
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, AdbError> {
         match self.node.kind()? {
             NodeKind::Leaf => scalar_into(self.node.scalar(self.unread)?, visitor),
-            NodeKind::List => visitor.visit_seq(SeqReader {
-                elements: self.node.elements(self.unread)?,
-                unread:   self.unread,
-            }),
-            NodeKind::Object => visitor.visit_map(MapReader {
-                fields: self.node.fields(self.unread)?,
-                unread: self.unread,
-                value:  None,
-            }),
+            NodeKind::List => self.visit_list(visitor),
+            NodeKind::Object => self.visit_object(visitor),
         }
     }
 
@@ -152,12 +185,7 @@ impl<'de> Deserializer<'de> for BlobDeserializer<'_, '_> {
 
             // Every other variant is a one-field object `{ variant: payload }`.
             NodeKind::Object => {
-                let mut fields = self.node.fields(self.unread)?;
-                let (Some(field), None) = (fields.next(), fields.next()) else {
-                    return Err(de::Error::custom("expected a one-field object for an enum variant"));
-                };
-
-                let (name, payload) = field?;
+                let (name, payload) = self.only_field()?;
 
                 visitor.visit_enum(EnumReader {
                     variant: name.to_owned(),
@@ -198,12 +226,12 @@ fn scalar_into<'de, V: Visitor<'de>>(scalar: Scalar, visitor: V) -> Result<V::Va
     }
 }
 
-/// Reads a list vnode element by element, jumping each child's offset.
+/// Reads a list vnode element by element.
 struct SeqReader<'a, 'u> {
     /// The elements left to read.
     elements: Elements<'a>,
     /// The bytes that the walk over the blob may still read.
-    unread:   &'u Unread,
+    unread:   &'u Unread<'a>,
 }
 
 impl<'de> SeqAccess<'de> for SeqReader<'_, '_> {
@@ -222,12 +250,12 @@ impl<'de> SeqAccess<'de> for SeqReader<'_, '_> {
     }
 }
 
-/// Reads an object vnode as a map, over its name-sorted entry table.
+/// Reads an object vnode as a map, in the order of the names of its fields.
 struct MapReader<'a, 'u> {
     /// The `(field name, child vnode)` entries left to read, in name order.
     fields: Fields<'a, 'u>,
     /// The bytes that the walk over the blob may still read.
-    unread: &'u Unread,
+    unread: &'u Unread<'a>,
     /// The child awaiting its `next_value_seed` (set by `next_key_seed`).
     value:  Option<ArchivedNode<'a>>,
 }
@@ -453,7 +481,10 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
-    use crate::{codec, value::Value};
+    use crate::{
+        codec::{self, Layout},
+        value::Value,
+    };
 
     /// A type that holds itself where it stands, with no container around it.
     #[derive(Deserialize, Debug, PartialEq, Eq, Hash)]
@@ -461,7 +492,7 @@ mod tests {
 
     #[test]
     fn a_type_that_comes_back_to_where_it_stands_fails_but_at_a_null() {
-        let leaf = |scalar| codec::encode(&Value::Leaf(scalar), Depth::default()).unwrap();
+        let leaf = |scalar| codec::encode(&Value::Leaf(scalar), Layout::NEWEST, Depth::default()).unwrap();
         assert_eq!(
             from_blob::<Nest>(&leaf(Scalar::Null), Depth::default()).unwrap(),
             Nest(None)
@@ -472,7 +503,10 @@ mod tests {
 
         // The key of a map is no `Null`, whatever its name.
         let map = Value::Node(BTreeMap::from([(String::new(), Value::Leaf(Scalar::Null))]));
-        let refused = from_blob::<HashMap<Nest, ()>>(&codec::encode(&map, Depth::default()).unwrap(), Depth::default());
+        let refused = from_blob::<HashMap<Nest, ()>>(
+            &codec::encode(&map, Layout::NEWEST, Depth::default()).unwrap(),
+            Depth::default(),
+        );
         assert_matches!(refused, Err(AdbError::CannotAccess(_)));
     }
 
@@ -500,7 +534,7 @@ mod tests {
             LOADS.set(0);
 
             let depth = Depth::root(max);
-            let refused = load(&codec::encode(value, depth).unwrap(), depth);
+            let refused = load(&codec::encode(value, Layout::NEWEST, depth).unwrap(), depth);
             assert_matches!(refused, Err(AdbError::CannotAccess(_)));
 
             LOADS.get() - 1
@@ -531,13 +565,16 @@ mod tests {
         struct Id(Option<u64>);
 
         // A value that is a leaf alone, then one whose only field stands as deep as it may, under a key that is parsed.
-        let leaf = codec::encode(&Value::Leaf(Scalar::U64(5)), Depth::root(0)).unwrap();
+        let leaf = codec::encode(&Value::Leaf(Scalar::U64(5)), Layout::NEWEST, Depth::root(0)).unwrap();
         let read: Option<Option<Id>> = from_blob(&leaf, Depth::root(0)).unwrap();
         assert_eq!(read, Some(Some(Id(Some(5)))));
 
         let map = Value::Node(BTreeMap::from([(String::from("7"), Value::Leaf(Scalar::U64(5)))]));
-        let read: HashMap<Id, Option<Id>> =
-            from_blob(&codec::encode(&map, Depth::root(1)).unwrap(), Depth::root(1)).unwrap();
+        let read: HashMap<Id, Option<Id>> = from_blob(
+            &codec::encode(&map, Layout::NEWEST, Depth::root(1)).unwrap(),
+            Depth::root(1),
+        )
+        .unwrap();
         assert_eq!(read, HashMap::from([(Id(Some(7)), Some(Id(Some(5))))]));
     }
 
@@ -554,18 +591,20 @@ mod tests {
 
     #[test]
     fn an_enum_from_a_non_string_leaf_is_rejected() {
-        let blob = codec::encode(&Value::Leaf(Scalar::U64(5)), Depth::default()).unwrap();
+        let blob = codec::encode(&Value::Leaf(Scalar::U64(5)), Layout::NEWEST, Depth::default()).unwrap();
 
         assert!(from_blob::<Shape>(&blob, Depth::default()).is_err());
     }
 
     #[test]
     fn an_enum_from_a_multi_field_object_is_rejected() {
+        // Its first field, were it alone, would be a variant.
         let blob = codec::encode(
             &Value::Node(BTreeMap::from([
-                (String::from("a"), Value::Leaf(Scalar::I64(1))),
+                (String::from("Newtype"), Value::Leaf(Scalar::I64(1))),
                 (String::from("b"), Value::Leaf(Scalar::I64(2))),
             ])),
+            Layout::NEWEST,
             Depth::default(),
         )
         .unwrap();
@@ -575,7 +614,12 @@ mod tests {
 
     #[test]
     fn an_enum_from_a_list_is_rejected() {
-        let blob = codec::encode(&Value::List(vec![Value::Leaf(Scalar::I64(1))]), Depth::default()).unwrap();
+        let blob = codec::encode(
+            &Value::List(vec![Value::Leaf(Scalar::I64(1))]),
+            Layout::NEWEST,
+            Depth::default(),
+        )
+        .unwrap();
 
         assert!(from_blob::<Shape>(&blob, Depth::default()).is_err());
     }
@@ -584,7 +628,12 @@ mod tests {
     fn a_non_unit_variant_stored_without_a_payload_is_rejected() {
         // A bare name is the unit shape; a newtype/tuple/struct variant needs a payload.
         for name in ["Newtype", "Tuple", "Struct"] {
-            let blob = codec::encode(&Value::Leaf(Scalar::Str(String::from(name))), Depth::default()).unwrap();
+            let blob = codec::encode(
+                &Value::Leaf(Scalar::Str(String::from(name))),
+                Layout::NEWEST,
+                Depth::default(),
+            )
+            .unwrap();
 
             assert!(
                 from_blob::<Shape>(&blob, Depth::default()).is_err(),
@@ -595,7 +644,12 @@ mod tests {
 
     #[test]
     fn a_scalar_with_no_serde_primitive_is_rejected() {
-        let blob = codec::encode(&Value::Leaf(Scalar::Uuid(uuid::Uuid::nil())), Depth::default()).unwrap();
+        let blob = codec::encode(
+            &Value::Leaf(Scalar::Uuid(uuid::Uuid::nil())),
+            Layout::NEWEST,
+            Depth::default(),
+        )
+        .unwrap();
 
         assert!(from_blob::<Value>(&blob, Depth::default()).is_err());
     }
@@ -625,6 +679,7 @@ mod tests {
                 (String::from("a"), Value::Leaf(Scalar::I64(1))),
                 (String::from("b"), Value::Leaf(Scalar::I64(2))),
             ])),
+            Layout::NEWEST,
             Depth::default(),
         )
         .unwrap();

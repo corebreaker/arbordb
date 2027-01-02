@@ -163,6 +163,9 @@ by how many bits a `usize` has there (`engine/platform.rs`).
 A program of 32 bits refuses to open a database created on 64 (`SchemaMismatch`), never the reverse.
 Nothing changes that record: a database created on 32 bits opens on both, whichever platform writes there since,
 and so does one of format 1, which records nothing.
+Each format tells too in which version of their layout it writes the values (`Format::value_layout`):
+the first one in format 1, for ArborDb 1.0.0 to read them, and the second one in format 2.
+A read takes both, in any database, and a value takes the version of its database each time it is encoded.
 
 **Tables — an identifier and a name.** In the file, a table keeps for life the name that it was created under,
 its identifier: the engine holds the table by it, and the keys of `$inodes`, the index registry and the seals name it.
@@ -245,8 +248,8 @@ except for the entries the write-back cache holds (a buffered file is shared, a 
 
 **The codec (ArborDb's own "rkyv").**
 `Value` (`Node(BTreeMap)` / `List(Vec)` / `Leaf(Scalar)`) ⟷ a byte blob laid out with offset tables:
-a leaf is `Scalar::encode`; a list is a count + a u32 offset table (O(1) element jump);
-an object is a count + a name-sorted `(name, offset)` table (O(log n) field lookup).
+a leaf is a scalar; a list tells where each of its elements stands (O(1) element jump);
+an object tells, in the order of the names, where the name and the vnode of each field stand.
 An `ArchivedValue<'a>` borrows the entry bytes — the redb page, or the cached copy of a small entry —
 and reads scalars in place — no decode into an owned tree,
 no alignment requirement (all reads are explicit `from_be_bytes` over unaligned slices).
@@ -255,6 +258,17 @@ a Serde one): the children of a container before it, the root last, and no vnode
 where no read of it would go (see the invariant on the depth of a value below).
 A text, or bytes, of a typed value or of a Serde one goes there from where it stands
 (`NodeEncoder::text`, `bytes`): a `Scalar` would take a copy of it first.
+
+The layout has two versions (`codec::Layout`), and each vnode tells its own by its first byte.
+In the first one, that of ArborDb 1.0.0, each object holds the names of its fields, and each position takes 4 bytes.
+In the second one:
+- **objects that have the same fields share one list of them,** whatever writes the two, a struct, a map
+  or a Serde value: each tells where that list stands. A list holds its names,
+  or borrows those that stand already, where that takes fewer bytes. `codec/shared.rs` finds both again;
+- a list of 62 fields at most holds a print of each name, one byte long, by which a read finds its own
+  (`codec/fields.rs`), and a longer one, most often that of a map, is searched by halves;
+- each number takes 1 to 4 bytes, as many for all those of a container (`codec/numbers.rs`),
+  and a leaf tells its scalar in its first byte (`codec/leaf.rs`).
 
 **Flows.** *Read:* APath → (walk dirs, cache-amortized) `AKey` →
 borrowed file blob (the redb page, or the cached copy of a small entry) → `ArchivedValue` →
@@ -283,6 +297,8 @@ for its `store` and for whatever flattens it, and for its `encode_node` where it
 The crate of the user compiles this code, once for each variant,
 so one that holds nothing takes a single call of the library (`encode_unit`, `encode_tag`),
 and so does one that holds a single value under external tagging (`AData::encode_variant`).
+A struct that leaves none of its fields out gives their names in one constant (`NodeEncoder::object_named`),
+whose address tells the encoder the list of fields that the last struct of that type took.
 The builder (a new `MemTree`, over a `Tree`) refuses a write the value has no room for,
 and one that would replace a vnode an earlier write placed
 (a container, or a leaf: a second scalar there is `NodeWrittenTwice`):
@@ -765,15 +781,18 @@ Deferred to the end: the benchmark-comparison tool.
   and a file may come from anyone. What a read would trust in them is checked in one place,
   which each new reader must go through:
   - a **count** sizes nothing until the bytes after it could hold as many entries (`codec::bounds::room`):
-    `read_table` reads that of an offset table, and `Reader::count` that of records read in order,
+    `read_table` and `Numbers::read` read that of an offset table, and `Reader::count` that of records read in order,
     given the fewest bytes that one of them takes.
     Where an element takes more room in memory than in its entry, `capacity` makes 1 MiB of it at once at most;
   - an **offset** leads to a vnode that stands before the one that holds it, as the encoder lays them out:
-    `ArchivedNode::step` takes every step down a value,
+    `ArchivedNode::step`, `step_back` and `child` take every step down a value,
     and a walk that calls itself at each goes no deeper than the database takes a value (see the next invariant);
   - a walk over a whole value reads each byte of its blob **once** (`codec::bounds::Unread`),
     and so does one over the keys of an object, or the names of a directory:
     where several offsets lead to one vnode, a few hundred bytes would make billions of them;
+  - the **names** alone are read several times, once for each object that shares them: those of a whole value
+    take 16 times the bytes of its blob at most (`codec::bounds::NAME_TIMES`).
+    A walk refuses more, and the encoder writes a name again rather than go past that;
   - a **cursor** (`ArchivedReader`, `MutCursor`), whose reads tell nothing of the `load` that they belong to,
     counts the bytes that they take (`access::meter::Meter`): once they pass eight times those of the value,
     and 64 KiB, it checks the value whole, and each of its reads fails from then on where the value is corrupted.
@@ -799,6 +818,12 @@ Deferred to the end: the benchmark-comparison tool.
   - a value whose indexed column cannot be read: no write replaces it, nor removes it, until its index is deleted;
   - a count that sizes nothing, and ends with the bytes, read as any `u32`
     (`IndexDef::decode_name`, the aliases of a column, the groups of an ACL).
+- **What the bytes of a stored value mean never changes.**
+  Each later release reads them: the first byte of a vnode, the print of a name, the head of a list of fields.
+  The tests of `codec` hold each of them to literal bytes: one that fails tells of values that would no longer read.
+  Any other form is another version of the layout, which the readers take beside the earlier ones,
+  and which no database that an earlier release opens may hold.
+  Nor may `NAME_TIMES` ever decrease, since a walk would then refuse sound values.
 - **A database takes a value as deep as its application allows, for a store and a read alike.**
   The code that stores a value, loads it or drops it calls itself at each step down, and the application alone knows
   what the stacks of its threads hold: it sets the limit each time it opens the database

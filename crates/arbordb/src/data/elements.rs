@@ -109,7 +109,7 @@ mod tests {
     use super::*;
     use crate::{
         access::{ArchivedReader, MemTree},
-        codec::{self, Depth},
+        codec::{self, Depth, Layout},
         data::Scalar,
     };
 
@@ -142,7 +142,7 @@ mod tests {
         cases: Vec<(&str, Result<T, &str>)>,
         asked: impl Fn(&Arc<dyn Reader>, &VPath) -> AdbResult<T>,
     ) {
-        let blob = codec::encode(&sample().into_value(), Depth::default()).unwrap();
+        let blob = codec::encode(&sample().into_value(), Layout::NEWEST, Depth::default()).unwrap();
         let stored: Arc<dyn Reader> = Arc::new(ArchivedReader::new(blob, 0, Depth::default()).unwrap());
         let built: Arc<dyn Reader> = Arc::new(sample());
 

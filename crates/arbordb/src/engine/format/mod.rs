@@ -6,11 +6,12 @@
 //! - [`Format1`] is that of the databases that ArborDb 1.0.0 created. This release opens them, and writes nothing in
 //!   them that would have them be of another one. Where an a-node stands, only a pass over its table tells.
 //! - [`Format2`] is that of the databases that this release creates. The entry of each a-node records its parent, the
-//!   directory that holds it, which leads from an a-node up to the root, and the metadata record the platform that
-//!   created the database (see the `platform` module). ArborDb 1.0.0 refuses to open such a database, whose format is
-//!   past its own.
+//!   directory that holds it, which leads from an a-node up to the root, the metadata record the platform that created
+//!   the database (see the `platform` module), and the objects of a value share the names of their fields
+//!   ([`Layout::V2`]). ArborDb 1.0.0 refuses to open such a database, whose format is past its own.
 //!
-//! The entries tell their form by themselves (see the `entry` module), so that a read by a path asks for no format:
+//! The entries tell their form by themselves (see the `entry` module), and so do the values that they hold,
+//! so that a read by a path asks for no format:
 //! a format decides what a write puts in an entry, and how a read finds the way to an a-node known by its key.
 
 mod format_1;
@@ -23,6 +24,7 @@ use redb::Table;
 use self::{format_1::Format1, format_2::Format2};
 use super::{Directories, EntryBytes};
 use crate::{
+    codec::Layout,
     error::{AdbError, AdbResult},
     AKey,
 };
@@ -32,6 +34,9 @@ pub(crate) trait Format: Debug + Send + Sync {
     /// What the entry of an a-node records of `parent`, the directory that holds it: its key, or nothing.
     /// The root, which no directory holds, is its own parent.
     fn recorded_parent(&self, parent: AKey) -> Option<AKey>;
+
+    /// The version of the layout that each value is written in.
+    fn value_layout(&self) -> Layout;
 
     /// The directories that lead down to `akey`, any a-node of `table` but the root:
     /// the root first, and its parent last. `None` where no a-node has that key.
@@ -292,8 +297,11 @@ mod tests {
     fn each_version_up_to_the_newest_has_a_format_of_its_own() {
         let parent = AKey::generate();
 
-        assert_eq!(of_version(1).unwrap().recorded_parent(parent), None);
-        assert_eq!(of_version(2).unwrap().recorded_parent(parent), Some(parent));
+        let (first, second) = (of_version(1).unwrap(), of_version(2).unwrap());
+        assert_eq!(first.recorded_parent(parent), None);
+        assert_eq!(second.recorded_parent(parent), Some(parent));
+        assert_eq!(first.value_layout(), Layout::V1);
+        assert_eq!(second.value_layout(), Layout::V2);
 
         assert_matches!(of_version(0), Err(AdbError::Corrupt(_)));
         assert_matches!(of_version(NEWEST + 1), Err(AdbError::SchemaMismatch(_)));

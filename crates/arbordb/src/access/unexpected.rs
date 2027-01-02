@@ -55,12 +55,12 @@ pub(super) fn stopped(at: &VPath, steps: usize, found: NodeKind, expected: &'sta
 
 #[cfg(test)]
 mod tests {
-    use std::{array, assert_matches, fmt::Debug, mem};
+    use std::{array, assert_matches, fmt::Debug};
 
     use super::*;
     use crate::{
         access::{ArchivedReader, MemTree, Writer},
-        codec::{self, Depth},
+        codec::{self, Depth, Layout},
         data::Scalar,
         error::AdbResult,
         value::Value,
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn each_reader_tells_the_vnode_that_stands_where_a_read_needs_one_of_another_kind() {
         let built = sample();
-        let blob = codec::encode(&sample().into_value(), Depth::default()).unwrap();
+        let blob = codec::encode(&sample().into_value(), Layout::NEWEST, Depth::default()).unwrap();
         let stored = ArchivedReader::new(blob, 0, Depth::default()).unwrap();
         let own = Own(Some(&stored));
 
@@ -206,28 +206,30 @@ mod tests {
     #[test]
     fn a_read_that_finds_a_vnode_which_cannot_be_decoded_tells_so() {
         let at = VPath::root().child_name("n");
-        let mut blob = codec::encode(&sample().into_value(), Depth::default())
-            .unwrap()
-            .to_vec();
+        for layout in Layout::ALL {
+            let mut blob = codec::encode(&sample().into_value(), layout, Depth::default())
+                .unwrap()
+                .to_vec();
 
-        // The leaf at `n` comes first, past the 5 bytes of the header:
-        // its first byte, 0, takes a value that tells no kind.
-        assert_eq!(mem::replace(&mut blob[5], 9), 0);
-        let damaged = ArchivedReader::new(blob, 0, Depth::default()).unwrap();
+            // The leaf at `n` comes first, past the 5 bytes of the header:
+            // its first byte takes a value that tells no kind.
+            blob[5] = 9;
+            let damaged = ArchivedReader::new(blob, 0, Depth::default()).unwrap();
 
-        for reader in [&damaged as &dyn Reader, &Own(Some(&damaged))] {
-            for path in [&at, &at.child_name("x"), &at.child_index(0)] {
-                assert_matches!(reader.leaf_at(path), Err(AdbError::Corrupt(_)), "at '{path}'");
-                assert_matches!(reader.value_at(path), Err(AdbError::Corrupt(_)), "at '{path}'");
+            for reader in [&damaged as &dyn Reader, &Own(Some(&damaged))] {
+                for path in [&at, &at.child_name("x"), &at.child_index(0)] {
+                    assert_matches!(reader.leaf_at(path), Err(AdbError::Corrupt(_)), "at '{path}'");
+                    assert_matches!(reader.value_at(path), Err(AdbError::Corrupt(_)), "at '{path}'");
+                }
+
+                // So does a read of the whole of what holds it, and of nothing else beside it.
+                assert_matches!(reader.value_at(&VPath::root()), Err(AdbError::Corrupt(_)));
+                assert_matches!(reader.value_at(&VPath::root().child_name("xs")), Ok(Value::List(_)));
             }
 
-            // So does a read of the whole of what holds it, and of nothing else beside it.
-            assert_matches!(reader.value_at(&VPath::root()), Err(AdbError::Corrupt(_)));
-            assert_matches!(reader.value_at(&VPath::root().child_name("xs")), Ok(Value::List(_)));
+            assert_matches!(damaged.len_at(&at), Err(AdbError::Corrupt(_)));
+            assert_matches!(damaged.keys_at(&at), Err(AdbError::Corrupt(_)));
         }
-
-        assert_matches!(damaged.len_at(&at), Err(AdbError::Corrupt(_)));
-        assert_matches!(damaged.keys_at(&at), Err(AdbError::Corrupt(_)));
     }
 
     #[test]

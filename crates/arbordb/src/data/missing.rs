@@ -76,7 +76,7 @@ mod tests {
     use super::*;
     use crate::{
         access::{ArchivedReader, MemTree, Writer},
-        codec,
+        codec::{self, Layout},
         data::Scalar,
     };
 
@@ -111,7 +111,7 @@ mod tests {
 
         let built = sample();
         let stored = ArchivedReader::new(
-            codec::encode(&sample().into_value(), Depth::default()).unwrap(),
+            codec::encode(&sample().into_value(), Layout::NEWEST, Depth::default()).unwrap(),
             0,
             Depth::default(),
         )

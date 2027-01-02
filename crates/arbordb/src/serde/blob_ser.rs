@@ -1,10 +1,10 @@
 //! A [`Serializer`] that writes ArborDb's value-blob codec **directly** — no
 //! intermediate [`Value`](crate::value::Value) tree.
 //!
-//! It drives the codec's [`NodeEncoder`], as `encode` does: the blob is laid out children-first with
-//! absolute offsets, so each `serialize_*` writes its subtree into the shared encoder
+//! It drives the codec's [`NodeEncoder`], as `encode` does: the blob is laid out children-first,
+//! so each `serialize_*` writes its subtree into the shared encoder
 //! and returns that subtree's offset (`Ok = u32`). A container begins before its first child, gathers the offsets
-//! of its children, then ends with its own offset table, so the output is a fully valid value blob.
+//! of its children, then ends with what tells where they stand, so the output is a fully valid value blob.
 //!
 //! Enums follow the same externally-tagged shape as the rest of the crate's Serde
 //! support: a unit variant is a string leaf, and every other variant is a one-field
@@ -29,14 +29,15 @@ use serde::{
 };
 
 use crate::{
-    codec::{Depth, NodeEncoder, ValueBlob},
+    codec::{Depth, Layout, NodeEncoder, ValueBlob},
     data::Scalar,
     error::{AdbError, AdbResult},
 };
 
-/// Serializes `value`, whose root stands at `depth`, straight into a value blob (header included).
-pub(super) fn to_blob<T: Serialize + ?Sized>(value: &T, depth: Depth) -> AdbResult<ValueBlob> {
-    NodeEncoder::blob(depth, |enc| {
+/// Serializes `value`, whose root stands at `depth`, straight into a value blob (header included),
+/// laid out as `layout`.
+pub(super) fn to_blob<T: Serialize + ?Sized>(value: &T, layout: Layout, depth: Depth) -> AdbResult<ValueBlob> {
+    NodeEncoder::blob(layout, depth, |enc| {
         value.serialize(BlobSerializer {
             enc,
         })
@@ -630,7 +631,7 @@ mod tests {
 
     #[test]
     fn a_map_value_before_its_key_is_rejected() {
-        let refused = NodeEncoder::blob(Depth::default(), |enc| {
+        let refused = NodeEncoder::blob(Layout::NEWEST, Depth::default(), |enc| {
             let serializer = BlobSerializer {
                 enc,
             };

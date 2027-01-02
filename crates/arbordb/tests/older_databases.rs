@@ -1,5 +1,6 @@
 //! A database that ArborDb 1.0.0 created opens as it is, and keeps its format whatever is written there:
-//! no entry of it records the directory that holds its a-node, as each one of a new database does.
+//! no entry of it records the directory that holds its a-node, as each one of a new database does,
+//! and each value is laid out as ArborDb 1.0.0 reads it.
 //! A key leads to its a-node there all the same, through one pass over the table.
 //!
 //! ArborDb 1.0.0 itself wrote the two files of the folder `databases`. Each holds, in the table `t`:
@@ -230,7 +231,14 @@ fn assert_of_the_first_format(path: &Path) {
     }
 
     for table in ["other", "t"] {
-        raw_entries::assert_tree(&raw_entries::entries(path, table), false, table);
+        let entries = raw_entries::entries(path, table);
+        raw_entries::assert_tree(&entries, false, table);
+
+        for (akey, entry) in entries.iter().filter(|(_, entry)| raw_entries::is_file(entry)) {
+            let layout = entry[raw_entries::payload_at(entry)];
+
+            assert_eq!(layout, 1, "{table}: the value of {akey:x}");
+        }
     }
 }
 

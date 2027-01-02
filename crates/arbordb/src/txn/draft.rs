@@ -23,10 +23,10 @@
 
 use std::sync::Arc;
 
-use super::context::table::patchable;
+use super::context::table::Patch;
 use crate::{
     access::{InPlace, Meter, Reader, Tree, Vnode},
-    codec::{ArchivedNode, ArchivedValue, Depth},
+    codec::{ArchivedNode, ArchivedValue, Depth, Layout},
     data::{Needs, Scalar},
     engine::{entry_split, with_payload},
     error::AdbResult,
@@ -46,6 +46,8 @@ pub(crate) struct Draft {
     /// What the scalars that they patched into the bytes of the entry need, even those that a later one replaced:
     /// the transaction takes back no note of it either (see [`WriteTxn::note_needs`](super::WriteTxn::note_needs)).
     needs:    Needs,
+    /// The version of the layout that the value is encoded again in, if it is.
+    layout:   Layout,
     /// Where the root of the value stands, and so how deep a read or a write goes into it.
     depth:    Depth,
     /// What the reads of the value have taken of the bytes of the entry.
@@ -81,12 +83,14 @@ fn root(entry: &[u8], depth: Depth) -> AdbResult<ArchivedNode<'_>> {
 }
 
 impl Draft {
-    /// A draft of `entry`, the entry of a file, the root of whose value stands at `depth`.
-    pub(super) fn new(entry: Arc<Vec<u8>>, depth: Depth) -> Self {
+    /// A draft of `entry`, the entry of a file, the root of whose value stands at `depth`,
+    /// in a database whose values are written in the layout `layout`.
+    pub(super) fn new(entry: Arc<Vec<u8>>, layout: Layout, depth: Depth) -> Self {
         Self {
             original: entry,
             edited: Edited::Entry(None),
             needs: Needs::NONE,
+            layout,
             depth,
             meter: Meter::default(),
             ids: TreeIds::default(),
@@ -110,13 +114,9 @@ impl Draft {
     /// A value with no room for the scalar at `at` refuses it, and is left as it was.
     pub(crate) fn put_scalar(&mut self, at: &VPath, scalar: Scalar) -> AdbResult<()> {
         if let Edited::Entry(patched) = &mut self.edited {
-            let mut encoded = Vec::new();
-            scalar.encode(&mut encoded);
-
             let entry = patched.as_ref().unwrap_or(&self.original);
-            if let Some(start) = patchable(entry, at, encoded.len(), self.depth, Some(self.ids.in_state(0)))? {
-                let patched = patched.get_or_insert_with(|| Vec::clone(&self.original));
-                patched[start..start + encoded.len()].copy_from_slice(&encoded);
+            if let Some(patch) = Patch::new(entry, at, &scalar, self.depth, Some(self.ids.in_state(0)))? {
+                patch.apply(patched.get_or_insert_with(|| Vec::clone(&self.original)));
                 self.needs |= scalar.needs();
 
                 return Ok(());
@@ -193,7 +193,7 @@ impl Draft {
             Edited::Entry(None) => return Ok(None),
             Edited::Entry(Some(patched)) => (patched, self.needs),
             Edited::Value(value) => {
-                let blob = value.blob()?;
+                let blob = value.blob(self.layout)?;
 
                 (with_payload(&self.original, &blob)?, blob.needs())
             }

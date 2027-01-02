@@ -193,7 +193,7 @@ mod tests {
     use smol_str::SmolStr;
 
     use super::*;
-    use crate::codec::{encode, encode_dir};
+    use crate::codec::{encode, encode_dir, Layout};
     use crate::engine::{data_def, dir_entry, file_entry, INDEX_TABLE, META_TABLE};
     use crate::error::AdbError;
     use crate::index::{key, registry, scan, IndexColumn, IndexDef};
@@ -299,7 +299,7 @@ mod tests {
                     .collect(),
             );
 
-            let blob = encode(&value, Depth::default()).unwrap();
+            let blob = encode(&value, Layout::NEWEST, Depth::default()).unwrap();
             assert_eq!(column_scalars(&def, &blob).unwrap(), [expected], "{value:?}");
         }
     }
@@ -318,12 +318,12 @@ mod tests {
             let (alice, bob) = (AKey::generate(), AKey::generate());
             data.insert(
                 u128::from(alice),
-                file_entry(None, &encode(&user(30), Depth::default()).unwrap()).as_slice(),
+                file_entry(None, &encode(&user(30), Layout::NEWEST, Depth::default()).unwrap()).as_slice(),
             )
             .unwrap();
             data.insert(
                 u128::from(bob),
-                file_entry(None, &encode(&user(40), Depth::default()).unwrap()).as_slice(),
+                file_entry(None, &encode(&user(40), Layout::NEWEST, Depth::default()).unwrap()).as_slice(),
             )
             .unwrap();
 
@@ -342,7 +342,7 @@ mod tests {
             delete(&data, &mut index, &indexes, &APath::parse("alice").unwrap(), None).unwrap();
             data.insert(
                 u128::from(alice),
-                file_entry(None, &encode(&user(31), Depth::default()).unwrap()).as_slice(),
+                file_entry(None, &encode(&user(31), Layout::NEWEST, Depth::default()).unwrap()).as_slice(),
             )
             .unwrap();
             insert(&data, &mut index, &indexes, &APath::parse("alice").unwrap(), None).unwrap();
@@ -375,12 +375,12 @@ mod tests {
             // Both users share age 30.
             data.insert(
                 u128::from(alice),
-                file_entry(None, &encode(&user(30), Depth::default()).unwrap()).as_slice(),
+                file_entry(None, &encode(&user(30), Layout::NEWEST, Depth::default()).unwrap()).as_slice(),
             )
             .unwrap();
             data.insert(
                 u128::from(bob),
-                file_entry(None, &encode(&user(30), Depth::default()).unwrap()).as_slice(),
+                file_entry(None, &encode(&user(30), Layout::NEWEST, Depth::default()).unwrap()).as_slice(),
             )
             .unwrap();
 
@@ -409,7 +409,7 @@ mod tests {
             let (alice, bob) = (AKey::generate(), AKey::generate());
             data.insert(
                 u128::from(alice),
-                file_entry(None, &encode(&user(30), Depth::default()).unwrap()).as_slice(),
+                file_entry(None, &encode(&user(30), Layout::NEWEST, Depth::default()).unwrap()).as_slice(),
             )
             .unwrap();
 
@@ -423,7 +423,7 @@ mod tests {
             // bob holds alice's age with no entry of his own, as a write #40 let through left him.
             data.insert(
                 u128::from(bob),
-                file_entry(None, &encode(&user(30), Depth::default()).unwrap()).as_slice(),
+                file_entry(None, &encode(&user(30), Layout::NEWEST, Depth::default()).unwrap()).as_slice(),
             )
             .unwrap();
 
@@ -472,7 +472,7 @@ mod tests {
                 let akey = AKey::generate();
                 data.insert(
                     u128::from(akey),
-                    file_entry(None, &encode(&value, Depth::default()).unwrap()).as_slice(),
+                    file_entry(None, &encode(&value, Layout::NEWEST, Depth::default()).unwrap()).as_slice(),
                 )
                 .unwrap();
                 root.insert(SmolStr::from(name), akey);
