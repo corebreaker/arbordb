@@ -1,6 +1,6 @@
 //! Error and result types for the public API.
 
-use std::error::Error;
+use std::{error::Error, io};
 
 use crate::{
     index::{IndexReport, SharedKey},
@@ -15,12 +15,56 @@ pub type AdbResult<T> = Result<T, AdbError>;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AdbError {
-    /// An error originating from the underlying storage engine.
+    /// An error originating from the underlying storage engine, which no other variant tells:
+    /// its refusal of a value of more than 3 GiB, say.
     ///
     /// The concrete engine type is intentionally kept private so that the
     /// storage backend remains an implementation detail.
     #[error("storage engine error: {0}")]
     Engine(#[source] Box<dyn Error + Send + Sync + 'static>),
+
+    /// The database is already open, in this program or in another one:
+    /// only handles that [`ArborDb::open`](crate::ArborDb::open) opened read-only share its file.
+    ///
+    /// It closes once the last of its handles, tables and transactions is dropped: an open may be tried again then.
+    /// A program that has it open already clones its handle instead.
+    #[error("the database is already open, in this program or in another one")]
+    AlreadyOpen,
+
+    /// The system failed an access to the file of the database.
+    /// The [kind](io::Error::kind) of the error tells what happened, whatever the language of the system:
+    /// [`NotFound`](io::ErrorKind::NotFound) where the file is missing, or a directory that leads to it,
+    /// [`PermissionDenied`](io::ErrorKind::PermissionDenied) where the system refuses the access,
+    /// or [`StorageFull`](io::ErrorKind::StorageFull) where the disk has no room left.
+    ///
+    /// On a database that is open, such a failure stops it: each later call that needs the file fails
+    /// by [`ReopenRequired`](Self::ReopenRequired), whatever room the disk has by then.
+    /// Opened again, the database holds every commit that succeeded,
+    /// but may lack the last ones made with [`Durability::None`](crate::Durability::None), as after a crash.
+    /// The one that failed so may be there too, but never in part.
+    #[error("I/O error: {0}")]
+    Io(#[source] io::Error),
+
+    /// The file holds no database, but something else, or nothing: an empty file,
+    /// of which [`ArborDb::create`](crate::ArborDb::create) alone makes a database. It is left as it is.
+    ///
+    /// A database whose very first bytes are damaged is taken for such a file.
+    #[error("the file holds no database")]
+    NotADatabase,
+
+    /// An earlier failure stopped the database: an access to its file failed ([`Io`](Self::Io)),
+    /// or the storage engine panicked. The same call would fail again, however often it is made.
+    ///
+    /// Drop every handle, table and transaction of the database, then open it again.
+    #[error("an earlier failure stopped the database, which must be closed, then opened again")]
+    ReopenRequired,
+
+    /// The program that had the database open stopped before it closed it, so that the file must be repaired,
+    /// and the system refuses to let this process write it.
+    ///
+    /// Any open by a process that may write the file repairs it, and loses no commit that had reached the disk.
+    #[error("the database was not closed, and only a process that may write its file can repair it")]
+    RepairRequired,
 
     /// A path string could not be parsed into an [`APath`] or [`VPath`],
     /// or an index has a pattern that can select no value, or a column at a path that its text cannot carry.
@@ -182,6 +226,11 @@ pub enum AdbError {
     /// So does a read of a date or a time that ArborDb 1.0 held and [`Scalar`](crate::data::Scalar) does not,
     /// as one of a year past 9999, or a leap second.
     ///
+    /// The same goes for the pages in which the storage engine keeps the entries, and for a file that was cut short,
+    /// which the open tells. But no error tells of a damaged page on which the engine panics, or ends the process,
+    /// nor of one of the last commit where a program stopped with the database open:
+    /// the repair takes that commit for an interrupted one, and goes back to the one before.
+    ///
     /// A sound value fails by another error: one of another type than the one that it is loaded as,
     /// by [`UnexpectedNode`](Self::UnexpectedNode), [`PathNotFound`](Self::PathNotFound),
     /// [`TypeMismatch`](Self::TypeMismatch), [`UnexpectedKey`](Self::UnexpectedKey)
@@ -228,7 +277,7 @@ pub enum AdbError {
         got:      usize,
     },
 
-    /// The on-disk format/schema does not match this build,
+    /// The on-disk format/schema, or the version of the format of the storage engine, does not match this build,
     /// or a platform of 32 bits opens a database that one of 64 bits created ([`ArborDb::open`](crate::ArborDb::open)),
     /// or an index clashes with another one of its name: one registered on the table, or one that its type declares,
     /// or an index has no column, or two of its columns clash, at one path,
@@ -396,6 +445,18 @@ mod tests {
 
         assert_matches!(err, AdbError::Engine(_));
         assert!(err.to_string().contains("storage engine error"));
+    }
+
+    #[test]
+    fn a_failure_of_the_system_is_told_by_its_own_error_which_is_the_source_too() {
+        let error = AdbError::Io(io::Error::from(io::ErrorKind::StorageFull));
+        let source = error
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .unwrap();
+
+        assert_eq!(source.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(error.to_string(), format!("I/O error: {source}"));
     }
 
     #[test]

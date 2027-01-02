@@ -170,6 +170,7 @@ or `ArborDb::open(path)`, which only opens one.
 Neither commits anything to a database already there, nor empties it: to start afresh, remove the file first.
 `open` also opens read-only a file that the process may not write, such as one on a read-only mount or medium:
 its handles read, but refuse every write (`is_readonly`); `create` fails there.
+Where either fails, [its error tells what to do](#when-a-database-fails).
 `ArborDb::builder()` configures the caches first (see [Warm and cold reads](#warm-and-cold-reads)),
 and how deep a value may be nested (see [The data model](#the-data-model)).
 
@@ -1531,6 +1532,50 @@ So is one that `AdbError::TooDeep` refuses, nested deeper than [the limit](#the-
 
 ---
 
+## When a database fails
+
+An open that fails tells why, and so does a call that the file of the database fails later.
+Your application acts on the variant of the error, whatever its text, which changes with the language of the system:
+
+| Error                         | What happened to the database                     | What to do                      |
+|-------------------------------|---------------------------------------------------|---------------------------------|
+| `AdbError::AlreadyOpen`       | this program, or another one, has it open         | wait, then open it again        |
+| `AdbError::Io`                | the system failed an access to its file           | create the file, free some room |
+| `AdbError::NotADatabase`      | its file is empty, or of another kind             | choose another file             |
+| `AdbError::SchemaMismatch`    | a later release, or a wider platform, wrote it    | open it there                   |
+| `AdbError::FeatureRequired`   | it needs a feature that this build lacks          | turn it on, or upgrade ArborDb  |
+| `AdbError::DatabaseProtected` | it needs the feature `permissions`                | turn it on                      |
+| `AdbError::RepairRequired`    | a program left it open, this one may not write it | open it once with that right    |
+| `AdbError::Corrupt`           | its file is damaged, or was cut short             | restore a backup                |
+| `AdbError::ReopenRequired`    | an earlier failure stopped it                     | drop its handles, open it again |
+
+`AdbError::Io` holds the error of the system, whose `kind()` tells a missing file from a refused access or a full disk:
+
+```rust
+use std::{io::ErrorKind, path::Path, thread, time::Duration};
+
+use arbordb::{AdbError, AdbResult, ArborDb};
+
+/// Opens the database at `path`, once no other program has it open, or returns `None` where there is none.
+fn open_in_turn(path: &Path) -> AdbResult<Option<ArborDb>> {
+    loop {
+        match ArborDb::open(path) {
+            Err(AdbError::AlreadyOpen) => thread::sleep(Duration::from_millis(100)),
+            Err(AdbError::Io(error)) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            opened => return opened.map(Some),
+        }
+    }
+}
+```
+
+**A failure of the file stops a database that is open.** A full disk, say, fails the commit that needs more room,
+then each call that needs the file, whatever room the disk has again: a read too, unless it finds all in memory.
+Drop every handle, table and transaction, then open the database again: it holds every commit that succeeded,
+but may lack the last ones made with `Durability::None`, as after a crash.
+The one that failed may be there too, whole: look for what it wrote before you make it again.
+
+---
+
 ## Corrupted files
 
 A read ends with a value or an error, never with the process, whatever the bytes that the entries of a file hold:
@@ -1552,7 +1597,12 @@ a disk may have changed them, and an application may open a file that anyone mad
 - **What still decodes goes unnoticed:** another letter in a text, or another number.
   Under `permissions`, each a-node is sealed, and any change of it is detected (`AdbError::Tampered`).
 
-This holds for the entries of ArborDb. The pages in which the storage engine keeps them are the engine's to check.
+This holds for the entries of ArborDb. The pages in which the storage engine keeps them are the engine's to check:
+a damaged one is an `AdbError::Corrupt` too, as is a file that was cut short. But no error tells of two cases:
+
+- the engine may panic on a damaged page, or even end the process;
+- a program that stops with the database open leaves a file to repair: where a page of the last commit is damaged too,
+  the repair takes that commit for an interrupted one, and goes back to the one before.
 
 ---
 
@@ -1721,7 +1771,7 @@ once four of five of them are removed, it takes it from 71 MB down to 4.
 - **It may need room on the disk.** A large deletion leaves free space enough in the file for the compaction to work in.
   Where there is little, as after a bulk load, the file first grows, to about twice its length at most.
   On a disk that has no room for it, the call fails and loses nothing,
-  but the database refuses every write until it is opened again.
+  but the database refuses every write [until it is opened again](#when-a-database-fails).
 - **It suits a database that is then read more than it is written.** A compact file has hardly any free space,
   so that one of the next writes may double its length, as happens each time that the file is full.
 - A process that ends in the middle of a compaction loses nothing.

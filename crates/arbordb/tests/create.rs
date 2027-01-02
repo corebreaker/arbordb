@@ -78,7 +78,7 @@ fn create_refuses_a_file_that_holds_no_database_and_leaves_it_as_it_is() {
     fs::write(&path, text).unwrap();
 
     let refused = ArborDb::create(&path).err();
-    assert_matches!(refused, Some(AdbError::Engine(_)));
+    assert_matches!(refused, Some(AdbError::NotADatabase));
     assert_eq!(fs::read(&path).unwrap(), text);
 }
 

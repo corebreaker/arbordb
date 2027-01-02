@@ -194,8 +194,8 @@ where
 }
 
 /// `error`, by which the read of a column failed, naming the entity at `path` where its value is to blame:
-/// one whose bytes cannot be decoded, or one in another format than the one of this release.
-/// A failure of the engine, which no value causes, stays as it is.
+/// one whose bytes cannot be decoded, or those of a page that leads to it, or one in another format
+/// than the one of this release. A failure of the system, which no value causes, stays as it is.
 fn naming(path: &APath, mut error: AdbError) -> AdbError {
     if let AdbError::Corrupt(reason) | AdbError::SchemaMismatch(reason) = &mut error {
         *reason = format!("'{path}': {reason}");
@@ -443,12 +443,12 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_of_the_engine_names_no_value() {
-        let failure = AdbError::engine(std::io::Error::other("the disk is gone"));
+    fn a_failure_of_the_system_names_no_value() {
+        let failure = AdbError::Io(std::io::Error::other("the disk is gone"));
 
         assert_eq!(
             naming(&APath::parse("bob").unwrap(), failure).to_string(),
-            "storage engine error: the disk is gone"
+            "I/O error: the disk is gone"
         );
     }
 }
